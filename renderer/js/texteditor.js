@@ -41,6 +41,22 @@ function readStyle(el) {
 
 const sameStyle = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+// Rotated text turns about its box center, and the box grows as you type; what
+// stays put is its anchor (first baseline at ax), wherever the center goes.
+export function anchorOf(obj) {
+  const lay = layoutText(obj);
+  const p = { x: obj.ax, y: obj.y + lay.baseOff };
+  if (!obj.rot) return p;
+  const c = { x: lay.x + lay.w / 2, y: lay.y + lay.h / 2 };
+  const a = (obj.rot * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  return { x: c.x + (p.x - c.x) * cos - (p.y - c.y) * sin, y: c.y + (p.x - c.x) * sin + (p.y - c.y) * cos };
+}
+
+export function keepAnchor(obj, at) {
+  const now = anchorOf(obj);
+  return withBox({ ...obj, ax: obj.ax + at.x - now.x, y: obj.y + at.y - now.y });
+}
+
 export function parseEditor(root, fallbackStyle) {
   const lines = [];
   let cur = null;
@@ -67,6 +83,11 @@ export function parseEditor(root, fallbackStyle) {
     else cur.runs.push({ text, style });
   };
   const isBlock = (n) => n.nodeType === 1 && /^(DIV|P|LI|H\d)$/.test(n.tagName);
+  // nothing follows n in its block (Chromium wraps a blank line's <br> in a span)
+  const endsBlock = (n) => {
+    while (!n.nextSibling && !isBlock(n.parentNode)) n = n.parentNode;
+    return !n.nextSibling;
+  };
   const walk = (node, parentEl) => {
     for (const ch of node.childNodes) {
       if (ch.nodeType === 3) {
@@ -78,7 +99,7 @@ export function parseEditor(root, fallbackStyle) {
       } else if (ch.nodeType === 1) {
         if (ch.tagName === 'BR') {
           // a trailing <br> inside a line just keeps an empty line open
-          const isLast = !ch.nextSibling && isBlock(ch.parentNode);
+          const isLast = endsBlock(ch);
           if (!isLast) newLine(cur?.dx || 0);
         } else if (isBlock(ch)) {
           newLine(parseFloat(ch.dataset.dx || '0') || 0, parseFloat(ch.dataset.jw || '0') || 0, ch);
@@ -121,7 +142,7 @@ export class TextEditor {
     el.style.pointerEvents = 'auto';
     wrap.appendChild(el);
     view.inner.appendChild(wrap);
-    this.active = { page, view, obj, wrap, el, fresh, original: obj.original };
+    this.active = { page, view, obj, wrap, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null };
     this.render(obj);
     this.active.baseline = JSON.stringify(parseEditor(el, obj.style));
     el.addEventListener('paste', (e) => {
@@ -135,7 +156,8 @@ export class TextEditor {
     view.hideObject(obj.id, true);
     el.addEventListener('input', () => this.reposition());
     el.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey)) {
+      // Escape/Enter while composing (IME) belong to the composition
+      if (!(e.isComposing || e.keyCode === 229) && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
         e.preventDefault();
         e.stopPropagation();
         this.app.commitText();
@@ -183,14 +205,17 @@ export class TextEditor {
     if (!a) return;
     const { el, obj, page } = a;
     const lay = layoutText(obj);
-    el.style.top = obj.y + 'px';
+    // rotated: turn about the anchor, placed where the text's anchor is
+    const ax = a.anchor ? a.anchor.x : obj.ax;
+    el.style.top = (a.anchor ? a.anchor.y - lay.baseOff : obj.y) + 'px';
     el.style.left = el.style.right = '';
     el.style.transform = obj.rot ? `rotate(${obj.rot}deg)` : '';
-    if (obj.align === 'right') el.style.right = page.width - obj.ax + 'px';
+    el.style.transformOrigin = a.anchor ? `${obj.align === 'right' ? '100%' : obj.align === 'center' ? '50%' : '0'} ${lay.baseOff}px` : '';
+    if (obj.align === 'right') el.style.right = page.width - ax + 'px';
     else if (obj.align === 'center') {
-      el.style.left = obj.ax + 'px';
+      el.style.left = ax + 'px';
       el.style.transform = `translateX(-50%)` + (obj.rot ? ` rotate(${obj.rot}deg)` : '');
-    } else el.style.left = obj.ax + 'px';
+    } else el.style.left = ax + 'px';
     el.style.minHeight = lay.h + 'px';
   }
 
@@ -247,6 +272,11 @@ export class TextEditor {
       const lay = layoutText({ ...a.obj, lines });
       obj.ax = props.align === 'right' ? lay.x + lay.w : props.align === 'center' ? lay.x + lay.w / 2 : lay.x;
       obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
+      if (a.anchor) {
+        // the anchor moves along the rotated baseline to the new edge
+        const d = obj.ax - a.obj.ax, r = ((obj.rot || 0) * Math.PI) / 180;
+        a.anchor = { x: a.anchor.x + d * Math.cos(r), y: a.anchor.y + d * Math.sin(r) };
+      }
     }
     a.obj = obj;
     this.render(obj);
@@ -269,6 +299,7 @@ export class TextEditor {
     if (commit) {
       const lines = parseEditor(a.el, a.obj.style);
       obj = withBox({ ...a.obj, lines });
+      if (a.anchor) obj = keepAnchor(obj, a.anchor);
     }
     a.wrap.remove();
     a.view.hideObject(a.obj.id, false);
@@ -276,7 +307,7 @@ export class TextEditor {
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(obj.lines) !== a.baseline);
-    return { obj, changed: commit && (changed || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh };
+    return { obj, changed: commit && (changed || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor };
   }
 }
 

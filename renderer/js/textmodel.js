@@ -5,12 +5,43 @@ import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadF
 import { workRegion, renderPristine, layoutText, withBox, drawLayers } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
+import { keepAnchor } from './texteditor.js';
 
 const median = (arr) => {
   if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b);
   return s[Math.floor(s.length / 2)];
 };
+
+// ---------- geometry ----------
+// Rotated text is grouped, matched and laid out in a frame where it runs
+// horizontally: page point -> frame point (rotate by -angle) and back.
+const deskew = (x, y, a) => (a ? { x: x * Math.cos(a) + y * Math.sin(a), y: -x * Math.sin(a) + y * Math.cos(a) } : { x, y });
+const reskew = (x, y, a) => deskew(x, y, -a);
+
+// Page-space bounding box of a frame rectangle.
+function pageRect(x, y, w, h, a) {
+  if (!a) return { x, y, w, h };
+  const pts = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([u, v]) => reskew(u, v, a));
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
+}
+const pageBox = (ln) => pageRect(ln.x, ln.top, ln.w, ln.bottom - ln.top, ln.angle);
+
+// Nearly horizontal is horizontal (a slightly skewed scan stays a scan);
+// the rest share one angle per cluster so their frames line up.
+function clusterAngles(list) {
+  const rot = list.filter((o) => Math.abs(o.angle) > 0.035).sort((a, b) => a.angle - b.angle);
+  for (const o of list) if (Math.abs(o.angle) <= 0.035) o.angle = 0;
+  for (let i = 0; i < rot.length; ) {
+    let j = i;
+    while (j + 1 < rot.length && rot[j + 1].angle - rot[i].angle < 0.02) j++;
+    const a = median(rot.slice(i, j + 1).map((o) => o.angle));
+    for (let k = i; k <= j; k++) rot[k].angle = a;
+    i = j + 1;
+  }
+}
 
 // ---------- PDF text layer ----------
 async function vectorLines(page) {
@@ -23,12 +54,16 @@ async function vectorLines(page) {
     const tx = Util.transform(vp.transform, it.transform);
     const size = Math.hypot(tx[2], tx[3]);
     const angle = Math.atan2(tx[1], tx[0]);
-    if (size < 1 || Math.abs(angle) > 0.035) continue; // horizontal text only
+    if (size < 1) continue;
+    // rotated text must be a plain rotation (not sheared or mirrored)
+    const sx = Math.hypot(tx[0], tx[1]);
+    if (Math.abs(angle) > 0.035 && (Math.abs(tx[0] * tx[2] + tx[1] * tx[3]) > 0.05 * sx * size || tx[0] * tx[3] - tx[1] * tx[2] > 0)) continue;
     const st = tc.styles[it.fontName] || {};
     items.push({
       str: it.str,
-      x: tx[4],
-      base: tx[5],
+      px: tx[4],
+      py: tx[5],
+      angle,
       size,
       w: it.width,
       font: it.fontName,
@@ -37,6 +72,19 @@ async function vectorLines(page) {
     });
   }
   if (!items.some((i) => i.str.trim())) return [];
+  clusterAngles(items);
+  const byAngle = new Map();
+  for (const it of items) {
+    const p = deskew(it.px, it.py, it.angle);
+    it.x = p.x;
+    it.base = p.y;
+    if (!byAngle.has(it.angle)) byAngle.set(it.angle, []);
+    byAngle.get(it.angle).push(it);
+  }
+  return (await Promise.all([...byAngle].map(([angle, list]) => linesFrom(page, list, angle)))).flat();
+}
+
+async function linesFrom(page, items, angle) {
   // 1) baseline bands
   items.sort((a, b) => a.base - b.base);
   const bands = [];
@@ -45,16 +93,38 @@ async function vectorLines(page) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
-  // 2) split bands into line segments at big horizontal gaps
-  const lines = [];
+  // Column starts: text that begins after a gutter wider than any word space.
+  // A narrow gutter only shows on a short line, so a neighbor line that has
+  // text starting at the same x is split there too.
+  // ponytail: left-aligned columns only; right-aligned/centered columns still need the 1.6 em gap
+  const starts = [];
   for (const band of bands) {
     band.items.sort((a, b) => a.x - b.x);
+    let end = null;
+    for (const it of band.items) {
+      if (!it.str.trim()) continue;
+      if (end !== null && it.x - end > 1.0 * it.size) starts.push({ x: it.x, base: band.base, size: it.size });
+      end = Math.max(end ?? -Infinity, it.x + it.w);
+    }
+  }
+  // ...but only where the gap is wider than a word space in that font, so a
+  // sentence whose word happens to start at a column's x stays whole
+  const spaces = new Map();
+  const gutterMin = async (it) => {
+    if (!spaces.has(it.font)) spaces.set(it.font, measure(' ', await pdfFontStyle(page, it.font), 1));
+    return Math.max(0.45, 1.5 * spaces.get(it.font)) * it.size;
+  };
+  const columnAt = (it, base) => starts.some((s) => s.base !== base && Math.abs(s.x - it.x) < 0.2 * s.size && Math.abs(s.base - base) < 4 * s.size);
+  if (starts.length && !angle) for (const band of bands) band.items = await splitAtColumns(page, band, starts, gutterMin);
+  // 2) split bands into line segments at big horizontal gaps and column gutters
+  const lines = [];
+  for (const band of bands) {
     let cur = null;
     for (const it of band.items) {
       // whitespace items can span whole table gaps; they only hint at spaces
       if (!it.str.trim()) continue;
       const gap = cur ? it.x - cur.x1 : 0;
-      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size) {
+      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size || (columnAt(it, band.base) && gap > (await gutterMin(it)))) {
         if (cur) lines.push(cur);
         cur = { items: [], x0: it.x, x1: it.x, size: it.size };
       }
@@ -106,9 +176,46 @@ async function vectorLines(page) {
         desc,
         top: base - seg.size * asc,
         bottom: base + seg.size * desc,
+        angle,
       };
     })
     .filter(Boolean);
+}
+
+// pdf.js joins text closer than 0.6 em into one item with a space, so an item
+// that reaches across a column start is cut at the space that lands on it
+// (measured from the item's end with its own font), if a text op starts
+// there too: one op is one string the producer wrote, not two columns.
+// ponytail: horizontal text only (op boxes are page-aligned)
+async function splitAtColumns(page, band, starts, gutterMin) {
+  const out = [];
+  const queue = [...band.items];
+  while (queue.length) {
+    const it = queue.shift();
+    const col = it.str.includes(' ') && starts.find((s) => s.base !== band.base && Math.abs(s.base - band.base) < 4 * s.size && s.x > it.x + 0.3 * it.size && s.x < it.x + it.w - 0.3 * it.size);
+    let cut = null;
+    if (col) {
+      const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+      for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
+        const d = Math.abs(it.x + it.w - measure(it.str.slice(k + 1), style) - col.x);
+        if (d < 0.3 * it.size && (!cut || d < cut.d)) cut = { k, d, style };
+      }
+      // a word space isn't a gutter
+      if (cut && col.x - (it.x + measure(it.str.slice(0, cut.k).replace(/\s+$/, ''), style)) <= (await gutterMin(it))) cut = null;
+    }
+    if (cut) {
+      const ops = await textOpBoxes(page);
+      if (!ops.some((b) => Math.abs(b.x0 - col.x) < 0.3 * it.size && b.y0 < band.base && b.y1 > band.base - 0.5 * it.size)) cut = null;
+    }
+    if (!cut) {
+      out.push(it);
+      continue;
+    }
+    const left = it.str.slice(0, cut.k).replace(/\s+$/, '');
+    out.push({ ...it, str: left, w: measure(left, cut.style) });
+    queue.unshift({ ...it, str: it.str.slice(cut.k + 1), x: col.x, w: it.x + it.w - col.x });
+  }
+  return out;
 }
 
 // Drop lines whose glyphs aren't actually painted (OCR'd scans have invisible text).
@@ -120,8 +227,9 @@ async function visibleOnly(page, lines) {
   const a = ctxOf(full).getImageData(0, 0, W, H).data;
   const b = ctxOf(none).getImageData(0, 0, W, H).data;
   return lines.filter((ln) => {
-    const x0 = Math.max(0, Math.floor(ln.x)), x1 = Math.min(W, Math.ceil(ln.x + ln.w));
-    const y0 = Math.max(0, Math.floor(ln.top)), y1 = Math.min(H, Math.ceil(ln.bottom));
+    const bx = pageBox(ln);
+    const x0 = Math.max(0, Math.floor(bx.x)), x1 = Math.min(W, Math.ceil(bx.x + bx.w));
+    const y0 = Math.max(0, Math.floor(bx.y)), y1 = Math.min(H, Math.ceil(bx.y + bx.h));
     let diff = 0;
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const i = (y * W + x) * 4;
@@ -142,26 +250,39 @@ async function ocrLines(app, page) {
   const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
   const res = await window.host.ocr(new Uint8Array(await blob.arrayBuffer()));
   const U = (v, total) => v * total; // normalized -> units
-  return res.lines
+  const lines = res.lines
     .filter((l) => l.text.trim())
     .map((l) => {
-      const x = U(l.x, page.width), y = U(l.y, page.height), w = U(l.w, page.width), h = U(l.h, page.height);
       const q = l.quad;
-      const angle = Math.atan2((q[3] - q[1]) * page.height, (q[2] - q[0]) * page.width);
+      const corners = [0, 2, 4, 6].map((i) => ({ x: U(q[i], page.width), y: U(q[i + 1], page.height) })); // tl tr br bl
       return {
         id: uid(),
         source: 'ocr',
         text: l.text,
-        x, w,
-        top: y,
-        bottom: y + h,
-        size: h * 0.72,
-        baseline: y + h * 0.8,
-        angle,
+        box: { x: U(l.x, page.width), y: U(l.y, page.height), w: U(l.w, page.width), h: U(l.h, page.height) },
+        corners,
+        angle: Math.atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x),
         words: l.words,
         domFont: 'ocr',
       };
     });
+  clusterAngles(lines);
+  for (const ln of lines) {
+    let x = ln.box.x, w = ln.box.w, top = ln.box.y, bottom = ln.box.y + ln.box.h;
+    if (ln.angle) {
+      // rotated: the quad in the text's own frame
+      const c = ln.corners.map((p) => deskew(p.x, p.y, ln.angle));
+      x = Math.min(c[0].x, c[3].x);
+      w = Math.max(c[1].x, c[2].x) - x;
+      top = Math.min(c[0].y, c[1].y);
+      bottom = Math.max(c[2].y, c[3].y);
+    }
+    const h = bottom - top;
+    Object.assign(ln, { x, w, top, bottom, size: h * 0.72, baseline: top + h * 0.8 });
+    delete ln.box;
+    delete ln.corners;
+  }
+  return lines;
 }
 
 // ---------- grouping ----------
@@ -169,7 +290,7 @@ async function ocrLines(app, page) {
 // where the gap jumps (paragraph breaks) so a block has one line spacing.
 const NUMERIC = /^[\s$€£¥\d.,%()+\-–:/#*]+$/;
 function compatible(a, b) {
-  if (a.source !== b.source || a.domFont !== b.domFont) return false;
+  if (a.source !== b.source || a.domFont !== b.domFont || a.angle !== b.angle) return false;
   // columns of amounts are edited cell by cell
   if (NUMERIC.test(a.text) || NUMERIC.test(b.text)) return false;
   const size = Math.max(a.size, b.size);
@@ -243,7 +364,7 @@ function detectAlign(b, all) {
     return 'left';
   }
   const ln = L[0];
-  const neighbors = all.filter((o) => o !== ln && Math.abs(o.baseline - ln.baseline) < 6 * size && Math.abs(o.baseline - ln.baseline) > 0.5 * size);
+  const neighbors = all.filter((o) => o !== ln && o.angle === ln.angle && Math.abs(o.baseline - ln.baseline) < 6 * size && Math.abs(o.baseline - ln.baseline) > 0.5 * size);
   const sameLeft = neighbors.some((o) => near(o.x, ln.x, 0.6));
   const sameRight = neighbors.some((o) => near(o.x + o.w, ln.x + ln.w, 0.6) && !near(o.x, ln.x, 2));
   if (sameRight && !sameLeft) return 'right';
@@ -258,9 +379,13 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
   }
   const m = page._textModel;
   if (ocr && !m.ocrDone) {
-    const o = (await ocrLines(app, page)).filter(
-      (ol) => !m.lines.some((vl) => vl.x < ol.x + ol.w && ol.x < vl.x + vl.w && vl.top < ol.bottom && ol.top < vl.bottom),
-    );
+    const o = (await ocrLines(app, page)).filter((ol) => {
+      const a = pageBox(ol);
+      return !m.lines.some((vl) => {
+        const b = pageBox(vl);
+        return b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h;
+      });
+    });
     m.lines = [...m.lines, ...o];
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
@@ -270,20 +395,22 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
 
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
 export function isConsumed(page, ln) {
-  const area = ln.w * (ln.bottom - ln.top);
+  const b = pageBox(ln);
+  const area = b.w * b.h;
   for (const l of page.layers) {
     if (l.srcLines?.includes(ln.id)) return true;
-    const ix = Math.min(l.x + l.w, ln.x + ln.w) - Math.max(l.x, ln.x);
-    const iy = Math.min(l.y + l.h, ln.bottom) - Math.max(l.y, ln.top);
+    const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
+    const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);
     if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5 && !l.srcLines) return true;
   }
   return false;
 }
 
-export function hitLine(page, model, ux, uy) {
+export function hitLine(page, model, px, py) {
   let best = null, bestD = Infinity;
   for (const ln of model.lines) {
     const pad = ln.size * 0.15;
+    const { x: ux, y: uy } = deskew(px, py, ln.angle);
     if (ux < ln.x - pad || ux > ln.x + ln.w + pad || uy < ln.top - pad || uy > ln.bottom + pad) continue;
     const d = Math.abs(uy - (ln.top + ln.bottom) / 2);
     if (d < bestD && !isConsumed(page, ln)) {
@@ -319,22 +446,59 @@ function spacingFor(text, style, targetW, justified = false) {
   return { spacing: s };
 }
 
-// Each text op belongs to the vector line whose middle is closest to it.
+// Each text op belongs to the vector line whose middle is closest to it
+// (on a tie, the one it overlaps most: neighbors across a narrow gutter).
 function opsForLines(ops, lines, allLines) {
   const mine = new Set(lines);
   const skip = new Set();
   for (const b of ops) {
-    const cy = (b.y0 + b.y1) / 2;
-    let best = null, bd = Infinity;
+    let best = null, bd = Infinity, bov = -Infinity;
     for (const ln of allLines) {
-      if (ln.source !== 'vector' || b.x1 <= ln.x - 0.2 * ln.size || b.x0 >= ln.x + ln.w + 0.2 * ln.size) continue;
-      if (b.y1 - b.y0 > 3 * ln.size) continue;
-      const d = Math.abs(cy - (ln.top + ln.bottom) / 2);
-      if (d < bd) { bd = d; best = ln; }
+      if (ln.source !== 'vector') continue;
+      // rotated ops only have a page-space box: use its center in the line's frame
+      const c = deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
+      const x0 = ln.angle ? c.x : b.x0, x1 = ln.angle ? c.x : b.x1;
+      if (x1 <= ln.x - 0.2 * ln.size || x0 >= ln.x + ln.w + 0.2 * ln.size) continue;
+      if (!ln.angle && b.y1 - b.y0 > 3 * ln.size) continue;
+      const d = Math.abs(c.y - (ln.top + ln.bottom) / 2);
+      const ov = Math.min(x1, ln.x + ln.w) - Math.max(x0, ln.x);
+      if (d < bd - 0.01 || (d < bd + 0.01 && ov > bov)) { bd = d; bov = ov; best = ln; }
     }
     if (best && mine.has(best) && bd < best.size) skip.add(b.op);
   }
   return skip;
+}
+
+const colorDist = (a, b) => [1, 3, 5].reduce((s, i) => s + Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)), 0);
+
+// Paint can change between text ops even inside one pdf.js item ("BLACK RED"
+// in two colors): sample each op's color and cut the run's text at the
+// character boundary (measured with its font) nearest to where it changes.
+// ponytail: rotated lines get one color per run; their op boxes are page-aligned
+function paintPieces(run, style, ln, lineOps, colorOf) {
+  const whole = { text: run.text, x: run.x, w: run.w, color: colorOf(run.x, run.x + run.w) };
+  if (ln.angle) return [whole];
+  const segs = [];
+  for (const b of lineOps) {
+    if (b.x1 <= run.x || b.x0 >= run.x + run.w) continue;
+    const color = colorOf(Math.max(b.x0, run.x), Math.min(b.x1, run.x + run.w));
+    if (color && (!segs.length || colorDist(color, segs[segs.length - 1].color) >= 60)) segs.push({ x: b.x0, color });
+  }
+  if (segs.length < 2) return [whole];
+  const chars = [...run.text], st = { ...style, size: run.size };
+  const pos = chars.map((_, k) => measure(chars.slice(0, k).join(''), st));
+  const k1 = (pos.length && measure(run.text, st)) || 1;
+  const xs = [...pos, k1].map((p) => run.x + (p * run.w) / k1);
+  const cuts = [{ k: 0, color: segs[0].color }];
+  for (const sg of segs.slice(1)) {
+    let k = 1;
+    for (let j = 1; j < chars.length; j++) if (Math.abs(xs[j] - sg.x) < Math.abs(xs[k] - sg.x)) k = j;
+    if (k > cuts[cuts.length - 1].k) cuts.push({ k, color: sg.color });
+  }
+  return cuts.map(({ k, color }, i) => {
+    const e = cuts[i + 1]?.k ?? chars.length;
+    return { text: chars.slice(k, e).join(''), x: xs[k], w: xs[e] - xs[k], color };
+  });
 }
 
 async function vectorEdit(page, lines, allLines, justified) {
@@ -349,39 +513,59 @@ async function vectorEdit(page, lines, allLines, justified) {
     const pad = 0.2 * ln.size;
     const top = ln.baseline - ln.size * Math.max(ln.asc, 0.95);
     const bottom = ln.baseline + ln.size * Math.max(ln.desc, 0.3);
-    const r = snapRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ws, W, H);
+    const pr = pageRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ln.angle);
+    const r = snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H);
     // skip the glyphs of every line being edited, or overlapping patches
     // would paint the other edited lines back in
     const skip = skipAll;
     const clean = await renderWithout(page, { scale: ws, rect: { x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws }, skip });
-    // sample each run's color where the glyphs were
     const cctx = ctxOf(clean);
     const pd = ctxOf(pristine).getImageData(r.x, r.y, r.w, r.h).data;
     const cd = cctx.getImageData(0, 0, r.w, r.h).data;
+    // patch pixels in the line's own frame (x along the baseline)
+    const fx = new Float32Array(r.w * r.h), inLine = new Uint8Array(r.w * r.h);
+    const cos = Math.cos(ln.angle), sin = Math.sin(ln.angle);
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+      const px = (r.x + x + 0.5) / ws, py = (r.y + y + 0.5) / ws, fy = -px * sin + py * cos;
+      fx[y * r.w + x] = px * cos + py * sin;
+      inLine[y * r.w + x] = fy >= top && fy <= bottom ? 1 : 0;
+    }
+    // sample the color where the glyphs between x0 and x1 were
+    const colorOf = (x0, x1) => {
+      // a horizontal line only needs those columns
+      const c0 = ln.angle ? 0 : Math.max(0, Math.floor(x0 * ws - r.x)), c1 = ln.angle ? r.w : Math.min(r.w, Math.ceil(x1 * ws - r.x));
+      let maxD = 0;
+      const px = [];
+      for (let y = 0; y < r.h; y++) for (let x = c0; x < c1; x++) {
+        const i = y * r.w + x;
+        if (!inLine[i] || fx[i] < x0 || fx[i] > x1) continue;
+        const d = Math.abs(pd[i * 4] - cd[i * 4]) + Math.abs(pd[i * 4 + 1] - cd[i * 4 + 1]) + Math.abs(pd[i * 4 + 2] - cd[i * 4 + 2]);
+        if (d > 20) px.push([i * 4, d]);
+        maxD = Math.max(maxD, d);
+      }
+      let sr = 0, sg = 0, sb = 0, n = 0;
+      for (const [i, d] of px) if (d >= maxD * 0.8) { sr += pd[i]; sg += pd[i + 1]; sb += pd[i + 2]; n++; }
+      return n ? hex(sr / n, sg / n, sb / n) : null;
+    };
+    const lineOps = ln.angle ? [] : ops.filter((b) => skipAll.has(b.op) && Math.abs((b.y0 + b.y1) / 2 - (ln.top + ln.bottom) / 2) < ln.size).sort((a, b) => a.x0 - b.x0);
     const runs = [];
     for (const run of ln.runs) {
       const base = await pdfFontStyle(page, run.font);
-      const rx0 = Math.max(0, Math.floor((run.x - r.x / ws) * ws)), rx1 = Math.min(r.w, Math.ceil((run.x + run.w) * ws - r.x));
-      let maxD = 0;
-      for (let y = 0; y < r.h; y++) for (let x = rx0; x < rx1; x++) {
-        const i = (y * r.w + x) * 4;
-        maxD = Math.max(maxD, Math.abs(pd[i] - cd[i]) + Math.abs(pd[i + 1] - cd[i + 1]) + Math.abs(pd[i + 2] - cd[i + 2]));
+      const pieces = paintPieces(run, base, ln, lineOps, colorOf);
+      for (const pc of pieces) {
+        const style = { ...base, size: run.size, color: pc.color || '#000000' };
+        // same glyph outline as the original (fill+stroke text looks heavier)
+        const runOps = ops.filter((b) => {
+          if (!skipAll.has(b.op)) return false;
+          const c = deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
+          const x0 = ln.angle ? c.x : b.x0, x1 = ln.angle ? c.x : b.x1;
+          return x1 > pc.x && x0 < pc.x + pc.w && Math.abs(c.y - (ln.top + ln.bottom) / 2) < ln.size;
+        });
+        const stroke = Math.max(0, ...runOps.map((b) => b.stroke || 0));
+        if (stroke > 0) style.stroke = stroke;
+        Object.assign(style, spacingFor(pc.text, style, pc.w, justified));
+        runs.push({ text: pc.text, style });
       }
-      let sr = 0, sg = 0, sb = 0, n = 0;
-      for (let y = 0; y < r.h; y++) for (let x = rx0; x < rx1; x++) {
-        const i = (y * r.w + x) * 4;
-        const d = Math.abs(pd[i] - cd[i]) + Math.abs(pd[i + 1] - cd[i + 1]) + Math.abs(pd[i + 2] - cd[i + 2]);
-        if (d >= maxD * 0.8 && d > 20) {
-          sr += pd[i]; sg += pd[i + 1]; sb += pd[i + 2]; n++;
-        }
-      }
-      const style = { ...base, size: run.size, color: n ? hex(sr / n, sg / n, sb / n) : '#000000' };
-      // same glyph outline as the original (fill+stroke text looks heavier)
-      const runOps = ops.filter((b) => skipAll.has(b.op) && b.x1 > run.x && b.x0 < run.x + run.w && Math.abs((b.y0 + b.y1) / 2 - (ln.top + ln.bottom) / 2) < ln.size);
-      const stroke = Math.max(0, ...runOps.map((b) => b.stroke || 0));
-      if (stroke > 0) style.stroke = stroke;
-      Object.assign(style, spacingFor(run.text, style, run.w, justified));
-      runs.push({ text: run.text, style });
     }
     // earlier edits in this area still apply on top of the cleaned background
     cctx.save();
@@ -399,15 +583,21 @@ async function rasterEdit(page, lines) {
   await preloadFonts();
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
+  if (lines[0].angle) lines = await refineAngle(page, lines);
   const patches = [];
   const outLines = [];
   let softSum = 0;
   for (const ln of lines) {
     const lh = ln.bottom - ln.top;
-    const r = snapRect(ln.x - 0.15 * lh, ln.top - 0.3 * lh, ln.w + 0.3 * lh, lh * 1.6, ws, W, H);
-    const region = await workRegion(page, r);
-    const rctx = ctxOf(region);
-    const img = rctx.getImageData(0, 0, r.w, r.h);
+    const box = { x: ln.x - 0.15 * lh, y: ln.top - 0.3 * lh, w: ln.w + 0.3 * lh, h: lh * 1.6 };
+    const pb = pageRect(box.x, box.y, box.w, box.h, ln.angle);
+    const reg = snapRect(pb.x, pb.y, pb.w, pb.h, ws, W, H);
+    const region = await workRegion(page, reg);
+    const regImg = ctxOf(region).getImageData(0, 0, reg.w, reg.h);
+    // r: where the text is measured, in work px of the line's own frame;
+    // rotated text gets a deskewed copy of the region
+    const r = ln.angle ? { x: Math.floor(box.x * ws), y: Math.floor(box.y * ws), w: Math.ceil(box.w * ws), h: Math.ceil(box.h * ws) } : reg;
+    const img = ln.angle ? deskewRegion(region, reg, r, ln.angle) : regImg;
     const d = img.data;
     // line box inside the region (work px)
     const bx0 = Math.max(0, Math.round(ln.x * ws - r.x) - 2), bx1 = Math.min(r.w, Math.round((ln.x + ln.w) * ws - r.x) + 2);
@@ -457,11 +647,12 @@ async function rasterEdit(page, lines) {
     const soft = edgeSigma(d, ink, r.w, r.h, bx0, bx1, by0, by1);
     softSum += soft / ws;
     // erase: dilated ink, feathered
-    const fill = dilate(ink, r.w, r.h, Math.max(2, Math.round(ws * 0.6)));
-    const filled = fillHole(img, fill).image;
-    const pc = makeCanvas(r.w, r.h);
+    const pageInk = ln.angle ? inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0, by1, thr, darkInk }) : ink;
+    const fill = dilate(pageInk, reg.w, reg.h, Math.max(2, Math.round(ws * 0.6)));
+    const filled = fillHole(regImg, fill).image;
+    const pc = makeCanvas(reg.w, reg.h);
     ctxOf(pc).putImageData(filled, 0, 0);
-    patches.push({ kind: 'patch', id: uid(), x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws, canvas: pc, srcLines: [ln.id] });
+    patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id] });
     const style = { ...famStyle, size, color };
     const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + baseline) / ws, w: (right + 1 - left) / ws };
     // nudge x so the rendered ink starts where the scanned ink started
@@ -472,6 +663,80 @@ async function rasterEdit(page, lines) {
     outLines.push({ ln: fixedLn, runs: [{ text: ln.text.trim(), style }] });
   }
   return { patches, outLines, softness: lines.length ? softSum / lines.length : 0 };
+}
+
+// OCR quads of rotated text can be degrees off. The true angle is the one whose
+// deskewed ink piles up in the fewest rows; the block's lines share it.
+async function refineAngle(page, lines) {
+  const ws = page.workScale;
+  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
+  const found = [];
+  for (const ln of lines) {
+    const lh = ln.bottom - ln.top;
+    const c = reskew(ln.x + ln.w / 2, (ln.top + ln.bottom) / 2, ln.angle);
+    const R = Math.hypot(ln.w, lh) / 2 + lh;
+    const reg = snapRect(c.x - R, c.y - R, 2 * R, 2 * R, ws, W, H);
+    const region = await workRegion(page, reg);
+    const d = ctxOf(region).getImageData(0, 0, reg.w, reg.h).data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) hist[Math.round(lumaOf(d, i))]++;
+    const thr = otsu(hist, reg.w * reg.h);
+    let below = 0;
+    for (let i = 0; i <= thr; i++) below += hist[i];
+    const darkInk = below < (reg.w * reg.h) / 2;
+    let best = null;
+    for (let da = -0.07; da <= 0.0701; da += 0.005) {
+      const a = ln.angle + da, cc = deskew(c.x, c.y, a);
+      const f = { x: Math.floor((cc.x - ln.w / 2) * ws), y: Math.floor((cc.y - lh) * ws), w: Math.ceil(ln.w * ws), h: Math.ceil(2 * lh * ws) };
+      const img = deskewRegion(region, reg, f, a).data;
+      let score = 0;
+      for (let y = 0; y < f.h; y++) {
+        let n = 0;
+        for (let x = 0; x < f.w; x++) {
+          const l = lumaOf(img, (y * f.w + x) * 4);
+          if (darkInk ? l <= thr : l > thr) n++;
+        }
+        score += n * n;
+      }
+      if (!best || score > best.score) best = { score, a };
+    }
+    found.push(best.a);
+  }
+  const a = median(found);
+  // same centers, re-framed at the refined angle
+  return lines.map((ln) => {
+    const lh = ln.bottom - ln.top;
+    const c = reskew(ln.x + ln.w / 2, (ln.top + ln.bottom) / 2, ln.angle);
+    const cc = deskew(c.x, c.y, a);
+    return { ...ln, angle: a, x: cc.x - ln.w / 2, top: cc.y - lh / 2, bottom: cc.y + lh / 2, baseline: cc.y + lh * 0.3 };
+  });
+}
+
+// Frame rect f (work px, rotated by -angle) of a page region `reg` as pixels.
+function deskewRegion(region, reg, f, angle) {
+  const c = makeCanvas(f.w, f.h);
+  const ctx = ctxOf(c);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, f.w, f.h);
+  ctx.translate(-f.x, -f.y);
+  ctx.rotate(-angle);
+  ctx.translate(reg.x, reg.y);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(region, 0, 0);
+  return ctx.getImageData(0, 0, f.w, f.h);
+}
+
+// The ink found in a deskewed frame, as a mask over the page region.
+function inkOnPage(img, reg, f, angle, { bx0, bx1, by0, by1, thr, darkInk }) {
+  const ink = new Uint8ClampedArray(reg.w * reg.h);
+  for (let y = 0; y < reg.h; y++) for (let x = 0; x < reg.w; x++) {
+    const p = deskew(reg.x + x + 0.5, reg.y + y + 0.5, angle);
+    const fx = p.x - f.x, fy = p.y - f.y;
+    if (fx < bx0 || fx >= bx1 || fy < by0 || fy >= by1) continue;
+    const l = lumaOf(img.data, (y * reg.w + x) * 4);
+    if (darkInk ? l <= thr : l > thr) ink[y * reg.w + x] = 255;
+  }
+  return ink;
 }
 
 // Blur of the scan, from its steepest ink edges: a Gaussian edge of contrast C
@@ -529,7 +794,8 @@ export async function buildTextEdit(page, lines) {
   // justified paragraph: every line but the last ends at the same right edge
   const justified = looksJustified && align === 'left';
   const ax = align === 'right' ? Math.max(...rights) : align === 'center' ? (Math.min(...lefts) + Math.max(...rights)) / 2 : Math.min(...lefts);
-  const obj = {
+  const angle = outLines[0].ln.angle || 0;
+  let obj = {
     kind: 'text',
     id: uid(),
     ax,
@@ -539,12 +805,14 @@ export async function buildTextEdit(page, lines) {
     lines: outLines.map((o, i) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs, ...(justified && i < outLines.length - 1 ? { jw: o.ln.w } : {}) })),
     style: outLines[0].runs[0].style,
     softness,
-    rot: 0,
+    rot: (angle * 180) / Math.PI,
     opacity: 1,
     matched: true,
   };
   const lay = layoutText(obj);
   obj.y = baselines[0] - lay.baseOff;
+  // laid out in the text's frame: turn it back and pin its anchor in place
+  if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
   return { patches, obj: withBox(obj) };
 }

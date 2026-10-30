@@ -8,7 +8,7 @@ import {
 import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText } from './render.js';
 import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor } from './texteditor.js';
+import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -758,7 +758,14 @@ function save(as) {
     return run;
   });
 }
-function textToolDown(e, hit) { return withTabLock(() => textToolDownNow(e, hit)); }
+async function textToolDown(e, hit, opts) {
+  startTypeAhead();
+  try {
+    return await withTabLock(() => textToolDownNow(e, hit, opts));
+  } finally {
+    endTypeAhead();
+  }
+}
 function addPagesFromFile() { return withTabLock(addPagesFromFileNow); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
@@ -983,7 +990,14 @@ async function onPointerDown(e) {
   if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
   if (editor.isOpen) {
     commitText();
-    if (app.tool === 'text') return;
+    // Text tool: a click on other text opens it right away; anywhere else it
+    // only finishes the edit
+    if (app.tool === 'text') {
+      if (!hit) return;
+      app.current = hit.page;
+      viewport.focus({ preventScroll: true });
+      return textToolDown(e, hit, { existingOnly: true });
+    }
   }
   if (!hit) {
     if (!e.shiftKey) clearSelection();
@@ -1659,13 +1673,14 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit) {
+async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
   const { page, u } = hit;
   const o = hitObject(page, u, (x) => x.kind === 'text');
   if (o) return editTextObject(page, o);
+  if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => getTextModel(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = hitLine(page, model, u.x, u.y);
-  if (!ln && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
+  if (!ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
     ln = hitLine(page, model, u.x, u.y);
   }
@@ -1679,6 +1694,7 @@ async function textToolDownNow(e, hit) {
       page.objects = [...page.objects, obj];
       refresh(page);
       editor.open(page, app.views.get(page), obj);
+      flushTypeAhead();
     } catch (err) {
       app.history.revertLast();
       throw err;
@@ -1686,12 +1702,46 @@ async function textToolDownNow(e, hit) {
     });
     return;
   }
+  if (existingOnly) return;
   app.history.push();
   const style = app.lastTextStyle || defaultTextStyle(page);
   const obj = newTextObject(u.x, u.y, style);
   page.objects = [...page.objects, obj];
   refresh(page);
   editor.open(page, app.views.get(page), obj, { fresh: true });
+  flushTypeAhead();
+}
+
+// Typing while the text loads ("Reading text…", "Matching the font…"): a
+// hidden field takes the keys, paste and IME input, and hands them to the
+// editor once it opens.
+let typeAhead = null;
+function startTypeAhead() {
+  if (!typeAhead) {
+    const ta = document.createElement('textarea');
+    ta.className = 'type-ahead';
+    Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
+    document.body.appendChild(ta);
+    typeAhead = { ta, depth: 0 };
+  }
+  typeAhead.depth++;
+  const ta = typeAhead.ta;
+  ta.focus({ preventScroll: true });
+  // again once the click that started it has moved focus to the page
+  setTimeout(() => typeAhead?.ta === ta && !editor.isOpen && ta.focus({ preventScroll: true }));
+}
+function flushTypeAhead() {
+  if (!typeAhead || !editor.isOpen) return;
+  const text = typeAhead.ta.value; // read after the editor took focus, which ends an IME composition
+  typeAhead.ta.value = '';
+  if (text) document.execCommand('insertText', false, text);
+}
+function endTypeAhead() {
+  if (!typeAhead || --typeAhead.depth > 0) return;
+  const { ta } = typeAhead;
+  typeAhead = null;
+  if (document.activeElement === ta) viewport.focus({ preventScroll: true });
+  ta.remove();
 }
 
 async function inkNear(page, u) {
@@ -1729,7 +1779,8 @@ function commitText() {
   } else if (empty) {
     page.objects = page.objects.filter((o) => o.id !== obj.id);
   } else {
-    const n = withBox(rejustify(obj));
+    let n = withBox(rejustify(obj));
+    if (res.anchor) n = keepAnchor(n, res.anchor);
     replaceObj(page, n);
     app.lastTextStyle = { ...primaryStyle(n) };
   }
@@ -2322,6 +2373,7 @@ document.addEventListener('click', (e) => {
 // ---------- keyboard ----------
 const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
   if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault();
     return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
@@ -2336,6 +2388,7 @@ window.addEventListener('keydown', (e) => {
     editor.active.el.focus();
     return;
   }
+  if (typeAhead && !e.metaKey && !e.ctrlKey) return typeAhead.ta.focus({ preventScroll: true });
   // Text still loading ("Reading text…", "Matching the font…"): a typed
   // letter must not switch tools out from under it.
   if (busyCount && TOOL_KEYS[k]) return e.preventDefault();
