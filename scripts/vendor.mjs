@@ -11,3 +11,5 @@ copy('pdfjs-dist/standard_fonts', 'standard_fonts');
 copy('pdfjs-dist/wasm', 'wasm');
 copy('pdf-lib/dist/pdf-lib.esm.min.js', 'pdf-lib.mjs');
 copy('opentype.js/dist/opentype.mjs', 'opentype.mjs');
+copy('acorn/dist/acorn.mjs', 'acorn.mjs');
+copy('acorn-walk/dist/walk.mjs', 'acorn-walk.mjs');

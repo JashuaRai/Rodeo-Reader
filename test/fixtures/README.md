@@ -123,3 +123,7 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_ocrink.pdf | 1 (400x200) | Invisible "SEARCHABLE" over black bars standing in for its scanned ink |
 | struct_jsx_a.pdf / struct_jsx_b.pdf | 1 (400x400) | Scripts a regex renamer breaks: regex after `if(...)`, nested template `${...}`, method/getter/shorthand/class members; b's field script already uses `f_2` |
 | struct_dest_a.pdf / struct_dest_b.pdf | 2 (400x400) | Named destinations to page 2 (string in /Names /Dests, name in /Dests), page-1 links to both, open action by name |
+| struct_ocrgray.pdf | 1 (400x200) | Invisible KEEPWORD over gray glyph-shaped ink and a black underline |
+| struct_quote.pdf | 1 (400x200) | Invisible text shown by `'` and `"`, then a visible line that must not move |
+| struct_jsy_b.pdf / struct_jsz.pdf | 1 (400x400) | Parser cases (regex after a block and in `${}`, comments before keys/methods, `true && {f}`, destructuring); a script that doesn't parse |
+| struct_remote.pdf | 1 (300x300) | GoToR, URI and Launch links |

@@ -1,7 +1,8 @@
 // Combining PDFs with forms: a field name already used by an earlier source
 // gets a suffix (both fields keep their own values) and that source's scripts
 // follow the new names; document JavaScript is kept and merged (a function a
-// later source declares again is renamed there, as an identifier only) and
+// later source declares again is renamed there, as an identifier on the
+// script's syntax tree; a document whose script doesn't parse is left alone) and
 // every other name tree and /AF is merged too; /CO merges in source order
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
@@ -137,5 +138,24 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   const got2 = [calcs.join(), cx.g, cx.r1, cx.r2, cx.r3].join(' | ');
   if (got2 !== '10,119 | 1 | 20 | <20[20]> | 7,20,20,20,20,3') throw new Error('combined scripts run wrong: ' + got2);
   if (!/\bf_3\(/.test(x.calc.output_2)) throw new Error('new name not clear of names in use: ' + x.calc.output_2);
+  await t.close();
+
+  // parsed, not tokenized: what the old tokenizer missed runs the same after renaming;
+  // a document whose script doesn't parse is left exactly as it was
+  t = await launch('test/fixtures/struct_jsx_a.pdf');
+  await addSource(t, fx('struct_jsy_b.pdf'));
+  await addSource(t, fx('struct_jsz.pdf'));
+  out = '/tmp/ls_s58i.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const y = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);r=p.Root;n=r.Names.JavaScript.Names
+print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f.T):str(f.AA.C.JS) for f in r.AcroForm.Fields if '/AA' in f})))`, out);
+  console.log(JSON.stringify(y));
+  if (y.js[2] !== 'function f(){return 30;} var = ;' || y.calc.output_3 !== 'event.value = f();') throw new Error('unparseable document changed: ' + JSON.stringify(y));
+  const cy = vm.createContext({ event: {} });
+  for (const js of y.js.slice(0, 2)) vm.runInContext(js, cy);
+  const ys = ['output', 'output_2'].map((k) => (vm.runInContext(y.calc[k], cy), cy.event.value));
+  if ([ys.join(), cy.r3].join(' | ') !== '10,20 | true,true,3,20,20,5') throw new Error('parsed renames run wrong: ' + [ys.join(), cy.r3].join(' | '));
   console.log('ok merged forms');
 };

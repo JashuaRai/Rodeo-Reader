@@ -318,6 +318,62 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
   writeFileSync(out(file), await d.save());
 }
 
+// Invisible KEEPWORD over gray glyph-shaped ink with a black underline (a
+// scan of gray print), to erase the lower part and the underline of.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([400, 200]);
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  let x = 40;
+  const ink = [];
+  for (const ch of 'KEEPWORD') {
+    const w = font.widthOfTextAtSize(ch, 30);
+    ink.push(`${x + 0.1 * w} 100 ${0.8 * w} 21 re`);
+    x += w;
+  }
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream(`0.6 g ${ink.join(' ')} f 0 g 40 94 ${x - 40} 3 re f\nBT 3 Tr /F1 30 Tf 40 100 Td (KEEPWORD) Tj ET`)));
+  writeFileSync(out('struct_ocrgray.pdf'), await d.save());
+}
+
+// ' and " show invisible text, then a visible line below that must not move.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([400, 200]);
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream("BT /F1 30 Tf 3 Tr 40 TL 20 180 Td (KEEPWORD) ' 0 0 (QUOTED) \" 0 Tr (VISIBLE) ' ET")));
+  writeFileSync(out('struct_quote.pdf'), await d.save());
+}
+
+// Scripts the old tokenizer broke (regex after a block and at the start of
+// ${...}, comments before keys and methods, shorthand after &&, destructuring),
+// and one document whose script doesn't parse at all.
+for (const [file, js] of [
+  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.test("f") && (r1=true); var r2=`${/f/.test("f")}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var {f: h} = {f: 5}; var r3=[r1, r2, o.f(), o.g(), o2.f(), h].join();'],
+  ['struct_jsz.pdf', 'function f(){return 30;} var = ;'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const form = d.getForm();
+  const o = form.createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of('event.value = f();') } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(js) }))] } }));
+  writeFileSync(out(file), await d.save());
+}
+
+// Links to other files and the web: never this document's business.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 300]);
+  const ctx = d.context;
+  for (const [y, A] of [[200, { S: 'GoToR', F: PDFString.of('appendix.pdf'), D: PDFString.of('section') }], [150, { S: 'URI', URI: PDFString.of('https://example.com/') }], [100, { S: 'Launch', F: PDFString.of('notes.txt') }]]) {
+    p.node.addAnnot(ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [10, y, 100, y + 30], Border: [0, 0, 0], A })));
+  }
+  writeFileSync(out('struct_remote.pdf'), await d.save());
+}
+
 // Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
 {
   const W = 300, H = 200;
@@ -361,4 +417,4 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

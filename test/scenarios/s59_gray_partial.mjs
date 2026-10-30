@@ -1,8 +1,10 @@
 // Gray PNGs with an ICC profile save in the colors the app shows (8 and 16
 // bit), and invisible OCR text is erased glyph by glyph: what an erase covers
-// goes, what it only partly covers (half a word, the end of a line) stays.
+// goes, what it only partly covers (half a word, the end of a line, gray
+// print whose lower part and underline are erased) stays; rewriting ' and "
+// moves nothing that follows.
 import { execFileSync } from 'node:child_process';
-import { qpdfCheck, gsRender, pixels, pdftext, addPatches } from '../pdfcheck.mjs';
+import { qpdfCheck, gsRender, pixels, pdftext, addPatches, diffShare } from '../pdfcheck.mjs';
 export default async ({ launch }) => {
   for (const depth of [8, 16]) {
     const t = await launch(`test/fixtures/struct_gray${depth}.png`);
@@ -56,5 +58,24 @@ export default async ({ launch }) => {
   await t3.save('/tmp/ls_s59_half.pdf');
   await t3.close();
   if (!/SEARCHABLE/.test(pdftext('/tmp/ls_s59_half.pdf'))) throw new Error('half-erased OCR word removed');
+
+  // gray print: its lower part and black underline erased, the upper gray part still shows
+  const t4 = await launch('test/fixtures/struct_ocrgray.pdf');
+  await addPatches(t4, 0, [{ x: 36, y: 200 - 108, w: 230, h: 16 }]); // pdf y 92..108
+  await t4.save('/tmp/ls_s59_gray.pdf');
+  await t4.close();
+  if (!/KEEPWORD/.test(pdftext('/tmp/ls_s59_gray.pdf'))) throw new Error('OCR word over still-visible gray print removed');
+
+  // ' and " (move to the next line, then show): rewriting them moves nothing else
+  const SRCQ = new URL('../fixtures/struct_quote.pdf', import.meta.url).pathname;
+  const t5 = await launch('test/fixtures/struct_quote.pdf');
+  const patchQ = [{ x: 18, y: 30, w: 74, h: 36 }, { x: 18, y: 70, w: 74, h: 36 }]; // start of KEEPWORD and of QUOTED
+  await addPatches(t5, 0, patchQ);
+  await t5.save('/tmp/ls_s59_quote.pdf');
+  await t5.close();
+  qpdfCheck('/tmp/ls_s59_quote.pdf');
+  const [movedQ] = diffShare(gsRender(SRCQ, 1, 72, '/tmp/ls_s59_q0.png'), gsRender('/tmp/ls_s59_quote.pdf', 1, 72, '/tmp/ls_s59_q1.png'), 0, patchQ.map((r) => [r.x - 1, r.y - 1, r.w + 2, r.h + 2]));
+  const textQ = pdftext('/tmp/ls_s59_quote.pdf');
+  if (movedQ > 0 || !/VISIBLE/.test(textQ)) throw new Error(`text after ' / " moved (${movedQ}): ${JSON.stringify(textQ.trim())}`);
   console.log('ok gray ICC + partial OCR erase');
 };

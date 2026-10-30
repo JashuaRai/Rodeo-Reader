@@ -7,7 +7,7 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout, glyphEnds } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsDeclared, jsIdentifiers, jsRename } from './scripts.js';
+import { jsParse, jsDeclared, jsIdentifiers, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -93,7 +93,7 @@ const pdfLoads = new WeakMap();
 async function sourceQuality(page) {
   let q = null;
   if (page.source.type === 'image') q = jpegQuality(page.source.bytes);
-  else if (page.source.type === 'pdf' && page.scan) {
+  else if (page.source.type === 'pdf' && page.scanScale) {
     try {
       const bytes = page.source.bytes;
       if (!pdfLoads.has(bytes)) pdfLoads.set(bytes, PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }));
@@ -241,9 +241,11 @@ async function hiddenByLayers(page, b) {
   return hiddenGlyphs(page, b, s);
 }
 
-// Invisible text, glyph by glyph: a glyph goes when the patches cover 90% of
-// its box, or a quarter of it and 90% of the scanned ink around it (OCR text
-// sits a little off the ink it stands for; the ink decides). Glyph boxes come from the op's advances,
+// Invisible text, glyph by glyph, by what is left visible: a glyph stays while
+// ink (anything clearly darker than the paper, gray text too) still shows in
+// its box outside the patches. Otherwise it goes if the edit took the ink
+// around it (OCR text sits a little off that ink) and covers a quarter of its
+// box, or, with no ink around at all, 90% of its box. Glyph boxes come from the op's advances,
 // laid along the line between where its first and last glyph land.
 async function hiddenGlyphs(page, b, s) {
   const gl = [];
@@ -282,27 +284,35 @@ async function hiddenGlyphs(page, b, s) {
   drawLayers(lctx, page, s);
   const alpha = lctx.getImageData(0, 0, W, H).data;
   const base = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d').getImageData(0, 0, W, H).data;
-  const count = (r, test) => {
-    let n = 0, all = 0;
+  // ink: clearly darker than the paper around it (gray text counts)
+  const lum = (i) => 0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2];
+  const ls = [];
+  for (let i = 0; i < base.length; i += 16) ls.push(lum(i));
+  ls.sort((p, q) => p - q);
+  const paper = ls[Math.floor(ls.length * 0.9)] ?? 255;
+  const stats = (r) => {
+    let px = 0, covered = 0, ink = 0, shown = 0;
     const x0 = Math.max(0, Math.floor((r.x0 - R.x) * s)), x1 = Math.min(W, Math.ceil((r.x1 - R.x) * s));
     const y0 = Math.max(0, Math.floor((r.y0 - R.y) * s)), y1 = Math.min(H, Math.ceil((r.y1 - R.y) * s));
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const i = (y * W + x) * 4;
-      if (test && !test(i)) continue;
-      all++;
-      if (alpha[i + 3] === 255) n++;
+      const i = (y * W + x) * 4, under = alpha[i + 3] === 255, dark = lum(i) < paper - 40;
+      px++;
+      if (under) covered++;
+      if (dark) ink++;
+      if (dark && !under) shown++;
     }
-    return [n, all];
+    return { px, area: px ? covered / px : 0, ink, shown };
   };
-  const ink = (i) => 0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2] < 100;
   const hide = boxes.map((g) => {
-    const [n, all] = count(g);
-    const area = all ? n / all : 0;
-    if (area >= 0.9) return true;
-    if (area < 0.25) return false;
-    const wx = (g.x1 - g.x0) * (b.x1 - b.x0 > b.y1 - b.y0 ? 0.1 : 0.35), wy = (g.y1 - g.y0) * (b.x1 - b.x0 > b.y1 - b.y0 ? 0.35 : 0.1);
-    const [ni, inks] = count({ x0: g.x0 - wx, x1: g.x1 + wx, y0: g.y0 - wy, y1: g.y1 + wy }, ink);
-    return inks >= 4 && ni >= 0.9 * inks;
+    const own = stats(g);
+    // part of what it stands for still shows: keep it
+    if (own.shown >= Math.max(4, 0.02 * own.px)) return false;
+    const wide = b.x1 - b.x0 > b.y1 - b.y0;
+    const wx = (g.x1 - g.x0) * (wide ? 0.1 : 0.35), wy = (g.y1 - g.y0) * (wide ? 0.35 : 0.1);
+    const near = stats({ x0: g.x0 - wx, x1: g.x1 + wx, y0: g.y0 - wy, y1: g.y1 + wy });
+    // its ink (OCR text sits a little off it) is gone under the edit: so is it;
+    // no ink at all: only when the edit covers (nearly) all of it
+    return near.ink >= 4 ? own.area >= 0.25 : own.area >= 0.9;
   });
   if (hide.every(Boolean)) return true;
   if (!hide.some(Boolean)) return false;
@@ -353,7 +363,6 @@ function blankShows(s, ops, remove, expect) {
 // they don't line up.
 function keepGlyphs(src, op, { keep, blanks }) {
   const els = [];
-  const nums = [];
   for (let i = 0, depth = 0; i < src.length - op.length;) {
     const c = src[i];
     if (c === '(') {
@@ -385,8 +394,7 @@ function keepGlyphs(src, op, { keep, blanks }) {
       i = j + 1;
     } else if (/[\d.+-]/.test(c)) {
       const m = /^[+\-]?(\d+\.?\d*|\.\d+)/.exec(src.slice(i));
-      if (depth) els.push(+m[0]);
-      else nums.push(m[0]); // the word and char spacing of "
+      if (depth) els.push(+m[0]); // (outside [ ] only the spacing operands of ")
       i += m[0].length;
     } else {
       if (c === '[') depth++;
@@ -409,8 +417,7 @@ function keepGlyphs(src, op, { keep, blanks }) {
     }
   }
   flush();
-  const tj = `[${out.join(' ')}] TJ`;
-  return op === "'" ? 'T* ' + tj : op === '"' ? `${nums[0]} Tw ${nums[1]} Tc T* ${tj}` : tj;
+  return `[${out.join(' ')}] TJ`; // the caller adds what ' and " do before showing
 }
 
 // Rewrite the copied page's content so additions start from a clean graphics
@@ -898,8 +905,13 @@ async function finishCatalog(st, doc, flatten) {
   for (const s of sources) {
     const mine = new Set();
     const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsDeclared(jsText(s.pdf.context, v))) mine.add(f);
+    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsDeclared(jsText(s.pdf.context, v)) ?? []) mine.add(f);
     s.fnRenamed = new Map();
+    // a script that doesn't parse can't be renamed safely: leave the whole document's names
+    if (s !== main && scriptsOf(s).some((js) => !jsParse(js))) {
+      for (const f of mine) declared.add(f);
+      continue;
+    }
     for (const f of mine) {
       let name = f;
       for (let n = 2; declared.has(name) || (name !== f && reserved.has(name)); n++) name = `${f}_${n}`;
@@ -1002,12 +1014,13 @@ async function finishCatalog(st, doc, flatten) {
     for (const s of sources) {
       af.push(...items(s.pdf.catalog.lookup(N('AF'))).map((r) => s.copier.copy(r)));
       s.destRenamed = { str: new Map(), name: new Map() };
+      // every key takes its (possibly renamed) place first, dead or not, so a
+      // link to a dead key never lands on another document's live one
       const add = (list, k, v, renames) => {
-        if (deadDest(ctx, v)) return;
         let key = k;
         for (let n = 2; list.has(key); n++) key = `${k} (${n})`;
         if (key !== k && renames) renames.set(k, key);
-        list.set(key, v);
+        list.set(key, deadDest(ctx, v) ? null : v);
       };
       for (const [k, v] of s.pdf.catalog.lookupMaybe(N('Dests'), PDFDict)?.entries() ?? []) add(dict, k.decodeText(), s.copier.copy(v), s.destRenamed.name);
       const names = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict);
@@ -1022,14 +1035,15 @@ async function finishCatalog(st, doc, flatten) {
         }
       }
     }
+    const live = (list) => [...list].filter(([, v]) => v);
     const names = ctx.obj({});
     for (const [kind, list] of trees) {
-      if (!list.size) continue;
-      const sorted = [...list].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      if (!live(list).length) continue;
+      const sorted = live(list).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
       names.set(N(kind), ctx.obj({ Names: sorted.flatMap(([k, r]) => [PDFHexString.fromText(k), r]) }));
     }
     if (names.entries().length) cat.set(N('Names'), names);
-    if (dict.size) cat.set(N('Dests'), ctx.obj(Object.fromEntries(dict)));
+    if (live(dict).length) cat.set(N('Dests'), ctx.obj(Object.fromEntries(live(dict))));
     if (af.length) cat.set(N('AF'), ctx.obj(af));
     // a later source's links and actions follow its renamed destinations
     for (const p of out.getPages()) {
@@ -1127,6 +1141,8 @@ function deadDest(ctx, d, named) {
   d = ctx.lookup(d);
   if (d === PDFNull) return true;
   if (d instanceof PDFArray) return d.size() > 0 && ctx.lookup(d.get(0)) === PDFNull;
+  // only local destinations: GoToR / GoToE / Launch / URI targets aren't ours to judge
+  if (d instanceof PDFDict && d.get(N('S')) && d.get(N('S')) !== N('GoTo')) return false;
   if (d instanceof PDFDict && d.get(N('D'))) return deadDest(ctx, d.get(N('D')), named);
   if (named && (d instanceof PDFString || d instanceof PDFHexString || d instanceof PDFName)) {
     const v = (d instanceof PDFName ? named.name : named.str).get(d.decodeText());
@@ -1157,11 +1173,12 @@ function nameTree(ctx, node, out = [], seen = new Set()) {
 }
 
 // After fields of a later source were renamed (`renamed`: old -> new name),
-// rewrite field names in that source's JavaScript (field actions and document
-// scripts): string literals inside getField(...) and the field-list arguments
-// of AFSimple_Calculate(...) whose every comma-separated part is a field of
-// the source (`own`, by original name, or a dotted path below one). Top-level
-// names in `fns` (old -> new) are renamed as identifiers (scripts.js).
+// rewrite that source's JavaScript (field actions and document scripts) on
+// its syntax tree (scripts.js): string arguments of getField(...) and the
+// field lists of AFSimple_Calculate(...) whose every comma-separated part is
+// a field of the source (`own`, by original name, or a dotted path below one)
+// get the new names, and top-level names in `fns` (old -> new) are renamed as
+// identifier references.
 function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
   const swap = (body) => {
     const parts = body.split(',');
@@ -1172,16 +1189,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
       return renamed.has(top) ? p.replace(t, renamed.get(top) + t.slice(top.length)) : p;
     }).join(',');
   };
-  const LIT = /(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g;
-  const fix = (js) => (fns.size ? jsRename(js, fns) : js).replace(/\b(getField|AFSimple_Calculate)(\s*\()((?:[^()]|\([^()]*\))*)\)/g, (call, fn, open, args) => {
-    let skip = fn === 'AFSimple_Calculate'; // its first argument is the operation ("SUM"...)
-    const out = args.replace(LIT, (m, q, body) => {
-      if (skip) return (skip = false), m;
-      const r = swap(body);
-      return r == null ? m : q + r + q;
-    });
-    return fn + open + out + ')';
-  });
+  const fix = (js) => jsRewrite(js, fns, swap);
   const seen = new Set();
   const action = (ref) => {
     const a = ctx.lookup(ref);
@@ -1334,7 +1342,7 @@ export async function exportImage(page, type = 'image/png', dpi = 300) {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(c, 0, 0);
-    return canvasBytes(flat, type, page.scan ? await sourceQuality(page) : 0.93, density);
+    return canvasBytes(flat, type, page.scanScale ? await sourceQuality(page) : 0.93, density);
   }
   return canvasBytes(c, type, 0.92, density);
 }

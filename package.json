@@ -13,6 +13,8 @@
     "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs"
   },
   "devDependencies": {
+    "acorn": "8.19.0",
+    "acorn-walk": "8.3.5",
     "electron": "44.9.1",
     "electron-builder": "26.15.3",
     "opentype.js": "2.0.0",
