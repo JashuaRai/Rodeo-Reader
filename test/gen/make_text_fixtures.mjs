@@ -70,6 +70,32 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
   t('Field two', 205, 300);
   t('A sentence goes here', 199 - f.widthOfTextAtSize('A sentence goes here', 12), 280);
   t('and continues normally.', 205, 280);
+  // p2: two-line columns (8 pt gutter, Helvetica and Courier), ragged column
+  // starts, a row shifted 4 pt, right-aligned numbers, and a lone label/value
+  const q = d.addPage([612, 792]);
+  const c = await d.embedFont(StandardFonts.Courier);
+  const u = (s, x, y, font = f) => q.drawText(s, { x, y, size: 12, font });
+  for (let i = 0; i < 2; i++) {
+    u('Left column long line', 72, 720 - 18 * i);
+    u('Right column text', 72 + lw + 8, 720 - 18 * i);
+    u('Left cell', 72, 660 - 18 * i, c);
+    u('Right cell', 72 + c.widthOfTextAtSize('Left cell', 12) + 8, 660 - 18 * i, c);
+  }
+  for (let i = 0; i < 3; i++) {
+    u('Left column long line', 72, 600 - 18 * i);
+    u('Right column text', 72 + lw + 12 + 3 * i, 600 - 18 * i);
+    u('Left cell', 72 + (i === 1 ? 4 : 0), 520 - 18 * i, c);
+    u('Right cell', 148.8 + (i === 1 ? 4 : 0), 520 - 18 * i, c);
+    const n = ['1', '123', '12345'][i];
+    u('Item', 72, 440 - 18 * i);
+    u(n, 135 - f.widthOfTextAtSize(n, 12), 440 - 18 * i);
+  }
+  u('Label one', 72, 360, c);
+  u('12345', 184.8 - c.widthOfTextAtSize('12345', 12), 360, c);
+  u('Label two', 72, 342, c);
+  u('12', 184.8 - c.widthOfTextAtSize('12', 12), 342, c);
+  u('Label:', 72, 300);
+  u('Value', 112, 300);
   writeFileSync(OUT + 'text_layout.pdf', await d.save());
 }
 
@@ -96,10 +122,21 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
     ['HelveticaBold', 14, 'NURSING PROGRESS NOTE', 570],
     ['TimesRoman', 11, 'Physician was notified and new orders were received.', 540],
     ['Courier', 10, 'B/P 128/76   PULSE 72   RESP 18   TEMP 98.2', 510],
+    ['TimesRomanItalic', 14, 'Please tell me what year it is right now.', 470],
+    ['HelveticaOblique', 12, 'Ask resident to repeat the three words.', 440],
+    ['CourierOblique', 10, 'NOTE: SEE ATTACHED ORDERS', 410],
   ];
   const vec = await PDFDocument.create();
   const p = vec.addPage([612, 792]);
   for (const [font, size, text, y] of LINES) p.drawText(text, { x: 72, y, size, font: await vec.embedFont(StandardFonts[font]) });
+  // one line, upright label then an italic prompt
+  const MIXED = [['Helvetica', 'Ask resident:'], ['HelveticaOblique', 'Please repeat these three words now.']];
+  let mx = 72;
+  for (const [font, text] of MIXED) {
+    const mf = await vec.embedFont(StandardFonts[font]);
+    p.drawText(text, { x: mx, y: 380, size: 12, font: mf });
+    mx += mf.widthOfTextAtSize(text + ' ', 12);
+  }
   const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
   writeFileSync(tmp + '/v.pdf', await vec.save());
   // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)
@@ -115,6 +152,7 @@ Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(sys.argv[2], quality=8
   const d = await PDFDocument.create();
   d.addPage([612, 792]).drawImage(await d.embedJpg(readFileSync(tmp + '/v.jpg')), { x: 0, y: 0, width: 612, height: 792 });
   d.setSubject(JSON.stringify(LINES));
+  d.setTitle(JSON.stringify({ y: 380, size: 12, runs: MIXED }));
   writeFileSync(OUT + 'text_scan_fonts.pdf', await d.save());
 }
 console.log('ok text_columns.pdf text_rotated.pdf text_layout.pdf text_paint.pdf text_scan_fonts.pdf');

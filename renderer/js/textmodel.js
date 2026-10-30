@@ -161,23 +161,23 @@ async function linesFrom(page, items, angle) {
     .filter(Boolean);
 }
 
-// Columns. A gutter is a whitespace channel: on consecutive lines the text
-// right of it starts at the same x after a gap wider than that line's own word
-// spaces, and the text left of it starts at a shared left edge. Two lines do if
-// one of them shows a clear gutter (1 em or more), otherwise it takes three, so
-// prose whose wide word gap happens to sit under a form field stays whole.
+// Columns. A gutter is a whitespace channel down at least two consecutive
+// lines: on each of them the text right of it starts after a gap that is a
+// gutter on that line by itself, and the text left of it shares a left edge
+// (within 0.35 em, ragged layouts included). The text right of it starts at
+// the same x (left-aligned column) or ends at the same x (right-aligned, like
+// numbers). A gap is a gutter when it's at least 0.45 em and wider than the
+// line's own word space: a space written as a character has an exact width
+// (font space + Tw), so any visible excess counts; words placed one by one need
+// 1.5x their usual gap. Prose under a form field fails the left edge.
 // Returns the items that start a new column.
-// ponytail: left-aligned columns of horizontal text; right-aligned/centered ones still need the 1.6 em gap
+// ponytail: horizontal text only; centered columns still need the 1.6 em gap
 async function findColumns(page, bands) {
   const cuts = new Set();
   const words = (b) => b.items.filter((it) => it.str.trim());
-  const xs = [];
-  for (const b of bands) {
-    const its = words(b);
-    for (let i = 1; i < its.length; i++) if (its[i].x - (its[i - 1].x + its[i - 1].w) > 0.45 * its[i].size) xs.push(its[i].x);
-  }
-  if (!xs.length) return cuts;
-  for (const b of bands) b.items = await splitAtColumns(page, b, xs);
+  const gapped = bands.some((b) => words(b).some((it, i, its) => i && it.x - (its[i - 1].x + its[i - 1].w) > 0.45 * it.size));
+  if (!gapped) return cuts;
+  for (const b of bands) b.items = await splitAtOps(page, b);
   const styles = new Map();
   const styleOf = async (it) => {
     if (!styles.has(it.font)) styles.set(it.font, await pdfFontStyle(page, it.font));
@@ -187,64 +187,71 @@ async function findColumns(page, bands) {
     const its = words(b);
     b.cands = [];
     if (its.length < 2) continue;
-    // the line's word space: the font's, stretched by any justification
-    const ws = [];
+    const typed = [];
     for (const it of its) {
       const st = await styleOf(it), n = (it.str.match(/ /g) || []).length, sp = measure(' ', st);
-      ws.push(n ? sp + Math.max(0, (it.w - measure(it.str, st)) / n) : sp);
+      typed.push(n ? sp + Math.max(0, (it.w - measure(it.str, st)) / n) : sp);
     }
+    const space = median(typed);
     const gaps = its.slice(1).map((it, i) => it.x - (its[i].x + its[i].w)).filter((g) => g > 0 && g < its[0].size);
-    if (gaps.length >= 3) ws.push(median(gaps));
-    const space = median(ws);
-    let start = its[0], end = its[0].x + its[0].w;
+    const placed = gaps.length >= 3 ? 1.5 * median(gaps) : 0;
+    let start = its[0], end = its[0].x + its[0].w, cur = null;
     for (const it of its.slice(1)) {
       const g = it.x - end;
-      if (g >= Math.max(0.45 * it.size, 1.5 * space)) b.cands.push({ it, x: it.x, g, left: start.x, size: it.size });
+      if (g >= Math.max(0.45 * it.size, space + 0.05 * it.size, placed)) b.cands.push((cur = { it, x: it.x, right: it.x + it.w, left: start.x, size: it.size }));
+      else if (cur) cur.right = Math.max(cur.right, it.x + it.w);
       if (g > 1.6 * it.size) start = it;
       end = Math.max(end, it.x + it.w);
     }
   }
   bands.forEach((band, i) => {
     for (const c of band.cands) {
-      let n = 1, widest = c.g;
-      for (const dir of [-1, 1]) {
-        for (let j = i + dir, prev = band; j >= 0 && j < bands.length; j += dir) {
-          const b = bands[j];
-          if (Math.abs(b.base - prev.base) > 2.5 * c.size) break;
-          const d = b.cands.find((d) => Math.abs(d.x - c.x) < 0.2 * c.size && Math.abs(d.left - c.left) < 0.3 * c.size);
-          if (!d) break;
-          n++;
-          widest = Math.max(widest, d.g);
-          prev = b;
+      for (const key of ['x', 'right']) {
+        let n = 1;
+        for (const dir of [-1, 1]) {
+          for (let j = i + dir, prev = band, pc = c; j >= 0 && j < bands.length; j += dir) {
+            const b = bands[j];
+            if (Math.abs(b.base - prev.base) > 2.5 * c.size) break;
+            const d = b.cands.find((d) => Math.abs(d[key] - pc[key]) < 0.35 * c.size && Math.abs(d.left - pc.left) < 0.35 * c.size);
+            if (!d) break;
+            n++;
+            prev = b;
+            pc = d;
+          }
         }
+        if (n >= 2) cuts.add(c.it);
       }
-      if (n >= 3 || (n >= 2 && widest >= c.size - 1e-6)) cuts.add(c.it);
     }
   });
   return cuts;
 }
 
 // pdf.js joins text closer than 0.6 em into one item with a space, so an item
-// that reaches across one of the x's in `xs` is cut at the space that lands on
-// it (measured from the item's end with its own font), if a text op starts
-// there too: one op is one string the producer wrote. The pieces join up
-// again unless they turn out to be columns.
-async function splitAtColumns(page, band, xs) {
+// is cut where a text op starts after a real gap (0.4 em or more, measured
+// from the item's end with its own font): one op is one string the producer
+// wrote. The pieces join up again unless they turn out to be columns.
+// ponytail: only on pages with some visible gap, which is where columns are
+async function splitAtOps(page, band) {
+  const size = Math.max(...band.items.map((it) => it.size));
+  const ops = (await textOpBoxes(page)).filter((b) => b.y0 < band.base && b.y1 > band.base - 0.5 * size).sort((a, b) => a.x0 - b.x0);
   const out = [];
   const queue = [...band.items];
   while (queue.length) {
     const it = queue.shift();
-    const col = it.str.includes(' ') && xs.find((x) => x > it.x + 0.3 * it.size && x < it.x + it.w - 0.3 * it.size);
     let cut = null;
-    if (col) {
-      const ops = await textOpBoxes(page);
-      if (ops.some((b) => Math.abs(b.x0 - col) < 0.3 * it.size && b.y0 < band.base && b.y1 > band.base - 0.5 * it.size)) {
-        const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+    if (it.str.includes(' ')) {
+      const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+      for (const op of ops) {
+        if (op.x0 <= it.x + 0.3 * it.size || op.x0 >= it.x + it.w - 0.3 * it.size) continue;
         for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
-          const d = Math.abs(it.x + it.w - measure(it.str.slice(k + 1), style) - col);
-          if (d < 0.3 * it.size && (!cut || d < cut.d)) cut = { k, d, style };
+          // op boxes are approximate; the cut's x is measured
+          const x = it.x + it.w - measure(it.str.slice(k + 1), style), d = Math.abs(x - op.x0);
+          const gap = x - it.x - measure(it.str.slice(0, k).replace(/\s+$/, ''), style);
+          if (d < 0.3 * it.size && gap >= 0.4 * it.size && (!cut || d < cut.d)) cut = { k, d, x };
         }
+        if (cut) break;
       }
+      if (cut) cut.style = style;
     }
     if (!cut) {
       out.push(it);
@@ -252,7 +259,7 @@ async function splitAtColumns(page, band, xs) {
     }
     const left = it.str.slice(0, cut.k).replace(/\s+$/, '');
     out.push({ ...it, str: left, w: measure(left, cut.style) });
-    queue.unshift({ ...it, str: it.str.slice(cut.k), x: col, w: it.x + it.w - col }); // keeps its space if they join up again
+    queue.unshift({ ...it, str: it.str.slice(cut.k), x: cut.x, w: it.x + it.w - cut.x }); // keeps its space if they join up again
   }
   return out;
 }
@@ -708,7 +715,7 @@ async function rasterEdit(page, lines) {
     while (baseline > capTop && rows[baseline] < maxRow * 0.4) baseline--;
     baseline += 1;
     const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: [bx0, bx1, by0, by1] });
-    const famStyle = match ? familyStyle(match.family, match.bold) : familyStyle('Helvetica');
+    const famStyle = match ? familyStyle(match.family, match.bold, match.italic) : familyStyle('Helvetica');
     const size = match ? match.sizePx / ws : ln.size;
     // ink color: the darkest (or lightest) 40% of ink pixels
     const vals = [];
@@ -749,7 +756,8 @@ async function rasterEdit(page, lines) {
     mctx.font = cssFont(style, size * 10);
     const bearing = mctx.measureText(text).actualBoundingBoxLeft / 10;
     fixedLn.x += bearing;
-    outLines.push({ ln: fixedLn, runs: [{ text, style }] });
+    // a line with upright and italic words keeps both
+    outLines.push({ ln: fixedLn, runs: match?.runs ? match.runs.map((r) => ({ text: r.text, style: { ...style, italic: r.italic } })) : [{ text, style }] });
   }
   return { patches, outLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
 }

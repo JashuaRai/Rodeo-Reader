@@ -37,19 +37,33 @@ export default async ({ launch }) => {
     console.log(t.errors().join('\n'));
     await t.close();
   }
-  // ⌥Backspace deletes the last word
-  const t = await launch('test/fixtures/text_columns.pdf');
-  await t.tool('text');
-  await t.eval(() => (window.__ls.textDelay = 1500));
-  const c = await t.pt(0, 80, 158);
-  await t.win.mouse.click(c.x, c.y);
-  await t.win.waitForFunction(() => !document.getElementById('busy').hidden);
-  await t.win.keyboard.press('Alt+Backspace');
-  await t.type('Y');
-  await t.idle();
-  const txt = (await t.editorText()).join('\n');
-  assert(txt.endsWith('second Y'), '⌥Backspace during load: ' + JSON.stringify(txt.slice(-20)));
-  await t.key('Escape');
-  console.log(t.errors().join('\n'));
-  await t.close();
+  // edits at the boundary between typed and existing text, during the load
+  // and after it, must come out the same
+  const run = async (slow, keys) => {
+    const t = await launch('test/fixtures/text_columns.pdf');
+    await t.tool('text');
+    if (slow) await t.eval(() => (window.__ls.textDelay = 1300));
+    const c = await t.pt(0, 80, 158);
+    await t.win.mouse.click(c.x, c.y);
+    if (slow) await t.win.waitForFunction(() => !document.getElementById('busy').hidden);
+    else await t.idle();
+    for (const k of keys) await (k.length === 1 ? t.type(k) : t.win.keyboard.press(k));
+    if (slow) assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'typed during the load');
+    await t.idle();
+    const txt = (await t.editorText()).join('\n');
+    await t.key('Escape');
+    await t.close();
+    return txt;
+  };
+  for (const [keys, want] of [
+    [['X', 'Alt+Backspace', 'Y'], 'second Y'],
+    [['X', 'Meta+Backspace', 'Y'], 'first line\nY'],
+    [['X', 'Backspace', 'Y'], 'second lineY'],
+    [['Delete', 'Y'], 'second lineY'],
+    [['Alt+Backspace', 'Y'], 'second Y'],
+  ]) {
+    const during = await run(true, keys), after = await run(false, keys);
+    console.log(keys.join(' '), JSON.stringify(during.slice(-14)), JSON.stringify(after.slice(-14)));
+    assert(during === after && during.endsWith(want), `${keys.join(' ')}: during load ${JSON.stringify(during)}, after ${JSON.stringify(after)}`);
+  }
 };

@@ -1,10 +1,11 @@
 // Scanned text (150 dpi, grainy) is retyped in a matching font: the right
-// family (serif / sans / monospaced) and weight, the right size, the same
+// family (serif / sans / monospaced), weight and slant (per word: an upright
+// label before an italic prompt), the right size, the same
 // width and position, with typewriter runs of spaces kept.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const FAMILY = { TimesRoman: /Times/, Courier: /Courier/, Helvetica: /Helvetica|Arial/, HelveticaBold: /Helvetica|Arial/ };
+const FAMILY = { TimesRoman: /Times/, Courier: /Courier/, Helvetica: /Helvetica|Arial/, HelveticaBold: /Helvetica|Arial/, TimesRomanItalic: /Times/, HelveticaOblique: /Helvetica|Arial/, CourierOblique: /Courier/ };
 export default async ({ launch }) => {
   const file = 'test/fixtures/text_scan_fonts.pdf';
   const src = await PDFDocument.load(readFileSync(new URL('../../' + file, import.meta.url)));
@@ -36,23 +37,34 @@ export default async ({ launch }) => {
         if (!o) return null;
         const lay = layoutText(o);
         const st = o.lines[0].runs[0].style;
-        return { family: st.family, weight: st.weight, size: st.size, text: o.lines[0].runs.map((r) => r.text).join(''), x: lay.lines[0].x, w: lay.lines[0].width, base: lay.lines[0].baseline };
+        return { family: st.family, weight: st.weight, italic: !!st.italic, size: st.size, text: o.lines[0].runs.map((r) => r.text).join(''), x: lay.lines[0].x, w: lay.lines[0].width, base: lay.lines[0].baseline };
       });
       await t.key('Escape');
       n++;
       if (!o) { bad.push(`${font} ${size} "${truth}": no editor`); continue; }
       const fam = o.family.split(',')[0].replace(/"/g, '');
-      const row = { want: `${font} ${size}`, got: `${fam}${o.weight > 500 ? ' Bold' : ''} ${o.size.toFixed(2)}`, sizeRatio: +(o.size / size).toFixed(3), widthRatio: +(o.w / trueW).toFixed(3), dx: +(o.x - x0).toFixed(2), dRight: +(o.x + o.w - x0 - trueW).toFixed(2), dBase: +(o.base - base).toFixed(2), text: o.text === truth ? 'same' : JSON.stringify(o.text) + ' want ' + JSON.stringify(truth) };
+      const row = { want: `${font} ${size}`, got: `${fam}${o.weight > 500 ? ' Bold' : ''}${o.italic ? ' Italic' : ''} ${o.size.toFixed(2)}`, sizeRatio: +(o.size / size).toFixed(3), widthRatio: +(o.w / trueW).toFixed(3), dx: +(o.x - x0).toFixed(2), dRight: +(o.x + o.w - x0 - trueW).toFixed(2), dBase: +(o.base - base).toFixed(2), text: o.text === truth ? 'same' : JSON.stringify(o.text) + ' want ' + JSON.stringify(truth) };
       console.log(JSON.stringify(row));
       const id = `${font} ${size} "${truth}"`;
       if (!FAMILY[font].test(fam)) bad.push(`${id}: family ${fam}`);
       if ((font === 'HelveticaBold') !== o.weight > 500) bad.push(`${id}: weight ${o.weight}`);
+      if (/Italic|Oblique/.test(font) !== o.italic) bad.push(`${id}: italic ${o.italic}`);
       if (Math.abs(row.sizeRatio - 1) > 0.06) bad.push(`${id}: size ${o.size.toFixed(2)}`);
       if ((trueW > 4 * size && Math.abs(row.widthRatio - 1) > 0.03) || Math.abs(row.dRight) > 0.25 * size) bad.push(`${id}: width ratio ${row.widthRatio}, right edge off ${row.dRight}`);
       if (o.text !== truth) bad.push(`${id}: text ${JSON.stringify(o.text)}`);
     }
   }
   assert(n >= LINES.length, 'every line found by OCR');
+  // an upright label and an italic prompt on one line keep their own slants
+  const mixed = JSON.parse(src.getTitle());
+  const ml = ocr.find((l) => Math.abs(l.base - (792 - mixed.y)) < mixed.size * 0.6);
+  assert(ml, 'mixed line found');
+  await t.click(0, ml.x + 10, ml.mid, ['Alt']);
+  const runs = await t.eval(() => window.__ls.editor.active.obj.lines[0].runs.map((r) => ({ text: r.text, italic: !!r.style.italic })));
+  await t.key('Escape');
+  console.log('mixed', JSON.stringify(runs));
+  const want = mixed.runs.map(([font, text]) => ({ text, italic: /Oblique/.test(font) }));
+  assert(runs.length === 2 && runs.every((r, i) => r.italic === want[i].italic && r.text.trim() === want[i].text), 'mixed slant runs: ' + JSON.stringify(runs));
   assert(!bad.length, bad.join('; '));
   console.log(t.errors().join('\n'));
   await t.close();

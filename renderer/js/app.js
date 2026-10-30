@@ -1719,9 +1719,9 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
 }
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a
-// hidden field takes the keys, paste and IME input, and hands them to the
-// editor once it opens. Deletes that reach past what was typed there are
-// replayed on the text itself first.
+// hidden field takes the keys, paste and IME input as an ordered list of
+// edits (it stays empty itself) and they're replayed on the text once the
+// editor opens, so deletes reach the existing text just like after loading.
 let typeAhead = null;
 function startTypeAhead() {
   if (!typeAhead) {
@@ -1729,13 +1729,33 @@ function startTypeAhead() {
     ta.className = 'type-ahead';
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
+    const ops = [];
     ta.addEventListener('keydown', (e) => {
-      const back = e.key === 'Backspace';
-      if ((!back && e.key !== 'Delete') || e.isComposing || ta.selectionStart !== ta.selectionEnd || (back ? ta.selectionStart > 0 : ta.selectionEnd < ta.value.length)) return;
+      if (e.isComposing || (e.key !== 'Backspace' && e.key !== 'Delete')) return;
       e.preventDefault();
-      typeAhead.deletes.push({ back, unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' });
+      ops.push({ back: e.key === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' });
     });
-    typeAhead = { ta, depth: 0, deletes: [] };
+    ta.addEventListener('beforeinput', (e) => {
+      const t = e.inputType;
+      if (t === 'insertCompositionText') return; // the IME shows it here until compositionend
+      e.preventDefault();
+      if (t.startsWith('delete')) ops.push({ back: t.includes('Backward'), unit: t.includes('Word') ? 'word' : t.includes('Line') ? 'lineboundary' : 'character' });
+      else {
+        const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? (/Line|Paragraph/.test(t) ? '\n' : '');
+        if (text) ops.push({ text });
+      }
+    });
+    // text that got in without a beforeinput (execCommand, as test pastes do)
+    ta.addEventListener('input', (e) => {
+      if (e.isComposing || !ta.value) return;
+      ops.push({ text: ta.value });
+      ta.value = '';
+    });
+    ta.addEventListener('compositionend', (e) => {
+      if (e.data) ops.push({ text: e.data });
+      ta.value = '';
+    });
+    typeAhead = { ta, depth: 0, ops };
   }
   typeAhead.depth++;
   const ta = typeAhead.ta;
@@ -1745,14 +1765,19 @@ function startTypeAhead() {
 }
 function flushTypeAhead() {
   if (!typeAhead || !editor.isOpen) return;
-  const text = typeAhead.ta.value; // read after the editor took focus, which ends an IME composition
-  typeAhead.ta.value = '';
+  const { ta, ops } = typeAhead;
+  if (ta.value) ops.push({ text: ta.value }); // a composition the editor's focus ended
+  ta.value = '';
   const sel = getSelection();
-  for (const d of typeAhead.deletes.splice(0)) {
-    if (sel.isCollapsed) sel.modify('extend', d.back ? 'backward' : 'forward', d.unit);
-    document.execCommand('delete');
+  for (const op of ops.splice(0)) {
+    if (op.text) {
+      document.execCommand('insertText', false, op.text);
+      continue;
+    }
+    // nothing to delete (forward at the end) is nothing
+    if (sel.isCollapsed) sel.modify('extend', op.back ? 'backward' : 'forward', op.unit);
+    if (!sel.isCollapsed) document.execCommand('delete');
   }
-  if (text) document.execCommand('insertText', false, text);
 }
 function endTypeAhead() {
   if (!typeAhead || --typeAhead.depth > 0) return;

@@ -250,14 +250,38 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
     for (let i = 0; i < a.length; i++) { const da = a[i] - ma, db = b[i] - mb; sab += da * db; saa += da * da; sbb += db * db; }
     return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0;
   };
+  // slant: the shear that stands the ink's strokes up straightest (sharpest
+  // column profile); italic faces where it leans, upright where it doesn't,
+  // both in between (faces without an italic get the browser's oblique, as
+  // the editor does)
+  const slantIn = (cx0, cx1) => {
+    let slant = 0, sharpest = -1, n = 0;
+    for (let sh = -0.1; sh <= 0.401; sh += 0.025) {
+      const colsAt = new Float64Array(cx1 - cx0 + Math.ceil(0.5 * bh) + 2);
+      n = 0;
+      for (let y = y0; y < y1; y++) for (let x = cx0; x < cx1; x++) if (ink[y * w + x]) (colsAt[Math.round(x - cx0 - sh * (baseline - y) + 0.1 * bh)]++, n++);
+      const v = colsAt.reduce((a, b) => a + b * b, 0);
+      if (v > sharpest) (sharpest = v), (slant = sh);
+    }
+    return { slant, n };
+  };
+  const { slant } = slantIn(x0, x1);
+  const styles = slant >= 0.12 ? [true] : slant <= 0.06 ? [false] : [false, true];
   const c = makeCanvas(w, h);
   const ctx = ctxOf(c);
   let best = null;
   const all = [];
   globalThis.__matchDbg = all;
-  for (const fam of MATCH_FAMILIES) {
-    for (const bold of [false, true]) {
-      const style = familyStyle(fam, bold);
+  const tries = MATCH_FAMILIES.flatMap((fam) => [false, true].flatMap((bold) => styles.map((italic) => ({ fam, bold, italic }))));
+  const tried = new Set();
+  for (let pass = 0; pass < 2; pass++) {
+    // pass 2: when the ink leans, the six best faces upright too, so the
+    // rendering can overrule the estimate (/, A, V, 7 lean without being italic)
+    const list = pass ? [...all].sort((p, q) => q.score - p.score).slice(0, 6).map((r) => ({ ...r, italic: false })) : tries;
+    for (const { fam, bold, italic } of list) {
+      if (tried.has(`${fam}|${bold}|${italic}`)) continue;
+      tried.add(`${fam}|${bold}|${italic}`);
+      const style = familyStyle(fam, bold, italic);
       ctx.font = cssFont(style, 100);
       const sizeV = (100 * asc) / (ctx.measureText(t).actualBoundingBoxAscent || 1);
       const wordW = words.map((wd) => { const m = ctx.measureText(wd); return m.actualBoundingBoxLeft + m.actualBoundingBoxRight; });
@@ -284,11 +308,27 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       for (let i = 0; i < bw * bh; i++) mass += alpha[i] = a[i * 4 + 3] / 255;
       const cc = corr(pool(alpha), target);
       const score = cc - 0.5 * Math.abs(Math.log(size / sizeV)) - 1.5 * rms - 0.6 * Math.abs(Math.log((mass || 1) / massScan));
-      all.push({ fam, bold, size: +size.toFixed(2), sizeV: +sizeV.toFixed(2), blobs: blobs.length, words: words.length, score: +score.toFixed(3), cc: +cc.toFixed(3), v: +(size / sizeV).toFixed(3), rms: +rms.toFixed(3), mass: +(mass / massScan).toFixed(2) });
-      if (!best || score > best.score) best = { family: fam, bold, sizePx: size, score, spans, rms };
+      all.push({ fam, bold, italic, slant, size: +size.toFixed(2), sizeV: +sizeV.toFixed(2), blobs: blobs.length, words: words.length, score: +score.toFixed(3), cc: +cc.toFixed(3), v: +(size / sizeV).toFixed(3), rms: +rms.toFixed(3), mass: +(mass / massScan).toFixed(2) });
+      if (!best || score > best.score) best = { family: fam, bold, italic, sizePx: size, score, spans, rms };
     }
   }
   if (!best) return null;
+  // how well `words[i]` drawn in the best face, upright or italic, matches
+  // the scan where that word's ink is
+  const wordCorr = (i, italic) => {
+    const [a, b] = best.spans[i], cx0 = Math.max(x0, a - 2), cx1 = Math.min(x1, b + 2), cw = cx1 - cx0;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = cssFont(familyStyle(best.family, best.bold, italic), best.sizePx);
+    ctx.fillText(words[i], a + ctx.measureText(words[i]).actualBoundingBoxLeft, baseline);
+    const px = ctx.getImageData(cx0, y0, cw, bh).data;
+    const pa = new Float32Array(Math.ceil(cw / k) * ph), pt = new Float32Array(pa.length);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < cw; x++) {
+      const j = Math.floor(y / k) * Math.ceil(cw / k) + Math.floor(x / k);
+      pa[j] += px[(y * cw + x) * 4 + 3] / 255;
+      pt[j] += dark[y * bw + x + cx0 - x0];
+    }
+    return corr(pa, pt);
+  };
   // the scan's spacing: runs of spaces back where the gaps are that wide, and
   // what's left over as word spacing so the line ends where the scan's does
   best.text = t;
@@ -298,18 +338,46 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   // monospaced text, in proportional text only where the gap is wide
   if (spans && words.length > 1 && best.rms < 0.12) {
     const mono = MONO.has(best.family);
-    ctx.font = cssFont(familyStyle(best.family, best.bold), best.sizePx);
+    ctx.font = cssFont(familyStyle(best.family, best.bold, best.italic), best.sizePx);
     const sp = ctx.measureText(' ').width;
     const pen = (i) => spans[i][0] + ctx.measureText(words[i]).actualBoundingBoxLeft;
-    let out = words[0], n = 0, rest = 0;
+    const seps = [''];
+    let n = 0, rest = 0;
     for (let i = 1; i < words.length; i++) {
       const extra = pen(i) - pen(i - 1) - ctx.measureText(words[i - 1] + ' ').width;
       const more = mono || extra > 1.5 * sp ? Math.max(0, Math.round(extra / sp)) : 0;
-      out += ' '.repeat(1 + more) + words[i];
+      seps.push(' '.repeat(1 + more));
       n += 1 + more;
       rest += extra - more * sp;
     }
-    best.text = out;
+    best.text = words.map((wd, i) => seps[i] + wd).join('');
+    // an upright label before an italic prompt: each word drawn both ways
+    // where its ink is, and its shear. Words too close to call, or with too
+    // little ink, follow their neighbor, and so does a lone short word that
+    // disagrees
+    const ink1 = spans.map(([a, b]) => slantIn(a, b));
+    const lean = ink1.map((r, i) => {
+      if (r.n < 6 * asc) return null;
+      // both must agree: the rendering alone mistakes bold for italic, the
+      // shear alone N, M, / for slant
+      const d = wordCorr(i, true) - wordCorr(i, false);
+      if (d >= 0.06 && r.slant >= 0.125) return true;
+      if (d <= -0.15 || (d <= -0.06 && r.slant <= 0.06)) return false;
+      return null;
+    });
+    for (let i = 0; i < lean.length; i++) lean[i] ??= lean[i - 1] ?? lean.find((v) => v !== null) ?? best.italic;
+    for (let i = 0; i < lean.length; i++) {
+      const lone = lean[i] !== lean[i - 1] && lean[i] !== lean[i + 1] && (i > 0 || i + 1 < lean.length);
+      if (lone && ink1[i].n < 30 * asc) lean[i] = lean[i - 1] ?? lean[i + 1];
+    }
+    if (lean.some((v) => v !== lean[0])) {
+      best.runs = [];
+      lean.forEach((italic, i) => {
+        const r = best.runs[best.runs.length - 1];
+        if (r && r.italic === italic) r.text += seps[i] + words[i];
+        else best.runs.push({ text: seps[i] + words[i], italic });
+      });
+    }
     const ws = rest / n;
     if (Math.abs(ws) > 0.01 * best.sizePx) best.wordSpacingPx = Math.max(-0.15 * best.sizePx, Math.min(0.3 * best.sizePx, ws));
   }
