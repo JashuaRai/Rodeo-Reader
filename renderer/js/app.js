@@ -1722,7 +1722,8 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a
 // hidden field takes the keys, paste and IME input, and hands them to the
-// editor once it opens.
+// editor once it opens. Deletes that reach past what was typed there are
+// replayed on the text itself first.
 let typeAhead = null;
 function startTypeAhead() {
   if (!typeAhead) {
@@ -1730,7 +1731,13 @@ function startTypeAhead() {
     ta.className = 'type-ahead';
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
-    typeAhead = { ta, depth: 0 };
+    ta.addEventListener('keydown', (e) => {
+      const back = e.key === 'Backspace';
+      if ((!back && e.key !== 'Delete') || e.isComposing || ta.selectionStart !== ta.selectionEnd || (back ? ta.selectionStart > 0 : ta.selectionEnd < ta.value.length)) return;
+      e.preventDefault();
+      typeAhead.deletes.push({ back, unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' });
+    });
+    typeAhead = { ta, depth: 0, deletes: [] };
   }
   typeAhead.depth++;
   const ta = typeAhead.ta;
@@ -1742,6 +1749,11 @@ function flushTypeAhead() {
   if (!typeAhead || !editor.isOpen) return;
   const text = typeAhead.ta.value; // read after the editor took focus, which ends an IME composition
   typeAhead.ta.value = '';
+  const sel = getSelection();
+  for (const d of typeAhead.deletes.splice(0)) {
+    if (sel.isCollapsed) sel.modify('extend', d.back ? 'backward' : 'forward', d.unit);
+    document.execCommand('delete');
+  }
   if (text) document.execCommand('insertText', false, text);
 }
 function endTypeAhead() {

@@ -1,6 +1,6 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, editPage, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, atSourceScale, TEXT_DPI } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
@@ -93,29 +93,8 @@ async function linesFrom(page, items, angle) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
-  // Column starts: text that begins after a gutter wider than any word space.
-  // A narrow gutter only shows on a short line, so a neighbor line that has
-  // text starting at the same x is split there too.
-  // ponytail: left-aligned columns only; right-aligned/centered columns still need the 1.6 em gap
-  const starts = [];
-  for (const band of bands) {
-    band.items.sort((a, b) => a.x - b.x);
-    let end = null;
-    for (const it of band.items) {
-      if (!it.str.trim()) continue;
-      if (end !== null && it.x - end > 1.0 * it.size) starts.push({ x: it.x, base: band.base, size: it.size });
-      end = Math.max(end ?? -Infinity, it.x + it.w);
-    }
-  }
-  // ...but only where the gap is wider than a word space in that font, so a
-  // sentence whose word happens to start at a column's x stays whole
-  const spaces = new Map();
-  const gutterMin = async (it) => {
-    if (!spaces.has(it.font)) spaces.set(it.font, measure(' ', await pdfFontStyle(page, it.font), 1));
-    return Math.max(0.45, 1.5 * spaces.get(it.font)) * it.size;
-  };
-  const columnAt = (it, base) => starts.some((s) => s.base !== base && Math.abs(s.x - it.x) < 0.2 * s.size && Math.abs(s.base - base) < 4 * s.size);
-  if (starts.length && !angle) for (const band of bands) band.items = await splitAtColumns(page, band, starts, gutterMin);
+  for (const band of bands) band.items.sort((a, b) => a.x - b.x);
+  const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
   const lines = [];
   for (const band of bands) {
@@ -124,7 +103,7 @@ async function linesFrom(page, items, angle) {
       // whitespace items can span whole table gaps; they only hint at spaces
       if (!it.str.trim()) continue;
       const gap = cur ? it.x - cur.x1 : 0;
-      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size || (columnAt(it, band.base) && gap > (await gutterMin(it)))) {
+      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size || cuts.has(it)) {
         if (cur) lines.push(cur);
         cur = { items: [], x0: it.x, x1: it.x, size: it.size };
       }
@@ -182,30 +161,90 @@ async function linesFrom(page, items, angle) {
     .filter(Boolean);
 }
 
+// Columns. A gutter is a whitespace channel: on consecutive lines the text
+// right of it starts at the same x after a gap wider than that line's own word
+// spaces, and the text left of it starts at a shared left edge. Two lines do if
+// one of them shows a clear gutter (1 em or more), otherwise it takes three, so
+// prose whose wide word gap happens to sit under a form field stays whole.
+// Returns the items that start a new column.
+// ponytail: left-aligned columns of horizontal text; right-aligned/centered ones still need the 1.6 em gap
+async function findColumns(page, bands) {
+  const cuts = new Set();
+  const words = (b) => b.items.filter((it) => it.str.trim());
+  const xs = [];
+  for (const b of bands) {
+    const its = words(b);
+    for (let i = 1; i < its.length; i++) if (its[i].x - (its[i - 1].x + its[i - 1].w) > 0.45 * its[i].size) xs.push(its[i].x);
+  }
+  if (!xs.length) return cuts;
+  for (const b of bands) b.items = await splitAtColumns(page, b, xs);
+  const styles = new Map();
+  const styleOf = async (it) => {
+    if (!styles.has(it.font)) styles.set(it.font, await pdfFontStyle(page, it.font));
+    return { ...styles.get(it.font), size: it.size };
+  };
+  for (const b of bands) {
+    const its = words(b);
+    b.cands = [];
+    if (its.length < 2) continue;
+    // the line's word space: the font's, stretched by any justification
+    const ws = [];
+    for (const it of its) {
+      const st = await styleOf(it), n = (it.str.match(/ /g) || []).length, sp = measure(' ', st);
+      ws.push(n ? sp + Math.max(0, (it.w - measure(it.str, st)) / n) : sp);
+    }
+    const gaps = its.slice(1).map((it, i) => it.x - (its[i].x + its[i].w)).filter((g) => g > 0 && g < its[0].size);
+    if (gaps.length >= 3) ws.push(median(gaps));
+    const space = median(ws);
+    let start = its[0], end = its[0].x + its[0].w;
+    for (const it of its.slice(1)) {
+      const g = it.x - end;
+      if (g >= Math.max(0.45 * it.size, 1.5 * space)) b.cands.push({ it, x: it.x, g, left: start.x, size: it.size });
+      if (g > 1.6 * it.size) start = it;
+      end = Math.max(end, it.x + it.w);
+    }
+  }
+  bands.forEach((band, i) => {
+    for (const c of band.cands) {
+      let n = 1, widest = c.g;
+      for (const dir of [-1, 1]) {
+        for (let j = i + dir, prev = band; j >= 0 && j < bands.length; j += dir) {
+          const b = bands[j];
+          if (Math.abs(b.base - prev.base) > 2.5 * c.size) break;
+          const d = b.cands.find((d) => Math.abs(d.x - c.x) < 0.2 * c.size && Math.abs(d.left - c.left) < 0.3 * c.size);
+          if (!d) break;
+          n++;
+          widest = Math.max(widest, d.g);
+          prev = b;
+        }
+      }
+      if (n >= 3 || (n >= 2 && widest >= c.size - 1e-6)) cuts.add(c.it);
+    }
+  });
+  return cuts;
+}
+
 // pdf.js joins text closer than 0.6 em into one item with a space, so an item
-// that reaches across a column start is cut at the space that lands on it
-// (measured from the item's end with its own font), if a text op starts
-// there too: one op is one string the producer wrote, not two columns.
-// ponytail: horizontal text only (op boxes are page-aligned)
-async function splitAtColumns(page, band, starts, gutterMin) {
+// that reaches across one of the x's in `xs` is cut at the space that lands on
+// it (measured from the item's end with its own font), if a text op starts
+// there too: one op is one string the producer wrote. The pieces join up
+// again unless they turn out to be columns.
+async function splitAtColumns(page, band, xs) {
   const out = [];
   const queue = [...band.items];
   while (queue.length) {
     const it = queue.shift();
-    const col = it.str.includes(' ') && starts.find((s) => s.base !== band.base && Math.abs(s.base - band.base) < 4 * s.size && s.x > it.x + 0.3 * it.size && s.x < it.x + it.w - 0.3 * it.size);
+    const col = it.str.includes(' ') && xs.find((x) => x > it.x + 0.3 * it.size && x < it.x + it.w - 0.3 * it.size);
     let cut = null;
     if (col) {
-      const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
-      for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
-        const d = Math.abs(it.x + it.w - measure(it.str.slice(k + 1), style) - col.x);
-        if (d < 0.3 * it.size && (!cut || d < cut.d)) cut = { k, d, style };
-      }
-      // a word space isn't a gutter
-      if (cut && col.x - (it.x + measure(it.str.slice(0, cut.k).replace(/\s+$/, ''), style)) <= (await gutterMin(it))) cut = null;
-    }
-    if (cut) {
       const ops = await textOpBoxes(page);
-      if (!ops.some((b) => Math.abs(b.x0 - col.x) < 0.3 * it.size && b.y0 < band.base && b.y1 > band.base - 0.5 * it.size)) cut = null;
+      if (ops.some((b) => Math.abs(b.x0 - col) < 0.3 * it.size && b.y0 < band.base && b.y1 > band.base - 0.5 * it.size)) {
+        const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+        for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
+          const d = Math.abs(it.x + it.w - measure(it.str.slice(k + 1), style) - col);
+          if (d < 0.3 * it.size && (!cut || d < cut.d)) cut = { k, d, style };
+        }
+      }
     }
     if (!cut) {
       out.push(it);
@@ -213,7 +252,7 @@ async function splitAtColumns(page, band, starts, gutterMin) {
     }
     const left = it.str.slice(0, cut.k).replace(/\s+$/, '');
     out.push({ ...it, str: left, w: measure(left, cut.style) });
-    queue.unshift({ ...it, str: it.str.slice(cut.k + 1), x: col.x, w: it.x + it.w - col.x });
+    queue.unshift({ ...it, str: it.str.slice(cut.k), x: col, w: it.x + it.w - col }); // keeps its space if they join up again
   }
   return out;
 }
@@ -471,34 +510,57 @@ function opsForLines(ops, lines, allLines) {
 
 const colorDist = (a, b) => [1, 3, 5].reduce((s, i) => s + Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)), 0);
 
-// Paint can change between text ops even inside one pdf.js item ("BLACK RED"
-// in two colors): sample each op's color and cut the run's text at the
-// character boundary (measured with its font) nearest to where it changes.
+// The text each show-text op of the edit copy draws (op index -> string).
+async function opGlyphs(page) {
+  if (page._lsOpGlyphs) return page._lsOpGlyphs;
+  const p2 = await editPage(page);
+  let list = null;
+  await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
+  const m = new Map();
+  if (list) for (let i = 0; i < list.fnArray.length; i++) {
+    if (list.fnArray[i] === OPS.showText) m.set(i, (list.argsArray[i]?.[0] || []).map((g) => (g && typeof g === 'object' ? g.unicode || '' : '')).join(''));
+  }
+  return (page._lsOpGlyphs = m);
+}
+
+// Where the paint changes along a line, even inside one pdf.js item ("BLACK
+// RED" in two colors): [{ at, x, color }], `at` a character index into the
+// line's text. Each op's color is sampled where its glyphs are, and the cut
+// goes after the glyphs the earlier ops drew, counted from the op list, so
+// letter and word spacing (Tc, Tw, TJ) can't move it. If the counts don't add
+// up (ligatures, odd ToUnicode), the nearest measured character position is
+// used, with the leftover width spread over the characters like Tc.
 // ponytail: rotated lines get one color per run; their op boxes are page-aligned
-function paintPieces(run, style, ln, lineOps, colorOf) {
-  const whole = { text: run.text, x: run.x, w: run.w, color: colorOf(run.x, run.x + run.w) };
-  if (ln.angle) return [whole];
+async function paintCuts(page, ln, lineOps, colorOf, styles) {
+  if (ln.angle) return null;
   const segs = [];
   for (const b of lineOps) {
-    if (b.x1 <= run.x || b.x0 >= run.x + run.w) continue;
-    const color = colorOf(Math.max(b.x0, run.x), Math.min(b.x1, run.x + run.w));
-    if (color && (!segs.length || colorDist(color, segs[segs.length - 1].color) >= 60)) segs.push({ x: b.x0, color });
+    const color = colorOf(b.x0, b.x1);
+    if (color && (!segs.length || colorDist(color, segs[segs.length - 1].color) >= 60)) segs.push({ b, color });
   }
-  if (segs.length < 2) return [whole];
-  const chars = [...run.text], st = { ...style, size: run.size };
-  const pos = chars.map((_, k) => measure(chars.slice(0, k).join(''), st));
-  const k1 = (pos.length && measure(run.text, st)) || 1;
-  const xs = [...pos, k1].map((p) => run.x + (p * run.w) / k1);
-  const cuts = [{ k: 0, color: segs[0].color }];
-  for (const sg of segs.slice(1)) {
-    let k = 1;
-    for (let j = 1; j < chars.length; j++) if (Math.abs(xs[j] - sg.x) < Math.abs(xs[k] - sg.x)) k = j;
-    if (k > cuts[cuts.length - 1].k) cuts.push({ k, color: sg.color });
+  if (segs.length < 2) return null;
+  const chars = [...ln.text];
+  const shown = [];
+  chars.forEach((c, i) => /\S/.test(c) && shown.push(i));
+  const glyphs = await opGlyphs(page);
+  const before = new Map();
+  let n = 0;
+  for (const b of lineOps) {
+    before.set(b, n);
+    n += (glyphs.get(b.op) || '').replace(/\s/g, '').length;
   }
-  return cuts.map(({ k, color }, i) => {
-    const e = cuts[i + 1]?.k ?? chars.length;
-    return { text: chars.slice(k, e).join(''), x: xs[k], w: xs[e] - xs[k], color };
-  });
+  let at;
+  if (n === shown.length) at = (b) => shown[before.get(b)] ?? chars.length;
+  else {
+    const xs = [];
+    ln.runs.forEach((r, ri) => {
+      const rc = [...r.text], st = { ...styles[ri], size: r.size };
+      const extra = (r.w - measure(r.text, st)) / Math.max(1, rc.length);
+      rc.forEach((_, k) => xs.push(r.x + measure(rc.slice(0, k).join(''), st) + k * extra));
+    });
+    at = (b) => xs.reduce((best, x, k) => (Math.abs(x - b.x0) < Math.abs(xs[best] - b.x0) ? k : best), 0);
+  }
+  return segs.map((s, i) => ({ at: i ? at(s.b) : 0, x: s.b.x0, color: s.color }));
 }
 
 async function vectorEdit(page, lines, allLines, justified) {
@@ -548,10 +610,19 @@ async function vectorEdit(page, lines, allLines, justified) {
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
     const lineOps = ln.angle ? [] : ops.filter((b) => skipAll.has(b.op) && Math.abs((b.y0 + b.y1) / 2 - (ln.top + ln.bottom) / 2) < ln.size).sort((a, b) => a.x0 - b.x0);
+    const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font)));
+    const cuts = await paintCuts(page, ln, lineOps, colorOf, bases);
     const runs = [];
-    for (const run of ln.runs) {
-      const base = await pdfFontStyle(page, run.font);
-      const pieces = paintPieces(run, base, ln, lineOps, colorOf);
+    let off = 0;
+    for (const [ri, run] of ln.runs.entries()) {
+      const base = bases[ri];
+      const rc = [...run.text], end = off + rc.length;
+      // the run, cut where the paint changes
+      const inRun = cuts ? cuts.filter((c, i) => c.at > off && c.at < end && c.at > (cuts[i - 1]?.at ?? -1)) : [];
+      const first = cuts ? [...cuts].reverse().find((c) => c.at <= off) : null;
+      const bounds = [{ at: off, x: run.x, color: first?.color ?? colorOf(run.x, run.x + run.w) }, ...inRun, { at: end, x: run.x + run.w }];
+      const pieces = bounds.slice(0, -1).map((c, i) => ({ text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), x: c.x, w: bounds[i + 1].x - c.x, color: c.color })).filter((pc) => pc.text);
+      off = end;
       for (const pc of pieces) {
         const style = { ...base, size: run.size, color: pc.color || '#000000' };
         // same glyph outline as the original (fill+stroke text looks heavier)
@@ -630,13 +701,13 @@ async function rasterEdit(page, lines) {
     while (right > left && !cols[right]) right--;
     let capTop = by0;
     while (capTop < by1 && rows[capTop] < maxRow * 0.08) capTop++;
-    // baseline = bottom of the densest band (x-height band)
-    let peak = 0;
-    for (let y = 0; y < r.h; y++) if (rows[y] > rows[peak]) peak = y;
-    let baseline = peak;
-    while (baseline < by1 - 1 && rows[baseline + 1] > maxRow * 0.3) baseline++;
+    // baseline = lowest dense row of the ink hanging down from the top
+    // (descenders are sparse; digits and capitals have no x-height band)
+    let baseline = capTop;
+    while (baseline < by1 - 1 && rows[baseline + 1] > maxRow * 0.05) baseline++;
+    while (baseline > capTop && rows[baseline] < maxRow * 0.4) baseline--;
     baseline += 1;
-    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop });
+    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: [bx0, bx1, by0, by1] });
     const famStyle = match ? familyStyle(match.family, match.bold) : familyStyle('Helvetica');
     const size = match ? match.sizePx / ws : ln.size;
     // ink color: the darkest (or lightest) 40% of ink pixels
@@ -664,13 +735,15 @@ async function rasterEdit(page, lines) {
     ctxOf(pc).putImageData(filled, 0, 0);
     patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id] });
     const style = { ...famStyle, size, color };
+    if (match?.wordSpacingPx) style.wordSpacing = match.wordSpacingPx / ws;
+    const text = match?.text || ln.text.trim(); // with the scan's runs of spaces
     const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + baseline) / ws, w: (right + 1 - left) / ws };
     // nudge x so the rendered ink starts where the scanned ink started
     const mctx = makeCanvas(4, 4).getContext('2d');
     mctx.font = cssFont(style, size * 10);
-    const bearing = mctx.measureText(ln.text.trim()).actualBoundingBoxLeft / 10;
+    const bearing = mctx.measureText(text).actualBoundingBoxLeft / 10;
     fixedLn.x += bearing;
-    outLines.push({ ln: fixedLn, runs: [{ text: ln.text.trim(), style }] });
+    outLines.push({ ln: fixedLn, runs: [{ text, style }] });
   }
   return { patches, outLines, softness: lines.length ? softSum / lines.length : 0, rasterScale, texture: rasterScale && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
 }

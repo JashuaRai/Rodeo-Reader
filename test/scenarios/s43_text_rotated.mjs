@@ -52,7 +52,7 @@ export default async ({ launch }) => {
     assert(o.text === text + '!', 'committed text: ' + o.text);
     assert(near(o.rot, want.rot, tol.rot), `p${p} rotation ${o.rot} want ${want.rot}`);
     assert(near(o.size, want.size, tol.size), `p${p} size ${o.size} want ${want.size}`);
-    if (want.rot) assert(/Times/.test(o.family), `p${p} serif font kept: ${o.family}`);
+    assert(/Times/.test(o.family), `p${p} serif font kept: ${o.family}`);
     assert(near(o.at.x, want.x, tol.pos) && near(o.at.y, want.y, tol.pos), `p${p} anchor ${o.at.x},${o.at.y} want ${want.x},${want.y}`);
     assert(after < 0.1 * before, `p${p} old text erased: ${before} -> ${after}`);
   }

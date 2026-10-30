@@ -12,7 +12,7 @@ export const FONT_CHOICES = [
 ];
 const MATCH_FAMILIES = [
   'Helvetica', 'Arial', 'Carlito', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Gill Sans', 'Futura', 'Avenir Next',
-  'Arial Narrow', 'Times New Roman', 'Georgia', 'Caladea', 'Palatino', 'Baskerville', 'Courier New', 'Menlo',
+  'Arial Narrow', 'Times New Roman', 'Georgia', 'Caladea', 'Palatino', 'Baskerville', 'Courier New', 'Courier', 'Menlo',
 ];
 
 // PDF family key -> closest family available on a Mac (or bundled).
@@ -180,19 +180,6 @@ export function familyStyle(fam, bold = false, italic = false) {
   return { family: `${quote(fam)}, ${/Times|Georgia|Caladea|Palatino|Baskerville|Hoefler|Didot/.test(fam) ? 'serif' : 'sans-serif'}`, weight: bold ? 700 : 400, italic };
 }
 
-function boxBlur(a, w, h) {
-  const out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let sum = 0, n = 0;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const xx = x + dx, yy = y + dy;
-      if (xx >= 0 && yy >= 0 && xx < w && yy < h) { sum += a[yy * w + xx]; n++; }
-    }
-    out[y * w + x] = sum / n;
-  }
-  return out;
-}
-
 let preload = null;
 // Bundled webfonts load lazily; canvas silently falls back until they do.
 export function preloadFonts() {
@@ -202,49 +189,151 @@ export function preloadFonts() {
   return preload;
 }
 
-// Match a scanned line. `ink` is a 0..255 array (w*h) where 255 = ink.
-// Width fixes the size; the ascender height and pixel overlap pick the face.
-export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop }) {
-  const raw = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) raw[i] = ink[i] / 255;
-  const target = boxBlur(raw, w, h);
-  const inkWidth = right - left;
-  const asc = baseline - inkTop;
+// Match a scanned line. `ink` is a 0..255 mask (w*h, 255 = ink), `gray` the
+// RGBA pixels it came from and `box` ([x0, x1, y0, y1]) the line's box in them.
+// OCR collapses runs of spaces (typewriter forms), so the size comes from the
+// words' own ink widths, checked against the cap height. Each candidate is
+// drawn word by word where the scan's words are and compared with the scan's
+// darkness at about the scan's own resolution; per-word width errors tell
+// monospaced from proportional text and the ink mass tells the weight.
+// Returns the face, its size (px) and the text with the scan's spacing.
+const MONO = new Set(['Courier New', 'Courier', 'Menlo']);
+export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box }) {
+  const t = text.trim();
+  const inkWidth = right - left, asc = baseline - inkTop;
+  if (!t || inkWidth < 4 || asc < 3) return null;
+  const [x0, x1, y0, y1] = box || [0, w, 0, h];
+  const bw = x1 - x0, bh = y1 - y0;
+  // darkness 0..1 between the paper and the darkest ink
+  const L = new Float32Array(bw * bh);
+  const paperL = [], allL = [];
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    const i = (y + y0) * w + x + x0;
+    const l = gray ? 0.299 * gray[i * 4] + 0.587 * gray[i * 4 + 1] + 0.114 * gray[i * 4 + 2] : 255 - ink[i];
+    L[y * bw + x] = l;
+    allL.push(l);
+    if (!ink[i]) paperL.push(l);
+  }
+  allL.sort((a, b) => a - b);
+  paperL.sort((a, b) => a - b);
+  const paper = paperL.length ? paperL[paperL.length >> 1] : 255, inkL = allL[Math.floor(allL.length * 0.02)];
+  const span = Math.abs(paper - inkL) || 1;
+  const dark = L.map((l) => Math.min(1, Math.max(0, (paper - l) * Math.sign(paper - inkL) / span)));
+  const massScan = dark.reduce((a, b) => a + b, 0) || 1;
+  // ink blobs: columns of ink split by clear gaps
+  const words = t.split(/\s+/);
+  const blobs = [];
+  const minGap = Math.max(2, 0.15 * asc);
+  for (let x = left, g = -1, s0 = left; x <= right + 1; x++) {
+    let any = false;
+    for (let y = y0; y < y1 && !any && x <= right; y++) any = ink[y * w + x] > 0;
+    if (!any && g < 0) g = x;
+    if ((any || x > right) && g >= 0) {
+      if (x - g >= minGap || x > right) { blobs.push([s0, g]); s0 = x; }
+      g = -1;
+    }
+  }
+  // compare at ~10 px cap height, about what a 150-200 dpi scan has
+  const k = Math.max(1, Math.round(asc / 10));
+  const pw = Math.ceil(bw / k), ph = Math.ceil(bh / k);
+  const pool = (v) => {
+    const out = new Float32Array(pw * ph);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) out[Math.floor(y / k) * pw + Math.floor(x / k)] += v[y * bw + x];
+    return out;
+  };
+  const target = pool(dark);
+  const corr = (a, b) => {
+    let ma = 0, mb = 0;
+    for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
+    ma /= a.length; mb /= b.length;
+    let sab = 0, saa = 0, sbb = 0;
+    for (let i = 0; i < a.length; i++) { const da = a[i] - ma, db = b[i] - mb; sab += da * db; saa += da * da; sbb += db * db; }
+    return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0;
+  };
   const c = makeCanvas(w, h);
   const ctx = ctxOf(c);
   let best = null;
   const all = [];
   globalThis.__matchDbg = all;
-  const t = text.trim();
-  if (!t || inkWidth < 4) return null;
   for (const fam of MATCH_FAMILIES) {
     for (const bold of [false, true]) {
       const style = familyStyle(fam, bold);
       ctx.font = cssFont(style, 100);
-      const m0 = ctx.measureText(t);
-      const w0 = m0.actualBoundingBoxLeft + m0.actualBoundingBoxRight;
-      if (w0 <= 0) continue;
-      const size = (100 * inkWidth) / w0;
-      const vRatio = asc > 2 ? (m0.actualBoundingBoxAscent * size) / 100 / asc : 1;
+      const sizeV = (100 * asc) / (ctx.measureText(t).actualBoundingBoxAscent || 1);
+      const wordW = words.map((wd) => { const m = ctx.measureText(wd); return m.actualBoundingBoxLeft + m.actualBoundingBoxRight; });
+      if (wordW.some((v) => v <= 0)) continue;
+      // which blobs make up each word (OCR may drop or add a space): the
+      // grouping whose widths fit this face best, starting from its cap-height
+      // size, then again at the size those words give
+      let spans = null, size = sizeV, inkW, scanW;
+      for (let it = 0; it < 3; it++) {
+        spans = alignWords(wordW.map((v) => (v * size) / 100), blobs);
+        inkW = spans ? wordW : [ctx.measureText(t)].map((m) => m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
+        scanW = spans ? spans.map(([a, b]) => b - a) : [inkWidth];
+        size = (100 * scanW.reduce((a, b) => a + b, 0)) / inkW.reduce((a, b) => a + b, 0);
+      }
+      // per-word width error, in em
+      const rms = Math.sqrt(inkW.reduce((e, v, i) => e + ((v * size) / 100 - scanW[i]) ** 2, 0) / inkW.length) / size;
       ctx.clearRect(0, 0, w, h);
       ctx.font = cssFont(style, size);
-      const m = ctx.measureText(t);
       ctx.fillStyle = '#000';
-      ctx.fillText(t, left + m.actualBoundingBoxLeft, baseline);
-      const a = ctx.getImageData(0, 0, w, h).data;
-      const tmp = new Float32Array(w * h);
-      for (let i = 0; i < w * h; i++) tmp[i] = a[i * 4 + 3] / 255;
-      const p = boxBlur(tmp, w, h);
-      let inter = 0, union = 0;
-      for (let i = 0; i < w * h; i++) {
-        inter += Math.min(p[i], target[i]);
-        union += Math.max(p[i], target[i]);
-      }
-      const iou = union ? inter / union : 0;
-      const score = iou - 1.2 * Math.abs(1 - vRatio);
-      all.push({ fam, bold, size: +size.toFixed(1), score: +score.toFixed(3), iou: +iou.toFixed(3), v: +vRatio.toFixed(3) });
-      if (!best || score > best.score) best = { family: fam, bold, sizePx: size, score, iou, vRatio };
+      (spans ? words : [t]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline));
+      const a = ctx.getImageData(x0, y0, bw, bh).data;
+      const alpha = new Float32Array(bw * bh);
+      let mass = 0;
+      for (let i = 0; i < bw * bh; i++) mass += alpha[i] = a[i * 4 + 3] / 255;
+      const cc = corr(pool(alpha), target);
+      const score = cc - 0.5 * Math.abs(Math.log(size / sizeV)) - 1.5 * rms - 0.6 * Math.abs(Math.log((mass || 1) / massScan));
+      all.push({ fam, bold, size: +size.toFixed(2), sizeV: +sizeV.toFixed(2), blobs: blobs.length, words: words.length, score: +score.toFixed(3), cc: +cc.toFixed(3), v: +(size / sizeV).toFixed(3), rms: +rms.toFixed(3), mass: +(mass / massScan).toFixed(2) });
+      if (!best || score > best.score) best = { family: fam, bold, sizePx: size, score, spans, rms };
     }
   }
+  if (!best) return null;
+  // the scan's spacing: runs of spaces back where the gaps are that wide, and
+  // what's left over as word spacing so the line ends where the scan's does
+  best.text = t;
+  best.wordSpacingPx = 0;
+  const { spans } = best;
+  // only when the words fit their ink; runs of spaces are certain in
+  // monospaced text, in proportional text only where the gap is wide
+  if (spans && words.length > 1 && best.rms < 0.12) {
+    const mono = MONO.has(best.family);
+    ctx.font = cssFont(familyStyle(best.family, best.bold), best.sizePx);
+    const sp = ctx.measureText(' ').width;
+    const pen = (i) => spans[i][0] + ctx.measureText(words[i]).actualBoundingBoxLeft;
+    let out = words[0], n = 0, rest = 0;
+    for (let i = 1; i < words.length; i++) {
+      const extra = pen(i) - pen(i - 1) - ctx.measureText(words[i - 1] + ' ').width;
+      const more = mono || extra > 1.5 * sp ? Math.max(0, Math.round(extra / sp)) : 0;
+      out += ' '.repeat(1 + more) + words[i];
+      n += 1 + more;
+      rest += extra - more * sp;
+    }
+    best.text = out;
+    const ws = rest / n;
+    if (Math.abs(ws) > 0.01 * best.sizePx) best.wordSpacingPx = Math.max(-0.15 * best.sizePx, Math.min(0.3 * best.sizePx, ws));
+  }
   return best;
+}
+
+// Split blobs [[l, r], ...] into one consecutive group per word so the group
+// widths fit `want` best (squared error). null if there are fewer blobs.
+function alignWords(want, blobs) {
+  const n = want.length, m = blobs.length;
+  if (m < n) return null;
+  if (n === 1) return [[blobs[0][0], blobs[m - 1][1]]];
+  // cost[i][j]: words 0..i-1 using blobs 0..j-1
+  const cost = Array.from({ length: n + 1 }, () => new Float64Array(m + 1).fill(Infinity));
+  const from = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  cost[0][0] = 0;
+  for (let i = 1; i <= n; i++) for (let j = i; j <= m - (n - i); j++) {
+    for (let k = i - 1; k < j; k++) {
+      if (cost[i - 1][k] === Infinity) continue;
+      const c = cost[i - 1][k] + (blobs[j - 1][1] - blobs[k][0] - want[i - 1]) ** 2;
+      if (c < cost[i][j]) { cost[i][j] = c; from[i][j] = k; }
+    }
+  }
+  const spans = [];
+  for (let i = n, j = m; i > 0; j = from[i][j], i--) spans.unshift([blobs[from[i][j]][0], blobs[j - 1][1]]);
+  return spans;
 }

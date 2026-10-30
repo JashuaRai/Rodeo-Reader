@@ -2,7 +2,12 @@
 //   text_columns.pdf  two columns with a narrow gutter, a BLACK RED line
 //   text_rotated.pdf  p1 vector text at 12° and 90°; p2 the same page as a 150 dpi
 //                     gray scan; p3 that scan on a /Rotate 270 page (displays upright)
-import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib';
+//   text_layout.pdf   column gutters of exactly 1 em and 8 pt over three lines, and
+//                     form rows above prose whose word gap sits at the field's x
+//   text_paint.pdf    a black/red line with 3 pt character spacing (Tc)
+//   text_scan_fonts.pdf  known fonts and sizes (Times, Courier with runs of spaces,
+//                     Helvetica, bold) as a 150 dpi gray scan
+import { PDFDocument, StandardFonts, rgb, degrees, beginText, endText, setFontAndSize, moveText, setCharacterSpacing, setFillingRgbColor, showText } from 'pdf-lib';
 import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -45,4 +50,71 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
   r.drawImage(img, { x: 0, y: 612, width: 612, height: 792, rotate: degrees(-90) });
   writeFileSync(OUT + 'text_rotated.pdf', await d.save());
 }
-console.log('ok text_columns.pdf text_rotated.pdf');
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([612, 792]);
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  const t = (s, x, y) => p.drawText(s, { x, y, size: 12, font: f });
+  const lw = f.widthOfTextAtSize('Left column long line', 12);
+  // a gutter of exactly 1 em, and one of 8 pt, on three consecutive lines
+  for (const [y0, gut] of [[500, 12], [400, 8]]) for (let i = 0; i < 3; i++) {
+    t('Left column long line', 72, y0 - 18 * i);
+    t('Right column text', 72 + lw + gut, y0 - 18 * i);
+  }
+  // form rows, then prose whose (wide) word gap lands on the field's x
+  t('Reference:', 72, 650);
+  t('2026', 205, 650);
+  t('This sentence has', 205 - 6 - f.widthOfTextAtSize('This sentence has', 12), 632);
+  t('ordinary words continuing here.', 205, 632);
+  t('Field one', 72, 300);
+  t('Field two', 205, 300);
+  t('A sentence goes here', 199 - f.widthOfTextAtSize('A sentence goes here', 12), 280);
+  t('and continues normally.', 205, 280);
+  writeFileSync(OUT + 'text_layout.pdf', await d.save());
+}
+
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([612, 792]);
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  p.setFont(f);
+  p.pushOperators(
+    beginText(), setFontAndSize(p.fontKey, 18), moveText(72, 700), setCharacterSpacing(3),
+    setFillingRgbColor(0, 0, 0), showText(f.encodeText('iiiiiiiiii')),
+    setFillingRgbColor(1, 0, 0), showText(f.encodeText('WWWWWW')), endText(),
+  );
+  writeFileSync(OUT + 'text_paint.pdf', await d.save());
+}
+
+{
+  // ground truth for the scan font matcher: [font, size, text, y]
+  const LINES = [
+    ['TimesRoman', 16, 'The quick brown fox jumps over the lazy dog', 700],
+    ['Courier', 10, 'PATIENT NAME:  DOE, JOHN      ROOM 104-B', 660],
+    ['Courier', 12, 'ADMIT DATE   01/02/2026   UNIT 3', 630],
+    ['Helvetica', 11, 'Resident tolerated the procedure without distress.', 600],
+    ['HelveticaBold', 14, 'NURSING PROGRESS NOTE', 570],
+    ['TimesRoman', 11, 'Physician was notified and new orders were received.', 540],
+    ['Courier', 10, 'B/P 128/76   PULSE 72   RESP 18   TEMP 98.2', 510],
+  ];
+  const vec = await PDFDocument.create();
+  const p = vec.addPage([612, 792]);
+  for (const [font, size, text, y] of LINES) p.drawText(text, { x: 72, y, size, font: await vec.embedFont(StandardFonts[font]) });
+  const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
+  writeFileSync(tmp + '/v.pdf', await vec.save());
+  // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)
+  execFileSync('gs', ['-q', '-sDEVICE=pnggray', '-r300', '-dTextAlphaBits=4', '-o', tmp + '/v.png', tmp + '/v.pdf']);
+  execFileSync(new URL('../.venv/bin/python', import.meta.url).pathname, ['-c', `
+import sys, numpy as np
+from PIL import Image, ImageFilter
+im = Image.open(sys.argv[1]).convert('L')
+im = im.resize((im.width // 2, im.height // 2), Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.55))
+a = np.asarray(im, float) / 255
+a = 70 + a * (238 - 70) + np.random.default_rng(3).normal(0, 7, a.shape)
+Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(sys.argv[2], quality=80)`, tmp + '/v.png', tmp + '/v.jpg']);
+  const d = await PDFDocument.create();
+  d.addPage([612, 792]).drawImage(await d.embedJpg(readFileSync(tmp + '/v.jpg')), { x: 0, y: 0, width: 612, height: 792 });
+  d.setSubject(JSON.stringify(LINES));
+  writeFileSync(OUT + 'text_scan_fonts.pdf', await d.save());
+}
+console.log('ok text_columns.pdf text_rotated.pdf text_layout.pdf text_paint.pdf text_scan_fonts.pdf');
