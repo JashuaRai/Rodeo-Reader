@@ -1,13 +1,15 @@
 // Content-aware fill: multi-scale PatchMatch image completion (Wexler/Barnes).
-// in:  { rgba: Uint8ClampedArray, w, h, hole: Uint8Array (1 = fill) }
+// in:  { rgba: Uint8ClampedArray, w, h, hole: Uint8Array (1 = fill), budget }
+// Levels with more than `budget` hole pixels only refine what the coarser
+// level found (one pass, short local search), so big holes stay quick.
 // out: { rgba } with hole pixels synthesized from the surrounding texture.
 const R = 3; // patch radius (7x7)
 const HOLE_W = 0.35; // synthesized pixels count less than real ones when matching
 
 self.onmessage = (e) => {
-  const { rgba, w, h, hole, id } = e.data;
+  const { rgba, w, h, hole, id, budget = Infinity } = e.data;
   try {
-    const out = complete(rgba, w, h, hole);
+    const out = complete(rgba, w, h, hole, budget);
     self.postMessage({ id, rgba: out }, [out.buffer]);
   } catch (err) {
     self.postMessage({ id, error: String(err) });
@@ -99,14 +101,15 @@ function diffuse(L) {
   for (let i = 0; i < w * h; i++) if (hole[i]) for (let q = 0; q < 3; q++) img[i * 3 + q] = up[i * 3 + q];
 }
 
-function complete(rgba, W, H, hole0) {
+function complete(rgba, W, H, hole0, budget) {
   let L0 = { w: W, h: H, img: toRGB(rgba, W * H), hole: hole0 };
   const levels = [L0];
   let holeCount = hole0.reduce((a, b) => a + b, 0);
+  L0.holes = holeCount;
   while (Math.min(levels[levels.length - 1].w, levels[levels.length - 1].h) > 2 * (2 * R + 1) + 2 && holeCount > 16) {
     const d = downsample(levels[levels.length - 1]);
     levels.push(d);
-    holeCount = d.hole.reduce((a, b) => a + b, 0);
+    holeCount = d.holes = d.hole.reduce((a, b) => a + b, 0);
   }
   const top = levels[levels.length - 1];
   for (let i = 0; i < top.w * top.h; i++) if (top.hole[i]) top.img[i * 3] = top.img[i * 3 + 1] = top.img[i * 3 + 2] = 0;
@@ -126,9 +129,10 @@ function complete(rgba, W, H, hole0) {
       nnf = upsampleNNF(nnf, levels[li + 1], L, valid);
       vote(L, nnf);
     } else nnf = randomNNF(L, valid);
-    const iters = li === 0 ? 2 : li === 1 ? 3 : 5;
+    const quick = L.holes > budget && li < levels.length - 1;
+    const iters = quick ? 1 : li === 0 ? 2 : li === 1 ? 3 : 5;
     for (let it = 0; it < iters; it++) {
-      patchMatch(L, nnf, valid, 4);
+      patchMatch(L, nnf, valid, quick ? 1 : 4, quick ? 4 : Infinity);
       vote(L, nnf);
     }
   }
@@ -215,7 +219,7 @@ function upsampleNNF(c, C, L, valid) {
   return { nx, ny, nd };
 }
 
-function patchMatch(L, f, valid, iters) {
+function patchMatch(L, f, valid, iters, maxRad = Infinity) {
   const { w, h } = L;
   const { nx, ny, nd } = f;
   const tl = valid.tlist;
@@ -239,7 +243,7 @@ function patchMatch(L, f, valid, iters) {
       const xn = x + dir, yn = y + dir;
       if (xn >= 0 && xn < w && valid.target[y * w + xn]) tryS(i, x, y, nx[y * w + xn] - dir, ny[y * w + xn]);
       if (yn >= 0 && yn < h && valid.target[yn * w + x]) tryS(i, x, y, nx[yn * w + x], ny[yn * w + x] - dir);
-      let rad = Math.max(w, h);
+      let rad = Math.min(maxRad, Math.max(w, h));
       while (rad >= 1) {
         tryS(i, x, y, nx[i] + Math.round((Math.random() * 2 - 1) * rad), ny[i] + Math.round((Math.random() * 2 - 1) * rad));
         rad >>= 1;

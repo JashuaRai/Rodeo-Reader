@@ -2,7 +2,7 @@
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
-import { workRegion, renderPristine, layoutText, withBox, drawLayers } from './render.js';
+import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, atSourceScale, TEXT_DPI } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
 import { keepAnchor } from './texteditor.js';
@@ -586,10 +586,14 @@ async function rasterEdit(page, lines) {
   if (lines[0].angle) lines = await refineAngle(page, lines);
   const patches = [];
   const outLines = [];
-  let softSum = 0;
+  let softSum = 0, rasterScale = null;
+  const grain = { sigma: 0, lift: 0 };
   for (const ln of lines) {
     const lh = ln.bottom - ln.top;
     const box = { x: ln.x - 0.15 * lh, y: ln.top - 0.3 * lh, w: ln.w + 0.3 * lh, h: lh * 1.6 };
+    // retyped text is drawn at the raster source's resolution (vector outlines: 450 dpi)
+    const rs = rasterScaleAt(page, box);
+    rasterScale = rs ? Math.max(rasterScale || 0, rs) : rasterScale;
     const pb = pageRect(box.x, box.y, box.w, box.h, ln.angle);
     const reg = snapRect(pb.x, pb.y, pb.w, pb.h, ws, W, H);
     const region = await workRegion(page, reg);
@@ -643,9 +647,15 @@ async function rasterEdit(page, lines) {
     let cr = 0, cg = 0, cb = 0;
     for (const i of core) { cr += d[i * 4]; cg += d[i * 4 + 1]; cb += d[i * 4 + 2]; }
     const color = core.length ? hex(cr / core.length, cg / core.length, cb / core.length) : '#000000';
-    // softness: compare blurred renders against the scan's ink coverage
-    const soft = edgeSigma(d, ink, r.w, r.h, bx0, bx1, by0, by1);
-    softSum += soft / ws;
+    // softness: the blur that makes our own text, drawn at its resolution and
+    // seen through the same work-scale pipeline (grain included), measure
+    // like the scan's ink
+    const g = darkInk ? inkGrain(d, ink, r.w, bx0, bx1, by0, by1, color) : { sigma: 0, lift: 0, paper: 0 };
+    grain.sigma += g.sigma / lines.length;
+    grain.lift += g.lift / lines.length;
+    const drawScale = rs || (TEXT_DPI / 72) * page.ptPerUnit;
+    const softDraw = (b) => seenStat(drawnText(ln.text.trim(), { ...famStyle, size }, drawScale, b), drawScale, ws, g);
+    softSum += matchBlur(softDraw, blurStat(d, r.w, bx0, bx1, by0, by1)) / drawScale;
     // erase: dilated ink, feathered
     const pageInk = ln.angle ? inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0, by1, thr, darkInk }) : ink;
     const fill = dilate(pageInk, reg.w, reg.h, Math.max(2, Math.round(ws * 0.6)));
@@ -662,7 +672,7 @@ async function rasterEdit(page, lines) {
     fixedLn.x += bearing;
     outLines.push({ ln: fixedLn, runs: [{ text: ln.text.trim(), style }] });
   }
-  return { patches, outLines, softness: lines.length ? softSum / lines.length : 0 };
+  return { patches, outLines, softness: lines.length ? softSum / lines.length : 0, rasterScale, texture: rasterScale && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
 }
 
 // OCR quads of rotated text can be degrees off. The true angle is the one whose
@@ -739,28 +749,143 @@ function inkOnPage(img, reg, f, angle, { bx0, bx1, by0, by1, thr, darkInk }) {
   return ink;
 }
 
-// Blur of the scan, from its steepest ink edges: a Gaussian edge of contrast C
-// and sigma s has peak gradient C / (s * sqrt(2 pi)).
-function edgeSigma(d, ink, w, h, x0, x1, y0, y1) {
-  let bgL = 0, inkL = 0, nb = 0, ni = 0;
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+// How blurred ink is: pixels partway between paper and ink, per solid ink
+// pixel (levels: median paper, darkest 40% of the ink). Grows with blur.
+function blurStat(d, w, x0, x1, y0, y1) {
+  const ls = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) ls.push(lumaOf(d, (y * w + x) * 4));
+  const hist = new Uint32Array(256);
+  for (const l of ls) hist[Math.round(l)]++;
+  const thr = otsu(hist, ls.length);
+  const inkV = ls.filter((l) => l <= thr).sort((a, b) => a - b), bgV = ls.filter((l) => l > thr).sort((a, b) => a - b);
+  if (inkV.length < 10 || bgV.length < 10) return 0;
+  const bg = bgV[bgV.length >> 1];
+  const core = inkV.slice(0, Math.ceil(inkV.length * 0.4));
+  const inkL = core.reduce((a, b) => a + b, 0) / core.length;
+  let mid = 0, solid = 0;
+  for (const l of ls) {
+    const t = (bg - l) / Math.max(1, bg - inkL);
+    if (t >= 0.6) solid++;
+    else if (t >= 0.2) mid++;
+  }
+  return mid / Math.max(1, solid);
+}
+
+// blurStat of canvas `c` (drawn at `scale` px/unit, black on white) seen at
+// the work scale the scan was measured at, with the scan's ink and paper
+// grain (luma sd) added.
+function seenStat(c, scale, ws, grain = {}) {
+  const w = Math.max(4, Math.round((c.width * ws) / scale)), h = Math.max(4, Math.round((c.height * ws) / scale));
+  const m = makeCanvas(w, h), mx = ctxOf(m);
+  mx.imageSmoothingQuality = 'high';
+  mx.drawImage(c, 0, 0, w, h);
+  const d = mx.getImageData(0, 0, w, h).data;
+  let seed = 12345;
+  const rnd = () => ((seed = Math.imul(seed, 1103515245) + 12345), ((seed >>> 8) & 0xffff) / 65536 + 1e-6);
+  if (grain.sigma || grain.paper) for (let i = 0; i < d.length; i += 4) {
+    const a = 1 - d[i] / 255, n = Math.sqrt(-2 * Math.log(rnd())) * Math.cos(6.2832 * rnd());
+    d[i] = d[i + 1] = d[i + 2] = d[i] + n * ((grain.sigma || 0) * a + (grain.paper || 0) * (1 - a));
+  }
+  return blurStat(d, w, 0, w, 0, h);
+}
+
+// Gaussian blur (px at its own scale) that makes `draw(blur)` measure like
+// the scan (`target`). The stat rises with blur until strokes stop having
+// solid ink (~1.5 px), so this takes its first crossing, stepping up from 0.
+function matchBlur(draw, target) {
+  let blur = 0;
+  for (let b = 0.25, prev = draw(0); b <= 2.01 && prev < target; b += 0.25) {
+    const m = draw(b);
+    if (m < prev) break;
+    blur = m >= target ? b - 0.25 * ((m - target) / Math.max(1e-6, m - prev)) : b;
+    prev = m;
+  }
+  return blur;
+}
+
+// `text` in `style`, black on white, at `scale` px/unit with `blur` px of blur.
+function drawnText(text, style, scale, blur) {
+  const H = Math.ceil(style.size * 1.6 * scale), W = Math.min(4000, Math.ceil((measure(text, style) + style.size) * scale));
+  const c = makeCanvas(Math.max(4, W), Math.max(4, H)), ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.font = cssFont(style, style.size * scale);
+  ctx.fillStyle = '#000';
+  if (blur) ctx.filter = `blur(${blur}px)`;
+  ctx.fillText(text, style.size * 0.5 * scale, style.size * 1.15 * scale);
+  return c;
+}
+
+// Grain of the scan's ink: luma spread inside the strokes and how much lighter
+// their inside is than the ink color (the darkest ink). Too-thin strokes
+// (no inside pixels) only give the spread of the darkest ink.
+function inkGrain(d, ink, w, x0, x1, y0, y1, color) {
+  const inside = [], all = [], paper = [];
+  for (let y = Math.max(1, y0); y < y1 - 1; y++) for (let x = Math.max(1, x0); x < x1 - 1; x++) {
     const i = y * w + x, l = lumaOf(d, i * 4);
-    if (ink[i]) { inkL += l; ni++; } else { bgL += l; nb++; }
+    const solid = ink[i - 1] === ink[i] && ink[i + 1] === ink[i] && ink[i - w] === ink[i] && ink[i + w] === ink[i];
+    if (!ink[i]) {
+      if (solid) paper.push(l);
+      continue;
+    }
+    all.push(l);
+    if (solid) inside.push(l);
   }
-  if (!ni || !nb) return 0;
-  const contrast = Math.abs(bgL / nb - inkL / ni);
-  const grads = [];
-  for (let y = Math.max(1, y0); y < Math.min(h - 1, y1); y++) for (let x = Math.max(1, x0); x < Math.min(w - 1, x1); x++) {
-    const gx = (lumaOf(d, (y * w + x + 1) * 4) - lumaOf(d, (y * w + x - 1) * 4)) / 2;
-    const gy = (lumaOf(d, ((y + 1) * w + x) * 4) - lumaOf(d, ((y - 1) * w + x) * 4)) / 2;
-    grads.push(Math.hypot(gx, gy));
+  const stats = (v) => {
+    const m = v.reduce((a, b) => a + b, 0) / v.length;
+    return { m, sd: Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) };
+  };
+  const pd = paper.length >= 30 ? Math.min(40, stats(paper).sd) : 0;
+  const n = parseInt(color.slice(1), 16), cl = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  if (inside.length >= 30) {
+    const s = stats(inside);
+    return { sigma: Math.min(40, s.sd), lift: Math.max(0, Math.min(80, s.m - cl)), paper: pd };
   }
-  if (!grads.length || contrast < 20) return 0;
-  grads.sort((a, b) => b - a);
-  const g = grads[Math.floor(grads.length * 0.01)] || grads[0];
-  const sigma = contrast / (g * 2.5066);
-  // canvas anti-aliasing already looks like ~0.45px of blur
-  return Math.sqrt(Math.max(0, sigma * sigma - 0.45 * 0.45));
+  if (all.length < 10) return { sigma: 0, lift: 0, paper: pd };
+  all.sort((a, b) => a - b);
+  return { sigma: Math.min(40, stats(all.slice(0, Math.ceil(all.length * 0.4))).sd), lift: 0, paper: pd };
+}
+
+// Blur (units) that makes a placed bitmap `o` (a signature) look like the
+// raster source around it, once it is at the source's resolution. 0 where
+// there is no raster source or no ink nearby.
+export async function scanSoftness(page, o) {
+  const rs = rasterScaleAt(page, o);
+  if (!rs || !o.canvas) return 0;
+  const ws = page.workScale, pad = 54 / page.ptPerUnit;
+  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
+  const r = snapRect(o.x - pad, o.y - pad, o.w + 2 * pad, o.h + 2 * pad, ws, W, H);
+  if (r.w < 8 || r.h < 8) return 0;
+  const d = ctxOf(await workRegion(page, r)).getImageData(0, 0, r.w, r.h).data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < r.w * r.h; i++) hist[Math.round(lumaOf(d, i * 4))]++;
+  const thr = otsu(hist, r.w * r.h), ink = new Uint8ClampedArray(r.w * r.h);
+  for (let i = 0; i < ink.length; i++) if (lumaOf(d, i * 4) <= thr) ink[i] = 255;
+  // only text-like tiles count: some ink on mostly clean paper (form lines
+  // and halftone fills would read as blur)
+  const T = Math.max(16, Math.round(ws * 10)), tiles = [];
+  for (let y = 0; y + T <= r.h; y += T) for (let x = 0; x + T <= r.w; x += T) {
+    let n = 0;
+    for (let yy = y; yy < y + T; yy++) for (let xx = x; xx < x + T; xx++) if (ink[yy * r.w + xx]) n++;
+    if (n < 0.04 * T * T || n > 0.35 * T * T) continue;
+    const g = inkGrain(d, ink, r.w, x, x + T, y, y + T, '#000000');
+    if (g.paper < 12) tiles.push({ stat: blurStat(d, r.w, x, x + T, y, y + T), g });
+  }
+  if (tiles.length < 3) return 0;
+  const med = (f) => tiles.map(f).sort((a, b) => a - b)[tiles.length >> 1];
+  const grain = { sigma: med((t) => t.g.sigma), paper: med((t) => t.g.paper) };
+  const scale = Math.min(rs, o.canvas.width / o.w);
+  const w = Math.max(4, Math.round(o.w * scale)), h = Math.max(4, Math.round(o.h * scale));
+  const blur = matchBlur((b) => {
+    const c = makeCanvas(w, h), ctx = ctxOf(c);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingQuality = 'high';
+    if (b) ctx.filter = `blur(${b}px)`;
+    ctx.drawImage(o.canvas, 0, 0, w, h);
+    return seenStat(c, scale, ws, grain);
+  }, med((t) => t.stat));
+  return blur / scale;
 }
 
 // Create the erase patches + the editable text object for a set of lines.
@@ -782,7 +907,9 @@ export async function buildTextEdit(page, lines) {
     }
     looksJustified = ratios.length > 0 && median(ratios) > 0.03;
   }
-  const { patches, outLines, softness } = vector ? await vectorEdit(page, lines, allLines, looksJustified) : await rasterEdit(page, lines);
+  const edit = vector ? await vectorEdit(page, lines, allLines, looksJustified) : await rasterEdit(page, lines);
+  const { outLines, softness, rasterScale = null, texture = null } = edit;
+  const patches = vector ? edit.patches : edit.patches.map((l) => atSourceScale(page, l));
   const block = lines[0].block;
   const align = lines.length === (block?.lines.length || 1) ? block?.align || 'left' : 'left';
   const baselines = outLines.map((o) => o.ln.baseline);
@@ -805,6 +932,8 @@ export async function buildTextEdit(page, lines) {
     lines: outLines.map((o, i) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs, ...(justified && i < outLines.length - 1 ? { jw: o.ln.w } : {}) })),
     style: outLines[0].runs[0].style,
     softness,
+    rasterScale,
+    texture,
     rot: (angle * 180) / Math.PI,
     opacity: 1,
     matched: true,

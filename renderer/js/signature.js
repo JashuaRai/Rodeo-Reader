@@ -98,15 +98,20 @@ function hexRgb(h) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-export function typedSignature(text, font, color) {
-  const size = 140;
-  const c = makeCanvas(2400, 420);
+// Typed signatures are drawn at 450 dpi for the width they're stamped at
+// (`widthPt`), like retyped text; raster pages scale them down to the scan.
+export function typedSignature(text, font, color, widthPt = 150) {
+  const m = makeCanvas(1, 1).getContext('2d');
+  m.font = `100px "${font}"`;
+  const tw = m.measureText(text).width || 100;
+  const size = Math.min(400, Math.max(40, (100 * widthPt * (450 / 72)) / (tw + 16)));
+  const c = makeCanvas(Math.ceil(((tw + 60) * size) / 100), Math.ceil(size * 3));
   const ctx = c.getContext('2d');
   ctx.font = `${size}px "${font}"`;
   ctx.fillStyle = color;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 40, 210);
-  return trimCanvas(c, 8);
+  ctx.fillText(text, (size * 30) / 100, c.height / 2);
+  return trimCanvas(c, Math.round((size * 8) / 140));
 }
 
 // ---------- modal ----------

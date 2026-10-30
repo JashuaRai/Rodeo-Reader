@@ -824,51 +824,22 @@ function inpaintWorker() {
   }
   return worker;
 }
-function runInpaint(rgba, w, h, hole) {
+function runInpaint(rgba, w, h, hole, budget) {
   return new Promise((resolve, reject) => {
     const id = ++jobId;
     jobs.set(id, { resolve, reject });
-    inpaintWorker().postMessage({ id, rgba, w, h, hole }, [rgba.buffer, hole.buffer]);
+    inpaintWorker().postMessage({ id, rgba, w, h, hole, budget }, [rgba.buffer, hole.buffer]);
   });
 }
 
-// Synthesize `fill` pixels from surrounding texture. Big holes run at reduced
-// resolution (ponytail: cap at ~120k hole px; tile it if bigger holes look soft).
+// Synthesize `fill` pixels from surrounding texture, at full resolution: holes
+// past ~120k px get the full search only on the coarse levels and a quick
+// refinement on the fine ones, so they keep the source's detail.
 export async function textureFill(img, fill, { asPatch = false } = {}) {
   const { width: W, height: H } = img;
-  let holeN = 0;
-  for (let i = 0; i < fill.length; i++) if (fill[i] > 4) holeN++;
-  const k = Math.min(1, Math.sqrt(120000 / Math.max(1, holeN)));
-  const w = Math.max(8, Math.round(W * k)), h = Math.max(8, Math.round(H * k));
-  const src = makeCanvas(W, H);
-  ctxOf(src).putImageData(img, 0, 0);
-  let small = img;
-  if (k < 1) {
-    const c = makeCanvas(w, h);
-    const cx = ctxOf(c);
-    cx.imageSmoothingQuality = 'high';
-    cx.drawImage(src, 0, 0, w, h);
-    small = cx.getImageData(0, 0, w, h);
-  }
-  const hole = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    // a small pixel is hole if any covered big pixel is
-    const x0 = Math.floor(x / k), y0 = Math.floor(y / k), x1 = Math.min(W, Math.ceil((x + 1) / k)), y1 = Math.min(H, Math.ceil((y + 1) / k));
-    let v = 0;
-    for (let yy = y0; yy < y1 && !v; yy++) for (let xx = x0; xx < x1; xx++) if (fill[yy * W + xx] > 4) { v = 1; break; }
-    hole[y * w + x] = v;
-  }
-  const outSmall = await runInpaint(new Uint8ClampedArray(small.data), w, h, hole);
-  let full = new ImageData(outSmall, w, h);
-  if (k < 1) {
-    const c = makeCanvas(w, h);
-    ctxOf(c).putImageData(full, 0, 0);
-    const big = makeCanvas(W, H);
-    const bx = ctxOf(big);
-    bx.imageSmoothingQuality = 'high';
-    bx.drawImage(c, 0, 0, W, H);
-    full = bx.getImageData(0, 0, W, H);
-  }
+  const hole = new Uint8Array(W * H);
+  for (let i = 0; i < hole.length; i++) hole[i] = fill[i] > 4 ? 1 : 0;
+  const full = new ImageData(await runInpaint(new Uint8ClampedArray(img.data), W, H, hole, 120000), W, H);
   const res = new ImageData(new Uint8ClampedArray(img.data), W, H);
   const d = res.data, f = full.data, o = img.data;
   for (let i = 0; i < W * H; i++) {

@@ -4,13 +4,116 @@ import {
   PDFWidgetAnnotation, createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
 } from '../vendor/pdf-lib.mjs';
-import { renderComposite, rasterizeObject, layoutText, drawLayers } from './render.js';
+import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 
-export async function canvasBytes(c, type = 'image/png', quality = 0.92) {
+// `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
+export async function canvasBytes(c, type = 'image/png', quality = 0.92, dpi = 0) {
   const blob = await new Promise((r) => c.toBlob(r, type, quality));
-  return new Uint8Array(await blob.arrayBuffer());
+  const b = new Uint8Array(await blob.arrayBuffer());
+  return dpi ? withDensity(b, dpi) : b;
+}
+
+const CRC = new Int32Array(256).map((_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n;
+});
+const crc32 = (b) => {
+  let c = -1;
+  for (const v of b) c = CRC[(c ^ v) & 255] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+};
+function withDensity(b, dpi) {
+  if (b[0] === 0x89) {
+    // PNG: a pHYs chunk (pixels per meter) right after IHDR
+    const ppm = Math.round(dpi / 0.0254);
+    const chunk = new Uint8Array(21);
+    const v = new DataView(chunk.buffer);
+    v.setUint32(0, 9);
+    chunk.set([0x70, 0x48, 0x59, 0x73], 4);
+    v.setUint32(8, ppm);
+    v.setUint32(12, ppm);
+    chunk[16] = 1;
+    v.setUint32(17, crc32(chunk.subarray(4, 17)));
+    const at = 33; // 8 signature + 25 IHDR
+    const out = new Uint8Array(b.length + 21);
+    out.set(b.subarray(0, at));
+    out.set(chunk, at);
+    out.set(b.subarray(at), at + 21);
+    return out;
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    // JPEG: density in the JFIF APP0 segment (added if the encoder wrote none)
+    const d = Math.min(65535, Math.round(dpi));
+    if (b[2] === 0xff && b[3] === 0xe0 && b[6] === 0x4a && b[7] === 0x46) {
+      const out = b.slice();
+      out.set([1, d >> 8, d & 255, d >> 8, d & 255], 13);
+      return out;
+    }
+    const app0 = [0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 1, d >> 8, d & 255, d >> 8, d & 255, 0, 0];
+    const out = new Uint8Array(b.length + app0.length);
+    out.set(b.subarray(0, 2));
+    out.set(app0, 2);
+    out.set(b.subarray(2), 2 + app0.length);
+    return out;
+  }
+  return b;
+}
+
+// IJG quality (1-100) a JPEG was saved at, from its luminance quantization table.
+const STD_LUMA = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99];
+export function jpegQuality(b) {
+  if (b?.[0] !== 0xff || b[1] !== 0xd8) return null;
+  for (let i = 2; i + 4 < b.length && b[i] === 0xff; ) {
+    const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    if (m === 0xdb && b[i + 4] >> 4 === 0 && (b[i + 4] & 15) === 0) {
+      let sum = 0;
+      for (let k = 0; k < 64; k++) sum += b[i + 5 + k];
+      const sc = (100 * sum) / STD_LUMA.reduce((a, v) => a + v, 0);
+      return Math.max(1, Math.min(100, Math.round(sc <= 100 ? (200 - sc) / 2 : 5000 / sc)));
+    }
+    if (m === 0xda) break;
+    i += 2 + len;
+  }
+  return null;
+}
+
+// px/unit a whole page is rasterized at: a scan's own resolution, else `dpi`.
+async function pageScale(page, dpi) {
+  await rasterInfo(page);
+  return page.scanScale || (dpi / 72) * page.ptPerUnit;
+}
+
+// JPEG quality (0-1) for re-encoding a page: the quality its scan was saved at
+// (largest JPEG it paints), 0.92 otherwise. Never below 0.75 (text stays clean).
+const pdfLoads = new WeakMap();
+async function sourceQuality(page) {
+  let q = null;
+  if (page.source.type === 'image') q = jpegQuality(page.source.bytes);
+  else if (page.source.type === 'pdf' && page.scan) {
+    try {
+      const bytes = page.source.bytes;
+      if (!pdfLoads.has(bytes)) pdfLoads.set(bytes, PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }));
+      const node = (await pdfLoads.get(bytes)).getPage(page.index).node;
+      const xo = node.Resources()?.lookup(N('XObject'));
+      let best = null;
+      for (const [, ref] of xo instanceof PDFDict ? xo.entries() : []) {
+        const st = node.context.lookup(ref);
+        const f = st?.dict?.lookup(N('Filter'));
+        const names = (f instanceof PDFArray ? f.asArray() : [f]).map(String);
+        if (names.at(-1) !== '/DCTDecode' || names.slice(0, -1).some((n) => n !== '/FlateDecode')) continue;
+        const px = (st.dict.lookup(N('Width'))?.asNumber() || 0) * (st.dict.lookup(N('Height'))?.asNumber() || 0);
+        if (!best || px > best.px) best = { px, st, flate: names.length > 1 };
+      }
+      if (best) {
+        let b = best.st.contents;
+        if (best.flate) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+        q = jpegQuality(b);
+      }
+    } catch {}
+  }
+  return q ? Math.max(0.75, q / 100) : 0.92;
 }
 
 // EXIF orientation of a JPEG (1 = upright).
@@ -37,16 +140,6 @@ export function jpegOrientation(b) {
   return 1;
 }
 
-const TEXT_DPI = 450;
-const IMAGE_MAX_DPI = 600;
-
-function objectScale(o, page) {
-  const dpiScale = (dpi) => (dpi / 72) * page.ptPerUnit;
-  if (o.kind === 'text') return dpiScale(TEXT_DPI);
-  const native = o.canvas.width / Math.max(1e-6, o.w);
-  return Math.max(dpiScale(150), Math.min(native, dpiScale(IMAGE_MAX_DPI)));
-}
-
 function rotateCanvas(src, deg) {
   if (!deg) return src;
   const swap = deg % 180 !== 0;
@@ -59,9 +152,9 @@ function rotateCanvas(src, deg) {
 }
 
 async function flatPage(out, page, dpi) {
-  const scale = (dpi / 72) * page.ptPerUnit;
+  const scale = await pageScale(page, dpi);
   const c = await renderComposite(page, Math.min(scale, 5000 / Math.max(page.width, page.height)));
-  const img = await out.embedJpg(await canvasBytes(c, 'image/jpeg', 0.92));
+  const img = await out.embedJpg(await canvasBytes(c, 'image/jpeg', await sourceQuality(page)));
   const pg = out.addPage([page.width * page.ptPerUnit, page.height * page.ptPerUnit]);
   pg.drawImage(img, { x: 0, y: 0, width: pg.getWidth(), height: pg.getHeight() });
   pg.setRotation(degrees(page.userRotation));
@@ -847,7 +940,8 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
-    if (flatten) {
+    // an unedited image page already is one image: keep its own bytes
+    if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
       await flatPage(out, page, dpi);
       continue;
     }
@@ -898,9 +992,10 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
       continue;
     }
+    await rasterInfo(page);
     const overlays = [
       ...page.layers.map((l) => ({ rect: l, canvas: l.canvas })),
-      ...page.objects.map((o) => rasterizeObject(o, objectScale(o, page))),
+      ...page.objects.map((o) => objectRaster(o, page)),
     ];
     if (src) {
       await rewriteContent(out, pg, page);
@@ -932,17 +1027,20 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
   return out.save();
 }
 
-// One page as PNG/JPEG. Image pages export at native resolution.
+// One page as PNG/JPEG: image pages and scans at their native resolution,
+// vector pages at `dpi`; the file says its resolution, so it prints at page size.
 export async function exportImage(page, type = 'image/png', dpi = 300) {
-  const scale = page.source.type === 'image' ? 1 : Math.min(dpi / 72, 8000 / Math.max(page.width, page.height));
+  const fit = await pageScale(page, dpi);
+  const scale = page.source.type === 'image' ? 1 : Math.min(fit, 8000 / Math.max(page.width, page.height));
   const c = rotateCanvas(await renderComposite(page, scale), page.userRotation);
+  const density = (scale * 72) / page.ptPerUnit;
   if (type === 'image/jpeg') {
     const flat = makeCanvas(c.width, c.height);
     const ctx = flat.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(c, 0, 0);
-    return canvasBytes(flat, type, 0.93);
+    return canvasBytes(flat, type, page.scan ? await sourceQuality(page) : 0.93, density);
   }
-  return canvasBytes(c, type);
+  return canvasBytes(c, type, 0.92, density);
 }

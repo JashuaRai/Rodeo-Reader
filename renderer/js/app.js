@@ -1,12 +1,12 @@
 // Lasso Studio renderer: views, tools, selection, objects, panels, files.
 import { openPdf } from './pdfengine.js';
-import { Doc, Page, History, uid } from './model.js';
+import { Doc, Page, History, uid, imageDpi, placeScale } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify } from './textmodel.js';
+import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -150,6 +150,7 @@ class PageView {
     if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
     const t = ++this.token;
     const pr = await renderPristine(this.page, s);
+    await rasterInfo(this.page);
     if (t !== this.token) return;
     this.pristine = pr;
     this.renderedScale = s;
@@ -637,7 +638,7 @@ async function pagesFromFile(f, doc) {
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);
-  return [new Page({ source: { type: 'image', canvas, bytes, mime: f.mime }, width: canvas.width, height: canvas.height })];
+  return [new Page({ source: { type: 'image', canvas, bytes, mime: f.mime }, width: canvas.width, height: canvas.height, dpi: f.dpi ?? imageDpi(bytes) })];
 }
 
 async function loadDocument(f) {
@@ -1283,8 +1284,9 @@ function deleteObject(target) {
   return true;
 }
 
+// baked at the resolution it would be saved at, not the page's work scale
 function flattenObject(page, o) {
-  const { canvas, rect } = rasterizeObject(o, page.workScale);
+  const { canvas, rect } = objectRaster(o, page);
   page.layers = [...page.layers, { kind: 'patch', id: uid(), ...rect, canvas }];
   page.objects = page.objects.filter((x) => x.id !== o.id);
 }
@@ -1475,7 +1477,7 @@ async function fillPatch(page, mask) {
   }
   const c = makeCanvas(r.w, r.h);
   ctxOf(c).putImageData(image, 0, 0);
-  return { kind: 'patch', id: uid(), x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws, canvas: c };
+  return atSourceScale(page, { kind: 'patch', id: uid(), x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws, canvas: c });
 }
 
 // Transparent-background version of a lifted piece, or null for photo-like
@@ -1491,17 +1493,22 @@ async function cutBackground(canvas, page) {
   const paper = 0.299 * R + 0.587 * G + 0.114 * B >= 165 && Math.max(R, G, B) - Math.min(R, G, B) <= 45;
   return paper || r.bgSpread <= 30 ? r.canvas : null;
 }
-// PDF and blank pages: pieces up to PIECE_PX are rendered fresh at twice the
-// work scale (8 px/pt = 576 dpi on letter pages), so they stay as sharp as the
-// page when zoomed in. Whole multiples only, so the mask maps pixel for pixel.
-// ponytail: fixed cap; bigger pieces stay at work scale, past ~400% zoom on retina softens
+// Pieces are rendered fresh at the finest resolution the content under them
+// has: a raster source's own resolution, vector content up to twice the work
+// scale (576 dpi on letter pages), within PIECE_PX pixels (never below work
+// scale for vector content).
 const PIECE_PX = 3e6;
+function pieceScale(page, rect, n) {
+  const ws = page.workScale;
+  const cap = rasterScaleAt(page, rect) ?? 2 * ws;
+  return Math.min(cap, Math.max(ws, ws * Math.sqrt(PIECE_PX / Math.max(1, n))));
+}
 async function selectionPiece({ objects = true } = {}, sel = app.sel) {
   const { page, mask } = sel;
   const ws = page.workScale;
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
-  const k = page.source.type !== 'image' && ws <= 4 && mask.w * mask.h * 4 <= PIECE_PX ? 2 : 1;
-  const region = k > 1 ? await areaRegion(page, rect, ws * k, { objects }) : await workRegion(page, mask, { objects });
+  const s = pieceScale(page, rect, mask.w * mask.h);
+  const region = Math.abs(s - ws) > 1e-3 ? await areaRegion(page, rect, s, { objects }) : await workRegion(page, mask, { objects });
   const piece = makeCanvas(region.width, region.height);
   const ctx = piece.getContext('2d');
   ctx.drawImage(region, 0, 0);
@@ -1706,6 +1713,7 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
   app.history.push();
   const style = app.lastTextStyle || defaultTextStyle(page);
   const obj = newTextObject(u.x, u.y, style);
+  obj.rasterScale = rasterScaleAt(page, { x: u.x, y: u.y - style.size, w: style.size, h: style.size });
   page.objects = [...page.objects, obj];
   refresh(page);
   editor.open(page, app.views.get(page), obj, { fresh: true });
@@ -1864,15 +1872,36 @@ function removeGhost() {
   ghost?.remove();
   ghost = null;
 }
+// On raster content a placed image or signature comes in at the source's
+// resolution (never enlarged), softened by `blur` (units) to match the scan.
+function atSource(page, o, blur = 0) {
+  const s = rasterScaleAt(page, o);
+  if (!s) return o;
+  const k = Math.min(1, s / (o.canvas.width / o.w));
+  if (k > 0.98 && !blur) return o;
+  const fit = (src) => {
+    const c = makeCanvas(Math.max(1, Math.round(src.width * k)), Math.max(1, Math.round(src.height * k)));
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    if (blur) ctx.filter = `blur(${blur * (c.width / o.w)}px)`;
+    ctx.drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  };
+  const canvas = fit(o.canvas);
+  return { ...o, canvas, orig: o.orig === o.canvas ? canvas : o.orig && fit(o.orig) };
+}
 function signDown(e, hit) {
   const sig = app.activeSig;
   if (!sig) return newSignature();
   const { w, h } = sigSize(sig, hit.page);
-  app.history.push();
-  const o = { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id };
-  hit.page.objects = [...hit.page.objects, o];
-  refresh(hit.page);
-  selectObject(hit.page, o);
+  const placed = { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id };
+  return mutate(async () => {
+    const o = atSource(hit.page, placed, await scanSoftness(hit.page, placed));
+    app.history.push();
+    hit.page.objects = [...hit.page.objects, o];
+    refresh(hit.page);
+    selectObject(hit.page, o);
+  });
 }
 
 // ---------- copy / paste ----------
@@ -1960,7 +1989,7 @@ async function pasteFrom({ imageBlob, text }) {
   }
   if (canvas) {
     const page = pasteTarget(0, 0).page;
-    let w = canvas.width / page.workScale, h = canvas.height / page.workScale;
+    let w = canvas.width / page.baseScale, h = canvas.height / page.baseScale;
     const k = Math.min(1, (page.width * 0.9) / w, (page.height * 0.9) / h);
     return addImageObject(canvas, w * k, h * k);
   }
@@ -1970,6 +1999,7 @@ async function pasteFrom({ imageBlob, text }) {
     const t = pasteTarget(0, style.size);
     app.history.push();
     const obj = newTextObject(t.x, t.y + style.size, style);
+    obj.rasterScale = rasterScaleAt(t.page, { x: t.x, y: t.y, w: style.size, h: style.size });
     obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
     const n = withBox(obj);
     t.page.objects = [...t.page.objects, n];
@@ -2013,7 +2043,7 @@ function setKnockout(on, tol = app.opts.knockTol) {
 function addImageObject(canvas, w, h, at, extra = {}) {
   const t = at || pasteTarget(w, h);
   app.history.push();
-  const o = { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra };
+  const o = atSource(t.page, { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra });
   t.page.objects = [...t.page.objects, o];
   refresh(t.page);
   if (!['move', 'lasso', 'marquee'].includes(app.tool)) setTool('move');
@@ -2025,6 +2055,8 @@ function addImageObject(canvas, w, h, at, extra = {}) {
 // The private clipboard lives right here (app.testClip) so reads are synchronous.
 host.isHidden().then((h) => (app.hiddenMode = h));
 app.testClip = {};
+app.addImageObject = addImageObject; // test hooks
+app.placeScale = placeScale;
 function typingClipboard(e) {
   if (!app.hiddenMode) return;
   e.preventDefault();
@@ -2064,7 +2096,8 @@ async function insertImageFileNow() {
   const f = await host.loadFile(paths[0]);
   const canvas = await imageFromBytes(f.bytes, f.mime);
   const page = app.current;
-  let w = canvas.width / page.workScale, h = canvas.height / page.workScale;
+  const sc = placeScale(page, f.dpi ?? imageDpi(new Uint8Array(f.bytes)));
+  let w = canvas.width / sc, h = canvas.height / sc;
   const k = Math.min(1, (page.width * 0.8) / w, (page.height * 0.8) / h);
   const r = viewport.getBoundingClientRect();
   const u = app.views.get(page).toUnits(r.left + r.width / 2, r.top + r.height / 2);
@@ -2493,7 +2526,8 @@ viewport.addEventListener('drop', guard(async (e) => {
       const bmp = await createImageBitmap(f);
       const c = makeCanvas(bmp.width, bmp.height);
       c.getContext('2d').drawImage(bmp, 0, 0);
-      let w = c.width / hit.page.workScale, h = c.height / hit.page.workScale;
+      const sc = placeScale(hit.page, imageDpi(new Uint8Array(await f.arrayBuffer())));
+      let w = c.width / sc, h = c.height / sc;
       const k = Math.min(1, (hit.page.width * 0.8) / w, (hit.page.height * 0.8) / h);
       addImageObject(c, w * k, h * k, { page: hit.page, x: hit.u.x - (w * k) / 2, y: hit.u.y - (h * k) / 2 });
     }
