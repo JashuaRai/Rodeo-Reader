@@ -52,19 +52,28 @@ async function loadFile(filePath) {
   }
   if (SIPS_EXT.includes(ext)) {
     const dir = tmpDir();
-    const out = path.join(dir, 'converted.png');
-    await run('/usr/bin/sips', ['-s', 'format', 'png', filePath, '--out', out]);
-    return { name, path: filePath, kind: 'image', mime: 'image/png', bytes: fs.readFileSync(out), convertedFrom: ext };
+    try {
+      const out = path.join(dir, 'converted.png');
+      await run('/usr/bin/sips', ['-s', 'format', 'png', filePath, '--out', out]);
+      return { name, path: filePath, kind: 'image', mime: 'image/png', bytes: fs.readFileSync(out), convertedFrom: ext };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
   if (OFFICE_EXT.includes(ext)) {
     const soffice = findSoffice();
     if (!soffice) throw new Error('Opening Office documents needs LibreOffice (free). Install it from libreoffice.org and try again.');
     const dir = tmpDir();
-    const profile = pathToFileURL(path.join(os.tmpdir(), 'lasso-studio-lo-profile')).href;
-    await run(soffice, [`-env:UserInstallation=${profile}`, '--headless', '--convert-to', 'pdf', '--outdir', dir, filePath]);
-    const pdf = fs.readdirSync(dir).find((f) => f.endsWith('.pdf'));
-    if (!pdf) throw new Error(`LibreOffice could not convert ${name}.`);
-    return { name, path: filePath, kind: 'pdf', bytes: fs.readFileSync(path.join(dir, pdf)), convertedFrom: ext };
+    try {
+      // a profile per conversion: LibreOffice locks its profile, so parallel opens sharing one fail
+      const profile = pathToFileURL(path.join(dir, 'profile')).href;
+      await run(soffice, [`-env:UserInstallation=${profile}`, '--headless', '--convert-to', 'pdf', '--outdir', dir, filePath]);
+      const pdf = fs.readdirSync(dir).find((f) => f.endsWith('.pdf'));
+      if (!pdf) throw new Error(`LibreOffice could not convert ${name}.`);
+      return { name, path: filePath, kind: 'pdf', bytes: fs.readFileSync(path.join(dir, pdf)), convertedFrom: ext };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
   throw new Error(`Unsupported file type: .${ext}`);
 }
@@ -284,8 +293,30 @@ ipcMain.handle('save-dialog', async (e, { defaultPath, filters }) => {
   const res = await dialog.showSaveDialog(fromWin(e), { defaultPath, filters });
   return res.canceled ? null : res.filePath;
 });
+// Written to a temp file next to the target and renamed over it only once
+// complete, so a failed save (disk full, ejected drive) leaves the old file intact.
 ipcMain.handle('write-file', (_e, p, bytes) => {
-  fs.writeFileSync(p, Buffer.from(bytes));
+  let dest = p, mode = 0o644;
+  if (fs.existsSync(p)) {
+    dest = fs.realpathSync(p); // saving through a symlink replaces its target, not the link
+    mode = fs.statSync(dest).mode & 0o7777;
+    fs.accessSync(dest, fs.constants.W_OK); // a locked / read-only file stays untouched (EACCES)
+  }
+  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.lasso-tmp`);
+  try {
+    const fd = fs.openSync(tmp, 'wx', mode);
+    try {
+      fs.writeFileSync(fd, Buffer.from(bytes));
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
   app.addRecentDocument(p);
   return true;
 });

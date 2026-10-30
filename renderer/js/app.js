@@ -11,6 +11,7 @@ import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
+import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
 
 const host = window.host;
@@ -412,11 +413,14 @@ function buildThumbs() {
         const from = app.doc.pages.find((x) => x.id === id);
         if (!from || from === p) return;
         e.preventDefault();
-        app.history.push();
-        const pages = app.doc.pages.filter((x) => x !== from);
-        pages.splice(pages.indexOf(p), 0, from);
-        app.doc.pages = pages;
-        refreshAll();
+        mutate(() => {
+          if (!app.doc?.pages.includes(from) || !app.doc.pages.includes(p)) return;
+          app.history.push();
+          const pages = app.doc.pages.filter((x) => x !== from);
+          pages.splice(pages.indexOf(p), 0, from);
+          app.doc.pages = pages;
+          refreshAll();
+        }).catch(fail);
       });
       thumbState.set(p, t);
     }
@@ -629,7 +633,7 @@ async function pagesFromFile(f, doc) {
     const key = 'src' + uid();
     const { pdf, pages } = await pdfPagesFrom(bytes, key);
     for (const p of pages) p.source.bytes = bytes;
-    doc.sources.push({ key, bytes, pdf });
+    doc.sources.push({ key, bytes, pdf, path: f.path });
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);
@@ -643,7 +647,8 @@ async function loadDocument(f) {
   doc.kind = f.kind;
   doc.convertedFrom = f.convertedFrom || null;
   doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
-  if (f.kind === 'image' && !f.convertedFrom) doc.savePath = null;
+  // Save writes back to the opened file if it's a format we can write
+  if (!f.convertedFrom && /\.(pdf|png|jpe?g)$/i.test(f.path || '')) doc.savePath = f.path;
   const history = new History(doc, onHistory);
   // any new checkpoint while text is open finishes that edit first, so a later
   // "no change" rollback can't take other actions with it
@@ -742,7 +747,17 @@ async function activate(t, ok = () => true) {
 }
 const switchTab = activate;
 app.showTab = (i) => switchTab(tabs[i]);
-function save(as) { return withTabLock(() => saveNow(as)); }
+// Saves run one after another (encode, write, mark clean), so an older save
+// can never land on disk after a newer one.
+// ponytail: one chain for all tabs; per-document chains if parallel saves matter
+let saving = Promise.resolve();
+function save(as) {
+  return withTabLock(() => {
+    const run = saving.then(() => saveNow(as));
+    saving = run.catch(() => {});
+    return run;
+  });
+}
 function textToolDown(e, hit) { return withTabLock(() => textToolDownNow(e, hit)); }
 function addPagesFromFile() { return withTabLock(addPagesFromFileNow); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
@@ -1554,6 +1569,8 @@ function startSelectionMove(e, hit, copy) {
       }
       const u = v.toUnits(ev.clientX, ev.clientY);
       const n = translateObj(o, u.x - u0.x, u.y - u0.y);
+      // saved mid-drag: the move needs its own checkpoint or it would count as saved
+      if (app.history.stateId === app.savedTop) app.history.push();
       replaceObj(page, n);
       refresh(page);
       selectObject(page, n);
@@ -2002,13 +2019,16 @@ async function insertImageFileNow() {
 }
 
 // ---------- pages ----------
-function rotatePage(page, deg) {
+// Page edits go through the edit queue like every other edit, so each is its
+// own Undo step. By the time one runs, its page may be gone (undone, other tab).
+const pageOp = (fn) => (page, ...a) => mutate(() => app.doc?.pages.includes(page) && fn(page, ...a));
+const rotatePage = pageOp((page, deg) => {
   app.history.push();
   page.userRotation = (page.userRotation + deg) % 360;
-  app.views.get(page).layout();
+  app.views.get(page)?.layout();
   scheduleThumb(page);
-}
-function deletePage(page) {
+});
+const deletePage = pageOp((page) => {
   if (app.doc.pages.length < 2) return toast("Can't delete the only page.");
   app.history.push();
   app.doc.pages = app.doc.pages.filter((p) => p !== page);
@@ -2016,8 +2036,8 @@ function deletePage(page) {
   if (app.sel?.page === page) app.sel = null;
   if (app.selObj?.page === page) app.selObj = null;
   refreshAll();
-}
-function movePage(page, dir) {
+});
+const movePage = pageOp((page, dir) => {
   const i = app.doc.pages.indexOf(page), j = i + dir;
   if (j < 0 || j >= app.doc.pages.length) return;
   app.history.push();
@@ -2025,27 +2045,28 @@ function movePage(page, dir) {
   [pages[i], pages[j]] = [pages[j], pages[i]];
   app.doc.pages = pages;
   refreshAll();
-}
-function insertBlank(after) {
+});
+const insertBlank = pageOp((ref) => {
   app.history.push();
-  const ref = after || app.current;
   const p = new Page({ source: { type: 'blank' }, width: ref.source.type === 'image' ? 612 : ref.width, height: ref.source.type === 'image' ? 792 : ref.height });
   const pages = app.doc.pages.slice();
   pages.splice(pages.indexOf(ref) + 1, 0, p);
   app.doc.pages = pages;
   refreshAll();
   scrollToPage(p);
-}
+});
 async function addPagesFromFileNow() {
   const paths = await host.openDialog({ multi: true });
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
     const pages = await pagesFromFile(f, app.doc);
-    app.history.push();
-    const all = app.doc.pages.slice();
-    all.splice(all.indexOf(app.current) + 1, 0, ...pages);
-    app.doc.pages = all;
-    refreshAll();
+    await mutate(() => {
+      app.history.push();
+      const all = app.doc.pages.slice();
+      all.splice(all.indexOf(app.current) + 1, 0, ...pages);
+      app.doc.pages = all;
+      refreshAll();
+    });
     toast(`Added ${pages.length} page${pages.length > 1 ? 's' : ''}.`);
   }
 }
@@ -2058,30 +2079,54 @@ function baseName() {
 function dirOf(p) {
   return p ? p.slice(0, p.lastIndexOf('/') + 1) : '';
 }
+// Save writes back to the open file (or the last Save As target). Save As, and
+// Save on a file we can't write back (Office/HEIC conversions, a now multi-page
+// image, an encrypted PDF), ask where to save.
 async function saveNow(as = false) {
   if (!app.doc) return;
   if (editor.isOpen) commitText();
   const d = app.doc;
-  const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
   await queue; // let pending edits land first
+  const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
   let path = !as && d.savePath;
   // a multi-page document can't be saved into a single image
   if (path && /\.(png|jpe?g)$/i.test(path) && d.pages.length > 1) path = null;
+  const src = d.sources.find((x) => x.path === path);
+  if (src && !(await pdfRewritable(src))) path = null;
   if (!path) {
-    const ext = imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
-    const filters = imageDoc && d.pages.length === 1
-      ? [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }, { name: 'PDF', extensions: ['pdf'] }]
-      : [{ name: 'PDF', extensions: ['pdf'] }];
-    if (ext === 'jpg') [filters[0], filters[1]] = [filters[1], filters[0]];
-    path = await host.saveDialog({ defaultPath: dirOf(d.path) + `${baseName()} (edited).${ext}`, filters });
+    const ext = as && imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
+    const img = [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }];
+    if (ext === 'jpg') img.reverse();
+    const pdf = { name: 'PDF', extensions: ['pdf'] };
+    const filters = !imageDoc ? [pdf] : ext === 'pdf' ? [pdf, ...img] : [...img, pdf];
+    let name = `${baseName()}${as ? ' (edited)' : ''}.${ext}`;
+    if (dirOf(d.path) + name === d.path) name = `${baseName()} (edited).${ext}`; // never offer to replace what couldn't be written back
+    path = await host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
     if (!path) return false;
   }
   const top = historyTop();
-  await writeDoc(path);
+  try {
+    await writeDoc(path);
+  } catch (e) {
+    console.warn(e);
+    toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
+    return false;
+  }
   d.savePath = path;
+  // after Save As the tab is that file
+  if (path !== d.path) {
+    d.path = path;
+    d.name = path.split('/').pop();
+  }
   markClean(top);
-  toast('Saved ' + path.split('/').pop());
+  toast('Saved ' + d.name);
   return true;
+}
+// Overwriting a PDF this document was opened from copies its pages. pdf-lib
+// can't copy encrypted or broken files (they'd be flattened), so those ask.
+async function pdfRewritable(src) {
+  src.rewritable ??= PDFDocument.load(src.bytes, { ignoreEncryption: true, updateMetadata: false }).then((x) => !x.isEncrypted, () => false);
+  return src.rewritable;
 }
 async function writeDoc(path, { flatten = false } = {}) {
   await queue;

@@ -4,6 +4,8 @@
 // immutable: every change assigns a new array so history snapshots stay cheap.
 
 let nextId = 1;
+// canvas memory undo checkpoints may hold beyond the current state (RGBA bytes)
+export const HISTORY_BYTES = 1.5 * 2 ** 30;
 export const uid = () => nextId++;
 
 export class Page {
@@ -65,11 +67,40 @@ export class History {
     const s = this.snap();
     s.id = this.stateId;
     this.stateId = ++this.ids;
-    s.redo = this.redoStack; // so a cancelled edit can give redo back
+    // so a cancelled edit can give redo back; only the newest checkpoint can be
+    // rolled back, so the one before it (now committed) lets its redo branch go
+    const prev = this.undoStack.at(-1);
+    if (prev) prev.redo = null;
+    s.redo = this.redoStack;
     this.undoStack.push(s);
     if (this.undoStack.length > 300) this.undoStack.shift();
     this.redoStack = [];
+    this.trim();
     this.onChange?.();
+  }
+  // Drop the oldest checkpoints once the canvases only they keep alive pass the
+  // budget. The newest checkpoint always stays, so the last edit can be undone.
+  trim(budget = HISTORY_BYTES) {
+    const seen = new Set(), arrays = new Set();
+    let bytes = 0;
+    const count = (c, free) => {
+      if (!c?.width || seen.has(c)) return;
+      seen.add(c);
+      if (free) bytes += c.width * c.height * 4;
+    };
+    const visit = (p, layers, objects, free) => {
+      count(p.source.canvas, free);
+      for (const arr of [layers, objects]) {
+        if (arrays.has(arr)) continue;
+        arrays.add(arr);
+        for (const x of arr) count(x.canvas, free), count(x.orig, free);
+      }
+    };
+    for (const p of this.doc.pages) visit(p, p.layers, p.objects, false); // on screen: not freeable
+    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+      for (const [p, l, o] of this.undoStack[i].states) visit(p, l, o, true);
+      if (bytes > budget && i < this.undoStack.length - 1) return void this.undoStack.splice(0, i + 1);
+    }
   }
   // Roll back to the last checkpoint and forget it (cancelled / no-op edits).
   revertLast() {
