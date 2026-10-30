@@ -7,6 +7,8 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
+import { jsTokens, jsDeclared, jsRename } from './scripts.js';
+import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
 export async function canvasBytes(c, type = 'image/png', quality = 0.92, dpi = 0) {
@@ -219,39 +221,38 @@ const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
 // Is text op `b` invisible in the app, i.e. do the page's patches hide every
 // pixel it paints? Render its area with and without it, patches on top, and
-// compare. Invisible text (an OCR layer) is judged by where its glyphs would
-// be: all of them must be under the patches.
+// compare. Invisible text (an OCR layer) counts as under the patches when
+// they cover (nearly) every column of its box at least half way: OCR text
+// sits a bit off the scanned glyphs, but a line erased part way across stays.
 async function hiddenByLayers(page, b) {
   const s = Math.max(2, page.workScale);
   const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
   if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
   const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
+  const px = [];
   let w = 1, h = 1;
-  const compare = async (reveal) => {
-    const px = [];
-    for (const skip of [new Set(), new Set([b.op])]) {
-      const c = await renderWithout(page, { scale: s, rect, skip, reveal });
-      const ctx = c.getContext('2d');
-      ({ width: w, height: h } = c);
-      px.push(ctx.getImageData(0, 0, w, h).data);
-      ctx.translate(-rect.x * s, -rect.y * s);
-      drawLayers(ctx, page, s);
-      px.push(ctx.getImageData(0, 0, w, h).data);
-    }
-    return { ink: !same(px[0], px[2]), hidden: same(px[1], px[3]) };
-  };
-  let r = await compare(false);
-  if (!r.ink) r = await compare(true);
-  if (r.ink) return r.hidden;
-  // no glyph shapes at all (a glyphless OCR font): only if the patches cover its whole box
+  for (const skip of [new Set(), new Set([b.op])]) {
+    const c = await renderWithout(page, { scale: s, rect, skip });
+    const ctx = c.getContext('2d');
+    ({ width: w, height: h } = c);
+    px.push(ctx.getImageData(0, 0, w, h).data);
+    ctx.translate(-rect.x * s, -rect.y * s);
+    drawLayers(ctx, page, s);
+    px.push(ctx.getImageData(0, 0, w, h).data);
+  }
+  if (!same(px[0], px[2])) return same(px[1], px[3]);
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d');
   ctx.translate(-rect.x * s, -rect.y * s);
   drawLayers(ctx, page, s);
   const a = ctx.getImageData(0, 0, w, h).data;
-  let n = 0;
-  for (let i = 3; i < a.length; i += 4) if (a[i] === 255) n++;
-  return n >= 0.98 * w * h;
+  let open = 0;
+  for (let x = 0; x < w; x++) {
+    let n = 0;
+    for (let y = 0; y < h; y++) if (a[(y * w + x) * 4 + 3] === 255) n++;
+    if (n < h / 2) open++;
+  }
+  return open <= 0.05 * w; // a sliver at the ends (OCR boxes overhang a little)
 }
 
 // Replace the text-show operators at positions `remove` (ordinal -> TJ
@@ -391,10 +392,11 @@ function bakeAnnot(out, pg, a, st, src) {
 }
 
 // Annotations a viewer would paint over an edit get painted into the page
-// instead, under the overlays (as the app shows them), and are removed.
+// instead, under the overlays (as the app shows them), and are removed. So
+// are all widgets of a radio group one of whose buttons is under an edit.
 async function flattenAnnots(out, pg, hits, st, src) {
   const annots = pg.node.Annots();
-  if (!annots || !hits.length) return;
+  if (!annots || (!hits.length && !st.bakeFields.size)) return;
   const ctx = out.context;
   const keep = [];
   const drop = new Set();
@@ -405,7 +407,7 @@ async function flattenAnnots(out, pg, hits, st, src) {
     const sub = a instanceof PDFDict && a.lookup(N('Subtype'))?.asString();
     if (!r || r.length < 4 || sub === '/Popup' || drop.has(ref)) { keep.push(ref); continue; }
     const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
-    if (!hits.some((h) => overlaps(h, rect))) { keep.push(ref); continue; }
+    if (!hits.some((h) => overlaps(h, rect)) && !st.bakeFields.has(String(a.get(N('Parent'))))) { keep.push(ref); continue; }
     let draw = bakeAnnot(out, pg, a, st, src);
     if (draw == null && sub === '/Widget') {
       const w = await widgetAppearance(out, a, ref, st, src);
@@ -548,6 +550,34 @@ async function sourceFor(st, doc, key) {
   return st.srcs.get(key);
 }
 
+// Radio groups with a button under an edit are baked whole, on every page:
+// a group that lost some of its buttons would keep states (/Opt, /V) that no
+// longer exist. Collects their output field refs in st.bakeFields.
+async function radioGroupsToBake(st, doc) {
+  for (const page of doc.pages) {
+    if (page.source.type !== 'pdf' || (!page.layers.length && !page.objects.length)) continue;
+    const s = st.srcs.get(page.source.key);
+    if (!s) continue;
+    const vp = baseViewport(page.pdfPage);
+    const hits = [...page.layers, ...page.objects.map(paintBounds)].map((r) => {
+      const pts = [[r.x, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h], [r.x + r.w, r.y]].map(([x, y]) => vp.convertToPdfPoint(x, y));
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    });
+    const sctx = s.pdf.context;
+    for (const r of items(s.pages[page.index].node.Annots())) {
+      const a = sctx.lookup(r);
+      if (!(a instanceof PDFDict) || a.lookup(N('Subtype')) !== N('Widget') || a.get(N('T'))) continue;
+      const f = a.lookupMaybe(N('Parent'), PDFDict);
+      const radio = f?.lookup(N('FT')) === N('Btn') && (f.lookup(N('Ff'))?.asNumber?.() ?? 0) & (1 << 15);
+      const q = numbers(a.lookup(N('Rect')));
+      if (!radio || !q) continue;
+      const rect = [Math.min(q[0], q[2]), Math.min(q[1], q[3]), Math.max(q[0], q[2]), Math.max(q[1], q[3])];
+      if (hits.some((h) => overlaps(h, rect))) st.bakeFields.add(String(s.copier.copy(a.get(N('Parent')))));
+    }
+  }
+}
+
 // An appearance for widget `a` (ref `ref`) that has none, drawn the way a
 // viewer would from /V and /DA. Only this widget changes, never one that has
 // an appearance. Buttons keep their state names: /AS, or a check box's /V.
@@ -685,9 +715,10 @@ async function finishCatalog(st, doc, flatten) {
     }
     // /MarkInfo is left out: it promises a structure tree the output doesn't carry
     if (!flatten) {
-      // bookmarks, name trees (destinations, document JavaScript, attachments...),
-      // open and document actions; page refs already point at output pages
-      for (const k of ['Outlines', 'Dests', 'Names', 'OpenAction', 'AA']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
+      // bookmarks, open and document actions (page refs already point at output
+      // pages; ones whose page was left out are cleared below); name trees
+      // of all sources are merged further down
+      for (const k of ['Outlines', 'Dests', 'OpenAction', 'AA']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
     }
   }
 
@@ -720,18 +751,22 @@ async function finishCatalog(st, doc, flatten) {
     cat.set(N('OCProperties'), ctx.obj({ OCGs: ocgs, D }));
   }
 
-  // document JavaScript shares one namespace in a viewer: a function a later
-  // source declares again gets a suffix in that source's scripts
+  // document JavaScript shares one namespace in a viewer: a top-level name a
+  // later source declares again gets a suffix throughout that source's scripts
   const declared = new Set();
   for (const s of [main, ...used.filter((s) => s !== main)]) {
     if (!s) continue;
-    const mine = new Set();
+    const mine = new Set(), idents = new Set();
     const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-    for (const [, v] of nameTree(s.pdf.context, tree)) for (const m of jsText(s.pdf.context, v).matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) mine.add(m[1]);
+    for (const [, v] of nameTree(s.pdf.context, tree)) {
+      const js = jsText(s.pdf.context, v);
+      for (const f of jsDeclared(js)) mine.add(f);
+      for (const t of jsTokens(js)) if (t.t === 'id') idents.add(t.v);
+    }
     s.fnRenamed = new Map();
     for (const f of mine) {
       let name = f;
-      for (let n = 2; declared.has(name); n++) name = `${f}_${n}`;
+      for (let n = 2; declared.has(name) || (name !== f && idents.has(name)); n++) name = `${f}_${n}`;
       if (name !== f) s.fnRenamed.set(f, name);
       declared.add(name);
     }
@@ -818,29 +853,75 @@ async function finishCatalog(st, doc, flatten) {
     cat.set(N('AcroForm'), ctx.register(form));
   }
 
-  // document JavaScript of every source, in one name tree (later sources'
-  // keys made unique, their scripts told about renamed fields)
+  // name trees of every source in one (destinations, document JavaScript,
+  // attachments, appearances, templates...): later sources' keys made unique,
+  // their scripts told about renamed fields and names; entries pointing at a
+  // page that was left out are dropped. Associated files (/AF) are joined.
   if (!flatten && main) {
-    const entries = [];
-    const keys = new Set();
+    const trees = new Map();
+    const af = [];
     for (const s of [main, ...used.filter((s) => s !== main)]) {
-      const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-      for (const [k, v] of nameTree(s.pdf.context, tree)) {
-        let key = k;
-        for (let n = 2; keys.has(key); n++) key = `${k} (${n})`;
-        keys.add(key);
-        const ref = s.copier.copy(v);
-        if (s.renamed?.size || s.fnRenamed?.size) renameInScripts(ctx, [ref], s.renamed || new Map(), s.own || new Set(), s.fnRenamed);
-        entries.push([key, ref]);
+      af.push(...items(s.pdf.catalog.lookup(N('AF'))).map((r) => s.copier.copy(r)));
+      const names = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict);
+      if (!names) continue;
+      for (const [tk, tree] of names.entries()) {
+        const kind = String(tk).slice(1);
+        if (!trees.has(kind)) trees.set(kind, new Map());
+        const list = trees.get(kind);
+        for (const [k, v] of nameTree(s.pdf.context, tree)) {
+          const val = s.copier.copy(v);
+          if (deadDest(ctx, val)) continue;
+          if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size)) renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed);
+          let key = k;
+          for (let n = 2; list.has(key); n++) key = `${k} (${n})`;
+          list.set(key, val);
+        }
       }
     }
-    if (entries.length) {
-      let names = cat.lookupMaybe(N('Names'), PDFDict);
-      if (!names) cat.set(N('Names'), (names = ctx.obj({})));
-      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-      names.set(N('JavaScript'), ctx.obj({ Names: entries.flatMap(([k, r]) => [PDFHexString.fromText(k), r]) }));
+    const names = ctx.obj({});
+    for (const [kind, list] of trees) {
+      if (!list.size) continue;
+      const sorted = [...list].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      names.set(N(kind), ctx.obj({ Names: sorted.flatMap(([k, r]) => [PDFHexString.fromText(k), r]) }));
     }
+    if (names.entries().length) cat.set(N('Names'), names);
+    if (af.length) cat.set(N('AF'), ctx.obj(af));
   }
+
+  // nothing may point at a page that was left out: such open actions,
+  // destinations and bookmark targets are dropped, links to them removed
+  if (deadDest(ctx, cat.get(N('OpenAction')))) cat.delete(N('OpenAction'));
+  const dests = cat.lookupMaybe(N('Dests'), PDFDict);
+  if (dests) for (const [k, v] of dests.entries()) if (deadDest(ctx, v)) dests.delete(k);
+  const seen = new Set();
+  const outline = (ref) => {
+    const o = ctx.lookup(ref);
+    if (!(o instanceof PDFDict) || seen.has(o)) return;
+    seen.add(o);
+    for (const k of ['Dest', 'A']) if (o.get(N(k)) && deadDest(ctx, o.get(N(k)))) o.delete(N(k));
+    outline(o.get(N('First')));
+    outline(o.get(N('Next')));
+  };
+  outline(cat.lookupMaybe(N('Outlines'), PDFDict)?.get(N('First')));
+  for (const p of out.getPages()) {
+    const annots = p.node.Annots();
+    if (!annots) continue;
+    const keep = annots.asArray().filter((r) => {
+      const a = ctx.lookup(r);
+      return !(a instanceof PDFDict && a.lookup(N('Subtype')) === N('Link') && ['Dest', 'A'].some((k) => a.get(N(k)) && deadDest(ctx, a.get(N(k)))));
+    });
+    if (keep.length !== annots.size()) p.node.set(N('Annots'), ctx.obj(keep));
+  }
+}
+
+// Is `d` a destination (array, or a dictionary / GoTo action with /D) whose
+// page was left out of the output, or that page itself?
+function deadDest(ctx, d) {
+  d = ctx.lookup(d);
+  if (d === PDFNull) return true;
+  if (d instanceof PDFArray) return d.size() > 0 && ctx.lookup(d.get(0)) === PDFNull;
+  if (d instanceof PDFDict && d.get(N('D'))) return deadDest(ctx, d.get(N('D')));
+  return false;
 }
 
 // Script of a JavaScript action (string or stream), '' otherwise.
@@ -868,8 +949,8 @@ function nameTree(ctx, node, out = [], seen = new Set()) {
 // rewrite field names in that source's JavaScript (field actions and document
 // scripts): string literals inside getField(...) and the field-list arguments
 // of AFSimple_Calculate(...) whose every comma-separated part is a field of
-// the source (`own`, by original name, or a dotted path below one). Calls and
-// declarations of functions in `fns` (old -> new) are renamed too.
+// the source (`own`, by original name, or a dotted path below one). Top-level
+// names in `fns` (old -> new) are renamed as identifiers (scripts.js).
 function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
   const swap = (body) => {
     const parts = body.split(',');
@@ -881,8 +962,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
     }).join(',');
   };
   const LIT = /(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g;
-  const fnRe = fns.size ? new RegExp(`\\b(${[...fns.keys()].map((f) => f.replace(/\$/g, '\\$')).join('|')})(?=\\s*\\()`, 'g') : null;
-  const fix = (js) => (fnRe ? js.replace(fnRe, (f) => fns.get(f)) : js).replace(/\b(getField|AFSimple_Calculate)(\s*\()((?:[^()]|\([^()]*\))*)\)/g, (call, fn, open, args) => {
+  const fix = (js) => (fns.size ? jsRename(js, fns) : js).replace(/\b(getField|AFSimple_Calculate)(\s*\()((?:[^()]|\([^()]*\))*)\)/g, (call, fn, open, args) => {
     let skip = fn === 'AFSimple_Calculate'; // its first argument is the operation ("SUM"...)
     const out = args.replace(LIT, (m, q, body) => {
       if (skip) return (skip = false), m;
@@ -923,7 +1003,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), screenOnly: null };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), screenOnly: null };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -935,6 +1015,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         s.copier.traversedObjects.set(s.pages[page.index].ref, ref);
       }
     }
+    await radioGroupsToBake(st, doc);
   }
   let textFont = null;
   for (let i = 0; i < doc.pages.length; i++) {
@@ -988,6 +1069,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       }
     }
     if (!page.layers.length && !page.objects.length) {
+      if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
       continue;

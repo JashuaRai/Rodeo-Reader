@@ -156,7 +156,9 @@ export async function textOpBoxes(page) {
         const f = fontObject(p2, ts.font);
         // clipping modes (4-7) and vertical fonts can't be swapped for a plain advance
         const adv = st.tr < 4 && !f?.vertical && Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts).reduce((a, b) => a + b, 0) : null;
-        boxes.push({ op: i, x0: bb.minX(i) * vp.width, y0: bb.minY(i) * vp.height, x1: bb.maxX(i) * vp.width, y1: bb.maxY(i) * vp.height, stroke, form: st.form, ord, adv });
+        // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
+        const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv });
       }
     }
     boxes.shows = shows;
@@ -168,9 +170,8 @@ export async function textOpBoxes(page) {
 
 // Render a region with the glyphs of `skip` ops made invisible. Their pen
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
-// the same text object stays exactly where it was. `reveal` paints invisible
-// (Tr 3) text as filled, to see where its glyphs are.
-export async function renderWithout(page, { scale, rect, skip, reveal = false }) {
+// the same text object stays exactly where it was.
+export async function renderWithout(page, { scale, rect, skip }) {
   const p2 = await editPage(page);
   return serial(async () => {
     const swapped = new Map();
@@ -186,10 +187,6 @@ export async function renderWithout(page, { scale, rect, skip, reveal = false })
       if (swapped.size) restore();
       const fn = list.fnArray[i], args = list.argsArray[i];
       trackText(st, stack, fn, args);
-      if (reveal && fn === OPS.setTextRenderingMode && args[0] === 3) {
-        swapped.set(i, args);
-        list.argsArray[i] = [0];
-      }
       if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
         list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];

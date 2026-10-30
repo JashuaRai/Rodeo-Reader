@@ -29,7 +29,7 @@ Coordinates are PDF points with a **bottom-left origin, in displayed page space*
 |---|---|---|
 | struct_layers.pdf | 1 (300x200) | Optional content: blue rect in a layer that is /OFF by default, green rect in a visible layer |
 | struct_layers_b.pdf | 1 (300x200) | Same with `/BaseState /OFF` and the green layer listed in `/ON` (red rect hidden) |
-| struct_forms.pdf | 2 (400x500) | Blue stamp needing /BBox + /Matrix, screen-only red square, link, text fields `erase` / `keep` / `page2`, AcroForm /DA /DR, OutputIntents, Lang, ViewerPreferences, PageLabels, XMP, MarkInfo, named destination + bookmark to page 2 |
+| struct_forms.pdf | 2 (400x500) | Blue stamp needing /BBox + /Matrix, screen-only red square, link, text fields `erase` / `keep` / `page2`, AcroForm /DA /DR, OutputIntents, Lang, ViewerPreferences, PageLabels, XMP, MarkInfo, named destination + bookmark to page 2, /OpenAction and a page-2 link to page 1 |
 | struct_paths.pdf | 1 | `q cm re f Q` boxes between text lines: pdf.js merges them when rendering, so render and getOperatorList() indices differ |
 | struct_ocrform.pdf | 1 | Invisible (Tr 3) words in a form XObject and in the page content, one Tj per word, plus visible words |
 | struct_adobergb.png | 300x200 | Solid (120,180,100) with an Adobe RGB (1998) iCCP profile |
@@ -119,3 +119,4 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_buttons.pdf | 1 (400x400) | No /AP: check box on-state /Approved (checked), radio group with option 0 selected, empty signature field; /NeedAppearances |
 | struct_mixedap.pdf | 2 (400x400) | Field `shared` on both pages: page 1 Courier-Bold appearance, page 2 none |
 | struct_docjs_a.pdf / struct_docjs_b.pdf | 1 (400x400) | Document JavaScript `doubleInput()` used by `output`, /OpenAction, catalog /AA, a field named `SUM`; b has an empty /CO |
+| struct_js_a.pdf / struct_js_b.pdf | 1 (400x400) | Colliding document scripts (`var twice = function` vs `function twice`, `obj.twice()`, `{twice: ...}`, `var alias = twice`), same-key attachments, /AP name tree and /AF in b |

@@ -64,6 +64,8 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
   const item = ctx.register(ctx.obj({ Title: PDFString.of('Page two'), Parent: outline, Dest: [p2.ref, 'Fit'] }));
   ctx.assign(outline, ctx.obj({ Type: 'Outlines', First: item, Last: item, Count: 1 }));
   cat.set(N('Outlines'), outline);
+  cat.set(N('OpenAction'), ctx.obj([p1.ref, 'Fit']));
+  annot(p2, { Subtype: 'Link', Rect: [40, 100, 140, 120], Border: [0, 0, 0], A: { S: 'GoTo', D: [p1.ref, 'Fit'] } });
   const xmp = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Structure fixture</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>';
   cat.set(N('Metadata'), ctx.register(ctx.stream(xmp, { Type: 'Metadata', Subtype: 'XML' })));
   const srgb = readFileSync('/System/Library/ColorSync/Profiles/sRGB Profile.icc');
@@ -234,6 +236,33 @@ for (const [file, n, co] of [['struct_docjs_a.pdf', 10, true], ['struct_docjs_b.
   writeFileSync(out(file), await d.save());
 }
 
+// Document scripts that collide when combined: a function expression and a
+// declaration of the same name, a method and an object key with that name,
+// an alias; attachments with the same key, an /AP name tree, /AF.
+for (const [file, js, calc, input] of [
+  ['struct_js_a.pdf', 'var twice = function() { return this.getField("input").value * 2; };', 'event.value = twice();', '5'],
+  ['struct_js_b.pdf', 'function twice() { return 20; } var obj = { twice: function() { return 7; } }; var alias = twice; // twice()', 'event.value = obj.twice() + alias();', '9'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const ctx = d.context;
+  const form = d.getForm();
+  const i = form.createTextField('input');
+  i.setText(input);
+  i.addToPage(p, { x: 50, y: 300, width: 100, height: 30 });
+  const o = form.createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), ctx.obj({ C: { S: 'JavaScript', JS: PDFString.of(calc) } }));
+  const spec = (name, text) => ctx.register(ctx.obj({ Type: 'Filespec', F: PDFString.of(name), UF: PDFString.of(name), EF: { F: ctx.register(ctx.stream(text, { Type: 'EmbeddedFile' })) } }));
+  const names = { JavaScript: { Names: [PDFString.of('helpers'), ctx.register(ctx.obj({ S: 'JavaScript', JS: PDFString.of(js) }))] }, EmbeddedFiles: { Names: [PDFString.of('notes.txt'), spec('notes.txt', `notes from ${file}`)] } };
+  if (file.endsWith('b.pdf')) {
+    names.AP = { Names: [PDFString.of('stampB'), ctx.register(ctx.flateStream('0 0 1 rg 0 0 10 10 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] }))] };
+    d.catalog.set(N('AF'), ctx.obj([spec('source.xml', '<b/>')]));
+  }
+  d.catalog.set(N('Names'), ctx.obj(names));
+  writeFileSync(out(file), await d.save());
+}
+
 // Seven invisible (Tr 3) words in one text-show operator, as some OCR writes lines.
 {
   const d = await PDFDocument.create();
@@ -287,4 +316,4 @@ for (const [file, n, co] of [['struct_docjs_a.pdf', 10, true], ['struct_docjs_b.
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

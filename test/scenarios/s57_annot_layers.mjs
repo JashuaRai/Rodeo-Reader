@@ -97,6 +97,21 @@ print(json.dumps([[name(a) for a in pg.get('/Annots',[]) if a.get('/Subtype')=='
   if (m3[0] < 50) throw new Error('check box mark lost when baked under an edit: ' + m3[0]);
   await t.close();
 
+  // a radio button under an edit: the whole group is baked, none left half-working
+  t = await launch('test/fixtures/struct_buttons.pdf');
+  await addPatches(t, 0, [{ x: 138, y: 58, w: 8, h: 8 }]); // corner of option A
+  out = '/tmp/ls_s57g.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const rg = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);af=p.Root.AcroForm
+print(json.dumps(dict(fields=[str(f.T) for f in af.Fields],widgets=sum(1 for a in p.pages[0].obj.get('/Annots',[]) if a.get('/Subtype')=='/Widget'))))`, out);
+  const m4 = marks(gsRender(out, 1, 144, '/tmp/ls_s57g.png'));
+  console.log('radio bake', JSON.stringify(rg), m4);
+  if (rg.fields.includes('choice') || rg.widgets !== 2) throw new Error('radio group split by an edit: ' + JSON.stringify(rg));
+  if (m4[1] < 500 || m4[2] > 500) throw new Error('baked radio group shows the wrong selection: ' + m4);
+  await t.close();
+
   // page 1 has its own appearance; generating page 2's must not replace it
   t = await launch('test/fixtures/struct_mixedap.pdf');
   const app0 = await appRender(t, 0, 2, '/tmp/ls_s57f_app0.png');

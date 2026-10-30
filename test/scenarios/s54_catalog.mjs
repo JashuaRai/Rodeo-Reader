@@ -1,6 +1,7 @@
 // Document-level entries survive Save: document info, form field values, output intents, language, viewer
 // preferences, XMP metadata, bookmarks and named destinations (pointing at the
-// output pages), page labels (only while the pages are unchanged).
+// output pages), page labels (only while the pages are unchanged); open
+// actions and links to a page that was removed go.
 import { qpdfCheck, py, addPatches } from '../pdfcheck.mjs';
 const check = (pdf) => py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);r=p.Root
@@ -10,6 +11,9 @@ def at(d): return pages.index(d[0].objgen) if isinstance(d[0], pikepdf.Dictionar
 o['dest']=at(r.Names.Dests.Names[1]) if '/Names' in r else None
 o['outline']=at(r.Outlines.First.Dest) if '/Outlines' in r else None
 o['title']=str(p.docinfo.get('/Title',''))
+oa=r.get('/OpenAction')
+o['open']=None if oa is None else (pages.index(oa[0].objgen) if isinstance(oa[0], pikepdf.Dictionary) and oa[0].objgen in pages else 'dead')
+o['links']=[sum(1 for a in pg.obj.get('/Annots',[]) if a.get('/Subtype')=='/Link' and '/A' in a and a.A.get('/S')=='/GoTo') for pg in p.pages]
 o['keep']=str(next((f.get('/V','') for f in r.AcroForm.Fields if str(f.T)=='keep'), '')) if '/AcroForm' in r else ''
 print(json.dumps(o))`, pdf);
 export default async ({ launch }) => {
@@ -28,6 +32,9 @@ export default async ({ launch }) => {
   }
   if (a.title !== 'Structure fixture' || b.title !== 'Structure fixture') throw new Error('document title lost: ' + a.title);
   if (a.keep !== 'KEEP ME') throw new Error('form field value lost: ' + a.keep);
+  // page 1 removed: the open action and the link to it go, nothing points at null
+  if (a.open !== 0 || b.open !== null) throw new Error(`open action: ${a.open} / after removing its page ${b.open}`);
+  if (a.links.join() !== '0,1' || b.links.join() !== '0') throw new Error('link to a removed page kept: ' + b.links);
   if (a.dest !== 1 || a.outline !== 1) throw new Error(`named destination / bookmark lost or not on output page 2: ${a.dest} ${a.outline}`);
   if (b['/PageLabels']) throw new Error('page labels kept after a page was removed');
   if (!b['/OutputIntents'] || !b['/Lang']) throw new Error('catalog entries lost after removing a page');

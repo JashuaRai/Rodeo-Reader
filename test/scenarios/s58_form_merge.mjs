@@ -1,7 +1,8 @@
 // Combining PDFs with forms: a field name already used by an earlier source
 // gets a suffix (both fields keep their own values) and that source's scripts
 // follow the new names; document JavaScript is kept and merged (a function a
-// later source declares again is renamed there); /CO merges in source order
+// later source declares again is renamed there, as an identifier only) and
+// every other name tree and /AF is merged too; /CO merges in source order
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
 import { qpdfCheck, addSource, addPatches, py } from '../pdfcheck.mjs';
@@ -93,5 +94,29 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   if (two.js['helpers (2)'] !== 'function doubleInput_2() { return this.getField("input_2").value * 2; }') throw new Error('second document script not merged/renamed: ' + two.js['helpers (2)']);
   if (two.fields.output !== 'event.value = doubleInput();' || two.fields.output_2 !== 'event.value = doubleInput_2();') throw new Error('calculations call the wrong helper: ' + JSON.stringify(two.fields));
   if (two.fields.total_2 !== 'AFSimple_Calculate("SUM", new Array ("output_2", "SUM_2"));') throw new Error('operation name renamed or field list not: ' + two.fields.total_2);
+  await t.close();
+
+  // colliding top-level names: renamed as identifiers, not as properties or keys
+  t = await launch('test/fixtures/struct_js_a.pdf');
+  await addSource(t, fx('struct_js_b.pdf'));
+  out = '/tmp/ls_s58g.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const j = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);r=p.Root;n=r.Names
+pairs=lambda t:[str(t.Names[i]) for i in range(0,len(t.Names),2)]
+print(json.dumps(dict(js=[str(n.JavaScript.Names[i+1].JS) for i in range(0,len(n.JavaScript.Names),2)],
+  calc={str(f.T):str(f.AA.C.JS) for f in r.AcroForm.Fields if '/AA' in f},
+  files=pairs(n.EmbeddedFiles),ap=pairs(n.AP) if '/AP' in n else [],af=len(r.get('/AF',[])))))`, out);
+  console.log(JSON.stringify(j));
+  if (j.js[1] !== 'function twice_2() { return 20; } var obj = { twice: function() { return 7; } }; var alias = twice_2; // twice()') throw new Error('second script renamed wrongly: ' + j.js[1]);
+  const vm = await import('node:vm');
+  const values = { input: 5, input_2: 9 };
+  const ctxJs = vm.createContext({ event: {}, getField: (n) => ({ value: values[n] }) });
+  for (const js of j.js) vm.runInContext(js.replaceAll('this.getField', 'getField'), ctxJs);
+  const run = (name) => (vm.runInContext(j.calc[name], ctxJs), ctxJs.event.value);
+  const got = [run('output'), run('output_2')];
+  if (got.join() !== '10,27') throw new Error('calculations give ' + got + ', expected 10,27');
+  if (j.files.join() !== 'notes.txt,notes.txt (2)' || j.ap.join() !== 'stampB' || j.af !== 1) throw new Error('name trees / associated files not merged: ' + JSON.stringify(j));
   console.log('ok merged forms');
 };
