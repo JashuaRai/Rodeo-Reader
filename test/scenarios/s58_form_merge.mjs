@@ -1,7 +1,8 @@
 // Combining PDFs with forms: a field name already used by an earlier source
-// gets a suffix (both fields keep their own values), and widgets on pages left
-// out of the output are dropped from their field.
-import { qpdfCheck, addSource, py } from '../pdfcheck.mjs';
+// gets a suffix (both fields keep their own values) and that source's scripts
+// follow the new names; /CO merges in source order and loses fields that are
+// gone; widgets on pages left out of the output are dropped from their field.
+import { qpdfCheck, addSource, addPatches, py } from '../pdfcheck.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const fields = (pdf) => py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);pages=[pg.obj.objgen for pg in p.pages]
@@ -33,5 +34,34 @@ export default async ({ launch }) => {
   const b = fields(out);
   console.log(JSON.stringify(b));
   if (b.length !== 1 || b[0].pages.join() !== '0' || b[0].value !== 'BOTH PAGES') throw new Error('widget of the removed page kept: ' + JSON.stringify(b));
+  await t.close();
+
+  const calc = (pdf) => py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);af=p.Root.AcroForm
+print(json.dumps(dict(fields={str(f.T):dict(v=str(f.V),js=str(f.AA.C.JS) if '/AA' in f else None) for f in af.Fields},co=[str(f.T) for f in af.get('/CO',[])],coInFields=all(any(c.objgen==f.objgen for f in af.Fields) for c in af.get('/CO',[])))))`, pdf);
+  t = await launch('test/fixtures/struct_calc_a.pdf');
+  await addSource(t, root + 'test/fixtures/struct_calc_b.pdf');
+  out = '/tmp/ls_s58c.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const c = calc(out);
+  console.log(JSON.stringify(c));
+  const f = c.fields;
+  if (f.input?.v !== '5' || f.input_2?.v !== '7') throw new Error('values mixed up: ' + JSON.stringify(f));
+  if (f.output.js !== 'event.value = this.getField("input").value * 2;') throw new Error('first source script changed: ' + f.output.js);
+  if (f.output_2.js !== 'event.value = this.getField("input_2").value * 2;') throw new Error('renamed source script still reads the old field: ' + f.output_2.js);
+  if (f.total_2.js !== 'AFSimple_Calculate("SUM", new Array ("input_2", "output_2"));') throw new Error('AFSimple field list not renamed: ' + f.total_2.js);
+  if (c.co.join() !== 'output,total,output_2,total_2' || !c.coInFields) throw new Error('/CO not merged: ' + c.co);
+  await t.close();
+
+  // a calculated field baked away by an edit leaves /CO
+  t = await launch('test/fixtures/struct_calc_a.pdf');
+  await addPatches(t, 0, [{ x: 40, y: 160, w: 220, h: 50 }]); // over 'output' (pdf y 300-330)
+  out = '/tmp/ls_s58d.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const d = calc(out);
+  console.log(JSON.stringify(d));
+  if ('output' in d.fields || d.co.join() !== 'total' || !d.coInFields) throw new Error('/CO keeps a removed field: ' + JSON.stringify(d));
   console.log('ok merged forms');
 };

@@ -134,6 +134,42 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
   writeFileSync(out('struct_kids.pdf'), await d.save());
 }
 
+// A filled text field without an appearance stream (/NeedAppearances true):
+// viewers draw it from /V and /DA.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 500]);
+  const form = d.getForm();
+  const f = form.createTextField('noap');
+  f.setText('NO APPEARANCE');
+  f.addToPage(p, { x: 50, y: 300, width: 250, height: 40 });
+  form.acroForm.dict.set(N('NeedAppearances'), d.context.obj(true));
+  form.acroForm.dict.set(N('DR'), d.context.obj({ Font: { Helv: (await d.embedFont(StandardFonts.Helvetica)).ref } }));
+  await d.save(); // let pdf-lib finish the field, then strip its appearance
+  for (const w of f.acroField.getWidgets()) w.dict.delete(N('AP'));
+  f.acroField.dict.set(N('DA'), PDFString.of('/Helv 18 Tf 0 g'));
+  writeFileSync(out('struct_noap.pdf'), await d.save({ updateFieldAppearances: false }));
+}
+
+// Calculated fields: output = input * 2, total = SUM(input, output), with /CO.
+for (const [file, input] of [['struct_calc_a.pdf', '5'], ['struct_calc_b.pdf', '7']]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 500]);
+  const form = d.getForm();
+  const field = (name, value, y, js) => {
+    const f = form.createTextField(name);
+    f.setText(value);
+    f.addToPage(p, { x: 50, y, width: 200, height: 30 });
+    if (js) f.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(js) } }));
+    return f.acroField.ref;
+  };
+  field('input', input, 400);
+  const o = field('output', String(input * 2), 300, 'event.value = this.getField("input").value * 2;');
+  const t = field('total', String(input * 3), 200, 'AFSimple_Calculate("SUM", new Array ("input", "output"));');
+  form.acroForm.dict.set(N('CO'), d.context.obj([o, t]));
+  writeFileSync(out(file), await d.save());
+}
+
 // Seven invisible (Tr 3) words in one text-show operator, as some OCR writes lines.
 {
   const d = await PDFDocument.create();
@@ -187,4 +223,4 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

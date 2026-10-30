@@ -70,7 +70,8 @@ export function cleanNames(pdf) {
   const bad = py(`import sys,json,re,pikepdf
 p=pikepdf.open(sys.argv[1]);bad=[]
 for i,pg in enumerate(p.pages):
-  cs=pg.Contents if isinstance(pg.Contents,pikepdf.Array) else [pg.Contents]
+  c=pg.obj.get('/Contents')
+  cs=[] if c is None else c if isinstance(c,pikepdf.Array) else [c]
   if any(re.search(rb'(^|[\\s\\]])//', c.read_bytes()) for c in cs): bad.append(i+1)
 print(json.dumps(bad))`, pdf);
   if (bad.length) throw new Error(`invalid "//" names in page content of ${pdf}, page(s) ${bad}`);

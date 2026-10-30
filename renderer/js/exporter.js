@@ -1,5 +1,9 @@
 // Saving: vector PDF with edits overlaid, flattened PDF, or images.
-import { PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees } from '../vendor/pdf-lib.mjs';
+import {
+  PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees,
+  createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
+  PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
+} from '../vendor/pdf-lib.mjs';
 import { renderComposite, rasterizeObject, layoutText, drawLayers } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
@@ -292,7 +296,7 @@ function bakeAnnot(out, pg, a, st, src) {
 
 // Annotations a viewer would paint over an edit get painted into the page
 // instead, under the overlays (as the app shows them), and are removed.
-function flattenAnnots(out, pg, hits, st, src) {
+async function flattenAnnots(out, pg, hits, st, src) {
   const annots = pg.node.Annots();
   if (!annots || !hits.length) return;
   const ctx = out.context;
@@ -306,7 +310,8 @@ function flattenAnnots(out, pg, hits, st, src) {
     if (!r || r.length < 4 || sub === '/Popup' || drop.has(ref)) { keep.push(ref); continue; }
     const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
     if (!hits.some((h) => overlaps(h, rect))) { keep.push(ref); continue; }
-    const draw = bakeAnnot(out, pg, a, st, src);
+    let draw = bakeAnnot(out, pg, a, st, src);
+    if (draw == null && sub === '/Widget' && (await fieldAppearance(out, ref, st))) draw = bakeAnnot(out, pg, a, st, src);
     if (draw == null) { keep.push(ref); continue; } // no appearance to bake: stays interactive
     ops += draw;
     drop.add(ref);
@@ -444,11 +449,31 @@ async function sourceFor(st, doc, key) {
   return st.srcs.get(key);
 }
 
+// Give the field of widget `ref` appearance streams, the way a viewer draws
+// it from /V and /DA when they're missing. True if it could.
+const FIELD_KINDS = [[PDFAcroPushButton, PDFButton], [PDFAcroCheckBox, PDFCheckBox], [PDFAcroComboBox, PDFDropdown], [PDFAcroListBox, PDFOptionList], [PDFAcroText, PDFTextField], [PDFAcroRadioButton, PDFRadioGroup]];
+async function fieldAppearance(out, ref, st) {
+  try {
+    let dict = out.context.lookup(ref);
+    if (!dict.get(N('T')) && dict.get(N('Parent'))) ref = dict.get(N('Parent'));
+    dict = out.context.lookup(ref);
+    const acro = createPDFAcroField(dict, ref);
+    const Kind = FIELD_KINDS.find(([A]) => acro instanceof A)?.[1];
+    if (!Kind) return false;
+    st.helv ||= await out.embedFont(StandardFonts.Helvetica);
+    Kind.of(acro, ref, out).defaultUpdateAppearances(st.helv);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A second appearance of the same source page gets its own annotation
 // objects (an annotation belongs to one page). Form widgets stay interactive
-// on the first copy only; later copies get their appearance painted in.
+// on the first copy only; later copies get their appearance painted in
+// (generated first if the widget has none, as with /NeedAppearances).
 // Returns that content, to add once the page content is final.
-function separateAnnots(out, pg, st, src) {
+async function separateAnnots(out, pg, st, src) {
   const annots = pg.node.Annots();
   if (!annots) return '';
   const own = [];
@@ -459,7 +484,9 @@ function separateAnnots(out, pg, st, src) {
     const sub = a.lookup(N('Subtype'))?.asString();
     if (sub === '/Popup') continue;
     if (sub === '/Widget') {
-      ops += bakeAnnot(out, pg, a, st, src) || '';
+      let draw = bakeAnnot(out, pg, a, st, src);
+      if (draw == null && (await fieldAppearance(out, r, st))) draw = bakeAnnot(out, pg, a, st, src);
+      ops += draw || '';
       continue;
     }
     const c = a.clone(out.context);
@@ -535,32 +562,40 @@ async function finishCatalog(st, doc, flatten) {
   // forms: fields with a widget on an output page, minus flattened widgets
   let form = null;
   const names = new Set();
+  const co = [];
   for (const s of used) {
     if (!s.af) continue;
     const onPages = new Set();
     for (const i of s.copied) for (const r of items(s.pages[i].node.Annots())) onPages.add(String(r));
-    const seen = new Set();
+    const seen = new Map();
     const live = (r) => {
-      if (seen.has(String(r))) return false;
-      seen.add(String(r));
-      const kids = s.pdf.context.lookup(r)?.lookup?.(N('Kids'));
-      return kids instanceof PDFArray ? kids.asArray().some(live) : onPages.has(String(r));
+      if (!seen.has(String(r))) {
+        seen.set(String(r), false);
+        const kids = s.pdf.context.lookup(r)?.lookup?.(N('Kids'));
+        seen.set(String(r), kids instanceof PDFArray ? kids.asArray().map(live).some(Boolean) : onPages.has(String(r)));
+      }
+      return seen.get(String(r));
     };
     const fields = items(s.af.lookup(N('Fields'))).filter(live).map((r) => s.copier.copy(r));
-    // a field name taken by an earlier source gets a suffix, so both fields keep their own values
+    // calculation order, in source order
+    co.push(...items(s.af.lookup(N('CO'))).filter(live).map((r) => s.copier.copy(r)));
+    // a field name taken by an earlier source gets a suffix, so both fields
+    // keep their own values; that source's scripts are told the new names
+    const renamed = new Map(), own = new Set();
     for (const r of fields) {
       const f = ctx.lookup(r);
       const t = f?.lookup?.(N('T'))?.decodeText?.();
       if (t == null) continue;
+      own.add(t);
       let name = t;
       for (let n = 2; names.has(name); n++) name = `${t}_${n}`;
-      if (name !== t) f.set(N('T'), PDFHexString.fromText(name));
+      if (name !== t) f.set(N('T'), PDFHexString.fromText(name)), renamed.set(t, name);
       names.add(name);
     }
+    if (renamed.size) renameInScripts(ctx, fields, renamed, own);
     if (!form) {
       const af = s.af.clone();
-      af.delete(N('Fields'));
-      af.delete(N('XFA')); // an XFA form would replace the edited pages in Acrobat
+      for (const k of ['Fields', 'CO', 'XFA']) af.delete(N(k)); // an XFA form would replace the edited pages in Acrobat
       form = s.copier.copy(af);
       form.set(N('Fields'), ctx.obj(fields));
     } else {
@@ -579,22 +614,74 @@ async function finishCatalog(st, doc, flatten) {
   if (form) {
     // widgets must sit on an output page: flattened ones and ones on pages left out go
     const onOut = new Set(out.getPages().flatMap((p) => items(p.node.Annots()).map(String)));
+    const kept = new Set();
     const prune = (r) => {
       const f = ctx.lookup(r);
       const kids = f?.lookup?.(N('Kids'));
+      let keep;
       if (kids instanceof PDFArray) {
         const left = kids.asArray().filter(prune);
         f.set(N('Kids'), ctx.obj(left));
-        return left.length > 0;
-      }
-      return f?.lookup?.(N('Subtype')) === N('Widget') ? onOut.has(String(r)) : !st.removed.has(r);
+        keep = left.length > 0;
+      } else keep = f?.lookup?.(N('Subtype')) === N('Widget') ? onOut.has(String(r)) : !st.removed.has(r);
+      if (keep) kept.add(String(r));
+      return keep;
     };
     const fields = form.lookup(N('Fields')).asArray().filter(prune);
     form.set(N('Fields'), ctx.obj(fields));
-    const co = form.lookup(N('CO'));
-    if (co instanceof PDFArray) form.set(N('CO'), ctx.obj(co.asArray().filter((r) => !st.removed.has(r))));
+    const order = co.filter((r) => kept.has(String(r)));
+    if (co.length) form.set(N('CO'), ctx.obj(order));
     cat.set(N('AcroForm'), ctx.register(form));
   }
+}
+
+// After fields of a later source were renamed (`renamed`: old -> new name),
+// rewrite field names in that source's JavaScript actions: string literals
+// such as getField("total") or AFSimple_Calculate("SUM", "a, b") whose every
+// comma-separated part is a field of the source (`own`, by original name, or
+// a dotted path below one) get the new names.
+// ponytail: a literal that merely equals a field name is renamed too.
+function renameInScripts(ctx, fields, renamed, own) {
+  const swap = (body) => {
+    const parts = body.split(',');
+    const tops = parts.map((p) => p.trim().split('.')[0]);
+    if (!tops.every((t) => own.has(t)) || !tops.some((t) => renamed.has(t))) return null;
+    return parts.map((p) => {
+      const t = p.trim(), top = t.split('.')[0];
+      return renamed.has(top) ? p.replace(t, renamed.get(top) + t.slice(top.length)) : p;
+    }).join(',');
+  };
+  const fix = (js) => js.replace(/(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g, (m, q, body) => {
+    const r = swap(body);
+    return r == null ? m : q + r + q;
+  });
+  const seen = new Set();
+  const action = (ref) => {
+    const a = ctx.lookup(ref);
+    if (!(a instanceof PDFDict) || seen.has(a)) return;
+    seen.add(a);
+    if (a.get(N('S')) === N('JavaScript')) {
+      const js = ctx.lookup(a.get(N('JS')));
+      if (js instanceof PDFStream) {
+        try {
+          a.set(N('JS'), ctx.register(ctx.flateStream(bytesOf(fix(latin1(decodePDFRawStream(js).decode()))))));
+        } catch {}
+      } else if (js?.decodeText) a.set(N('JS'), PDFHexString.fromText(fix(js.decodeText())));
+    }
+    const next = a.get(N('Next'));
+    if (ctx.lookup(next) instanceof PDFArray) ctx.lookup(next).asArray().forEach(action);
+    else if (next) action(next);
+  };
+  const field = (ref) => {
+    const f = ctx.lookup(ref);
+    if (!(f instanceof PDFDict) || seen.has(f)) return;
+    seen.add(f);
+    const aa = f.lookupMaybe(N('AA'), PDFDict);
+    if (aa) for (const [, v] of aa.entries()) action(v);
+    if (f.get(N('A'))) action(f.get(N('A')));
+    items(f.lookup(N('Kids'))).forEach(field);
+  };
+  fields.forEach(field);
 }
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
@@ -635,7 +722,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       src.copied.add(page.index);
       pg = PDFPage.of(node, ref, out);
       out.addPage(pg);
-      if (repeat) baked = separateAnnots(out, pg, st, src);
+      if (repeat) baked = await separateAnnots(out, pg, st, src);
       const vp = baseViewport(page.pdfPage);
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
@@ -679,7 +766,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
         return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
       });
-      flattenAnnots(out, pg, hits, st, src);
+      await flattenAnnots(out, pg, hits, st, src);
     }
     for (const ov of overlays) {
       const emb = await out.embedPng(await canvasBytes(ov.canvas));
@@ -691,7 +778,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       pg.drawImage(emb, { x: px, y: py, width: Math.hypot(qx - px, qy - py), height: Math.hypot(tx - px, ty - py), rotate: degrees(rot0) });
     }
     if (page.objects.some((o) => o.kind === 'text')) {
-      textFont ||= await out.embedFont(StandardFonts.Helvetica);
+      textFont ||= st.helv ||= await out.embedFont(StandardFonts.Helvetica);
       const name = String(pg.node.newFontDictionary('LsText', textFont.ref)); // '/LsText-…'
       addContent(out, pg, page.objects.map((o) => textLayer(page, o, toPdf, textFont, name)).join(''));
     }

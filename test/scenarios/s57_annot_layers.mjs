@@ -1,7 +1,7 @@
 // Baked annotation appearances keep the annotation's optional content: a stamp
 // in a layer that is off (directly or through a membership dictionary) stays
 // hidden next to an edit. Widgets on a page shown twice stay visible on both
-// copies (interactive on the first).
+// copies (interactive on the first), also when they have no appearance stream.
 import { qpdfCheck, cleanNames, gsRender, pixels, appRender, diffShare, addPatches, repeatPage, py } from '../pdfcheck.mjs';
 const white = (p) => p.every((v) => v > 245);
 const red = (p) => p[0] > 200 && p[1] < 60 && p[2] < 60;
@@ -38,5 +38,25 @@ print(json.dumps(dict(widgets=w,P=[pages.index(k.P) if '/P' in k else -1 for k i
   console.log(JSON.stringify(r));
   if (!r.widgets[1].includes('page2') || r.widgets[2].length) throw new Error('field should stay interactive on the first copy only: ' + JSON.stringify(r.widgets));
   if (JSON.stringify(r.P) !== '[1]') throw new Error('page2 widget /P: ' + r.P);
+  await t.close();
+
+  // no /AP, /NeedAppearances: the copy gets a generated appearance
+  t = await launch('test/fixtures/struct_noap.pdf');
+  await repeatPage(t, 0);
+  out = '/tmp/ls_s57c.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  cleanNames(out);
+  const dup = gsRender(out, 2, 144, '/tmp/ls_s57c2.png');
+  const ink = py(`import sys,json,numpy as np;from PIL import Image
+a=np.asarray(Image.open(sys.argv[1]).convert('L'))[int(160*2):int(200*2),int(50*2):int(300*2)]
+print(json.dumps(int((a<128).sum())))`, dup);
+  const [vsFirst] = diffShare(gsRender(out, 1, 144, '/tmp/ls_s57c1.png'), dup, 32);
+  const [vsApp] = diffShare(await appRender(t, 1, 2, '/tmp/ls_s57c_app.png'), dup);
+  console.log('no-AP copy: dark px', ink, 'vs first copy', vsFirst, 'vs app', vsApp);
+  if (ink < 500) throw new Error('field without an appearance vanished from the repeated page');
+  if (vsFirst > 0.0002) throw new Error(`copies render differently: ${(vsFirst * 100).toFixed(3)}%`);
+  // pdf.js draws its own appearance for /NeedAppearances fields (text padding differs a little)
+  if (vsApp > 0.02) throw new Error(`app and saved copy differ on ${(vsApp * 100).toFixed(2)}% of pixels`);
   console.log('ok annotation layers + repeated page widgets');
 };
