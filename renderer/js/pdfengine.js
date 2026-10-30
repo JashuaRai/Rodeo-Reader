@@ -42,7 +42,8 @@ export async function renderRegion(pdfPage, { scale, rect, filter, record = fals
     transform: [1, 0, 0, 1, -r.x * scale, -r.y * scale],
     operationsFilter: filter || undefined,
     recordOperations: record,
-    annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS,
+    // forms are painted too: there is no HTML form layer, and Save keeps them
+    annotationMode: pdfjsLib.AnnotationMode.ENABLE,
   }).promise;
   return canvas;
 }
@@ -61,40 +62,105 @@ export async function editPage(page) {
   return doc2.getPage(page.index + 1);
 }
 
-// Bounding boxes (units) of every showText op on the edit copy.
+// Text state that decides how far a showText op moves the pen.
+function trackText(st, stack, fn, args) {
+  const setFont = (name, size) => {
+    st.font = name;
+    st.fs = Math.abs(size) || 1;
+    st.dir = size < 0 ? -1 : 1;
+  };
+  if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) stack.push({ ...st });
+  else if ((fn === OPS.restore || fn === OPS.paintFormXObjectEnd) && stack.length) Object.assign(st, stack.pop());
+  else if (fn === OPS.setFont) setFont(args[0], args[1]);
+  else if (fn === OPS.setGState) {
+    for (const [k, v] of args[0] || []) if (k === 'Font' && Array.isArray(v)) setFont(v[0], v[1]);
+  }
+  else if (fn === OPS.setCharSpacing) st.tc = args[0];
+  else if (fn === OPS.setWordSpacing) st.tw = args[0];
+}
+const newTextState = () => ({ font: null, fs: 1, dir: 1, tc: 0, tw: 0 });
+
+// TJ numbers that advance the pen exactly like `glyphs` without painting.
+function blankGlyphs(pdfPage, glyphs, st) {
+  const f = fontObject(pdfPage, st.font);
+  const fm = f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+  return glyphs.map((g) =>
+    typeof g === 'number' ? g : g ? -((g.width || 0) * fm + ((st.tc + (g.isSpace ? st.tw : 0)) * st.dir * 1000) / st.fs) : 0,
+  );
+}
+
+// Bounding boxes (units) of every showText op on the edit copy, invisible
+// (Tr 3) text included. For the exporter each box also gets `adv`, the TJ
+// number that moves the pen the same distance without painting, and an address
+// in the content streams: `ord`, its position among the text-show operators of
+// the page content (form = -1) or of the `form`-th form XObject the page
+// content paints (-1 deeper down and in annotations). `boxes.shows[form + 1]`
+// counts those operators and `boxes.forms` the forms, so the exporter can check
+// it reads the same streams.
 export async function textOpBoxes(page) {
   const p2 = await editPage(page);
   if (p2._lsTextOps) return p2._lsTextOps;
   return serial(async () => {
     const vp = baseViewport(p2);
-    if (!p2.recordedBBoxes) await renderRegion(p2, { scale: 1, record: true });
+    // Indices must be those of the render's own operator list: that's what the
+    // bboxes and renderWithout's filter use, and rendering optimizes the list
+    // (merged path ops), so getOperatorList() indices can differ.
+    // Invisible text is recorded as if filled, so it has a box too.
+    let ol = null;
+    const swapped = [];
+    const filter = (i, list) => {
+      ol = list;
+      if (list.fnArray[i] === OPS.setTextRenderingMode && list.argsArray[i][0] === 3) {
+        swapped.push([i, list.argsArray[i]]);
+        list.argsArray[i] = [0];
+      }
+      return true;
+    };
+    try {
+      await renderRegion(p2, { scale: 1, record: true, filter });
+    } finally {
+      for (const [i, a] of swapped) ol.argsArray[i] = a;
+    }
     const bb = p2.recordedBBoxes;
-    const ol = await p2.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS });
     const boxes = [];
     // Outline drawn around glyphs (text render mode 2 = fill + stroke, common
     // in printed PDFs as a slightly heavier weight), in page units.
-    let st = { tr: 0, lw: 1, s: 1 };
+    let st = { tr: 0, lw: 1, s: 1, depth: 0, form: -1 };
     const stack = [];
+    const ts = newTextState(), tstack = [];
+    const shows = [0];
+    let annots = false;
     const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
-    if (bb) {
+    if (bb && ol) {
       for (let i = 0; i < ol.fnArray.length; i++) {
         const fn = ol.fnArray[i], args = ol.argsArray[i];
+        trackText(ts, tstack, fn, args);
+        if (fn === OPS.beginAnnotation) annots = true;
         if (fn === OPS.save) stack.push({ ...st });
         else if (fn === OPS.restore) st = stack.pop() || st;
         else if (fn === OPS.paintFormXObjectBegin) {
           stack.push({ ...st });
-          if (Array.isArray(args?.[0])) st = { ...st, s: st.s * scaleOf(args[0]) };
+          st = { ...st, depth: st.depth + 1 };
+          if (st.depth === 1 && !annots) shows.push(0), (st.form = shows.length - 2);
+          if (Array.isArray(args?.[0])) st.s *= scaleOf(args[0]);
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args) };
         else if (fn === OPS.setLineWidth) st = { ...st, lw: args[0] };
         else if (fn === OPS.setGState) {
           for (const [k, v] of args[0] || []) if (k === 'LW') st = { ...st, lw: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
-        if (fn !== OPS.showText || i >= bb.length || bb.isEmpty(i)) continue;
+        if (fn !== OPS.showText) continue;
+        const ord = !annots && st.depth <= 1 ? shows[st.form + 1]++ : -1;
+        if (i >= bb.length || bb.isEmpty(i)) continue;
         const stroke = [1, 2, 5, 6].includes(st.tr) ? st.lw * st.s : 0;
-        boxes.push({ op: i, x0: bb.minX(i) * vp.width, y0: bb.minY(i) * vp.height, x1: bb.maxX(i) * vp.width, y1: bb.maxY(i) * vp.height, stroke });
+        const f = fontObject(p2, ts.font);
+        // clipping modes (4-7) and vertical fonts can't be swapped for a plain advance
+        const adv = st.tr < 4 && !f?.vertical && Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts).reduce((a, b) => a + b, 0) : null;
+        boxes.push({ op: i, x0: bb.minX(i) * vp.width, y0: bb.minY(i) * vp.height, x1: bb.maxX(i) * vp.width, y1: bb.maxY(i) * vp.height, stroke, form: st.form, ord, adv });
       }
     }
+    boxes.shows = shows;
+    boxes.forms = shows.length - 1;
     p2._lsTextOps = boxes;
     return boxes;
   });
@@ -108,11 +174,7 @@ export async function renderWithout(page, { scale, rect, skip }) {
   return serial(async () => {
     const swapped = new Map();
     let ol = null;
-    let st = { fs: 1, dir: 1, tc: 0, tw: 0 };
-    const setFont = (size) => {
-      st.fs = Math.abs(size) || 1;
-      st.dir = size < 0 ? -1 : 1;
-    };
+    const st = newTextState();
     const stack = [];
     const restore = () => {
       for (const [i, a] of swapped) ol.argsArray[i] = a;
@@ -122,20 +184,10 @@ export async function renderWithout(page, { scale, rect, skip }) {
       ol = list;
       if (swapped.size) restore();
       const fn = list.fnArray[i], args = list.argsArray[i];
-      if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) stack.push({ ...st });
-      else if ((fn === OPS.restore || fn === OPS.paintFormXObjectEnd) && stack.length) st = stack.pop();
-      else if (fn === OPS.setFont) setFont(args[1]);
-      else if (fn === OPS.setGState) {
-        for (const [k, v] of args[0] || []) if (k === 'Font' && Array.isArray(v)) setFont(v[1]);
-      }
-      else if (fn === OPS.setCharSpacing) st.tc = args[0];
-      else if (fn === OPS.setWordSpacing) st.tw = args[0];
-      else if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
+      trackText(st, stack, fn, args);
+      if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
-        const glyphs = args[0].map((g) =>
-          typeof g === 'number' ? g : g ? -((g.width || 0) + ((st.tc + (g.isSpace ? st.tw : 0)) * st.dir * 1000) / st.fs) : 0,
-        );
-        list.argsArray[i] = [glyphs, ...args.slice(1)];
+        list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];
       }
       return true;
     };

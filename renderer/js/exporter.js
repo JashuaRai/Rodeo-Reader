@@ -1,7 +1,7 @@
 // Saving: vector PDF with edits overlaid, flattened PDF, or images.
-import { PDFDocument, degrees } from '../vendor/pdf-lib.mjs';
-import { renderComposite, rasterizeObject } from './render.js';
-import { baseViewport } from './pdfengine.js';
+import { PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, StandardFonts, decodePDFRawStream, degrees } from '../vendor/pdf-lib.mjs';
+import { renderComposite, rasterizeObject, layoutText, drawLayers } from './render.js';
+import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 
 export async function canvasBytes(c, type = 'image/png', quality = 0.92) {
@@ -63,21 +63,501 @@ async function flatPage(out, page, dpi) {
   pg.setRotation(degrees(page.userRotation));
 }
 
+const N = (k) => PDFName.of(k);
+const num = (v) => String(+v.toFixed(4));
+const latin1 = (b) => {
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return s;
+};
+const bytesOf = (s) => {
+  const b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b;
+};
+const items = (a) => (a instanceof PDFArray ? a.asArray() : []);
+const numbers = (a) => (a instanceof PDFArray ? a.asArray().map((v) => v.asNumber?.() ?? 0) : null);
+
+// Operators of a content stream with the span of each, operands included.
+const DELIMS = '()<>[]{}/%';
+function contentOps(s) {
+  const ops = [];
+  const n = s.length;
+  const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
+  let i = 0, start = -1;
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (ws(c)) { i++; continue; }
+    if (s[i] === '%') { while (i < n && s[i] !== '\n' && s[i] !== '\r') i++; continue; }
+    if (start < 0) start = i;
+    if (s[i] === '(') {
+      for (let d = 0; i < n; i++) {
+        if (s[i] === '\\') i++;
+        else if (s[i] === '(') d++;
+        else if (s[i] === ')' && --d === 0) { i++; break; }
+      }
+      continue;
+    }
+    if (s.startsWith('<<', i) || s.startsWith('>>', i)) { i += 2; continue; }
+    if (s[i] === '<') { i = s.indexOf('>', i) + 1 || n; continue; }
+    if (DELIMS.includes(s[i]) && s[i] !== '/') { i++; continue; }
+    let j = i + 1;
+    while (j < n && !ws(s.charCodeAt(j)) && !DELIMS.includes(s[j])) j++;
+    const tok = s.slice(i, j);
+    i = j;
+    if (tok[0] === '/' || /^[+\-.\d]/.test(tok) || tok === 'true' || tok === 'false' || tok === 'null') continue;
+    ops.push({ op: tok, start, end: i });
+    start = -1;
+    if (tok === 'ID') {
+      // inline image data runs to whitespace + EI
+      const m = /\sEI(?=\s|$)/g;
+      m.lastIndex = i + 1;
+      const r = m.exec(s);
+      i = r ? r.index + 1 : n;
+    }
+  }
+  return ops;
+}
+const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
+
+// Is text op `b` invisible in the app, i.e. do the page's patches hide every
+// pixel it paints? Render its area with and without it, patches on top, and compare.
+async function hiddenByLayers(page, b) {
+  const s = Math.max(2, page.workScale);
+  const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
+  if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
+  const px = [];
+  let w = 1, h = 1;
+  for (const skip of [new Set(), new Set([b.op])]) {
+    const c = await renderWithout(page, { scale: s, rect, skip });
+    const ctx = c.getContext('2d');
+    ({ width: w, height: h } = c);
+    px.push(ctx.getImageData(0, 0, w, h).data);
+    ctx.translate(-rect.x * s, -rect.y * s);
+    drawLayers(ctx, page, s);
+    px.push(ctx.getImageData(0, 0, w, h).data);
+  }
+  const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
+  if (!same(px[0], px[2])) return same(px[1], px[3]);
+  // paints nothing (invisible OCR text, spaces): under the patches if they cover most of its box
+  const c = makeCanvas(w, h);
+  const ctx = c.getContext('2d');
+  ctx.translate(-rect.x * s, -rect.y * s);
+  drawLayers(ctx, page, s);
+  const a = ctx.getImageData(0, 0, w, h).data;
+  let n = 0;
+  for (let i = 3; i < a.length; i += 4) if (a[i] === 255) n++;
+  return n >= 0.75 * w * h;
+}
+
+// Replace the text-show operators at positions `remove` (ordinal -> TJ
+// advance) by plain pen advances, if the stream has `expect` of them.
+function blankShows(s, ops, remove, expect) {
+  if (!remove?.size || ops.filter((o) => SHOWS.has(o.op)).length !== expect) return s; // pdf.js read it differently
+  let k = 0, last = 0;
+  const parts = [];
+  for (const o of ops) {
+    if (!SHOWS.has(o.op)) continue;
+    const adv = remove.get(k++);
+    if (adv === undefined) continue;
+    let rep = `[${num(adv)}] TJ`;
+    if (o.op === "'") rep = 'T* ' + rep;
+    else if (o.op === '"') {
+      const [aw, ac] = s.slice(o.start, o.end).match(/[+\-]?(\d+\.?\d*|\.\d+)/g);
+      rep = `${aw} Tw ${ac} Tc T* ${rep}`;
+    }
+    parts.push(s.slice(last, o.start), rep);
+    last = o.end;
+  }
+  parts.push(s.slice(last));
+  return parts.join('');
+}
+
+// Rewrite the copied page's content so additions start from a clean graphics
+// state, and text-show operators the patches hide completely are replaced by a
+// plain pen advance: what can't be seen can't be found or copied either. That
+// includes text in form XObjects the page paints directly (OCR layers often
+// live there); those forms get a copy private to this page.
+async function rewriteContent(out, pg, page) {
+  const ctx = out.context;
+  const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance)
+  let boxes = null;
+  if (page.layers.length) {
+    boxes = await textOpBoxes(page);
+    for (const b of boxes) {
+      if (b.ord < 0 || b.adv == null || !(await hiddenByLayers(page, b))) continue;
+      if (!remove.has(b.form)) remove.set(b.form, new Map());
+      remove.get(b.form).set(b.ord, b.adv);
+    }
+  }
+  let s;
+  try {
+    const refs = pg.node.get(N('Contents'));
+    const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
+    s = list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n');
+  } catch {
+    // unsupported filter: leave the content alone, isolate it with q/Q
+    const refs = pg.node.get(N('Contents'));
+    const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
+    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream('\nQ\n'))]));
+    return;
+  }
+  const ops = contentOps(s);
+  let depth = 0, inText = false;
+  for (const o of ops) {
+    if (o.op === 'q') depth++;
+    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
+    else if (o.op === 'BT') inText = true;
+    else if (o.op === 'ET') inText = false;
+  }
+  const body = blankShows(s, ops, remove.get(-1), boxes?.shows[0]);
+  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + body + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
+
+  // forms painted by the page content, in order, as pdf.js numbered them
+  if (![...remove.keys()].some((f) => f >= 0)) return;
+  const res = pg.node.Resources();
+  const xo = res?.lookupMaybe(N('XObject'), PDFDict);
+  const forms = ops
+    .filter((o) => o.op === 'Do')
+    .map((o) => s.slice(o.start, o.end).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1])
+    .filter((name) => name && ctx.lookup(xo?.get(N(name))) instanceof PDFStream && xo.lookup(N(name)).dict.get(N('Subtype')) === N('Form'));
+  if (forms.length !== boxes.forms) return;
+  const xo2 = xo.clone(ctx);
+  for (const [f, rm] of remove) {
+    const name = forms[f];
+    if (f < 0 || forms.indexOf(name) !== forms.lastIndexOf(name)) continue; // painted twice: leave it
+    const src = xo.lookup(N(name));
+    let fs;
+    try {
+      fs = latin1(decodePDFRawStream(src).decode());
+    } catch {
+      continue;
+    }
+    const copy = ctx.flateStream(bytesOf(blankShows(fs, contentOps(fs), rm, boxes.shows[f + 1])));
+    for (const [k, v] of src.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
+    xo2.set(N(name), ctx.register(copy));
+  }
+  const res2 = res.clone(ctx);
+  res2.set(N('XObject'), xo2);
+  pg.node.set(N('Resources'), res2);
+}
+
+function addContent(out, pg, ops) {
+  if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
+}
+
+const overlaps = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+// Annotations a viewer would paint over an edit get painted into the page
+// instead, under the overlays (as the app shows them), and are removed.
+function flattenAnnots(out, pg, hits, st, src) {
+  const annots = pg.node.Annots();
+  if (!annots || !hits.length) return;
+  const ctx = out.context;
+  const keep = [];
+  const drop = new Set();
+  let ops = '';
+  for (const ref of annots.asArray()) {
+    const a = ctx.lookup(ref);
+    const r = a instanceof PDFDict && numbers(a.lookup(N('Rect')));
+    const sub = a instanceof PDFDict && a.lookup(N('Subtype'))?.asString();
+    if (!r || r.length < 4 || sub === '/Popup' || drop.has(ref)) { keep.push(ref); continue; }
+    const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+    if (!hits.some((h) => overlaps(h, rect))) { keep.push(ref); continue; }
+    const flags = a.lookup(N('F'))?.asNumber?.() ?? 0;
+    const hidden = flags & (2 | 32); // Hidden, NoView: not shown, so nothing to paint
+    let apRef = a.lookupMaybe(N('AP'), PDFDict)?.get(N('N'));
+    const states = ctx.lookup(apRef);
+    if (states instanceof PDFDict && !(states instanceof PDFStream)) apRef = states.get(a.lookup(N('AS')) || N('Off'));
+    const ap = ctx.lookup(apRef);
+    if (!hidden && !(ap instanceof PDFStream)) { keep.push(ref); continue; } // no appearance to bake: stays interactive
+    if (!hidden) {
+      const d = ap.dict;
+      d.set(N('Type'), N('XObject'));
+      d.set(N('Subtype'), N('Form'));
+      if (!d.get(N('Resources')) && src.dr()) d.set(N('Resources'), src.dr());
+      const bb = numbers(d.lookup(N('BBox'))) || [0, 0, 0, 0];
+      const m = numbers(d.lookup(N('Matrix'))) || [1, 0, 0, 1, 0, 0];
+      const pts = [[bb[0], bb[1]], [bb[2], bb[1]], [bb[0], bb[3]], [bb[2], bb[3]]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      const tx = Math.min(...xs), ty = Math.min(...ys), tw = Math.max(...xs) - tx, th = Math.max(...ys) - ty;
+      if (tw > 0 && th > 0) {
+        const sx = (rect[2] - rect[0]) / tw, sy = (rect[3] - rect[1]) / th;
+        const name = String(pg.node.newXObject('LsAnnot', apRef)); // '/LsAnnot-…'
+        let draw = `q ${num(sx)} 0 0 ${num(sy)} ${num(rect[0] - tx * sx)} ${num(rect[1] - ty * sy)} cm ${name} Do Q\n`;
+        if (!(flags & 4)) draw = `/OC /${screenOnly(out, pg, st)} BDC ${draw}EMC\n`; // not printable: screen only
+        ops += draw;
+      }
+    }
+    drop.add(ref);
+    const popup = a.get(N('Popup'));
+    if (popup) drop.add(popup);
+    if (sub === '/Widget') st.removed.add(ref);
+  }
+  if (!drop.size) return;
+  pg.node.set(N('Annots'), ctx.obj(keep.filter((r) => !drop.has(r))));
+  addContent(out, pg, ops);
+}
+
+// Optional content group that is on for viewing and off for printing.
+function screenOnly(out, pg, st) {
+  st.screenOnly ||= out.context.register(out.context.obj({
+    Type: 'OCG', Name: PDFString.of('Screen-only annotations'),
+    Usage: { Print: { PrintState: 'OFF' }, View: { ViewState: 'ON' } },
+  }));
+  const res = pg.node.Resources();
+  let props = res.lookupMaybe(N('Properties'), PDFDict);
+  if (!props) res.set(N('Properties'), (props = out.context.obj({})));
+  props.set(N('LsScreenOnly'), st.screenOnly);
+  return 'LsScreenOnly';
+}
+
+// Invisible (Tr 3) text over each text object so Find, copy and pdftotext
+// see what the page shows.
+function textLayer(page, o, toPdf, font, fontName) {
+  if (o.kind !== 'text') return '';
+  const ok = new Set(font.getCharacterSet());
+  const lay = layoutText(o);
+  const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
+  let ops = '';
+  for (const ln of lay.lines) {
+    for (const r of ln.runs) {
+      if (!r.text?.trim()) continue;
+      const text = [...r.text].map((ch) => (ok.has(ch.codePointAt(0)) ? ch : '?')).join('');
+      const w = font.widthOfTextAtSize(text, 1), size = r.style.size;
+      if (!w || !size) continue;
+      const x = ln.x + r.x, y = ln.baseline;
+      const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
+      const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
+      ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * r.w) / (w * size))} Tz ${tm} Tm ${font.encodeText(text)} Tj ET\n`;
+    }
+  }
+  return ops;
+}
+
+// Embedded ICC profile of a PNG (iCCP) or JPEG (APP2 ICC_PROFILE), or null.
+async function iccProfile(b, mime) {
+  try {
+    if (mime === 'image/png') {
+      for (let i = 8; i + 8 <= b.length;) {
+        const len = ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+        const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
+        if (type === 'iCCP') {
+          const data = b.subarray(i + 8, i + 8 + len);
+          const z = data.subarray(data.indexOf(0) + 2);
+          return new Uint8Array(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+        }
+        if (type === 'IDAT' || type === 'IEND') return null;
+        i += 12 + len;
+      }
+    } else if (mime === 'image/jpeg') {
+      const parts = [];
+      for (let i = 2; i + 4 < b.length && b[i] === 0xff;) {
+        const marker = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+        if (marker === 0xe2 && String.fromCharCode(...b.subarray(i + 4, i + 15)) === 'ICC_PROFILE') parts[b[i + 16]] = b.subarray(i + 18, i + 2 + len);
+        if (marker === 0xda) break;
+        i += 2 + len;
+      }
+      const got = parts.filter(Boolean);
+      if (got.length) {
+        const out = new Uint8Array(got.reduce((n, p) => n + p.length, 0));
+        let o = 0;
+        for (const p of got) { out.set(p, o); o += p.length; }
+        return out;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+// Tag an embedded image with its source ICC profile, so viewers convert its
+// colors the way the app (Chromium) did when it decoded the file.
+async function tagProfile(out, img, bytes, mime) {
+  const icc = await iccProfile(bytes, mime);
+  if (!icc || icc.length < 20) return;
+  const n = { 'RGB ': 3, GRAY: 1, CMYK: 4 }[String.fromCharCode(...icc.subarray(16, 20))];
+  await img.embed();
+  const d = out.context.lookup(img.ref).dict;
+  const cs = d.get(N('ColorSpace'))?.asString?.();
+  if (n !== { '/DeviceRGB': 3, '/DeviceGray': 1, '/DeviceCMYK': 4 }[cs]) return;
+  const prof = out.context.register(out.context.flateStream(icc, { N: n }));
+  d.set(N('ColorSpace'), out.context.obj([N('ICCBased'), prof]));
+}
+
+// One pdf-lib document + object copier per source PDF. A single copier keeps
+// shared objects (fonts, layers, form fields) shared, and every source page is
+// mapped to its output page up front so /P, /Dest and the like point at the
+// right page (or null for pages left out) instead of dragging in copies.
+async function sourceFor(st, doc, key) {
+  if (!st.srcs.has(key)) {
+    const s = doc.sources.find((x) => x.key === key);
+    const pdf = await PDFDocument.load(s.bytes, { ignoreEncryption: true, updateMetadata: false })
+      .then((d) => (d.isEncrypted ? null : d))
+      .catch(() => null);
+    let src = null;
+    if (pdf) {
+      const copier = PDFObjectCopier.for(pdf.context, st.out.context);
+      const pages = pdf.getPages();
+      for (const p of pages) copier.traversedObjects.set(p.ref, PDFNull);
+      const af = pdf.catalog.lookupMaybe(N('AcroForm'), PDFDict);
+      let dr;
+      src = { key, pdf, copier, pages, out: new Map(), copied: new Set(), af, dr: () => (dr ??= af?.get(N('DR')) ? copier.copy(af.get(N('DR'))) : null) };
+    }
+    st.srcs.set(key, src);
+  }
+  return st.srcs.get(key);
+}
+
+// A second appearance of the same source page gets its own annotation
+// objects (an annotation belongs to one page); form widgets aren't repeated.
+function separateAnnots(out, node, ref) {
+  const annots = node.Annots();
+  if (!annots) return;
+  const own = [];
+  for (const r of annots.asArray()) {
+    const a = out.context.lookup(r);
+    if (!(a instanceof PDFDict)) continue;
+    const sub = a.lookup(N('Subtype'))?.asString();
+    if (sub === '/Widget' || sub === '/Popup') continue;
+    const c = a.clone(out.context);
+    c.delete(N('Popup'));
+    c.set(N('P'), ref);
+    own.push(out.context.register(c));
+  }
+  node.set(N('Annots'), out.context.obj(own));
+}
+
+// Catalog entries: layers, forms and document-level settings of the sources.
+async function finishCatalog(st, doc, flatten) {
+  const { out } = st;
+  const ctx = out.context;
+  const cat = out.catalog;
+  const used = [...st.srcs.values()].filter((s) => s?.copied.size);
+  // document settings come from the first source PDF
+  const firstKey = doc.pages.find((p) => p.source.type === 'pdf')?.source.key;
+  const main = firstKey && (await sourceFor(st, doc, firstKey));
+  if (main) {
+    const mc = main.pdf.catalog;
+    for (const k of ['Lang', 'ViewerPreferences', 'OutputIntents']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
+    const meta = mc.lookup(N('Metadata'));
+    // an XMP PDF/A claim wouldn't hold for the edited file
+    if (meta instanceof PDFStream && !/pdfaid:part/.test(latin1(decodePDFRawStream(meta).decode()))) cat.set(N('Metadata'), main.copier.copy(mc.get(N('Metadata'))));
+    const same = doc.pages.length === main.pages.length && doc.pages.every((p, i) => p.source.key === main.key && p.index === i);
+    if (same && mc.get(N('PageLabels'))) cat.set(N('PageLabels'), main.copier.copy(mc.get(N('PageLabels'))));
+    // document info (title, author, creator, dates, custom keys); /Producer and /ModDate describe this save
+    const info = main.pdf.context.lookup(main.pdf.context.trailerInfo.Info);
+    if (info instanceof PDFDict) {
+      const oi = out.getInfoDict();
+      for (const [k, v] of info.entries()) if (!['/Producer', '/ModDate'].includes(String(k))) oi.set(k, main.copier.copy(v));
+    }
+    // /MarkInfo is left out: it promises a structure tree the output doesn't carry
+    if (!flatten) {
+      // bookmarks and named destinations (page refs already point at output pages)
+      for (const k of ['Outlines', 'Dests']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
+      const dests = mc.lookupMaybe(N('Names'), PDFDict)?.get(N('Dests'));
+      if (dests) cat.set(N('Names'), ctx.obj({ Dests: main.copier.copy(dests) }));
+    }
+  }
+
+  // optional content: union of every source's groups, each keeping its default state
+  const ocgs = [], off = [], order = [], as = [], rb = [], locked = [];
+  for (const s of used) {
+    const oc = s.pdf.catalog.lookupMaybe(N('OCProperties'), PDFDict);
+    if (!oc) continue;
+    const c = s.copier.copy(oc);
+    const mine = items(c.lookup(N('OCGs')));
+    const D = c.lookupMaybe(N('D'), PDFDict);
+    ocgs.push(...mine);
+    if (!D) continue;
+    if (D.lookup(N('BaseState'))?.asString() === '/OFF') {
+      const on = new Set(items(D.lookup(N('ON'))).map(String));
+      off.push(...mine.filter((g) => !on.has(String(g))));
+    } else off.push(...items(D.lookup(N('OFF'))));
+    order.push(...items(D.lookup(N('Order'))));
+    as.push(...items(D.lookup(N('AS'))));
+    rb.push(...items(D.lookup(N('RBGroups'))));
+    locked.push(...items(D.lookup(N('Locked'))));
+  }
+  if (st.screenOnly) {
+    ocgs.push(st.screenOnly);
+    as.push(ctx.obj({ Event: 'Print', OCGs: [st.screenOnly], Category: ['Print'] }));
+  }
+  if (ocgs.length) {
+    const D = ctx.obj({ Name: PDFString.of('Default') });
+    for (const [k, v] of [['OFF', off], ['Order', order], ['AS', as], ['RBGroups', rb], ['Locked', locked]]) if (v.length) D.set(N(k), ctx.obj(v));
+    cat.set(N('OCProperties'), ctx.obj({ OCGs: ocgs, D }));
+  }
+
+  // forms: fields with a widget on an output page, minus flattened widgets
+  let form = null;
+  for (const s of used) {
+    if (!s.af) continue;
+    const onPages = new Set();
+    for (const i of s.copied) for (const r of items(s.pages[i].node.Annots())) onPages.add(String(r));
+    const seen = new Set();
+    const live = (r) => {
+      if (seen.has(String(r))) return false;
+      seen.add(String(r));
+      const kids = s.pdf.context.lookup(r)?.lookup?.(N('Kids'));
+      return kids instanceof PDFArray ? kids.asArray().some(live) : onPages.has(String(r));
+    };
+    const fields = items(s.af.lookup(N('Fields'))).filter(live).map((r) => s.copier.copy(r));
+    if (!form) {
+      const af = s.af.clone();
+      af.delete(N('Fields'));
+      af.delete(N('XFA')); // an XFA form would replace the edited pages in Acrobat
+      form = s.copier.copy(af);
+      form.set(N('Fields'), ctx.obj(fields));
+    } else {
+      for (const f of fields) form.lookup(N('Fields')).push(f);
+      if (s.af.lookup(N('NeedAppearances'))?.asBoolean?.()) form.set(N('NeedAppearances'), s.af.get(N('NeedAppearances')));
+      const fonts = s.dr()?.lookupMaybe?.(N('Font'), PDFDict);
+      let dr = form.lookupMaybe(N('DR'), PDFDict);
+      if (fonts && !dr) form.set(N('DR'), (dr = ctx.obj({})));
+      if (fonts) {
+        let mf = dr.lookupMaybe(N('Font'), PDFDict);
+        if (!mf) dr.set(N('Font'), (mf = ctx.obj({})));
+        for (const [k, v] of fonts.entries()) if (!mf.get(k)) mf.set(k, v);
+      }
+    }
+  }
+  if (form) {
+    const prune = (r) => {
+      const f = ctx.lookup(r);
+      const kids = f?.lookup?.(N('Kids'));
+      if (kids instanceof PDFArray) {
+        const left = kids.asArray().filter(prune);
+        f.set(N('Kids'), ctx.obj(left));
+        return left.length > 0;
+      }
+      return !st.removed.has(r);
+    };
+    const fields = form.lookup(N('Fields')).asArray().filter(prune);
+    form.set(N('Fields'), ctx.obj(fields));
+    const co = form.lookup(N('CO'));
+    if (co instanceof PDFArray) form.set(N('CO'), ctx.obj(co.asArray().filter((r) => !st.removed.has(r))));
+    cat.set(N('AcroForm'), ctx.register(form));
+  }
+}
+
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const srcDocs = new Map();
-  const loadSrc = async (key) => {
-    if (!srcDocs.has(key)) {
-      const s = doc.sources.find((x) => x.key === key);
-      srcDocs.set(
-        key,
-        PDFDocument.load(s.bytes, { ignoreEncryption: true, updateMetadata: false })
-          .then((d) => (d.isEncrypted ? null : d))
-          .catch(() => null),
-      );
+  const st = { out, srcs: new Map(), removed: new Set(), screenOnly: null };
+  // output page refs for every source page, before anything is copied
+  if (!flatten) {
+    for (const page of doc.pages) {
+      if (page.source.type !== 'pdf') continue;
+      const s = await sourceFor(st, doc, page.source.key);
+      if (s && !s.out.has(page.index)) {
+        const ref = out.context.nextRef();
+        s.out.set(page.index, ref);
+        s.copier.traversedObjects.set(s.pages[page.index].ref, ref);
+      }
     }
-    return srcDocs.get(key);
-  };
+  }
+  let textFont = null;
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
@@ -85,16 +565,22 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       await flatPage(out, page, dpi);
       continue;
     }
-    let pg, toPdf, rot0 = 0, k = 1;
+    let pg, toPdf, rot0 = 0, k = 1, src = null;
     if (page.source.type === 'pdf') {
-      const src = await loadSrc(page.source.key);
+      src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
         await flatPage(out, page, 300);
         continue;
       }
-      const [cp] = await out.copyPages(src, [page.index]);
-      pg = out.addPage(cp);
+      const node = src.copier.copy(src.pages[page.index].node);
+      const repeat = src.copied.has(page.index);
+      const ref = repeat ? out.context.nextRef() : src.out.get(page.index);
+      out.context.assign(ref, node);
+      if (repeat) separateAnnots(out, node, ref);
+      src.copied.add(page.index);
+      pg = PDFPage.of(node, ref, out);
+      out.addPage(pg);
       const vp = baseViewport(page.pdfPage);
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
@@ -110,13 +596,27 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         else if (mime === 'image/png') img = await out.embedPng(bytes.slice());
         else if (mime === 'image/jpeg') img = await out.embedJpg(await canvasBytes(page.source.canvas, 'image/jpeg', 0.95));
         else img = await out.embedPng(await canvasBytes(page.source.canvas));
+        if (mime === 'image/png' || (mime === 'image/jpeg' && jpegOrientation(bytes) === 1)) await tagProfile(out, img, bytes, mime);
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
+    }
+    if (!page.layers.length && !page.objects.length) {
+      pg.setRotation(degrees((rot0 + page.userRotation) % 360));
+      continue;
     }
     const overlays = [
       ...page.layers.map((l) => ({ rect: l, canvas: l.canvas })),
       ...page.objects.map((o) => rasterizeObject(o, objectScale(o, page))),
     ];
+    if (src) {
+      await rewriteContent(out, pg, page);
+      const hits = overlays.map(({ rect: r }) => {
+        const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => toPdf(x, y));
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      });
+      flattenAnnots(out, pg, hits, st, src);
+    }
     for (const ov of overlays) {
       const emb = await out.embedPng(await canvasBytes(ov.canvas));
       // size from transformed corners too, so /UserUnit and rotation scale right
@@ -126,8 +626,14 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       const [tx, ty] = toPdf(r.x, r.y);
       pg.drawImage(emb, { x: px, y: py, width: Math.hypot(qx - px, qy - py), height: Math.hypot(tx - px, ty - py), rotate: degrees(rot0) });
     }
+    if (page.objects.some((o) => o.kind === 'text')) {
+      textFont ||= await out.embedFont(StandardFonts.Helvetica);
+      const name = String(pg.node.newFontDictionary('LsText', textFont.ref)); // '/LsText-…'
+      addContent(out, pg, page.objects.map((o) => textLayer(page, o, toPdf, textFont, name)).join(''));
+    }
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
+  await finishCatalog(st, doc, flatten);
   return out.save();
 }
 

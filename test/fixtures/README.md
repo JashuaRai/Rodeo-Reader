@@ -23,6 +23,17 @@ Coordinates are PDF points with a **bottom-left origin, in displayed page space*
 | memo.rtf | 1 p when converted | RTF with bold, italic, colored heading, two fonts |
 | slides.pptx | 2 slides | Title slide and a bullet slide |
 
+`node test/fixtures/gen/structure.mjs` rebuilds the export-structure fixtures (pdf-lib, needs macOS for the ColorSync ICC profiles):
+
+| File | Pages / size | What it tests |
+|---|---|---|
+| struct_layers.pdf | 1 (300x200) | Optional content: blue rect in a layer that is /OFF by default, green rect in a visible layer |
+| struct_layers_b.pdf | 1 (300x200) | Same with `/BaseState /OFF` and the green layer listed in `/ON` (red rect hidden) |
+| struct_forms.pdf | 2 (400x500) | Blue stamp needing /BBox + /Matrix, screen-only red square, link, text fields `erase` / `keep` / `page2`, AcroForm /DA /DR, OutputIntents, Lang, ViewerPreferences, PageLabels, XMP, MarkInfo, named destination + bookmark to page 2 |
+| struct_paths.pdf | 1 | `q cm re f Q` boxes between text lines: pdf.js merges them when rendering, so render and getOperatorList() indices differ |
+| struct_ocrform.pdf | 1 | Invisible (Tr 3) words in a form XObject and in the page content, one Tj per word, plus visible words |
+| struct_adobergb.png | 300x200 | Solid (120,180,100) with an Adobe RGB (1998) iCCP profile |
+
 ## Clickable / editable text targets
 
 ### word_letter.pdf

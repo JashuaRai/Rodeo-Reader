@@ -1,0 +1,132 @@
+// Fixtures for document-structure export tests (layers, annotations, forms,
+// catalog entries, ICC-tagged images). node test/fixtures/gen/structure.mjs
+import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { deflateSync, crc32 } from 'node:zlib';
+const out = (f) => new URL('../' + f, import.meta.url);
+const N = PDFName.of;
+
+// Two layered PDFs: a hidden group must stay hidden after Save, also when
+// pages of both are in one document.
+async function layered(file, { baseOff, color }) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 200]);
+  const hidden = d.context.register(d.context.obj({ Type: 'OCG', Name: PDFString.of('Hidden ' + file) }));
+  const shown = d.context.register(d.context.obj({ Type: 'OCG', Name: PDFString.of('Shown ' + file) }));
+  const D = baseOff ? { BaseState: 'OFF', ON: [shown], Order: [hidden, shown] } : { OFF: [hidden], Order: [hidden, shown] };
+  d.catalog.set(N('OCProperties'), d.context.obj({ OCGs: [hidden, shown], D }));
+  p.node.set(N('Resources'), d.context.obj({ Properties: { H: hidden, S: shown } }));
+  const ops = `/OC /H BDC ${color} rg 30 30 200 120 re f EMC\n/OC /S BDC 0 0.6 0 rg 240 150 50 40 re f EMC\n`;
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream(ops)));
+  writeFileSync(out(file), await d.save());
+}
+await layered('struct_layers.pdf', { baseOff: false, color: '0 0 1' });
+await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
+
+// Annotations, form fields and document-level catalog entries.
+{
+  const d = await PDFDocument.create();
+  d.setTitle('Structure fixture');
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p1 = d.addPage([400, 500]);
+  const p2 = d.addPage([400, 500]);
+  p1.drawText('ORIGINAL SECRET', { x: 40, y: 410, size: 18, font });
+  p2.drawText('PAGE TWO', { x: 40, y: 410, size: 18, font });
+  const ctx = d.context;
+  const annot = (page, dict) => page.node.addAnnot(ctx.register(ctx.obj({ Type: 'Annot', P: page.ref, ...dict })));
+  // blue stamp whose appearance needs /BBox + /Matrix to land on /Rect [40 400 200 440]
+  const stamp = ctx.register(ctx.flateStream('0 0 1 rg 10 10 80 40 re f', { Type: 'XObject', Subtype: 'Form', BBox: [10, 10, 90, 50], Matrix: [2, 0, 0, 1, -20, -10], Resources: {} }));
+  annot(p1, { Subtype: 'Stamp', Rect: [40, 400, 200, 440], F: 4, Contents: PDFString.of('Old approval'), AP: { N: stamp } });
+  // screen-only (no Print flag) red square
+  const red = ctx.register(ctx.flateStream('1 0 0 rg 0 0 80 40 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 80, 40], Resources: {} }));
+  annot(p1, { Subtype: 'Square', Rect: [250, 300, 330, 340], F: 0, AP: { N: red } });
+  // link far from any edit
+  annot(p1, { Subtype: 'Link', Rect: [40, 100, 140, 120], Border: [0, 0, 0], A: { S: 'URI', URI: PDFString.of('https://example.com/') } });
+  const form = d.getForm();
+  const field = (name, text, page, box) => {
+    const f = form.createTextField(name);
+    f.setText(text);
+    f.addToPage(page, box);
+  };
+  field('erase', 'OLD FORM', p1, { x: 40, y: 250, width: 180, height: 40 });
+  field('keep', 'KEEP ME', p1, { x: 150, y: 200, width: 180, height: 40 });
+  field('page2', 'SECOND', p2, { x: 50, y: 50, width: 200, height: 40 });
+  form.acroForm.dict.set(N('DA'), PDFString.of('/Helv 0 Tf 0 g'));
+  form.acroForm.dict.set(N('DR'), ctx.obj({ Font: { Helv: font.ref } }));
+
+  const cat = d.catalog;
+  cat.set(N('Lang'), PDFString.of('en-US'));
+  cat.set(N('ViewerPreferences'), ctx.obj({ DisplayDocTitle: true }));
+  cat.set(N('PageLabels'), ctx.obj({ Nums: [0, { S: 'r' }] }));
+  cat.set(N('MarkInfo'), ctx.obj({ Marked: true }));
+  cat.set(N('Names'), ctx.obj({ Dests: { Names: [PDFString.of('second'), [p2.ref, 'Fit']] } }));
+  const outline = ctx.nextRef();
+  const item = ctx.register(ctx.obj({ Title: PDFString.of('Page two'), Parent: outline, Dest: [p2.ref, 'Fit'] }));
+  ctx.assign(outline, ctx.obj({ Type: 'Outlines', First: item, Last: item, Count: 1 }));
+  cat.set(N('Outlines'), outline);
+  const xmp = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Structure fixture</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>';
+  cat.set(N('Metadata'), ctx.register(ctx.stream(xmp, { Type: 'Metadata', Subtype: 'XML' })));
+  const srgb = readFileSync('/System/Library/ColorSync/Profiles/sRGB Profile.icc');
+  const prof = ctx.register(ctx.flateStream(srgb, { N: 3 }));
+  cat.set(N('OutputIntents'), ctx.obj([{ Type: 'OutputIntent', S: 'GTS_PDFA1', OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'), DestOutputProfile: prof }]));
+  writeFileSync(out('struct_forms.pdf'), await d.save());
+}
+
+// Small filled boxes (q cm re f Q) before and between text lines: pdf.js merges
+// these when rendering, so render and getOperatorList() indices differ.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([612, 792]);
+  const boxes = (y) => Array.from({ length: 6 }, (_, i) => `q 1 0 0 1 ${72 + i * 20} ${y} cm 0 0 10 10 re f Q`).join('\n');
+  const line = (y, s) => `BT /F1 14 Tf 72 ${y} Td (${s}) Tj ET`;
+  const ops = [boxes(740), line(700, 'Opening line of the letter'), boxes(670), line(640, 'Dear Eleanor Vance, hello'), boxes(610), line(580, 'Closing line stays exactly put')].join('\n');
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream(ops)));
+  writeFileSync(out('struct_paths.pdf'), await d.save());
+}
+
+// Invisible OCR-style text: one line inside a form XObject (as Acrobat/ABBYY
+// OCR writes it) and one directly in the page, one Tj per word, plus visible text.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([612, 792]);
+  const words = (y, list, tr) => {
+    let x = 72;
+    return `BT ${tr} Tr /F1 14 Tf ` + list.map((w) => { const op = `1 0 0 1 ${x} ${y} Tm (${w}) Tj`; x += font.widthOfTextAtSize(w + ' ', 14); return op; }).join(' ') + ' ET';
+  };
+  const ocr = d.context.register(d.context.flateStream(words(650, ['Hidden', 'gamma', 'delta'], 3), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: { Font: { F1: font.ref } } }));
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref }, XObject: { OCR: ocr } }));
+  const ops = [words(700, ['Visible', 'alpha', 'beta'], 0), '0.85 g 60 590 300 80 re f 0 g', '/OCR Do', words(600, ['Plain', 'epsilon', 'zeta'], 3)].join('\n');
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream(ops)));
+  writeFileSync(out('struct_ocrform.pdf'), await d.save());
+}
+
+// Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
+{
+  const W = 300, H = 200;
+  const chunk = (type, data) => {
+    const b = Buffer.alloc(12 + data.length);
+    b.writeUInt32BE(data.length, 0);
+    b.write(type, 4, 'latin1');
+    data.copy(b, 8);
+    b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length);
+    return b;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0);
+  ihdr.writeUInt32BE(H, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array(W).fill([120, 180, 100]).flat())]);
+  const icc = readFileSync('/System/Library/ColorSync/Profiles/AdobeRGB1998.icc');
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('iCCP', Buffer.concat([Buffer.from('Adobe RGB (1998)\0\0', 'latin1'), deflateSync(icc)])),
+    chunk('IDAT', deflateSync(Buffer.concat(Array(H).fill(row)))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+  writeFileSync(out('struct_adobergb.png'), png);
+}
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_adobergb.png');
