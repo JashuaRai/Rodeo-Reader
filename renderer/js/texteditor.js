@@ -169,7 +169,15 @@ export class TextEditor {
     // put the caret at the end
     const sel = getSelection();
     sel.selectAllChildren(el);
-    if (!fresh) sel.collapseToEnd();
+    if (!fresh) {
+      // inside the last text node, not after the last line's block: an IME
+      // composition started between blocks loses track of its own text
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let last = null;
+      while (w.nextNode()) last = w.currentNode;
+      if (last) sel.collapse(last, last.length);
+      else sel.collapseToEnd();
+    }
     this.app.renderPanel();
   }
 

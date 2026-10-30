@@ -220,19 +220,6 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   const span = Math.abs(paper - inkL) || 1;
   const dark = L.map((l) => Math.min(1, Math.max(0, (paper - l) * Math.sign(paper - inkL) / span)));
   const massScan = dark.reduce((a, b) => a + b, 0) || 1;
-  // ink blobs: columns of ink split by clear gaps
-  const words = t.split(/\s+/);
-  const blobs = [];
-  const minGap = Math.max(2, 0.15 * asc);
-  for (let x = left, g = -1, s0 = left; x <= right + 1; x++) {
-    let any = false;
-    for (let y = y0; y < y1 && !any && x <= right; y++) any = ink[y * w + x] > 0;
-    if (!any && g < 0) g = x;
-    if ((any || x > right) && g >= 0) {
-      if (x - g >= minGap || x > right) { blobs.push([s0, g]); s0 = x; }
-      g = -1;
-    }
-  }
   // compare at ~10 px cap height, about what a 150-200 dpi scan has
   const k = Math.max(1, Math.round(asc / 10));
   const pw = Math.ceil(bw / k), ph = Math.ceil(bh / k);
@@ -266,6 +253,48 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
     return { slant, n };
   };
   const { slant } = slantIn(x0, x1);
+  // ink blobs: columns of ink split by clear gaps, as seen upright or (for
+  // italic letters, which overhang the gaps between words) stood upright
+  // OCR straightens quotes: typeset (proportional) faces are tried with
+  // typographic ones put back by context, typewriter (monospaced) ones with
+  // straight ones, and the winner's text is the one returned
+  const straight = (s) => s.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+  const textFor = (fam) => (MONO.has(fam) ? straight(t) : curlyQuotes(t));
+  let words = t.split(/\s+/);
+  const blobs = [];
+  const minGap = Math.max(2, 0.1 * asc);
+  const shear = slant >= 0.06 ? slant : 0;
+  const filled = new Uint8Array(w + 2), plain = new Uint8Array(w + 2);
+  // (cap top to baseline: with tight leading the neighbors' ascenders and
+  // descenders reach into the gaps)
+  for (let y = Math.max(y0, inkTop); y < Math.min(y1, baseline); y++) for (let x = left; x <= right; x++) {
+    if (!ink[y * w + x]) continue;
+    plain[x] = 1;
+    const sx = Math.round(x - shear * (baseline - y));
+    if (sx >= left && sx <= right) filled[sx] = 1;
+  }
+  for (let x = left; x <= right; x++) filled[x] &= plain[x];
+  for (let x = left, g = -1, s0 = left; x <= right + 1; x++) {
+    const any = x <= right && filled[x] === 1;
+    if (!any && g < 0) g = x;
+    if ((any || x > right) && g >= 0) {
+      if (x - g >= minGap || x > right) { blobs.push([s0, g]); s0 = x; }
+      g = -1;
+    }
+  }
+  // each blob's extent is that of its real ink (italic overhang and tails
+  // included, as in the candidates' own bounding boxes)
+  if (shear) {
+    const owner = new Int32Array(w + 2).fill(-1);
+    blobs.forEach(([a, b], i) => owner.fill(i, a, b));
+    const ext = blobs.map(() => [Infinity, -Infinity]);
+    for (let y = y0; y < y1; y++) for (let x = left; x <= right; x++) {
+      if (!ink[y * w + x]) continue;
+      const o = owner[Math.round(x - shear * (baseline - y))];
+      if (o >= 0) (ext[o][0] = Math.min(ext[o][0], x)), (ext[o][1] = Math.max(ext[o][1], x + 1));
+    }
+    ext.forEach((e, i) => e[0] < e[1] && (blobs[i] = e));
+  }
   const styles = slant >= 0.12 ? [true] : slant <= 0.06 ? [false] : [false, true];
   const c = makeCanvas(w, h);
   const ctx = ctxOf(c);
@@ -282,9 +311,10 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       if (tried.has(`${fam}|${bold}|${italic}`)) continue;
       tried.add(`${fam}|${bold}|${italic}`);
       const style = familyStyle(fam, bold, italic);
+      const tt = textFor(fam), wds = tt.split(/\s+/);
       ctx.font = cssFont(style, 100);
-      const sizeV = (100 * asc) / (ctx.measureText(t).actualBoundingBoxAscent || 1);
-      const wordW = words.map((wd) => { const m = ctx.measureText(wd); return m.actualBoundingBoxLeft + m.actualBoundingBoxRight; });
+      const sizeV = (100 * asc) / (ctx.measureText(tt).actualBoundingBoxAscent || 1);
+      const wordW = wds.map((wd) => { const m = ctx.measureText(wd); return m.actualBoundingBoxLeft + m.actualBoundingBoxRight; });
       if (wordW.some((v) => v <= 0)) continue;
       // which blobs make up each word (OCR may drop or add a space): the
       // grouping whose widths fit this face best, starting from its cap-height
@@ -292,7 +322,7 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       let spans = null, size = sizeV, inkW, scanW;
       for (let it = 0; it < 3; it++) {
         spans = alignWords(wordW.map((v) => (v * size) / 100), blobs);
-        inkW = spans ? wordW : [ctx.measureText(t)].map((m) => m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
+        inkW = spans ? wordW : [ctx.measureText(tt)].map((m) => m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
         scanW = spans ? spans.map(([a, b]) => b - a) : [inkWidth];
         size = (100 * scanW.reduce((a, b) => a + b, 0)) / inkW.reduce((a, b) => a + b, 0);
       }
@@ -301,7 +331,7 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       ctx.clearRect(0, 0, w, h);
       ctx.font = cssFont(style, size);
       ctx.fillStyle = '#000';
-      (spans ? words : [t]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline));
+      (spans ? wds : [tt]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline));
       const a = ctx.getImageData(x0, y0, bw, bh).data;
       const alpha = new Float32Array(bw * bh);
       let mass = 0;
@@ -313,6 +343,7 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
     }
   }
   if (!best) return null;
+  words = textFor(best.family).split(/\s+/);
   // how well `words[i]` drawn in the best face, upright or italic, matches
   // the scan where that word's ink is
   const wordCorr = (i, italic) => {
@@ -331,7 +362,7 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   };
   // the scan's spacing: runs of spaces back where the gaps are that wide, and
   // what's left over as word spacing so the line ends where the scan's does
-  best.text = t;
+  best.text = textFor(best.family);
   best.wordSpacingPx = 0;
   const { spans } = best;
   // only when the words fit their ink; runs of spaces are certain in
@@ -352,12 +383,12 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
     }
     best.text = words.map((wd, i) => seps[i] + wd).join('');
     // an upright label before an italic prompt: each word drawn both ways
-    // where its ink is, and its shear. Words too close to call, or with too
-    // little ink, follow their neighbor, and so does a lone short word that
-    // disagrees
+    // where its ink is, and its shear. Words too close to call, with too
+    // little ink, or opening a quote follow their neighbor, and so does a
+    // lone short word that disagrees
     const ink1 = spans.map(([a, b]) => slantIn(a, b));
     const lean = ink1.map((r, i) => {
-      if (r.n < 6 * asc) return null;
+      if (r.n < 6 * asc || (i + 1 < words.length && /^[“"‘(\[«]/.test(words[i]))) return null;
       // both must agree: the rendering alone mistakes bold for italic, the
       // shear alone N, M, / for slant
       const d = wordCorr(i, true) - wordCorr(i, false);
@@ -365,7 +396,18 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       if (d <= -0.15 || (d <= -0.06 && r.slant <= 0.06)) return false;
       return null;
     });
-    for (let i = 0; i < lean.length; i++) lean[i] ??= lean[i - 1] ?? lean.find((v) => v !== null) ?? best.italic;
+    // undecided words go with their phrase (an opening quote or bracket
+    // starts a new one, a label's colon or a closing quote ends one): its
+    // decided words' majority, else its mean slant
+    const phrase = [];
+    words.forEach((wd, i) => phrase.push(!i ? 0 : /^[“"‘(\[«]/.test(wd) || /[:;”"’)\]»]$/.test(words[i - 1]) ? phrase[i - 1] + 1 : phrase[i - 1]));
+    const lean0 = [...lean];
+    for (let i = 0; i < lean.length; i++) {
+      if (lean0[i] !== null) continue;
+      const mates = words.map((_, j) => j).filter((j) => phrase[j] === phrase[i]);
+      const votes = mates.filter((j) => lean0[j] !== null).reduce((v, j) => v + (lean0[j] ? 1 : -1), 0);
+      lean[i] = votes ? votes > 0 : mates.reduce((a, j) => a + ink1[j].slant, 0) / mates.length >= 0.1;
+    }
     for (let i = 0; i < lean.length; i++) {
       const lone = lean[i] !== lean[i - 1] && lean[i] !== lean[i + 1] && (i > 0 || i + 1 < lean.length);
       if (lone && ink1[i].n < 30 * asc) lean[i] = lean[i - 1] ?? lean[i + 1];
@@ -382,6 +424,15 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
     if (Math.abs(ws) > 0.01 * best.sizePx) best.wordSpacingPx = Math.max(-0.15 * best.sizePx, Math.min(0.3 * best.sizePx, ws));
   }
   return best;
+}
+
+// "a 'b' c's" -> “a ‘b’ c’s”: opening at the start or after a space or
+// bracket, closing (and apostrophes) otherwise.
+export function curlyQuotes(s) {
+  return s.replace(/["']/g, (q, i) => {
+    const open = i === 0 || /[\s(\[{\u2014\u2013-]/.test(s[i - 1]);
+    return q === '"' ? (open ? '“' : '”') : open ? '‘' : '’';
+  });
 }
 
 // Split blobs [[l, r], ...] into one consecutive group per word so the group

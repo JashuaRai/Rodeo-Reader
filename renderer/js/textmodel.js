@@ -682,7 +682,9 @@ async function rasterEdit(page, lines) {
     const img = ln.angle ? deskewRegion(region, reg, r, ln.angle) : regImg;
     const d = img.data;
     // line box inside the region (work px)
-    const bx0 = Math.max(0, Math.round(ln.x * ws - r.x) - 2), bx1 = Math.min(r.w, Math.round((ln.x + ln.w) * ws - r.x) + 2);
+    // (OCR boxes can clip a line's first or last mark, like a closing quote)
+    const mx = 2 + Math.round(0.1 * lh * ws);
+    const bx0 = Math.max(0, Math.round(ln.x * ws - r.x) - mx), bx1 = Math.min(r.w, Math.round((ln.x + ln.w) * ws - r.x) + mx);
     const by0 = Math.max(0, Math.round(ln.top * ws - r.y) - 2), by1 = Math.min(r.h, Math.round(ln.bottom * ws - r.y) + 2);
     const hist = new Uint32Array(256);
     let tot = 0;
@@ -709,12 +711,20 @@ async function rasterEdit(page, lines) {
     let capTop = by0;
     while (capTop < by1 && rows[capTop] < maxRow * 0.08) capTop++;
     // baseline = lowest dense row of the ink hanging down from the top
-    // (descenders are sparse; digits and capitals have no x-height band)
+    // (descenders are sparse; digits and capitals have no x-height band),
+    // no lower than just under OCR's baseline: tight leading puts the next
+    // line's capitals right below
+    const lowest = Math.min(by1 - 1, Math.round((ln.baseline + 0.15 * lh) * ws - r.y));
     let baseline = capTop;
-    while (baseline < by1 - 1 && rows[baseline + 1] > maxRow * 0.05) baseline++;
+    while (baseline < lowest && rows[baseline + 1] > maxRow * 0.05) baseline++;
     while (baseline > capTop && rows[baseline] < maxRow * 0.4) baseline--;
     baseline += 1;
-    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: [bx0, bx1, by0, by1] });
+    // the matcher sees this line only, not the neighbors' ascenders: its band
+    // ends at the thinnest row between its descenders and the next line
+    let valley = baseline;
+    for (let y = baseline; y < Math.min(by1, baseline + Math.round(0.35 * (baseline - capTop)) + 2); y++) if (rows[y] < rows[valley]) valley = y;
+    const textBox = [bx0, bx1, Math.max(by0, capTop - 2), valley + 1];
+    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox });
     const famStyle = match ? familyStyle(match.family, match.bold, match.italic) : familyStyle('Helvetica');
     const size = match ? match.sizePx / ws : ln.size;
     // ink color: the darkest (or lightest) 40% of ink pixels
@@ -745,7 +755,11 @@ async function rasterEdit(page, lines) {
       softSum += (rs ? shapeBlur(d, r.w, r.h, [[bx0, bx1, by0, by1]], med(paperV), inkL, g) / ws : 0);
     }
     // erase: dilated ink, feathered
-    const pageInk = ln.angle ? inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0, by1, thr, darkInk }) : ink;
+    // only this line's ink: what's connected to its cap-to-baseline band (its
+    // descenders are; the next line's ascenders, inside the OCR box when the
+    // leading is tight, aren't)
+    const [, , ty0, ty1] = textBox;
+    const pageInk = ln.angle ? inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: ty0, by1: ty1, thr, darkInk }) : lineInk(ink, r.w, r.h, Math.max(by0, capTop - Math.round(0.35 * (baseline - capTop))), baseline); // (i-dots and quote marks sit above the cap row)
     const fill = dilate(pageInk, reg.w, reg.h, Math.max(2, Math.round(ws * 0.6)));
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);
@@ -811,6 +825,20 @@ async function refineAngle(page, lines) {
     const cc = deskew(c.x, c.y, a);
     return { ...ln, angle: a, x: cc.x - ln.w / 2, top: cc.y - lh / 2, bottom: cc.y + lh / 2, baseline: cc.y + lh * 0.3 };
   });
+}
+
+// The ink connected (8-way) to rows [y0, y1) of a 0/255 mask.
+function lineInk(ink, w, h, y0, y1) {
+  const out = new Uint8ClampedArray(w * h), stack = [];
+  for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) (out[y * w + x] = 255), stack.push(y * w + x);
+  while (stack.length) {
+    const i = stack.pop(), x = i % w, y = (i - x) / w;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy, j = yy * w + xx;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h && ink[j] && !out[j]) (out[j] = 255), stack.push(j);
+    }
+  }
+  return out;
 }
 
 // Frame rect f (work px, rotated by -angle) of a page region `reg` as pixels.

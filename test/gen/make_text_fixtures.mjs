@@ -125,18 +125,28 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
     ['TimesRomanItalic', 14, 'Please tell me what year it is right now.', 470],
     ['HelveticaOblique', 12, 'Ask resident to repeat the three words.', 440],
     ['CourierOblique', 10, 'NOTE: SEE ATTACHED ORDERS', 410],
+    // typeset quotes are curly, typewriter ones straight
+    ['TimesRoman', 14, 'She said, \u201cLet\u2019s go back to the first one.\u201d', 340],
+    ['Courier', 10, 'TYPED "AS IS" - DON\'T CHANGE', 310],
   ];
   const vec = await PDFDocument.create();
   const p = vec.addPage([612, 792]);
   for (const [font, size, text, y] of LINES) p.drawText(text, { x: 72, y, size, font: await vec.embedFont(StandardFonts[font]) });
-  // one line, upright label then an italic prompt
-  const MIXED = [['Helvetica', 'Ask resident:'], ['HelveticaOblique', 'Please repeat these three words now.']];
-  let mx = 72;
-  for (const [font, text] of MIXED) {
-    const mf = await vec.embedFont(StandardFonts[font]);
-    p.drawText(text, { x: mx, y: 380, size: 12, font: mf });
-    mx += mf.widthOfTextAtSize(text + ' ', 12);
+  // upright label then an italic prompt on one line; the second one opens
+  // with a quote and has a regular line 10.5 pt below it (tight leading)
+  const MIXED = [
+    { y: 380, size: 12, runs: [['Helvetica', 'Ask resident:'], ['HelveticaOblique', 'Please repeat these three words now.']] },
+    { y: 262, size: 10, runs: [['Helvetica', 'Ask resident:'], ['HelveticaOblique', '\u201cWhat month are we in right now?\u201d']] },
+  ];
+  for (const { y, size, runs } of MIXED) {
+    let mx = 72;
+    for (const [font, text] of runs) {
+      const mf = await vec.embedFont(StandardFonts[font]);
+      p.drawText(text, { x: mx, y, size, font: mf });
+      mx += mf.widthOfTextAtSize(text + ' ', size);
+    }
   }
+  p.drawText('If unable to remember a word, give cue (something to wear).', { x: 72, y: 251.5, size: 10, font: await vec.embedFont(StandardFonts.Helvetica) });
   const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
   writeFileSync(tmp + '/v.pdf', await vec.save());
   // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)
@@ -152,7 +162,7 @@ Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(sys.argv[2], quality=8
   const d = await PDFDocument.create();
   d.addPage([612, 792]).drawImage(await d.embedJpg(readFileSync(tmp + '/v.jpg')), { x: 0, y: 0, width: 612, height: 792 });
   d.setSubject(JSON.stringify(LINES));
-  d.setTitle(JSON.stringify({ y: 380, size: 12, runs: MIXED }));
+  d.setTitle(JSON.stringify(MIXED));
   writeFileSync(OUT + 'text_scan_fonts.pdf', await d.save());
 }
 console.log('ok text_columns.pdf text_rotated.pdf text_layout.pdf text_paint.pdf text_scan_fonts.pdf');

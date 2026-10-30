@@ -1719,9 +1719,9 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
 }
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a
-// hidden field takes the keys, paste and IME input as an ordered list of
-// edits (it stays empty itself) and they're replayed on the text once the
-// editor opens, so deletes reach the existing text just like after loading.
+// hidden field takes the keys, paste, IME input and caret moves as an ordered
+// list of edits (it stays empty itself) and they're replayed on the text once
+// the editor opens, so they act on the existing text just like after loading.
 let typeAhead = null;
 function startTypeAhead() {
   if (!typeAhead) {
@@ -1730,8 +1730,19 @@ function startTypeAhead() {
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
     const ops = [];
+    const NAV = { ArrowLeft: ['backward', 'character'], ArrowRight: ['forward', 'character'], ArrowUp: ['backward', 'line'], ArrowDown: ['forward', 'line'], Home: ['backward', 'lineboundary'], End: ['forward', 'lineboundary'] };
     ta.addEventListener('keydown', (e) => {
-      if (e.isComposing || (e.key !== 'Backspace' && e.key !== 'Delete')) return;
+      if (e.isComposing) return;
+      if (NAV[e.key]) {
+        // caret moves (⌥ word, ⌘ line/document, ⇧ extends) replay like typing
+        let [dir, unit] = NAV[e.key];
+        if (e.altKey && unit === 'character') unit = 'word';
+        if (e.metaKey) unit = unit === 'line' ? 'documentboundary' : 'lineboundary';
+        e.preventDefault();
+        ops.push({ nav: e.shiftKey ? 'extend' : 'move', dir, unit });
+        return;
+      }
+      if (e.key !== 'Backspace' && e.key !== 'Delete') return;
       e.preventDefault();
       ops.push({ back: e.key === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' });
     });
@@ -1772,6 +1783,10 @@ function flushTypeAhead() {
   for (const op of ops.splice(0)) {
     if (op.text) {
       document.execCommand('insertText', false, op.text);
+      continue;
+    }
+    if (op.nav) {
+      sel.modify(op.nav, op.dir, op.unit);
       continue;
     }
     // nothing to delete (forward at the end) is nothing

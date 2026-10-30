@@ -1,6 +1,7 @@
 // Scanned text (150 dpi, grainy) is retyped in a matching font: the right
 // family (serif / sans / monospaced), weight and slant (per word: an upright
-// label before an italic prompt), the right size, the same
+// label before an italic prompt, also on the real audit scan), curly quotes
+// where typeset and straight ones where typed, the right size, the same
 // width and position, with typewriter runs of spaces kept.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
@@ -25,10 +26,12 @@ export default async ({ launch }) => {
     const base = 792 - y;
     for (const l of ocr.filter((l) => Math.abs(l.base - base) < size * 0.6)) {
       // where the OCR'd words sit in the true line
-      const words = l.text.trim().split(/\s+/);
-      const at = text.indexOf(words[0]);
+      // (OCR straightens quotes; positions are the same either way)
+      const plain = (s) => s.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+      const words = plain(l.text.trim()).split(/\s+/);
+      const at = plain(text).indexOf(words[0]);
       let end = at;
-      for (const wd of words) end = text.indexOf(wd, end) + wd.length;
+      for (const wd of words) end = plain(text).indexOf(wd, end) + wd.length;
       const truth = text.slice(at, end), x0 = 72 + f.widthOfTextAtSize(text.slice(0, at), size), trueW = f.widthOfTextAtSize(truth, size);
       await t.click(0, l.x + Math.min(l.w / 2, 20), l.mid, ['Alt']);
       const o = await t.eval(async () => {
@@ -56,15 +59,32 @@ export default async ({ launch }) => {
   }
   assert(n >= LINES.length, 'every line found by OCR');
   // an upright label and an italic prompt on one line keep their own slants
-  const mixed = JSON.parse(src.getTitle());
-  const ml = ocr.find((l) => Math.abs(l.base - (792 - mixed.y)) < mixed.size * 0.6);
-  assert(ml, 'mixed line found');
-  await t.click(0, ml.x + 10, ml.mid, ['Alt']);
-  const runs = await t.eval(() => window.__ls.editor.active.obj.lines[0].runs.map((r) => ({ text: r.text, italic: !!r.style.italic })));
-  await t.key('Escape');
-  console.log('mixed', JSON.stringify(runs));
-  const want = mixed.runs.map(([font, text]) => ({ text, italic: /Oblique/.test(font) }));
-  assert(runs.length === 2 && runs.every((r, i) => r.italic === want[i].italic && r.text.trim() === want[i].text), 'mixed slant runs: ' + JSON.stringify(runs));
+  // and the regular weight (also opening with a quote, under tight leading)
+  for (const mixed of JSON.parse(src.getTitle())) {
+    const ml = ocr.find((l) => Math.abs(l.base - (792 - mixed.y)) < mixed.size * 0.6);
+    assert(ml, 'mixed line found');
+    // the top of the line below (ascenders, under tight leading) keeps its ink
+    const below = [72, 792 - mixed.y + mixed.size * 0.5, 280, mixed.size * 0.45];
+    const ink = () => t.eval(async (r) => {
+      const { areaRegion } = await import('./js/render.js');
+      const c = await areaRegion(window.__ls.doc.pages[0], { x: r[0], y: r[1], w: r[2], h: r[3] }, 4, { objects: false });
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 150) n++;
+      return n;
+    }, below);
+    const inkBefore = await ink();
+    await t.click(0, ml.x + 10, ml.mid, ['Alt']);
+    const runs = await t.eval(() => window.__ls.editor.active.obj.lines[0].runs.map((r) => ({ text: r.text, italic: !!r.style.italic, weight: r.style.weight })));
+    await t.eval(() => (window.__ls.editor.active.dirtyProps = true));
+    await t.key('Escape');
+    const inkAfter = await ink();
+    console.log('below the line: ink', inkBefore, '->', inkAfter);
+    assert(inkAfter >= 0.9 * inkBefore, `the line below lost ink: ${inkBefore} -> ${inkAfter}`);
+    console.log('mixed', JSON.stringify(runs));
+    const want = mixed.runs.map(([font, text]) => ({ text, italic: /Oblique/.test(font) }));
+    assert(runs.length === 2 && runs.every((r, i) => r.italic === want[i].italic && r.text.trim() === want[i].text && r.weight < 600), 'mixed slant runs: ' + JSON.stringify(runs));
+  }
   assert(!bad.length, bad.join('; '));
   console.log(t.errors().join('\n'));
   await t.close();

@@ -47,7 +47,18 @@ export default async ({ launch }) => {
     await t.win.mouse.click(c.x, c.y);
     if (slow) await t.win.waitForFunction(() => !document.getElementById('busy').hidden);
     else await t.idle();
-    for (const k of keys) await (k.length === 1 ? t.type(k) : t.win.keyboard.press(k));
+    const cdp = await t.win.context().newCDPSession(t.win);
+    for (const k of keys) {
+      if (k === 'ime') {
+        await cdp.send('Input.imeSetComposition', { text: 'かな', selectionStart: 2, selectionEnd: 2 });
+        await cdp.send('Input.insertText', { text: '仮名' });
+      } else if (k === 'paste') {
+        await t.eval(() => {
+          window.__ls.testClip = { text: 'PASTE\nnew' };
+          document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
+        });
+      } else await (k.length === 1 ? t.type(k) : t.win.keyboard.press(k));
+    }
     if (slow) assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'typed during the load');
     await t.idle();
     const txt = (await t.editorText()).join('\n');
@@ -61,6 +72,17 @@ export default async ({ launch }) => {
     [['X', 'Backspace', 'Y'], 'second lineY'],
     [['Delete', 'Y'], 'second lineY'],
     [['Alt+Backspace', 'Y'], 'second Y'],
+    // caret moves
+    [['A', 'B', 'C', 'ArrowLeft', 'Backspace', 'X'], 'lineAXC'],
+    [['A', 'B', 'C', 'Shift+ArrowLeft', 'Shift+ArrowLeft', 'X'], 'lineAX'],
+    [['A', 'Alt+ArrowLeft', 'X'], 'second XlineA'],
+    [['Meta+ArrowLeft', 'X'], 'first line\nXLeft column second line'],
+    [['Home', 'X', 'End', 'Y'], ''],
+    [['ArrowUp', 'X'], ''],
+    [['Shift+Alt+ArrowLeft', 'Backspace', 'Z'], 'second Z'],
+    // IME, paste and deletes in order (the editor's own composition too)
+    [['ime', 'paste', 'Alt+Backspace', 'Z'], 'line仮名PASTE\nZ'],
+    [['A', 'ime', 'Backspace', 'paste', 'Meta+Backspace', 'Z'], 'lineA仮PASTE\nZ'],
   ]) {
     const during = await run(true, keys), after = await run(false, keys);
     console.log(keys.join(' '), JSON.stringify(during.slice(-14)), JSON.stringify(after.slice(-14)));
