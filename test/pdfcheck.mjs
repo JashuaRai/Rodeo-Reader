@@ -1,6 +1,6 @@
 // Checks on saved PDFs: qpdf, Ghostscript renders, pdftotext and pikepdf (test venv).
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 const root = new URL('..', import.meta.url).pathname;
 const PY = root + 'test/.venv/bin/python';
 
@@ -75,3 +75,30 @@ for i,pg in enumerate(p.pages):
 print(json.dumps(bad))`, pdf);
   if (bad.length) throw new Error(`invalid "//" names in page content of ${pdf}, page(s) ${bad}`);
 }
+
+// Append pages `indexes` of the PDF at `path` as a new source, the way
+// Insert Pages from File does (a new source key even for a file already open).
+export const addSource = (t, path, indexes = [0]) =>
+  t.eval(async ([b64, indexes]) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const { openPdf } = await import('./js/pdfengine.js');
+    const { Page } = await import('./js/model.js');
+    const pdf = await openPdf(bytes);
+    const d = window.__ls.doc;
+    const key = 'added' + d.sources.length;
+    d.sources.push({ key, bytes, pdf });
+    for (const i of indexes) {
+      const pp = await pdf.getPage(i + 1);
+      const vp = pp.getViewport({ scale: 1 });
+      const page = new Page({ source: { type: 'pdf', pdf, key, bytes }, index: i, width: vp.width, height: vp.height });
+      page.pdfPage = pp;
+      d.pages = [...d.pages, page];
+    }
+  }, [readFileSync(path).toString('base64'), indexes]);
+
+// Show page `i` of the open document a second time, at the end (same source page).
+export const repeatPage = (t, i) =>
+  t.eval((i) => {
+    const d = window.__ls.doc, p = d.pages[i];
+    d.pages = [...d.pages, Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers: [], objects: [], _pristine: null })];
+  }, i);

@@ -1,5 +1,5 @@
 // Saving: vector PDF with edits overlaid, flattened PDF, or images.
-import { PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, StandardFonts, decodePDFRawStream, degrees } from '../vendor/pdf-lib.mjs';
+import { PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees } from '../vendor/pdf-lib.mjs';
 import { renderComposite, rasterizeObject, layoutText, drawLayers } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
@@ -121,25 +121,32 @@ function contentOps(s) {
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
 // Is text op `b` invisible in the app, i.e. do the page's patches hide every
-// pixel it paints? Render its area with and without it, patches on top, and compare.
+// pixel it paints? Render its area with and without it, patches on top, and
+// compare. Invisible text (an OCR layer) is judged by where its glyphs would
+// be: all of them must be under the patches.
 async function hiddenByLayers(page, b) {
   const s = Math.max(2, page.workScale);
   const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
   if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
-  const px = [];
-  let w = 1, h = 1;
-  for (const skip of [new Set(), new Set([b.op])]) {
-    const c = await renderWithout(page, { scale: s, rect, skip });
-    const ctx = c.getContext('2d');
-    ({ width: w, height: h } = c);
-    px.push(ctx.getImageData(0, 0, w, h).data);
-    ctx.translate(-rect.x * s, -rect.y * s);
-    drawLayers(ctx, page, s);
-    px.push(ctx.getImageData(0, 0, w, h).data);
-  }
   const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
-  if (!same(px[0], px[2])) return same(px[1], px[3]);
-  // paints nothing (invisible OCR text, spaces): under the patches if they cover most of its box
+  let w = 1, h = 1;
+  const compare = async (reveal) => {
+    const px = [];
+    for (const skip of [new Set(), new Set([b.op])]) {
+      const c = await renderWithout(page, { scale: s, rect, skip, reveal });
+      const ctx = c.getContext('2d');
+      ({ width: w, height: h } = c);
+      px.push(ctx.getImageData(0, 0, w, h).data);
+      ctx.translate(-rect.x * s, -rect.y * s);
+      drawLayers(ctx, page, s);
+      px.push(ctx.getImageData(0, 0, w, h).data);
+    }
+    return { ink: !same(px[0], px[2]), hidden: same(px[1], px[3]) };
+  };
+  let r = await compare(false);
+  if (!r.ink) r = await compare(true);
+  if (r.ink) return r.hidden;
+  // no glyph shapes at all (a glyphless OCR font): only if the patches cover its whole box
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d');
   ctx.translate(-rect.x * s, -rect.y * s);
@@ -147,7 +154,7 @@ async function hiddenByLayers(page, b) {
   const a = ctx.getImageData(0, 0, w, h).data;
   let n = 0;
   for (let i = 3; i < a.length; i += 4) if (a[i] === 255) n++;
-  return n >= 0.75 * w * h;
+  return n >= 0.98 * w * h;
 }
 
 // Replace the text-show operators at positions `remove` (ordinal -> TJ
@@ -248,6 +255,41 @@ function addContent(out, pg, ops) {
 
 const overlaps = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
+// Content that paints annotation `a` the way a viewer shows it on screen:
+// its appearance stream mapped from /BBox + /Matrix onto /Rect, inside the
+// annotation's own optional content (/OC: a layer or membership dictionary)
+// and, unless it prints, a screen-only layer. '' for hidden annotations,
+// null when there is no appearance to paint.
+function bakeAnnot(out, pg, a, st, src) {
+  const ctx = out.context;
+  const flags = a.lookup(N('F'))?.asNumber?.() ?? 0;
+  if (flags & (2 | 32)) return ''; // Hidden, NoView
+  const r = numbers(a.lookup(N('Rect')));
+  let apRef = a.lookupMaybe(N('AP'), PDFDict)?.get(N('N'));
+  const states = ctx.lookup(apRef);
+  if (states instanceof PDFDict) apRef = states.get(a.lookup(N('AS')) || N('Off'));
+  const ap = ctx.lookup(apRef);
+  if (!(ap instanceof PDFStream) || !r || r.length < 4) return null;
+  const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+  const d = ap.dict;
+  d.set(N('Type'), N('XObject'));
+  d.set(N('Subtype'), N('Form'));
+  if (!d.get(N('Resources')) && src.dr()) d.set(N('Resources'), src.dr());
+  const bb = numbers(d.lookup(N('BBox'))) || [0, 0, 0, 0];
+  const m = numbers(d.lookup(N('Matrix'))) || [1, 0, 0, 1, 0, 0];
+  const pts = [[bb[0], bb[1]], [bb[2], bb[1]], [bb[0], bb[3]], [bb[2], bb[3]]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const tx = Math.min(...xs), ty = Math.min(...ys), tw = Math.max(...xs) - tx, th = Math.max(...ys) - ty;
+  if (!(tw > 0 && th > 0)) return '';
+  const sx = (rect[2] - rect[0]) / tw, sy = (rect[3] - rect[1]) / th;
+  const name = String(pg.node.newXObject('LsAnnot', apRef)); // '/LsAnnot-…'
+  let draw = `q ${num(sx)} 0 0 ${num(sy)} ${num(rect[0] - tx * sx)} ${num(rect[1] - ty * sy)} cm ${name} Do Q\n`;
+  if (!(flags & 4)) draw = `/OC ${ocName(out, pg, screenOnly(out, st))} BDC ${draw}EMC\n`; // not printable
+  const oc = a.get(N('OC'));
+  if (oc) draw = `/OC ${ocName(out, pg, oc)} BDC ${draw}EMC\n`;
+  return draw;
+}
+
 // Annotations a viewer would paint over an edit get painted into the page
 // instead, under the overlays (as the app shows them), and are removed.
 function flattenAnnots(out, pg, hits, st, src) {
@@ -264,31 +306,9 @@ function flattenAnnots(out, pg, hits, st, src) {
     if (!r || r.length < 4 || sub === '/Popup' || drop.has(ref)) { keep.push(ref); continue; }
     const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
     if (!hits.some((h) => overlaps(h, rect))) { keep.push(ref); continue; }
-    const flags = a.lookup(N('F'))?.asNumber?.() ?? 0;
-    const hidden = flags & (2 | 32); // Hidden, NoView: not shown, so nothing to paint
-    let apRef = a.lookupMaybe(N('AP'), PDFDict)?.get(N('N'));
-    const states = ctx.lookup(apRef);
-    if (states instanceof PDFDict && !(states instanceof PDFStream)) apRef = states.get(a.lookup(N('AS')) || N('Off'));
-    const ap = ctx.lookup(apRef);
-    if (!hidden && !(ap instanceof PDFStream)) { keep.push(ref); continue; } // no appearance to bake: stays interactive
-    if (!hidden) {
-      const d = ap.dict;
-      d.set(N('Type'), N('XObject'));
-      d.set(N('Subtype'), N('Form'));
-      if (!d.get(N('Resources')) && src.dr()) d.set(N('Resources'), src.dr());
-      const bb = numbers(d.lookup(N('BBox'))) || [0, 0, 0, 0];
-      const m = numbers(d.lookup(N('Matrix'))) || [1, 0, 0, 1, 0, 0];
-      const pts = [[bb[0], bb[1]], [bb[2], bb[1]], [bb[0], bb[3]], [bb[2], bb[3]]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
-      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-      const tx = Math.min(...xs), ty = Math.min(...ys), tw = Math.max(...xs) - tx, th = Math.max(...ys) - ty;
-      if (tw > 0 && th > 0) {
-        const sx = (rect[2] - rect[0]) / tw, sy = (rect[3] - rect[1]) / th;
-        const name = String(pg.node.newXObject('LsAnnot', apRef)); // '/LsAnnot-…'
-        let draw = `q ${num(sx)} 0 0 ${num(sy)} ${num(rect[0] - tx * sx)} ${num(rect[1] - ty * sy)} cm ${name} Do Q\n`;
-        if (!(flags & 4)) draw = `/OC /${screenOnly(out, pg, st)} BDC ${draw}EMC\n`; // not printable: screen only
-        ops += draw;
-      }
-    }
+    const draw = bakeAnnot(out, pg, a, st, src);
+    if (draw == null) { keep.push(ref); continue; } // no appearance to bake: stays interactive
+    ops += draw;
     drop.add(ref);
     const popup = a.get(N('Popup'));
     if (popup) drop.add(popup);
@@ -300,16 +320,23 @@ function flattenAnnots(out, pg, hits, st, src) {
 }
 
 // Optional content group that is on for viewing and off for printing.
-function screenOnly(out, pg, st) {
-  st.screenOnly ||= out.context.register(out.context.obj({
+function screenOnly(out, st) {
+  return (st.screenOnly ||= out.context.register(out.context.obj({
     Type: 'OCG', Name: PDFString.of('Screen-only annotations'),
     Usage: { Print: { PrintState: 'OFF' }, View: { ViewState: 'ON' } },
-  }));
+  })));
+}
+
+// Name of optional content `ref` in the page's /Properties, added if needed.
+function ocName(out, pg, ref) {
   const res = pg.node.Resources();
   let props = res.lookupMaybe(N('Properties'), PDFDict);
   if (!props) res.set(N('Properties'), (props = out.context.obj({})));
-  props.set(N('LsScreenOnly'), st.screenOnly);
-  return 'LsScreenOnly';
+  for (const [k, v] of props.entries()) if (v === ref) return String(k);
+  let i = 1;
+  while (props.get(N('LsOC' + i))) i++;
+  props.set(N('LsOC' + i), ref);
+  return '/LsOC' + i;
 }
 
 // Invisible (Tr 3) text over each text object so Find, copy and pdftotext
@@ -372,18 +399,25 @@ async function iccProfile(b, mime) {
   return null;
 }
 
+// Color channels an ICC profile describes (0 if unusable).
+const iccChannels = (icc) => (icc?.length >= 20 && { 'RGB ': 3, GRAY: 1, CMYK: 4 }[String.fromCharCode(...icc.subarray(16, 20))]) || 0;
+
+// Components of a JPEG frame (SOFn header).
+function jpegComponents(b) {
+  for (let i = 2; i + 9 < b.length && b[i] === 0xff;) {
+    const m = b[i + 1];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return b[i + 9];
+    i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+  }
+  return 0;
+}
+
 // Tag an embedded image with its source ICC profile, so viewers convert its
 // colors the way the app (Chromium) did when it decoded the file.
-async function tagProfile(out, img, bytes, mime) {
-  const icc = await iccProfile(bytes, mime);
-  if (!icc || icc.length < 20) return;
-  const n = { 'RGB ': 3, GRAY: 1, CMYK: 4 }[String.fromCharCode(...icc.subarray(16, 20))];
+async function tagProfile(out, img, icc) {
   await img.embed();
-  const d = out.context.lookup(img.ref).dict;
-  const cs = d.get(N('ColorSpace'))?.asString?.();
-  if (n !== { '/DeviceRGB': 3, '/DeviceGray': 1, '/DeviceCMYK': 4 }[cs]) return;
-  const prof = out.context.register(out.context.flateStream(icc, { N: n }));
-  d.set(N('ColorSpace'), out.context.obj([N('ICCBased'), prof]));
+  const prof = out.context.register(out.context.flateStream(icc, { N: iccChannels(icc) }));
+  out.context.lookup(img.ref).dict.set(N('ColorSpace'), out.context.obj([N('ICCBased'), prof]));
 }
 
 // One pdf-lib document + object copier per source PDF. A single copier keeps
@@ -411,22 +445,30 @@ async function sourceFor(st, doc, key) {
 }
 
 // A second appearance of the same source page gets its own annotation
-// objects (an annotation belongs to one page); form widgets aren't repeated.
-function separateAnnots(out, node, ref) {
-  const annots = node.Annots();
-  if (!annots) return;
+// objects (an annotation belongs to one page). Form widgets stay interactive
+// on the first copy only; later copies get their appearance painted in.
+// Returns that content, to add once the page content is final.
+function separateAnnots(out, pg, st, src) {
+  const annots = pg.node.Annots();
+  if (!annots) return '';
   const own = [];
+  let ops = '';
   for (const r of annots.asArray()) {
     const a = out.context.lookup(r);
     if (!(a instanceof PDFDict)) continue;
     const sub = a.lookup(N('Subtype'))?.asString();
-    if (sub === '/Widget' || sub === '/Popup') continue;
+    if (sub === '/Popup') continue;
+    if (sub === '/Widget') {
+      ops += bakeAnnot(out, pg, a, st, src) || '';
+      continue;
+    }
     const c = a.clone(out.context);
     c.delete(N('Popup'));
-    c.set(N('P'), ref);
+    c.set(N('P'), pg.ref);
     own.push(out.context.register(c));
   }
-  node.set(N('Annots'), out.context.obj(own));
+  pg.node.set(N('Annots'), out.context.obj(own));
+  return ops;
 }
 
 // Catalog entries: layers, forms and document-level settings of the sources.
@@ -492,6 +534,7 @@ async function finishCatalog(st, doc, flatten) {
 
   // forms: fields with a widget on an output page, minus flattened widgets
   let form = null;
+  const names = new Set();
   for (const s of used) {
     if (!s.af) continue;
     const onPages = new Set();
@@ -504,6 +547,16 @@ async function finishCatalog(st, doc, flatten) {
       return kids instanceof PDFArray ? kids.asArray().some(live) : onPages.has(String(r));
     };
     const fields = items(s.af.lookup(N('Fields'))).filter(live).map((r) => s.copier.copy(r));
+    // a field name taken by an earlier source gets a suffix, so both fields keep their own values
+    for (const r of fields) {
+      const f = ctx.lookup(r);
+      const t = f?.lookup?.(N('T'))?.decodeText?.();
+      if (t == null) continue;
+      let name = t;
+      for (let n = 2; names.has(name); n++) name = `${t}_${n}`;
+      if (name !== t) f.set(N('T'), PDFHexString.fromText(name));
+      names.add(name);
+    }
     if (!form) {
       const af = s.af.clone();
       af.delete(N('Fields'));
@@ -524,6 +577,8 @@ async function finishCatalog(st, doc, flatten) {
     }
   }
   if (form) {
+    // widgets must sit on an output page: flattened ones and ones on pages left out go
+    const onOut = new Set(out.getPages().flatMap((p) => items(p.node.Annots()).map(String)));
     const prune = (r) => {
       const f = ctx.lookup(r);
       const kids = f?.lookup?.(N('Kids'));
@@ -532,7 +587,7 @@ async function finishCatalog(st, doc, flatten) {
         f.set(N('Kids'), ctx.obj(left));
         return left.length > 0;
       }
-      return !st.removed.has(r);
+      return f?.lookup?.(N('Subtype')) === N('Widget') ? onOut.has(String(r)) : !st.removed.has(r);
     };
     const fields = form.lookup(N('Fields')).asArray().filter(prune);
     form.set(N('Fields'), ctx.obj(fields));
@@ -565,7 +620,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       await flatPage(out, page, dpi);
       continue;
     }
-    let pg, toPdf, rot0 = 0, k = 1, src = null;
+    let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
     if (page.source.type === 'pdf') {
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
@@ -577,10 +632,10 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       const repeat = src.copied.has(page.index);
       const ref = repeat ? out.context.nextRef() : src.out.get(page.index);
       out.context.assign(ref, node);
-      if (repeat) separateAnnots(out, node, ref);
       src.copied.add(page.index);
       pg = PDFPage.of(node, ref, out);
       out.addPage(pg);
+      if (repeat) baked = separateAnnots(out, pg, st, src);
       const vp = baseViewport(page.pdfPage);
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
@@ -591,16 +646,24 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       if (page.source.type === 'image') {
         const { bytes, mime } = page.source;
         let img;
-        // original bytes keep full quality, unless EXIF says the pixels are rotated
-        if (mime === 'image/jpeg' && jpegOrientation(bytes) === 1) img = await out.embedJpg(bytes.slice());
-        else if (mime === 'image/png') img = await out.embedPng(bytes.slice());
+        // Original bytes keep full quality, unless EXIF says the pixels are
+        // rotated or their ICC profile can't travel with them (pdf-lib always
+        // expands PNGs to RGB, so a gray profile can't): then the app's own
+        // decoded pixels, already converted to sRGB the way it shows them.
+        const icc = await iccProfile(bytes, mime);
+        const n = iccChannels(icc);
+        const jpg = mime === 'image/jpeg' && jpegOrientation(bytes) === 1 && (!icc || n === jpegComponents(bytes));
+        const png = mime === 'image/png' && (!icc || (n === 3 && ![0, 4].includes(bytes[25]))); // not gray (+alpha)
+        if (jpg) img = await out.embedJpg(bytes.slice());
+        else if (png) img = await out.embedPng(bytes.slice());
         else if (mime === 'image/jpeg') img = await out.embedJpg(await canvasBytes(page.source.canvas, 'image/jpeg', 0.95));
         else img = await out.embedPng(await canvasBytes(page.source.canvas));
-        if (mime === 'image/png' || (mime === 'image/jpeg' && jpegOrientation(bytes) === 1)) await tagProfile(out, img, bytes, mime);
+        if (icc && (jpg || png)) await tagProfile(out, img, icc);
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
     }
     if (!page.layers.length && !page.objects.length) {
+      addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
       continue;
     }
@@ -610,6 +673,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     ];
     if (src) {
       await rewriteContent(out, pg, page);
+      addContent(out, pg, baked);
       const hits = overlays.map(({ rect: r }) => {
         const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => toPdf(x, y));
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);

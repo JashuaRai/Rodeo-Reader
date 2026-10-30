@@ -29,6 +29,8 @@ Install: `rm -rf "/Applications/Lasso Studio.app" && cp -R "dist.noindex/mac-arm
 ## Known limits
 - Edited text is saved as a high-resolution image overlay (450 dpi) with an invisible Helvetica text layer on top, so Find and copy return the new words, though the selection box follows Helvetica widths rather than the drawn glyphs. Characters Helvetica can't encode (outside Windows-1252) are searchable as `?`.
 - Save drops original text the edits hide completely, visible or invisible (OCR layers), from the page content and from form XObjects the page paints directly. Text that is only partly covered stays, as does hidden text deeper inside nested forms, in a form the page paints twice, or in a stream pdf.js and the exporter don't read identically (then that stream is left as is). Export Flattened PDF removes all of it.
-- Annotations and form fields that touch an edit are baked into the page under the edit and stop being interactive; ones without an appearance stream stay as they are. A form field on a page that appears twice in the document is kept only on its first copy.
+- Annotations and form fields that touch an edit are baked into the page under the edit (in their own layer, if they have one) and stop being interactive; ones without an appearance stream stay as they are. On a page that appears twice, form fields stay interactive on the first copy and are painted into the later ones.
+- Combining PDFs whose form fields share a name renames the later ones (`name_2`, `name_3`, ...) so each keeps its own value.
+- Images whose ICC profile can't be embedded with their pixels (gray PNGs, mismatched profiles) are saved as the colors the app shows (sRGB, 8 bit).
 - Horizontally scaled PDF text (`Tz`) is edited at normal width.
 - Saving an Office document produces a PDF, not a .docx.

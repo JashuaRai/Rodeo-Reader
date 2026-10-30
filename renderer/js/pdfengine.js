@@ -168,8 +168,9 @@ export async function textOpBoxes(page) {
 
 // Render a region with the glyphs of `skip` ops made invisible. Their pen
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
-// the same text object stays exactly where it was.
-export async function renderWithout(page, { scale, rect, skip }) {
+// the same text object stays exactly where it was. `reveal` paints invisible
+// (Tr 3) text as filled, to see where its glyphs are.
+export async function renderWithout(page, { scale, rect, skip, reveal = false }) {
   const p2 = await editPage(page);
   return serial(async () => {
     const swapped = new Map();
@@ -185,6 +186,10 @@ export async function renderWithout(page, { scale, rect, skip }) {
       if (swapped.size) restore();
       const fn = list.fnArray[i], args = list.argsArray[i];
       trackText(st, stack, fn, args);
+      if (reveal && fn === OPS.setTextRenderingMode && args[0] === 3) {
+        swapped.set(i, args);
+        list.argsArray[i] = [0];
+      }
       if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
         list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];

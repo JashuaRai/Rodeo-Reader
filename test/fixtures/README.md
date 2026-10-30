@@ -110,3 +110,7 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 - **signature_photo.jpg / signature_clean.png**: ink bbox 197,161 – 1352,603. Ink color ≈ RGB(28,48,140). Paper ≈ RGB(190–235, ...), brighter on the right.
 - **screenshot.png**: `New Invoice` button 1150,70 – 1270,102 (blue). `Export CSV` button 1020,70 – 1140,102. The first row `INV-2026-1047 … $7,304.19` is at y≈230. Sidebar 0–240.
 - **poster.png**: circle centered at 780,340 (r=220). `SUMMER` at ~80,640. `JAZZ NIGHTS` at ~80,800. The body text block starts at 84,1060.
+| struct_ocannot.pdf | 1 (400x500) | Stamps with /OC: blue in an /OFF layer, green behind an OCMD over it, red in an /ON layer |
+| struct_kids.pdf | 2 (400x500) | Field `shared` with one widget on each page |
+| struct_ocrline.pdf | 1 | Seven invisible (Tr 3) words in one Tj |
+| struct_gray8.png / struct_gray16.png | 200x100 | Gray 128 with the Generic Gray profile (shows as about 146) |

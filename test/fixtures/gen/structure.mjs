@@ -103,6 +103,47 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
   writeFileSync(out('struct_ocrform.pdf'), await d.save());
 }
 
+// Stamps in optional content: hidden by an /OFF layer, hidden by a membership
+// dictionary (OCMD) over it, and shown by an /ON layer.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 500]);
+  const ctx = d.context;
+  const off = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFString.of('Off layer') }));
+  const on = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFString.of('On layer') }));
+  const ocmd = ctx.register(ctx.obj({ Type: 'OCMD', OCGs: [off], P: 'AnyOn' }));
+  d.catalog.set(N('OCProperties'), ctx.obj({ OCGs: [off, on], D: { OFF: [off], Order: [off, on] } }));
+  const stamp = (rect, color, oc) => {
+    const ap = ctx.register(ctx.flateStream(`${color} rg 0 0 160 40 re f`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 160, 40], Resources: {} }));
+    p.node.addAnnot(ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Stamp', Rect: rect, F: 4, OC: oc, AP: { N: ap } })));
+  };
+  stamp([40, 400, 200, 440], '0 0 1', off);
+  stamp([40, 300, 200, 340], '0 0.6 0', ocmd);
+  stamp([40, 200, 200, 240], '1 0 0', on);
+  writeFileSync(out('struct_ocannot.pdf'), await d.save());
+}
+
+// One field with a widget on each of two pages.
+{
+  const d = await PDFDocument.create();
+  const p1 = d.addPage([400, 500]), p2 = d.addPage([400, 500]);
+  const f = d.getForm().createTextField('shared');
+  f.setText('BOTH PAGES');
+  f.addToPage(p1, { x: 50, y: 50, width: 200, height: 40 });
+  f.addToPage(p2, { x: 50, y: 50, width: 200, height: 40 });
+  writeFileSync(out('struct_kids.pdf'), await d.save());
+}
+
+// Seven invisible (Tr 3) words in one text-show operator, as some OCR writes lines.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([612, 792]);
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream('0.85 g 60 640 480 50 re f\nBT 3 Tr /F1 18 Tf 72 660 Td (one two three four five six seven) Tj ET')));
+  writeFileSync(out('struct_ocrline.pdf'), await d.save());
+}
+
 // Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
 {
   const W = 300, H = 200;
@@ -128,5 +169,22 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
     chunk('IEND', Buffer.alloc(0)),
   ]);
   writeFileSync(out('struct_adobergb.png'), png);
+  // gray 8- and 16-bit with the Generic Gray profile: value 128 shows as about 146
+  const gray = readFileSync('/System/Library/ColorSync/Profiles/Generic Gray Profile.icc');
+  for (const depth of [8, 16]) {
+    const h = Buffer.alloc(13);
+    h.writeUInt32BE(200, 0);
+    h.writeUInt32BE(100, 4);
+    h.set([depth, 0, 0, 0, 0], 8);
+    const px = depth === 8 ? [128] : [128, 128];
+    const line = Buffer.concat([Buffer.from([0]), Buffer.from(Array(200).fill(px).flat())]);
+    writeFileSync(out(`struct_gray${depth}.png`), Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', h),
+      chunk('iCCP', Buffer.concat([Buffer.from('Gray\0\0', 'latin1'), deflateSync(gray)])),
+      chunk('IDAT', deflateSync(Buffer.concat(Array(100).fill(line)))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]));
+  }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_adobergb.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
