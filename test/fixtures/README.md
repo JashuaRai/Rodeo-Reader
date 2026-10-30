@@ -1,0 +1,101 @@
+# Lasso Studio test fixtures
+
+Regenerate everything with `test/gen/build_all.sh` (it creates `test/.venv` if it's missing, rebuilds every fixture, runs `qpdf --check`, checks the text layers, and prints text positions through `gen/locate.py`). Raster output is deterministic because the RNG is seeded. PDFs from LibreOffice and reportlab embed timestamps, so their bytes change on every run.
+
+Coordinates are PDF points with a **bottom-left origin, in displayed page space** (after `/Rotate`). They come from pdfplumber. Each bbox is `x0,y0 – x1,y1`. Letter = 612 x 792.
+
+| File | Pages / size | What it tests |
+|---|---|---|
+| word_letter.docx | 2 pp (Word) | Office import. Calibri 11 body, Cambria heading, bold/italic/dark-blue lines, 4x3 bordered table |
+| word_letter.pdf | 2 | LibreOffice export. Embedded subsets **Carlito** (Calibri metric clone), Carlito-Bold, Carlito-Italic, **Caladea-Bold** (Cambria clone) |
+| clean_mixed.pdf | 2 | Standard-14 fonts (Helvetica, Times-Roman, Courier, **not embedded**) plus **embedded TTF subsets** LiberationSerif and DejaVuSans |
+| invoice.pdf | 1 | Right-aligned numbers, totals, signature line |
+| rotated.pdf | 1 | `/Rotate 90`, MediaBox 792x612 (landscape). The content is drawn through a CTM so it **displays upright as portrait** |
+| scanned.pdf | 2 | Image-only (two 1700x2200 DCT JPEGs at 200 dpi, letter pages), **no text layer** |
+| scanned_page.jpg | 1700x2200 | Page 1 of scanned.pdf as a standalone JPEG |
+| scanned_ocr.pdf | 2 | Same scans plus a tesseract invisible text layer (`GlyphLessFont`, render mode 3) |
+| photo_sign.jpg | 2400x1600 | Content-aware erase on a non-uniform background (sky gradient, clouds, trees, noise, vignette) |
+| screenshot.png | 1400x900 | Flat UI panels, buttons, SF font text |
+| signature_photo.jpg | 1600x700 | Blue-ink "J. Rai" on off-white paper with uneven lighting and noise (for background removal) |
+| signature_clean.png | 1600x700 RGBA | The same strokes in black on a transparent background |
+| poster.png | 1080x1350 | Gradient, large title, circle graphic, small body text |
+| notes.txt | - | Plain-text meeting notes |
+| memo.rtf | 1 p when converted | RTF with bold, italic, colored heading, two fonts |
+| slides.pptx | 2 slides | Title slide and a bullet slide |
+
+## Clickable / editable text targets
+
+### word_letter.pdf
+| Page | Text | bbox (pt) | Font |
+|---|---|---|---|
+| 1 | `Harborview Logistics Group` (heading) | 72.1,696.6 – 328.7,716.6 | Caladea-Bold 20 |
+| 1 | `Eleanor Whitfield` (recipient name) | 91.0,601.7 – 168.6,612.7 | Carlito 11 |
+| 1 | `Re: Renewal of Freight Services Agreement No. HLG-2024-0417` (bold) | 72.1,521.2 – 359.2,532.2 | Carlito-Bold 11 |
+| 1 | `$42.00` (mid-paragraph) | 483.4,381.2 – 514.1,392.2 | Carlito 11 |
+| 1 | `Please note that all pricing remains valid only through November 30, 2026.` (italic) | 72.1,329.7 – 404.6,340.7 | Carlito-Italic 11 |
+| 1 | `Marcus Delgado, will remain` (dark-blue line) | 221.1,307.2 – 348.2,318.2 | Carlito 11 |
+| 1 | `$118,400.00` (table cell, right-aligned) | 473.7,238.8 – 529.3,249.8 | Carlito 11 |
+| 2 | `$250,000` | 211.0,628.5 – 252.8,639.5 | Carlito 11 |
+| 2 | `Jashua Rai` (signer name) | 72.1,400.0 – 118.2,411.0 | Carlito 11 |
+
+### clean_mixed.pdf
+| Page | Text | bbox (pt) | Font |
+|---|---|---|---|
+| 1 | `Northwind Analytics, LLC` (next to the vector logo at ~72–108, 700–760) | 132.0,722.3 – 351.0,740.3 | Helvetica-Bold 18 |
+| 1 | `$4,872,350` | 158.2,630.7 – 213.3,641.7 | Helvetica 11 |
+| 1 | `Customer retention` | 72.0,589.4 – 164.3,601.4 | Times-Roman 12 |
+| 1 | `NWA-Q3-2026-0091` | 132.0,535.1 – 228.0,545.1 | Courier 10 |
+| 1 | `$1,250,000` (**embedded** TTF) | 394.5,494.4 – 448.5,506.4 | LiberationSerif 12 (subset) |
+| 1 | `Zoë Müller` (**embedded**, non-ASCII) | 260.0,454.6 – 313.1,464.6 | DejaVuSans 10 (subset) |
+| 1 | `NOTICE: Annual audit fieldwork begins November 3, 2026.` (white text on dark-blue rect 72,397–540,433) | 84.0,407.3 – 443.8,420.3 | Helvetica-Bold 13 |
+| 1 | `Reminder: submit expense reports` (black on light-yellow rect 72,347–540,383) | 84.0,357.7 – 252.1,368.7 | Helvetica 11 |
+| 1 | `OVERDUE` (red line) | 72.0,314.5 – 131.3,326.5 | Helvetica-Bold 12 |
+| 1 | `$1,188,450` (ruled table cell) | 318.0,225.9 – 368.0,235.9 | Helvetica 10 |
+| 2 | `statewide Medicaid analytics` (**justified** paragraph) | 72.0,633.0 – 206.1,644.5 | Times-Roman 11.5 |
+| 2 | `Albuquerque` (justified, mid-line) | 361.5,603.0 – 421.5,614.5 | Times-Roman 11.5 |
+| 2 | `collections staff will extend hours` (**tight** leading = 11 on 11pt) | 72.0,525.7 – 232.2,536.7 | Helvetica 11 |
+| 2 | `January 12, 2027` (**loose** leading = 19.8 on 11pt) | 126.1,441.8 – 201.5,452.8 | Times-Roman 11 |
+
+### invoice.pdf
+Subtotal 6,716.50 + tax 8.75% 587.69 = **total 7,304.19**.
+
+| Page | Text | bbox (pt) | Font |
+|---|---|---|---|
+| 1 | `INV-2026-1047` | 134.0,659.9 – 201.8,669.9 | Helvetica 10 |
+| 1 | `November 14, 2026` (due date) | 134.0,631.9 – 221.8,641.9 | Helvetica 10 |
+| 1 | `Dr. Priya Raman` (bill-to name) | 330.0,645.9 – 403.9,655.9 | Helvetica 10 |
+| 1 | `$3,850.00` (line item, right-aligned at x=552) | 423.5,535.9 – 468.0,545.9 | Helvetica 10 |
+| 1 | `$6,716.50` (subtotal) | 507.5,407.9 – 552.0,417.9 | Helvetica 10 |
+| 1 | `$587.69` (tax) | 515.9,389.9 – 552.0,399.9 | Helvetica 10 |
+| 1 | `$7,304.19` (**total**) | 498.6,371.5 – 552.0,383.5 | Helvetica-Bold 12 |
+| 1 | `Signature:` with underscores out to x≈330, baseline y=96 (stamp a signature at ~110–330, 96–140) | 54.0,93.7 – 104.1,104.7 | Helvetica 11 |
+
+### rotated.pdf
+This is the invoice again, so displayed coordinates match invoice.pdf. Raw content-stream (user-space) coords use `user = (792 - y_disp, x_disp)`.
+
+| Text | displayed bbox | user-space bbox |
+|---|---|---|
+| `INVOICE` | 54.0,706.6 – 160.9,732.6 | 59.4,54.0 – 85.4,160.9 |
+| `Dr. Priya Raman` | 330.0,645.9 – 403.9,655.9 | 136.1,330.0 – 146.1,403.9 |
+| `$7,304.19` | 498.6,371.5 – 552.0,383.5 | 408.5,498.6 – 420.5,552.0 |
+| `Signature:` | 54.0,93.7 – 104.1,104.7 | 687.3,54.0 – 698.3,104.1 |
+
+### scanned.pdf / scanned_page.jpg
+Page 1 is the letter rotated +0.4°. Page 2 is the invoice rotated -0.35°. Both get a 0.6px blur, cream tint, an illumination falloff to the bottom-right, noise, and JPEG q70. `gs -sDEVICE=txtwrite` returns nothing. At 200 dpi, a pixel maps to points as `pt = px * 0.36`, with y flipped (`y_pt = 792 - py*0.36`). The letter's recipient line `Ms. Eleanor Whitfield` sits at roughly px (195–465, 495–530) in scanned_page.jpg.
+
+### scanned_ocr.pdf (tesseract OCR layer)
+| Page | Text | bbox (pt) |
+|---|---|---|
+| 1 | `Harborview` | 70.6,700.2 – 180.0,719.2 |
+| 1 | `Whitfield` | 126.0,603.0 – 166.3,612.0 |
+| 2 | `Brightline` | 407.5,728.6 – 462.6,740.6 |
+| 2 | `Raman` | 374.0,647.2 – 405.1,657.4 |
+| 2 | `7,304.19` | 504.5,372.9 – 551.5,384.9 |
+
+There's one realistic OCR error. The large `INVOICE` heading on page 2 is recognized as `| N VO | C E`, so don't search for it.
+
+## Image targets (pixel coords, top-left origin)
+- **photo_sign.jpg**: sign board 420,560 – 1130,920. `OPEN` is centered at 775,690 (140px bold). `9AM - 5PM` is centered at 775,815. `Mon - Sat` (small white text over trees) is centered at 775,1000. Post 760,900 – 790,1380. `MAPLE STREET BAKERY` is on the green awning band 1500,440 – 2400,560 over a brick wall.
+- **signature_photo.jpg / signature_clean.png**: ink bbox 197,161 – 1352,603. Ink color ≈ RGB(28,48,140). Paper ≈ RGB(190–235, ...), brighter on the right.
+- **screenshot.png**: `New Invoice` button 1150,70 – 1270,102 (blue). `Export CSV` button 1020,70 – 1140,102. The first row `INV-2026-1047 … $7,304.19` is at y≈230. Sidebar 0–240.
+- **poster.png**: circle centered at 780,340 (r=220). `SUMMER` at ~80,640. `JAZZ NIGHTS` at ~80,800. The body text block starts at 84,1060.

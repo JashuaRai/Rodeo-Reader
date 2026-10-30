@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' 'unsafe-inline' app:; font-src 'self' app: data: blob:; script-src 'self' app:; worker-src 'self' app: blob:; connect-src 'self' app: data: blob:" />
+  <title>Lasso Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="titlebar">
+    <div id="doc-title">Lasso Studio</div>
+    <div id="tabs" hidden></div>
+    <div class="spacer"></div>
+    <div class="tb-group">
+      <button class="tb" data-cmd="undo" title="Undo (⌘Z)"><span data-icon="undo"></span></button>
+      <button class="tb" data-cmd="redo" title="Redo (⇧⌘Z)"><span data-icon="redo"></span></button>
+      <button class="tb text" data-cmd="paste" title="Paste (⌘V): puts what you copied in the middle of the page you're looking at">Paste</button>
+    </div>
+    <div class="tb-group zoom">
+      <button class="tb" data-cmd="zoomOut" title="Zoom out (⌘−)"><span data-icon="minus"></span></button>
+      <button class="tb zoom-label" data-cmd="zoomFit" title="Fit page (⌘0)" id="zoom-label">100%</button>
+      <button class="tb" data-cmd="zoomIn" title="Zoom in (⌘+)"><span data-icon="plus"></span></button>
+    </div>
+    <div class="tb-group">
+      <button class="tb text" data-cmd="open" title="Open (⌘O)">Open</button>
+      <button class="tb text primary" data-cmd="save" title="Save (⌘S)">Save</button>
+    </div>
+  </header>
+
+  <div id="main">
+    <nav id="tools">
+      <button class="tool" data-tool="move" title="Move / Select objects (V)"><span data-icon="move"></span></button>
+      <button class="tool" data-tool="lasso" title="Lasso (L): draw around anything, then drag it"><span data-icon="lasso"></span></button>
+      <button class="tool" data-tool="marquee" title="Rectangle select (M)"><span data-icon="marquee"></span></button>
+      <button class="tool" data-tool="wand" title="Magic wand (W): select by color"><span data-icon="wand"></span></button>
+      <button class="tool" data-tool="heal" title="Remove brush (B): paint over things to erase them"><span data-icon="heal"></span></button>
+      <div class="tool-sep"></div>
+      <button class="tool" data-tool="text" title="Edit text (T): click any text"><span data-icon="text"></span></button>
+      <button class="tool" data-tool="sign" title="Signatures (S)"><span data-icon="sign"></span></button>
+      <button class="tool" data-cmd="insertImage" title="Insert image (⇧⌘I)"><span data-icon="image"></span></button>
+      <div class="tool-sep"></div>
+      <button class="tool" data-tool="hand" title="Hand (H, or hold Space)"><span data-icon="hand"></span></button>
+    </nav>
+
+    <aside id="thumbs"></aside>
+
+    <section id="viewport" tabindex="-1">
+      <div id="pages"></div>
+      <div id="empty">
+        <div class="empty-card">
+          <div class="empty-icon" data-icon="lasso"></div>
+          <h1>Lasso Studio</h1>
+          <p>Open or drop a PDF, image, Word, PowerPoint, or text file.</p>
+          <button class="big" data-cmd="open">Open a file…</button>
+          <p class="sub">Lasso anything and drag it. Click any text to retype it in the same font. Stamp your signature anywhere.</p>
+          <button class="link" data-cmd="tutorial">Show the tutorial</button>
+        </div>
+      </div>
+    </section>
+
+    <aside id="panel"></aside>
+  </div>
+
+  <footer id="status">
+    <span id="status-hint"></span>
+    <span class="spacer"></span>
+    <span id="status-pos"></span>
+    <span id="status-page"></span>
+  </footer>
+
+  <div id="busy" hidden><div class="spinner"></div><span id="busy-text">Working…</span></div>
+  <div id="toast" hidden></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+// Scenario driver. node test/driver.mjs <scenario.mjs>
+// A scenario exports default async ({ t }) => {...} using the helpers below.
+import { _electron as electron } from 'playwright';
+import { mkdirSync } from 'node:fs';
+const root = new URL('..', import.meta.url).pathname;
+export const OUT = root + 'test/out/';
+mkdirSync(OUT, { recursive: true });
+
+// tests never share the real app's profile (zoom, signatures, window state)
+export async function launch(file, { userData = '/tmp/ls-test-profile' } = {}) {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked
+  const args = ['.'];
+  if (userData) args.push(`--user-data-dir=${userData}`);
+  if (file) args.push(file.startsWith('/') ? file : root + file);
+  const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Lasso Studio.app/Contents/MacOS/Lasso Studio' : process.env.PACKAGED);
+  if (packaged) args.shift();
+  const app = await electron.launch({ args, cwd: root, env, ...(packaged ? { executablePath: packaged } : {}) });
+  const win = await app.firstWindow();
+  const logs = [];
+  win.on('console', (m) => { if (m.type() !== 'debug') logs.push(`[${m.type()}] ${m.text()}`); });
+  win.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}\n${e.stack}`));
+  await win.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
+  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10, null, { timeout: 30000 });
+  await win.waitForTimeout(800);
+  const t = makeHelpers(app, win, logs);
+  return t;
+}
+
+function makeHelpers(app, win, logs) {
+  const t = {
+    app, win, logs,
+    async idle(ms = 300) {
+      await win.waitForTimeout(60);
+      await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000 });
+      await win.waitForTimeout(ms);
+    },
+    pt: (page, x, y) => win.evaluate(([p, x, y]) => window.__ls.toClient(p, x, y), [page, x, y]),
+    async tool(name) { await win.evaluate((n) => window.__ls.setTool(n), name); },
+    async move(page, x, y) { const c = await t.pt(page, x, y); await win.mouse.move(c.x, c.y); },
+    async click(page, x, y, mods = []) {
+      for (const m of mods) await win.keyboard.down(m);
+      const c = await t.pt(page, x, y);
+      await win.mouse.click(c.x, c.y);
+      for (const m of mods) await win.keyboard.up(m);
+      await t.idle();
+    },
+    async dblclick(page, x, y) { const c = await t.pt(page, x, y); await win.mouse.dblclick(c.x, c.y); await t.idle(); },
+    // drag through a list of page-unit points
+    async drag(page, pts, mods = [], steps = 4) {
+      for (const m of mods) await win.keyboard.down(m);
+      let c = await t.pt(page, pts[0][0], pts[0][1]);
+      await win.mouse.move(c.x, c.y);
+      await win.mouse.down();
+      for (const [x, y] of pts.slice(1)) {
+        c = await t.pt(page, x, y);
+        await win.mouse.move(c.x, c.y, { steps });
+      }
+      await win.mouse.up();
+      for (const m of mods) await win.keyboard.up(m);
+      await t.idle();
+    },
+    async dragTo(fromPage, from, toPage, to, mods = []) {
+      for (const m of mods) await win.keyboard.down(m);
+      const a = await t.pt(fromPage, ...from);
+      await win.mouse.move(a.x, a.y);
+      await win.mouse.down();
+      const b = await t.pt(toPage, ...to);
+      await win.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 6 });
+      await win.mouse.move(b.x, b.y, { steps: 6 });
+      await win.mouse.up();
+      for (const m of mods) await win.keyboard.up(m);
+      await t.idle();
+    },
+    lassoRect: (page, x, y, w, h) => t.drag(page, [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y + 1]]),
+    async key(k) { await win.keyboard.press(k); await t.idle(); },
+    async type(s) { await win.keyboard.type(s, { delay: 10 }); },
+    async shot(name, clip) { await t.idle(200); await win.screenshot({ path: OUT + name + '.png', clip }); return OUT + name + '.png'; },
+    // screenshot of a page-unit rectangle
+    async shotRect(name, page, x, y, w, h) {
+      const a = await t.pt(page, x, y), b = await t.pt(page, x + w, y + h);
+      return t.shot(name, { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) });
+    },
+    eval: (fn, arg) => win.evaluate(fn, arg),
+    async zoom(z) { await win.evaluate((z) => window.__ls.commands.zoomFit && (window.__ls.zoom = window.__ls.zoom, 0), z); await win.evaluate((z) => { const a = window.__ls; a.run('zoom100'); }, z); },
+    async save(path, flatten = false) { await win.evaluate(([p, f]) => window.__ls.writeDoc(p, { flatten: f }), [path, flatten]); },
+    async selectText(str, occurrence = 0) {
+      return win.evaluate(([str, occ]) => {
+        const ed = document.querySelector('.text-editor');
+        const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+        let n, seen = 0;
+        while ((n = walker.nextNode())) {
+          const i = n.textContent.indexOf(str);
+          if (i >= 0 && seen++ === occ) {
+            const r = document.createRange();
+            r.setStart(n, i);
+            r.setEnd(n, i + str.length);
+            const s = getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+            return true;
+          }
+        }
+        return false;
+      }, [str, occurrence]);
+    },
+    editorText: () => win.evaluate(() => [...document.querySelector('.text-editor').children].map((d) => d.textContent)),
+    errors: () => logs.filter((l) => /error|warn/i.test(l)),
+    close: async () => { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy())).catch(() => {}); await app.close().catch(() => {}); },
+  };
+  return t;
+}
+
+if (process.argv[1] && process.argv[1].endsWith('driver.mjs') && process.argv[2]) {
+  const mod = await import(new URL(process.argv[2], 'file://' + process.cwd() + '/').href);
+  const launched = [];
+  const launch2 = async (...a) => { const t = await launch(...a); launched.push(t); return t; };
+  try {
+    await mod.default({ launch: launch2, OUT });
+  } catch (e) {
+    console.error('SCENARIO FAILED:', e);
+    for (const t of launched) console.error(t.logs.slice(-30).join('\n'));
+    process.exitCode = 1;
+  }
+  for (const t of launched) await t.close();
+  process.exit();
+}

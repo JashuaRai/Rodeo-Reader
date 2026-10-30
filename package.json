@@ -1,0 +1,96 @@
+{
+  "name": "lasso-studio",
+  "productName": "Lasso Studio",
+  "version": "1.0.0",
+  "description": "Lasso, move, erase, and edit text in PDFs, images and documents.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "ocr": "swiftc -O native/ocr.swift -o bin/lsocr",
+    "start": "npm run vendor && env -u ELECTRON_RUN_AS_NODE electron .",
+    "dist": "npm run vendor && npm run ocr && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
+    "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs"
+  },
+  "devDependencies": {
+    "electron": "44.9.1",
+    "electron-builder": "26.15.3",
+    "opentype.js": "2.0.0",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.4.299",
+    "playwright": "1.64.1"
+  },
+  "build": {
+    "appId": "com.jashua.lassostudio",
+    "productName": "Lasso Studio",
+    "directories": {
+      "output": "dist.noindex"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "!renderer/**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/lsocr",
+        "to": "lsocr"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "target": [
+        "dir"
+      ]
+    },
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "png",
+          "jpg",
+          "jpeg",
+          "gif",
+          "webp",
+          "bmp",
+          "tif",
+          "tiff",
+          "heic",
+          "heif"
+        ],
+        "name": "Image",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "docx",
+          "doc",
+          "odt",
+          "rtf",
+          "txt",
+          "pptx",
+          "ppt",
+          "xlsx",
+          "xls",
+          "odp",
+          "ods",
+          "pages",
+          "html",
+          "md"
+        ],
+        "name": "Document",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ]
+  }
+}

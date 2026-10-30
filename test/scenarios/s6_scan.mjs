@@ -1,0 +1,42 @@
+export default async ({ launch }) => {
+  const t = await launch('test/fixtures/scanned.pdf');
+  const Y = (y) => 792 - y;
+  await t.win.evaluate(() => { const a = window.__ls; a.run('zoom100'); });
+  await t.idle(500);
+  await t.win.evaluate(() => { a = window.__ls; const z = 1.6; a.zoom = z; });
+  await t.win.evaluate(() => window.__ls.run('zoomIn'));
+  await t.idle(800);
+  await t.win.evaluate(() => { const c = window.__ls.toClient(0, 60, 150); const v = document.getElementById('viewport'); v.scrollBy(c.x - 300, c.y - 200); });
+  await t.idle(800);
+  await t.tool('text');
+  const tm0 = Date.now();
+  await t.shotRect('s6a_before', 0, 60, 170, 260, 90);
+  await t.click(0, 120, 185);
+  console.log('ocr+match ms', Date.now() - tm0);
+  console.log('lines:', JSON.stringify(await t.editorText()));
+  const o = await t.eval(() => { const ob = window.__ls.editor.active?.obj; return ob && { fam: ob.style.family, size: ob.style.size, color: ob.style.color, soft: ob.softness, lh: ob.lineHeight, n: ob.lines.length }; });
+  console.log('style', JSON.stringify(o));
+  await t.shotRect('s6b_editing', 0, 60, 170, 260, 90);
+  console.log(await t.selectText('Eleanor'));
+  await t.type('Margaret');
+  await t.key('Escape');
+  await t.shotRect('s6c_after', 0, 60, 170, 260, 90);
+  // big heading
+  await t.win.evaluate(() => { const c = window.__ls.toClient(0, 60, 60); const v = document.getElementById('viewport'); v.scrollBy(c.x - 300, c.y - 200); });
+  await t.idle(500);
+  await t.shotRect('s6d_head_before', 0, 60, 60, 300, 50);
+  await t.click(0, 150, 85);
+  console.log('head lines:', JSON.stringify(await t.editorText()));
+  await t.selectText('Logistics');
+  await t.type('Shipping');
+  await t.key('Escape');
+  await t.shotRect('s6e_head_after', 0, 60, 60, 300, 50);
+  // lasso + delete a paragraph area on the scan
+  await t.tool('lasso');
+  await t.drag(0, [[60, 380], [560, 380], [560, 440], [60, 440], [60, 381]]);
+  await t.key('Backspace');
+  await t.shotRect('s6f_erased', 0, 40, 360, 540, 100);
+  console.log(t.errors().join('\n'));
+  await t.save('/tmp/ls_s6.pdf');
+  await t.close();
+};

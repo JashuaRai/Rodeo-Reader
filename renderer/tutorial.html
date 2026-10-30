@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lasso Studio tutorial</title>
+<style>
+  body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; color: #1d1d1f; margin: 0; background: #f5f5f7; }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 28px 80px; }
+  h1 { font-size: 34px; margin: 0 0 6px; }
+  .lede { color: #555; font-size: 17px; margin: 0 0 28px; }
+  h2 { font-size: 22px; margin: 44px 0 10px; padding-top: 10px; border-top: 1px solid #ddd; }
+  h3 { font-size: 16px; margin: 22px 0 6px; }
+  img { width: 100%; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18); margin: 10px 0 6px; }
+  .cap { color: #666; font-size: 13px; margin: 0 0 14px; }
+  kbd { font: 12px/1 -apple-system, sans-serif; background: #fff; border: 1px solid #ccc; border-bottom-width: 2px; border-radius: 5px; padding: 2px 6px; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 4px 0; }
+  table { border-collapse: collapse; width: 100%; background: #fff; border-radius: 10px; overflow: hidden; }
+  td { padding: 7px 12px; border-bottom: 1px solid #eee; }
+  td:first-child { width: 170px; white-space: nowrap; }
+  .tip { background: #fff8db; border: 1px solid #f0dc8a; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+  .toc a { color: #2f6fe0; text-decoration: none; margin-right: 14px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Lasso Studio</h1>
+<p class="lede">A quick tour. Ten minutes from now you'll be lassoing, retyping PDF text in its original font, and stamping your signature.</p>
+<p class="toc"><a href="#open">Open</a><a href="#lasso">Lasso &amp; move</a><a href="#erase">Erase</a><a href="#text">Edit text</a><a href="#sign">Signatures</a><a href="#objects">Objects</a><a href="#pages">Pages</a><a href="#save">Save</a><a href="#keys">Shortcuts</a></p>
+
+<h2 id="open">1. Open a file</h2>
+<img src="tutorial/01-start.png" alt="Start screen">
+<p>Click <b>Open</b>, press <kbd>⌘O</kbd>, or drag a file onto the window. Lasso Studio opens:</p>
+<ul>
+  <li><b>PDFs</b>, including scans with no real text, and scans that already have an OCR layer.</li>
+  <li><b>Images</b>: JPG, PNG, HEIC, TIFF, GIF, WebP, BMP, PSD.</li>
+  <li><b>Documents</b>: Word (.docx/.doc), PowerPoint, Excel, RTF, TXT, Pages, OpenDocument. These are converted to pages with LibreOffice, so they look exactly like they print. Saving them creates a PDF.</li>
+</ul>
+<h3>Tabs</h3>
+<p>Every file you open gets its own tab at the top of the window. Click a tab to switch, or use <kbd>⌃Tab</kbd> / <kbd>⇧⌘]</kbd> and <kbd>⇧⌘[</kbd>. <kbd>⌘W</kbd> closes a tab, and a dot on a tab means it has unsaved edits. The <b>+</b> (or <kbd>⌘T</kbd>) opens a new tab with the start screen: drag a file onto it or click <b>Open a file…</b>, and it opens right in that tab. Dragging an image file onto an open page drops it in as an object instead.</p>
+
+<h2 id="lasso">2. Lasso anything and move it</h2>
+<ol>
+  <li>Press <kbd>L</kbd> (or click the lasso in the left toolbar).</li>
+  <li>Drag around what you want: a word, a paragraph, a logo, a photo, half a page. The marching ants show the selection.</li>
+  <li>Drag from <i>inside</i> the selection to move it. The spot it came from is filled with the surrounding background, so white paper stays white, scanned paper keeps its grain, and colored boxes stay colored.</li>
+</ol>
+<img src="tutorial/02-lasso.png" alt="Lasso selection around a heading">
+<p class="cap">Lasso around the heading…</p>
+<img src="tutorial/03-moved.png" alt="Heading moved to the bottom of the page">
+<p class="cap">…drag it anywhere. It stays selected, so you can keep nudging it with the arrow keys or resize it with the corner handles.</p>
+<h3>Selection tricks</h3>
+<ul>
+  <li><kbd>⇧</kbd> while lassoing <b>adds</b> to the selection. <kbd>⌥</kbd> <b>subtracts</b>.</li>
+  <li><kbd>⌥</kbd>-drag inside a selection moves a <b>copy</b> and leaves the original in place.</li>
+  <li><b>Move it again any time.</b> A piece you've placed can be picked up again with any tool, even after you've clicked elsewhere: click it to select it, or drag it to move it. Pressing in the empty space around the ink still starts a new lasso.</li>
+  <li><kbd>M</kbd> is rectangle select, and <kbd>W</kbd> is the magic wand, which selects similar colors with a tolerance slider in the right panel.</li>
+  <li><kbd>⌘A</kbd> selects the whole page.</li>
+  <li><b>Copy to another page or file.</b> Drag the selection onto another page and let go. The original stays where it was, and the copy lands where you drop it. To copy into a different file, drag it up onto that file's tab, hold for a moment until the tab opens, then drop it on the page.</li>
+</ul>
+<h3>Copy and paste</h3>
+<p>With a selection (or a selected object): <kbd>⌘C</kbd> copies, <kbd>⌘X</kbd> cuts, <kbd>⌘V</kbd> pastes where your mouse is, on any page, in another tab, or in another Lasso Studio window. The <b>Paste</b> button at the top does the same and drops it in the middle of the page you're looking at. Copies also go to the Mac clipboard as an image, so you can paste into Mail, Messages or Keynote. Screenshots and images copied from other apps paste in too, and plain text pastes as a new text box.</p>
+<div class="tip"><b>The background stays behind.</b> When you lasso text, a signature or a logo, only the ink comes with it: white paper, tinted boxes, gradients and scan grain are left on the page, so the piece looks right wherever you drop or paste it. Photos are copied as they are. To bring the background along anyway, select the piece and untick <b>Remove background</b> in the right panel.</div>
+
+<h2 id="erase">3. Erase things so they blend into the background</h2>
+<img src="tutorial/08-erase-select.png" alt="Rectangle around a shop sign">
+<p class="cap">Select anything and press <kbd>⌫</kbd>…</p>
+<img src="tutorial/09-erased.png" alt="Shop sign text erased">
+<p class="cap">…it's replaced with the surrounding color, or with matching texture on photos.</p>
+<ul>
+  <li><b>Lasso or rectangle, then <kbd>⌫</kbd></b> is best for areas.</li>
+  <li><b>Remove brush</b> (<kbd>B</kbd>): paint over a mark, stamp, coffee stain, or stray line. It disappears when you let go. Set the brush size in the right panel.</li>
+</ul>
+<div class="tip">On busy photos, several small strokes look better than one giant one.</div>
+
+<h2 id="text">4. Edit any text in its original font</h2>
+<ol>
+  <li>Press <kbd>T</kbd>.</li>
+  <li>Click any text. The whole paragraph opens for editing, with the same font, size, color, letter and word spacing, line spacing, and alignment. <kbd>⌥</kbd>-click edits just that one line.</li>
+  <li>Type. Press <kbd>Esc</kbd> or click outside to finish.</li>
+</ol>
+<img src="tutorial/04-text.png" alt="Editing a number in a paragraph">
+<p class="cap">The panel shows which font was matched. Here it's the PDF's own embedded Carlito at 11 pt.</p>
+<h3>It works on scans too</h3>
+<p>On scanned PDFs, photos of documents and screenshots, Lasso Studio reads the text with the Mac's built-in OCR. It identifies the closest font by comparing the actual ink, matches the ink color and the scan's slight blur, and cleans the old letters off the paper.</p>
+<img src="tutorial/07-scan-text.png" alt="Editing text on a scanned page">
+<h3>Good to know</h3>
+<ul>
+  <li><b>Numbers stay aligned.</b> Right-aligned amounts like invoice totals keep their right edge, and justified paragraphs keep their width.</li>
+  <li><b>Styling.</b> Select part of the text to make just that part bold, italic, a different size or color, or another font. With nothing selected, changes apply to the whole box.</li>
+  <li><b>New text.</b> Click on empty space to add new text. It reuses your last style.</li>
+  <li><b>Re-editing.</b> Click edited text again, or double-click it with the Move tool, to keep editing.</li>
+  <li><b>Undo.</b> If you open text and change nothing, the page is left exactly as it was. <kbd>Cancel</kbd> undoes the whole edit.</li>
+</ul>
+
+<h2 id="sign">5. Signatures</h2>
+<ol>
+  <li>Press <kbd>S</kbd> and click <b>New signature…</b>.</li>
+  <li><b>Draw</b> it with your trackpad or mouse, <b>import</b> a photo or scan of your signature (the paper and shadows are removed automatically, and you can keep the ink color or make it black or blue), or <b>type</b> it in a handwriting font.</li>
+  <li>Click anywhere on the page to stamp it. Keep clicking to stamp more copies. Change the default width in the panel.</li>
+</ol>
+<img src="tutorial/05-signature.png" alt="Signature creator">
+<img src="tutorial/06-stamp.png" alt="Stamping a signature">
+<p>Each stamp is an object. Move it, resize it, rotate it, or click <b>Copy to all pages</b> to put it in the same spot on every page. Your signatures are saved for next time.</p>
+
+<h2 id="objects">6. Objects: moved pieces, pasted images, text, signatures</h2>
+<p>Press <kbd>V</kbd> for the Move tool and click an object:</p>
+<ul>
+  <li>Drag to move. Use the corner handles to resize (<kbd>⇧</kbd> for free aspect on images). The round top handle rotates, and <kbd>⇧</kbd> snaps to 15°.</li>
+  <li>The right panel sets exact position, size, rotation and opacity, plus Duplicate (<kbd>⌘J</kbd>), Copy to all pages, Bring to front / Send to back, and Delete (<kbd>⌫</kbd>).</li>
+  <li><b>Merge into page</b> bakes an object into the page so a later lasso picks it up with everything around it.</li>
+  <li>Insert a picture from a file with <kbd>⇧⌘I</kbd>.</li>
+</ul>
+
+<h2 id="pages">7. Pages</h2>
+<ul>
+  <li>Thumbnails on the left: click to jump, drag to reorder, and right-click to rotate, delete, move, or insert a blank page.</li>
+  <li><b>File → Insert Pages from File…</b> merges in another PDF, image or document.</li>
+  <li><kbd>⌘R</kbd> rotates the current page, and <kbd>⌘⌫</kbd> deletes it.</li>
+</ul>
+
+<h2 id="save">8. Save</h2>
+<ul>
+  <li><kbd>⌘S</kbd> saves a <b>new copy</b> next to the original, named "… (edited)", so your original is never overwritten unless you choose it. After the first save, <kbd>⌘S</kbd> updates that copy.</li>
+  <li>PDFs stay PDFs, and untouched parts stay sharp, selectable vector text. Images save as PNG or JPG at full resolution.</li>
+  <li><b>File → Export Flattened PDF</b> turns every page into a picture. Use it when you've covered up something sensitive, so nobody can copy the old text out of the file.</li>
+  <li><b>File → Export Page as Image</b> (<kbd>⇧⌘E</kbd>) saves the current page as PNG or JPG.</li>
+</ul>
+<div class="tip"><b>Privacy note:</b> a normal PDF save covers old text with the new version. The old characters can still exist underneath, as in most PDF editors. For redactions or changed figures you don't want recoverable, use <b>Export Flattened PDF</b>.</div>
+
+<h2 id="keys">Shortcuts</h2>
+<table>
+  <tr><td><kbd>V</kbd></td><td>Move / select objects</td></tr>
+  <tr><td><kbd>L</kbd> <kbd>M</kbd> <kbd>W</kbd></td><td>Lasso, rectangle select, magic wand</td></tr>
+  <tr><td><kbd>B</kbd></td><td>Remove brush</td></tr>
+  <tr><td><kbd>T</kbd></td><td>Edit text (<kbd>⌥</kbd>-click for one line)</td></tr>
+  <tr><td><kbd>S</kbd></td><td>Signatures</td></tr>
+  <tr><td><kbd>H</kbd> or hold <kbd>Space</kbd></td><td>Pan</td></tr>
+  <tr><td><kbd>⌘C</kbd> <kbd>⌘X</kbd> <kbd>⌘V</kbd> <kbd>⌘J</kbd></td><td>Copy, cut, paste, duplicate</td></tr>
+  <tr><td><kbd>⌫</kbd></td><td>Erase selection / delete object</td></tr>
+  <tr><td><kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd></td><td>Undo / redo (as many steps as you like)</td></tr>
+  <tr><td><kbd>⌘+</kbd> <kbd>⌘−</kbd> <kbd>⌘0</kbd> <kbd>⌘1</kbd></td><td>Zoom in, out, fit, actual size (pinch works too)</td></tr>
+  <tr><td>Arrow keys</td><td>Nudge selected object (<kbd>⇧</kbd> for 10×)</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>Finish text editing, drop the selection</td></tr>
+  <tr><td><kbd>⌘S</kbd> / <kbd>⇧⌘S</kbd></td><td>Save / Save As</td></tr>
+  <tr><td><kbd>⌃Tab</kbd> <kbd>⇧⌘]</kbd> <kbd>⇧⌘[</kbd></td><td>Next / previous tab</td></tr>
+  <tr><td><kbd>⌘T</kbd></td><td>New tab</td></tr>
+  <tr><td><kbd>⌘W</kbd> / <kbd>⇧⌘W</kbd></td><td>Close tab / close window</td></tr>
+</table>
+</main>
+</body>
+</html>

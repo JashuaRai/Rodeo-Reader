@@ -1,0 +1,2651 @@
+// Lasso Studio renderer: views, tools, selection, objects, panels, files.
+import { openPdf } from './pdfengine.js';
+import { Doc, Page, History, uid } from './model.js';
+import {
+  makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
+  maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
+} from './raster.js';
+import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText } from './render.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify } from './textmodel.js';
+import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
+import { TextEditor } from './texteditor.js';
+import { openSignatureModal } from './signature.js';
+import { exportPdf, exportImage, canvasBytes } from './exporter.js';
+import { applyIcons } from './icons.js';
+
+const host = window.host;
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, cls) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  return e;
+};
+const dpr = () => window.devicePixelRatio || 1;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const DISPLAY_CAP = 6000;
+
+const app = {
+  doc: null,
+  history: null,
+  views: new Map(),
+  zoom: 1,
+  tool: 'move',
+  prevTool: 'move',
+  sel: null, // pixel selection {page, mask}
+  selObj: null, // {page, id}
+  clip: null,
+  drag: null,
+  current: null, // current page
+  pointer: null, // {page, x, y}
+  signatures: [],
+  activeSig: null,
+  opts: { wandTol: 32, wandContig: true, brush: 10, knockTol: 40 },
+  lastTextStyle: null,
+  version: 0,
+  savedVersion: 0,
+  spaceDown: false,
+};
+window.__ls = app; // test hook
+app.toClient = (pageIndex, x, y) => {
+  const v = app.views.get(app.doc.pages[pageIndex]);
+  return unitsToClient(v, x, y);
+};
+const editor = new TextEditor(app);
+app.editor = editor;
+
+// ---------- small UI helpers ----------
+let busyCount = 0;
+async function busy(text, fn) {
+  busyCount++;
+  const timer = setTimeout(() => {
+    $('#busy-text').textContent = text;
+    $('#busy').hidden = false;
+  }, 150);
+  try {
+    return await fn();
+  } finally {
+    clearTimeout(timer);
+    if (--busyCount === 0) $('#busy').hidden = true;
+  }
+}
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+app.toast = toast;
+function fail(e) {
+  console.error(e);
+  toast('Something went wrong: ' + (e?.message || e), 5000);
+}
+app.pending = 0;
+// Document edits run one at a time; undo/redo/save wait for them.
+let queue = Promise.resolve();
+function mutate(fn) {
+  const run = queue.then(fn);
+  queue = run.catch(() => {});
+  return run;
+}
+app.mutate = mutate;
+const guard = (fn) => (...a) => {
+  app.pending++;
+  return Promise.resolve()
+    .then(() => fn(...a))
+    .catch(fail)
+    .finally(() => app.pending--);
+};
+
+// ---------- page views ----------
+class PageView {
+  constructor(page) {
+    this.page = page;
+    this.el = el('div', 'page');
+    this.inner = el('div', 'inner');
+    this.base = el('canvas', 'base');
+    this.objs = el('div', 'objs');
+    this.overlay = el('canvas', 'overlay');
+    this.handles = el('div', 'handles');
+    this.inner.append(this.base, this.objs, this.overlay, this.handles);
+    this.el.append(this.inner);
+    this.el._view = this;
+    this.objEls = new Map();
+    this.renderedScale = 0;
+    this.token = 0;
+    this.pristine = null;
+  }
+  get W() { return this.page.width * app.zoom; }
+  get H() { return this.page.height * app.zoom; }
+  layout() {
+    const r = this.page.userRotation, W = this.W, H = this.H;
+    const swap = r % 180 !== 0;
+    this.el.style.width = (swap ? H : W) + 'px';
+    this.el.style.height = (swap ? W : H) + 'px';
+    this.inner.style.width = W + 'px';
+    this.inner.style.height = H + 'px';
+    this.inner.style.transform = { 0: '', 90: `translate(${H}px,0) rotate(90deg)`, 180: `translate(${W}px,${H}px) rotate(180deg)`, 270: `translate(0,${W}px) rotate(270deg)` }[r];
+    this.positionObjects();
+    this.drawHandles();
+    this.drawOverlay();
+  }
+  toUnits(cx, cy) {
+    const rect = this.el.getBoundingClientRect();
+    const lx = cx - rect.left, ly = cy - rect.top, W = this.W, H = this.H;
+    let ix = lx, iy = ly;
+    switch (this.page.userRotation) {
+      case 90: ix = ly; iy = H - lx; break;
+      case 180: ix = W - lx; iy = H - ly; break;
+      case 270: ix = W - ly; iy = lx; break;
+    }
+    return { x: ix / app.zoom, y: iy / app.zoom };
+  }
+  displayScale() {
+    return Math.min(app.zoom * dpr(), DISPLAY_CAP / Math.max(this.page.width, this.page.height));
+  }
+  async ensureRendered() {
+    const s = this.displayScale();
+    if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
+    const t = ++this.token;
+    const pr = await renderPristine(this.page, s);
+    if (t !== this.token) return;
+    this.pristine = pr;
+    this.renderedScale = s;
+    this.compose();
+    this.syncObjects();
+  }
+  // Far off-screen: drop the bitmaps (they re-render when scrolled back).
+  release() {
+    this.token++;
+    this.pristine = null;
+    this.renderedScale = 0;
+    this.base.width = this.base.height = 1;
+    this.overlay.width = this.overlay.height = 1;
+  }
+  compose() {
+    if (!this.pristine) return;
+    const c = this.base;
+    if (c.width !== this.pristine.width || c.height !== this.pristine.height) {
+      c.width = this.pristine.width;
+      c.height = this.pristine.height;
+    }
+    const ctx = c.getContext('2d');
+    ctx.drawImage(this.pristine, 0, 0);
+    drawLayers(ctx, this.page, this.renderedScale);
+  }
+  syncObjects() {
+    const s = this.displayScale();
+    const seen = new Set();
+    for (const o of this.page.objects) {
+      seen.add(o.id);
+      let rec = this.objEls.get(o.id);
+      if (!rec || rec.obj !== o || Math.abs(rec.scale - s) > 1e-4) {
+        const b = objectBounds(o);
+        const sc = Math.min(s, 4096 / Math.max(1e-6, b.w, b.h));
+        const { canvas, rect } = rasterizeObject(o, sc);
+        const e = rec?.el || el('div', 'obj');
+        e.replaceChildren(canvas);
+        e.dataset.oid = o.id;
+        rec = { el: e, obj: o, scale: s, rect };
+        this.objEls.set(o.id, rec);
+      }
+      this.objs.appendChild(rec.el);
+    }
+    for (const [id, rec] of this.objEls) {
+      if (!seen.has(id)) {
+        rec.el.remove();
+        this.objEls.delete(id);
+      }
+    }
+    this.positionObjects();
+    this.drawHandles();
+  }
+  positionObjects() {
+    const z = app.zoom;
+    for (const rec of this.objEls.values()) {
+      Object.assign(rec.el.style, {
+        left: rec.rect.x * z + 'px',
+        top: rec.rect.y * z + 'px',
+        width: rec.rect.w * z + 'px',
+        height: rec.rect.h * z + 'px',
+      });
+    }
+  }
+  hideObject(id, hidden) {
+    const rec = this.objEls.get(id);
+    if (rec) rec.el.style.visibility = hidden ? 'hidden' : '';
+    this.drawHandles();
+  }
+  previewTransform(id, css) {
+    const rec = this.objEls.get(id);
+    if (rec) rec.el.style.transform = css;
+  }
+  drawHandles() {
+    this.handles.innerHTML = '';
+    const so = app.selObj;
+    if (!so || so.page !== this.page || editor.active?.obj.id === so.id) return;
+    const o = this.page.objects.find((x) => x.id === so.id);
+    if (!o) return;
+    const z = app.zoom;
+    const box = el('div', 'sel-box');
+    Object.assign(box.style, { left: o.x * z + 'px', top: o.y * z + 'px', width: o.w * z + 'px', height: o.h * z + 'px', transform: o.rot ? `rotate(${o.rot}deg)` : '' });
+    for (const h of ['nw', 'ne', 'sw', 'se', 'rot']) {
+      const d = el('div', 'h ' + h);
+      d.dataset.h = h;
+      box.appendChild(d);
+    }
+    this.handles.appendChild(box);
+    this.selBox = box;
+  }
+  overlayCtx() {
+    const s = Math.min(app.zoom * dpr(), DISPLAY_CAP / Math.max(this.page.width, this.page.height));
+    const w = Math.round(this.page.width * s), h = Math.round(this.page.height * s);
+    if (this.overlay.width !== w || this.overlay.height !== h) {
+      this.overlay.width = w;
+      this.overlay.height = h;
+    }
+    const ctx = this.overlay.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, s };
+  }
+  drawOverlay(phase = antsPhase) {
+    const hasSel = app.sel && app.sel.page === this.page;
+    const d = app.drag;
+    const mine = d && d.view === this && d.paint;
+    const cursor = app.tool === 'heal' && app.pointer?.page === this.page;
+    if (!hasSel && !mine && !cursor) {
+      // nothing to show: free the overlay instead of allocating a blank one
+      if (this.overlay.width > 1) this.overlay.width = this.overlay.height = 1;
+      this._dirtyOverlay = false;
+      return;
+    }
+    if (!this.visible && !mine) return;
+    const { ctx, s } = this.overlayCtx();
+    this._dirtyOverlay = false;
+    if (hasSel) {
+      const ws = this.page.workScale;
+      const k = s / ws;
+      const sel = app.sel;
+      if (!sel._outline || sel._outlineK !== k) {
+        sel._outline = maskOutline(sel.mask, k);
+        sel._outlineK = k;
+      }
+      const { pts } = sel._outline;
+      const ox = Math.round(sel.mask.x * k), oy = Math.round(sel.mask.y * k);
+      ctx.fillStyle = 'rgba(77,141,255,0.10)';
+      ctx.drawImage(selTint(sel), ox, oy, Math.round(sel.mask.w * k), Math.round(sel.mask.h * k));
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) < 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
+      ctx.fillStyle = '#000';
+      ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) >= 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+      this._dirtyOverlay = true;
+    }
+    if (mine) {
+      d.paint(ctx, s);
+      this._dirtyOverlay = true;
+    }
+    if (cursor) {
+      const p = app.pointer;
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(p.x * s, p.y * s, app.opts.brush * s, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+      this._dirtyOverlay = true;
+    }
+  }
+}
+
+function selTint(sel) {
+  if (!sel._tint) {
+    const c = maskCanvas(sel.mask);
+    const ctx = c.getContext('2d');
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = 'rgba(77,141,255,0.16)';
+    ctx.fillRect(0, 0, c.width, c.height);
+    sel._tint = c;
+  }
+  return sel._tint;
+}
+
+let antsPhase = 0;
+setInterval(() => {
+  if (!app.sel) return;
+  antsPhase = (antsPhase + 1) & 7;
+  app.views.get(app.sel.page)?.drawOverlay(antsPhase);
+}, 180);
+
+const viewport = $('#viewport');
+const pagesEl = $('#pages');
+const io = new IntersectionObserver(
+  (entries) => {
+    for (const en of entries) {
+      const v = en.target._view;
+      v.visible = en.isIntersecting;
+      if (en.isIntersecting) v.ensureRendered().catch(fail);
+      else v.release();
+    }
+    updateCurrentPage();
+  },
+  { root: viewport, rootMargin: '600px 0px' },
+);
+
+function buildViews() {
+  const keep = new Set(app.doc.pages);
+  for (const [p, v] of app.views) {
+    if (!keep.has(p)) {
+      io.unobserve(v.el);
+      v.el.remove();
+      app.views.delete(p);
+    }
+  }
+  for (const p of app.doc.pages) {
+    let v = app.views.get(p);
+    if (!v) {
+      v = new PageView(p);
+      app.views.set(p, v);
+      io.observe(v.el);
+    }
+    v.layout();
+    pagesEl.appendChild(v.el);
+  }
+  buildThumbs();
+}
+
+function refresh(page) {
+  const v = app.views.get(page);
+  if (!v) return;
+  v.compose();
+  v.syncObjects();
+  v.drawOverlay();
+  scheduleThumb(page);
+}
+function refreshAll() {
+  buildViews();
+  for (const v of app.views.values()) {
+    v.compose();
+    v.syncObjects();
+    v._dirtyOverlay = true;
+    v.drawOverlay();
+  }
+  for (const p of app.doc.pages) scheduleThumb(p);
+}
+
+// ---------- thumbnails ----------
+const thumbsEl = $('#thumbs');
+const thumbState = new WeakMap(); // page -> thumb; entries go away with closed files
+let thumbQueue = new Set();
+let thumbTimer = null;
+function buildThumbs() {
+  thumbsEl.innerHTML = '';
+  app.doc.pages.forEach((p, i) => {
+    let t = thumbState.get(p);
+    if (!t) {
+      t = { el: el('div', 'thumb'), canvas: el('canvas'), label: el('span'), sig: null };
+      t.el.append(t.canvas, t.label);
+      t.el.draggable = true;
+      t.el.addEventListener('click', () => scrollToPage(p));
+      t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
+      t.el.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('text/x-page', String(p.id));
+        e.dataTransfer.effectAllowed = 'move';
+      });
+      t.el.addEventListener('dragover', (e) => {
+        if (e.dataTransfer.types.includes('text/x-page')) {
+          e.preventDefault();
+          t.el.classList.add('drop-before');
+        }
+      });
+      t.el.addEventListener('dragleave', () => t.el.classList.remove('drop-before'));
+      t.el.addEventListener('drop', (e) => {
+        t.el.classList.remove('drop-before');
+        const id = +e.dataTransfer.getData('text/x-page');
+        const from = app.doc.pages.find((x) => x.id === id);
+        if (!from || from === p) return;
+        e.preventDefault();
+        app.history.push();
+        const pages = app.doc.pages.filter((x) => x !== from);
+        pages.splice(pages.indexOf(p), 0, from);
+        app.doc.pages = pages;
+        refreshAll();
+      });
+      thumbState.set(p, t);
+    }
+    t.label.textContent = String(i + 1);
+    t.el.classList.toggle('current', p === app.current);
+    thumbsEl.appendChild(t.el);
+    scheduleThumb(p);
+  });
+}
+function scheduleThumb(p) {
+  thumbQueue.add(p);
+  clearTimeout(thumbTimer);
+  thumbTimer = setTimeout(async () => {
+    const q = [...thumbQueue];
+    thumbQueue = new Set();
+    for (const page of q) {
+      const t = thumbState.get(page);
+      if (!t) continue;
+      const sig = [page.layers, page.objects, page.userRotation];
+      if (t.sig && t.sig.every((v, i) => v === sig[i])) continue;
+      t.sig = sig;
+      const s = 192 / Math.max(page.width, page.height);
+      let c = await renderComposite(page, s).catch(() => null);
+      if (!c) continue;
+      if (page.userRotation) {
+        const r = makeCanvas(page.userRotation % 180 ? c.height : c.width, page.userRotation % 180 ? c.width : c.height);
+        const rc = r.getContext('2d');
+        rc.translate(r.width / 2, r.height / 2);
+        rc.rotate((page.userRotation * Math.PI) / 180);
+        rc.drawImage(c, -c.width / 2, -c.height / 2);
+        c = r;
+      }
+      t.canvas.width = c.width;
+      t.canvas.height = c.height;
+      t.canvas.getContext('2d').drawImage(c, 0, 0);
+    }
+  }, 350);
+}
+
+function pageMenu(e, page) {
+  e.preventDefault();
+  closeMenu();
+  const m = el('div', 'ctx-menu');
+  Object.assign(m.style, { position: 'fixed', left: e.clientX + 'px', top: e.clientY + 'px', background: '#2c2d32', border: '1px solid #3a3c42', borderRadius: '8px', padding: '4px', zIndex: 70, minWidth: '170px' });
+  const items = [
+    ['Rotate right', () => rotatePage(page, 90)],
+    ['Rotate left', () => rotatePage(page, 270)],
+    ['Insert blank page after', () => insertBlank(page)],
+    ['Move up', () => movePage(page, -1)],
+    ['Move down', () => movePage(page, 1)],
+    ['Delete page', () => deletePage(page)],
+  ];
+  for (const [label, fn] of items) {
+    const b = el('div');
+    b.textContent = label;
+    Object.assign(b.style, { padding: '6px 10px', borderRadius: '5px' });
+    b.onmouseenter = () => (b.style.background = '#2f6fe0');
+    b.onmouseleave = () => (b.style.background = '');
+    b.onclick = () => {
+      closeMenu();
+      guard(fn)();
+    };
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  setTimeout(() => window.addEventListener('pointerdown', closeMenu, { once: true }), 0);
+}
+function closeMenu(e) {
+  if (e && e.target.closest?.('.ctx-menu')) return window.addEventListener('pointerdown', closeMenu, { once: true });
+  document.querySelectorAll('.ctx-menu').forEach((m) => m.remove());
+}
+
+// ---------- zoom & scrolling ----------
+function setZoom(z, anchor) {
+  z = clamp(z, 0.05, 16);
+  if (!app.doc) return;
+  let pin = null;
+  if (anchor) {
+    const v = viewFromPoint(anchor.x, anchor.y) || app.views.get(app.current);
+    if (v) pin = { v, u: v.toUnits(anchor.x, anchor.y), ax: anchor.x, ay: anchor.y };
+  } else {
+    const r = viewport.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const v = viewFromPoint(cx, cy) || app.views.get(app.current);
+    if (v) pin = { v, u: v.toUnits(cx, cy), ax: cx, ay: cy };
+  }
+  app.zoom = z;
+  for (const v of app.views.values()) v.layout();
+  editor.updateZoom();
+  if (pin) {
+    // keep the same page point under the anchor
+    const rect = pin.v.el.getBoundingClientRect();
+    const p = unitsToClient(pin.v, pin.u.x, pin.u.y, rect);
+    viewport.scrollLeft += p.x - pin.ax;
+    viewport.scrollTop += p.y - pin.ay;
+  }
+  $('#zoom-label').textContent = Math.round(z * 100) + '%';
+  clearTimeout(setZoom.t);
+  setZoom.t = setTimeout(() => {
+    for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
+  }, 140);
+}
+function unitsToClient(v, ux, uy, rect = v.el.getBoundingClientRect()) {
+  const z = app.zoom, W = v.W, H = v.H;
+  const ix = ux * z, iy = uy * z;
+  let lx = ix, ly = iy;
+  switch (v.page.userRotation) {
+    case 90: lx = H - iy; ly = ix; break;
+    case 180: lx = W - ix; ly = H - iy; break;
+    case 270: lx = iy; ly = W - ix; break;
+  }
+  return { x: rect.left + lx, y: rect.top + ly };
+}
+function fitZoom() {
+  const page = app.current || app.doc?.pages[0];
+  if (!page) return 1;
+  const r = viewport.getBoundingClientRect();
+  const swap = page.userRotation % 180;
+  const w = swap ? page.height : page.width, h = swap ? page.width : page.height;
+  return Math.min((r.width - 64) / w, (r.height - 64) / h);
+}
+function zoomFit() {
+  setZoom(fitZoom());
+  if (app.current) scrollToPage(app.current, false);
+}
+function viewFromPoint(x, y) {
+  const e = document.elementFromPoint(x, y)?.closest?.('.page');
+  return e?._view || null;
+}
+function scrollToPage(p, smooth = true) {
+  const v = app.views.get(p);
+  if (!v) return;
+  viewport.scrollTo({ top: v.el.offsetTop - 24, behavior: smooth ? 'smooth' : 'auto' });
+  app.current = p;
+  updateCurrentPage(true);
+}
+function updateCurrentPage(force) {
+  if (!app.doc) return;
+  if (!force) {
+    const r = viewport.getBoundingClientRect();
+    const mid = r.top + r.height / 3;
+    let best = null, bd = Infinity;
+    for (const p of app.doc.pages) {
+      const v = app.views.get(p);
+      if (!v) continue;
+      const b = v.el.getBoundingClientRect();
+      const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
+      if (d < bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    if (best) app.current = best;
+  }
+  const idx = app.doc.pages.indexOf(app.current);
+  $('#status-page').textContent = `Page ${idx + 1} of ${app.doc.pages.length}`;
+  for (const p of app.doc.pages) thumbState.get(p)?.el.classList.toggle('current', p === app.current);
+}
+viewport.addEventListener('scroll', () => updateCurrentPage());
+viewport.addEventListener(
+  'wheel',
+  (e) => {
+    if (!app.doc) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setZoom(app.zoom * Math.exp(-e.deltaY * (e.ctrlKey && !e.metaKey ? 0.01 : 0.002)), { x: e.clientX, y: e.clientY });
+    }
+  },
+  { passive: false },
+);
+
+// ---------- documents ----------
+async function openPath(path) {
+  const f = await busy('Opening ' + path.split('/').pop() + '…', () => host.loadFile(path));
+  await loadDocument(f);
+}
+
+async function pdfPagesFrom(bytes, key) {
+  let pdf;
+  try {
+    pdf = await openPdf(bytes);
+  } catch (e) {
+    if (e?.name === 'PasswordException') {
+      const pw = await askText('This PDF is password protected. Enter the password:', '', true);
+      if (pw == null) throw new Error('No password given.');
+      pdf = await (await import('../vendor/pdf.mjs')).getDocument({ data: bytes.slice(), password: pw, fontExtraProperties: true, isEvalSupported: false }).promise;
+    } else throw e;
+  }
+  const pages = [];
+  for (let i = 0; i < pdf.numPages; i++) {
+    const pp = await pdf.getPage(i + 1);
+    const vp = pp.getViewport({ scale: 1 });
+    const page = new Page({ source: { type: 'pdf', pdf, key }, index: i, width: vp.width, height: vp.height });
+    page.pdfPage = pp;
+    pages.push(page);
+  }
+  return { pdf, pages };
+}
+
+async function imageFromBytes(bytes, mime) {
+  const bmp = await createImageBitmap(new Blob([bytes], { type: mime }));
+  const c = makeCanvas(bmp.width, bmp.height);
+  c.getContext('2d').drawImage(bmp, 0, 0);
+  return c;
+}
+
+async function pagesFromFile(f, doc) {
+  const bytes = new Uint8Array(f.bytes); // own zero-offset copy (IPC views can be offset)
+  if (f.kind === 'pdf') {
+    const key = 'src' + uid();
+    const { pdf, pages } = await pdfPagesFrom(bytes, key);
+    for (const p of pages) p.source.bytes = bytes;
+    doc.sources.push({ key, bytes, pdf });
+    return pages;
+  }
+  const canvas = await imageFromBytes(bytes, f.mime);
+  return [new Page({ source: { type: 'image', canvas, bytes, mime: f.mime }, width: canvas.width, height: canvas.height })];
+}
+
+async function loadDocument(f) {
+  const doc = new Doc();
+  doc.name = f.name;
+  doc.path = f.path;
+  doc.kind = f.kind;
+  doc.convertedFrom = f.convertedFrom || null;
+  doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
+  if (f.kind === 'image' && !f.convertedFrom) doc.savePath = null;
+  const history = new History(doc, onHistory);
+  // any new checkpoint while text is open finishes that edit first, so a later
+  // "no change" rollback can't take other actions with it
+  history.beforePush = () => editor.isOpen && commitText();
+  const t = { doc, history, savedTop: 0, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+  // an empty tab that's showing takes the file; otherwise it gets a new tab
+  const blank = activeTab && !activeTab.doc ? activeTab : null;
+  if (blank) tabs[tabs.indexOf(blank)] = t;
+  else tabs.push(t);
+  renderTabs();
+  await activate(t);
+  if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
+}
+
+// ---------- tabs ----------
+// Each open file is a tab. The active tab's state lives on `app`; the others
+// keep theirs in the tab record. Page views are rebuilt on every switch.
+const tabs = [];
+let activeTab = null;
+app.tabs = tabs;
+const TAB_STATE = ['doc', 'history', 'savedTop', 'current', 'zoom', 'sel', 'selObj'];
+function stashTab() {
+  if (!activeTab) return;
+  for (const k of TAB_STATE) activeTab[k] = app[k];
+  activeTab.scroll = { l: viewport.scrollLeft, t: viewport.scrollTop };
+}
+function showTab(t) {
+  if (editor.isOpen) commitText();
+  if (app.drag && !app.drag.carry) cancelDrag();
+  stashTab();
+  for (const v of app.views.values()) {
+    io.unobserve(v.el);
+    v.release();
+    v.el.remove();
+  }
+  app.views = new Map();
+  app.pointer = null;
+  removeGhost();
+  activeTab = t || null;
+  for (const k of TAB_STATE) app[k] = t ? t[k] : null;
+  $('#empty').hidden = !!t?.doc;
+  if (!t?.doc) {
+    // no file, or an empty "new tab": the start screen (open or drop a file)
+    thumbsEl.innerHTML = '';
+    $('#status-page').textContent = '';
+    $('#doc-title').textContent = 'Lasso Studio';
+    host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Studio', representedFilename: '' });
+    renderTabs();
+    renderPanel();
+    return;
+  }
+  if (app.selObj && !getObj()) app.selObj = null;
+  buildViews();
+  if (!t.zoom) {
+    app.zoom = 0;
+    setZoom(fitZoom());
+  } else {
+    app.zoom = 0;
+    setZoom(t.zoom);
+  }
+  if (t.scroll) {
+    viewport.scrollLeft = t.scroll.l;
+    viewport.scrollTop = t.scroll.t;
+  }
+  updateCurrentPage(true);
+  updateTitle();
+  setTool(app.tool);
+}
+// Work bound to the current file (saving, OCR, importing, pasting) holds the
+// tab lock; every tab switch waits for it, so nothing finishes against the
+// wrong file. Holders never switch tabs themselves.
+let tabLock = 0;
+async function withTabLock(fn) {
+  tabLock++;
+  try {
+    return await fn();
+  } finally {
+    tabLock--;
+  }
+}
+async function whenTabFree() {
+  while (tabLock) await new Promise((r) => setTimeout(r, 40));
+}
+// Show tab `t` (null = none) once the lock is free; re-checked inside the edit
+// queue so a holder that started in between is waited for too.
+async function activate(t, ok = () => true) {
+  for (;;) {
+    await whenTabFree();
+    const done = await mutate(() => {
+      if (tabLock) return false;
+      if (ok() && (t ? tabs.includes(t) && t !== activeTab : activeTab)) showTab(t);
+      return true;
+    });
+    if (done) return;
+  }
+}
+const switchTab = activate;
+app.showTab = (i) => switchTab(tabs[i]);
+function save(as) { return withTabLock(() => saveNow(as)); }
+function textToolDown(e, hit) { return withTabLock(() => textToolDownNow(e, hit)); }
+function addPagesFromFile() { return withTabLock(addPagesFromFileNow); }
+function insertImageFile() { return withTabLock(insertImageFileNow); }
+function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
+function exportFlat() { return withTabLock(exportFlatNow); }
+function exportPageImage() { return withTabLock(exportPageImageNow); }
+const tabDirty = (t) => {
+  const s = t === activeTab ? app : t;
+  return (s.history?.stateId ?? 0) !== s.savedTop;
+};
+const tabsEl = $('#tabs');
+function renderTabs() {
+  tabsEl.innerHTML = '';
+  tabsEl.hidden = !tabs.length;
+  $('#doc-title').hidden = !!tabs.length;
+  for (const t of tabs) {
+    const b = el('div', 'tab');
+    b._tab = t;
+    b.classList.toggle('active', t === activeTab);
+    b.classList.toggle('dirty', tabDirty(t));
+    b.title = t.doc ? t.doc.path || t.doc.name : 'New tab: open or drop a file';
+    const name = el('span', 'name');
+    name.textContent = t.doc ? t.doc.name : 'New Tab';
+    const x = el('button', 'x');
+    x.title = 'Close tab (⌘W)';
+    x.onpointerdown = (e) => e.stopPropagation();
+    x.onclick = (e) => {
+      e.stopPropagation();
+      closeTab(t).catch(fail);
+    };
+    b.append(name, x);
+    b.onpointerdown = (e) => {
+      if (e.button === 1) return closeTab(t).catch(fail);
+      switchTab(t).catch(fail);
+    };
+    tabsEl.appendChild(b);
+  }
+  if (tabs.length) {
+    const add = el('button', 'tab-add');
+    add.textContent = '+';
+    add.title = 'New tab (⌘T)';
+    add.onclick = () => runCommand('newTab');
+    tabsEl.appendChild(add);
+  }
+  tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
+}
+let closing = false;
+async function closeTab(t = activeTab) {
+  if (!t) return host.forceClose(); // nothing open: ⌘W closes the window
+  if (closing || !tabs.includes(t)) return false;
+  closing = true;
+  try {
+    return await closeTabNow(t);
+  } finally {
+    closing = false;
+  }
+}
+async function closeTabNow(t) {
+  const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
+  await activate(t);
+  // hold the lock through the prompt and save so no other tab can come forward
+  const outcome = await withTabLock(async () => {
+    if (t !== activeTab) return null;
+    if (editor.isOpen) commitText();
+    await queue;
+    if (!tabDirty(t)) return 'clean';
+    const choice = await host.confirmClose(t.doc.name);
+    if (choice === 2) return null;
+    if (choice === 1) return 'discard';
+    return (await save(false)) ? 'saved' : null;
+  });
+  if (!outcome) return false;
+  await whenTabFree();
+  await queue;
+  if (outcome !== 'discard' && (tabDirty(t) || (t === activeTab && editor.isOpen))) return toast('Changes were made while saving. Save again before closing.'), false;
+  const i = tabs.indexOf(t);
+  if (i < 0) return true;
+  tabs.splice(i, 1);
+  if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
+  for (const src of t.doc?.sources || []) src.pdf?.destroy?.();
+  return true;
+}
+function cycleTab(step) {
+  if (tabs.length < 2) return;
+  const i = tabs.indexOf(activeTab);
+  return switchTab(tabs[(i + step + tabs.length) % tabs.length]);
+}
+
+// Dragging a moved piece over a tab opens that tab so it can be dropped into
+// the other file. A floating copy follows the pointer once the source page is gone.
+let hoverTab = null, hoverTimer = 0, carryGhost = null;
+function trackTabHover(e) {
+  const tabEl = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab');
+  const t = tabEl?._tab?.doc ? tabEl._tab : null;
+  if (t === hoverTab) return;
+  hoverTab = t;
+  clearTimeout(hoverTimer);
+  for (const x of tabsEl.querySelectorAll('.drop-hover')) x.classList.remove('drop-hover');
+  if (!t || t === activeTab) return;
+  tabEl.classList.add('drop-hover');
+  hoverTimer = setTimeout(() => {
+    const c = app.drag?.carry;
+    if (!c) return;
+    activate(t, () => app.drag?.carry === c).then(() => app.drag?.carry === c && showCarryGhost(c, e)).catch(fail);
+  }, 350);
+}
+function showCarryGhost(c, e) {
+  removeCarryGhost();
+  const o = c.id && c.page.objects.find((x) => x.id === c.id);
+  if (!o || c.tab === activeTab) return;
+  const k = c.page.ptPerUnit / app.current.ptPerUnit, z = app.zoom * k;
+  const { canvas, rect } = rasterizeObject(o, z * dpr());
+  canvas.id = 'carry-ghost';
+  canvas.style.width = rect.w * z + 'px';
+  canvas.style.height = rect.h * z + 'px';
+  carryGhost = { el: canvas, dx: (c.u0.x - rect.x) * z, dy: (c.u0.y - rect.y) * z };
+  document.body.appendChild(canvas);
+  moveCarryGhost(e);
+}
+function moveCarryGhost(e) {
+  if (!carryGhost) return;
+  carryGhost.el.style.left = e.clientX - carryGhost.dx + 'px';
+  carryGhost.el.style.top = e.clientY - carryGhost.dy + 'px';
+}
+function removeCarryGhost() {
+  clearTimeout(hoverTimer);
+  hoverTab = null;
+  for (const x of tabsEl.querySelectorAll('.drop-hover')) x.classList.remove('drop-hover');
+  carryGhost?.el.remove();
+  carryGhost = null;
+}
+// Finish a drag that started in another tab: take the piece out of its source
+// file and drop it under the pointer here (or centered if not over a page).
+function dropFromOtherTab(c, h, pushSrc) {
+  const cur = c.page.objects.find((x) => x.id === c.id);
+  if (!cur) return;
+  if (pushSrc) c.tab.history.push();
+  c.page.objects = c.page.objects.filter((x) => x.id !== c.id);
+  landPiece(c, cur, h);
+}
+// Add `cur` (grabbed at c.u0 on c.page) under the pointer, or centered on the
+// current page if it wasn't dropped on one. Sizes carry over between page units.
+function landPiece(c, cur, h) {
+  const to = h?.page || app.current;
+  const k = c.page.ptPerUnit / to.ptPerUnit;
+  const x = h ? h.u.x - (c.u0.x - cur.x) * k : to.width / 2 - (cur.w * k) / 2;
+  const y = h ? h.u.y - (c.u0.y - cur.y) * k : to.height / 2 - (cur.h * k) / 2;
+  app.history.push();
+  const n = placeAt({ ...cur, id: uid() }, k, x, y);
+  to.objects = [...to.objects, n];
+  refresh(to);
+  selectObject(to, n);
+  renderTabs();
+}
+
+function onHistory() {
+  app.version++;
+  updateTitle();
+}
+// Clean = the newest undo checkpoint is the one that was saved, so undoing
+// back to the saved state clears "Edited" again.
+const historyTop = () => app.history?.stateId ?? 0;
+function markClean(top = historyTop()) {
+  app.savedTop = top;
+  updateTitle();
+}
+function updateTitle() {
+  const d = app.doc;
+  if (!d) return;
+  const dirty = historyTop() !== app.savedTop;
+  $('#doc-title').innerHTML = `${escapeHtml(d.name)}${dirty ? ' <span class="dim">— Edited</span>' : ''}`;
+  host.setState({ dirty: tabs.some(tabDirty), title: d.name, representedFilename: d.path || '' });
+  renderTabs();
+}
+const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// ---------- tools ----------
+const HINTS = {
+  move: 'Click an object to select it. Drag to move, corners to resize, top handle to rotate. Double-click text to edit.',
+  lasso: 'Drag around anything. Drag it to move it, or onto another page or tab to copy it there (⌥ drag duplicates). ⌫ erases it. ⇧ adds, ⌥ subtracts.',
+  marquee: 'Drag a rectangle. Drag inside it to move, onto another page or tab to copy, ⌥ drag to duplicate, ⌫ to erase. ⇧ adds, ⌥ subtracts.',
+  wand: 'Click a color to select similar pixels. ⇧ adds, ⌥ subtracts. Then move, copy or erase.',
+  heal: 'Paint over anything you want gone. It is replaced with the surrounding background.',
+  text: 'Click any text to retype it in the same font. ⌥ click edits a single line. Click empty space to add text.',
+  sign: 'Pick a signature, then click anywhere to stamp it. Keep clicking to stamp more copies.',
+  hand: 'Drag to scroll. Hold Space with any tool to pan.',
+};
+function setTool(t) {
+  if (editor.isOpen && t !== 'text') commitText();
+  app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
+  app.tool = t;
+  for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
+  viewport.className = 'tool-' + t;
+  $('#status-hint').textContent = HINTS[t] || '';
+  if (t !== 'sign') removeGhost();
+  if (t === 'sign' && !app.activeSig && app.signatures.length) app.activeSig = app.signatures[0];
+  for (const v of app.views.values()) {
+    v._dirtyOverlay = true;
+    v.drawOverlay();
+  }
+  renderPanel();
+}
+app.setTool = setTool;
+
+// ---------- pointer handling ----------
+viewport.addEventListener('pointerdown', guard(onPointerDown));
+window.addEventListener('pointermove', (e) => onPointerMove(e));
+window.addEventListener('pointerup', guard(onPointerUp));
+viewport.addEventListener('dblclick', guard(onDblClick));
+
+function pagePoint(e) {
+  const v = viewFromPoint(e.clientX, e.clientY);
+  if (!v) return null;
+  return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
+}
+
+async function onPointerDown(e) {
+  if (!app.doc || e.button === 2) return;
+  if (e.target.closest('.text-editor')) return;
+  closeMenu();
+  const hit = pagePoint(e);
+  if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
+  if (editor.isOpen) {
+    commitText();
+    if (app.tool === 'text') return;
+  }
+  if (!hit) {
+    if (!e.shiftKey) clearSelection();
+    selectObject(null);
+    return;
+  }
+  app.current = hit.page;
+  viewport.focus({ preventScroll: true });
+  const handle = e.target.dataset?.h;
+  if (handle && app.selObj) return startHandleDrag(e, hit, handle);
+  switch (app.tool) {
+    case 'move': return moveToolDown(e, hit);
+    case 'lasso':
+    case 'marquee':
+    case 'wand': return selectToolDown(e, hit);
+    case 'heal': return healDown(e, hit);
+    case 'text': return textToolDown(e, hit);
+    case 'sign': return signDown(e, hit);
+  }
+}
+
+function onPointerMove(e) {
+  const hit = app.doc && pagePoint(e);
+  if (hit) {
+    const prevPage = app.pointer?.page;
+    app.pointer = { page: hit.page, x: hit.u.x, y: hit.u.y };
+    $('#status-pos').textContent = `${Math.round(hit.u.x)}, ${Math.round(hit.u.y)} ${hit.page.source.type === 'image' ? 'px' : 'pt'}`;
+    if (app.tool === 'heal' && !app.drag) {
+      if (prevPage && prevPage !== hit.page) app.views.get(prevPage)?.drawOverlay();
+      hit.v.drawOverlay();
+    }
+    if (app.tool === 'sign') moveGhost(hit);
+    if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
+      viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
+    }
+  }
+  if (app.drag?.carry) {
+    trackTabHover(e);
+    moveCarryGhost(e);
+  }
+  if (app.drag) app.drag.move?.(e, hit);
+}
+
+async function onPointerUp(e) {
+  const d = app.drag;
+  if (!d) return;
+  app.drag = null;
+  const overTab = d.carry && document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab')?._tab?.doc ? document.elementFromPoint(e.clientX, e.clientY).closest('.tab')._tab : null;
+  removeCarryGhost();
+  if (overTab && overTab !== activeTab) await activate(overTab);
+  await d.up?.(e, app.doc && !overTab ? pagePoint(e) : null);
+  await new Promise((r) => setTimeout(r, 0));
+  if (d.view) {
+    d.view._dirtyOverlay = true;
+    d.view.drawOverlay();
+  }
+}
+
+function onDblClick(e) {
+  if (app.tool !== 'move') return;
+  const hit = pagePoint(e);
+  if (!hit) return;
+  const o = hitObject(hit.page, hit.u);
+  if (o?.kind === 'text') editTextObject(hit.page, o);
+}
+
+function startPan(e) {
+  const sx = e.clientX, sy = e.clientY, sl = viewport.scrollLeft, st = viewport.scrollTop;
+  viewport.classList.add('panning');
+  app.drag = {
+    move: (ev) => {
+      viewport.scrollLeft = sl - (ev.clientX - sx);
+      viewport.scrollTop = st - (ev.clientY - sy);
+    },
+    up: () => viewport.classList.remove('panning'),
+  };
+}
+
+// ---------- objects ----------
+function objLocal(o, u) {
+  if (!o.rot) return u;
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const a = (-o.rot * Math.PI) / 180;
+  const dx = u.x - cx, dy = u.y - cy;
+  return { x: cx + dx * Math.cos(a) - dy * Math.sin(a), y: cy + dx * Math.sin(a) + dy * Math.cos(a) };
+}
+function hitObject(page, u, pred = () => true) {
+  const pad = 3 / app.zoom;
+  for (let i = page.objects.length - 1; i >= 0; i--) {
+    const o = page.objects[i];
+    if (!pred(o)) continue;
+    const p = objLocal(o, u);
+    if (p.x >= o.x - pad && p.x <= o.x + o.w + pad && p.y >= o.y - pad && p.y <= o.y + o.h + pad) return o;
+  }
+  return null;
+}
+// Is the object visible within r units of u? Image objects check their own
+// pixels, so a transparent background around ink doesn't catch clicks.
+function visibleAt(o, u, r) {
+  if (o.kind !== 'image') return true;
+  const p = objLocal(o, u);
+  const sx = o.canvas.width / o.w, sy = o.canvas.height / o.h;
+  const cx = (p.x - o.x) * sx, cy = (p.y - o.y) * sy, rad = Math.max(1, Math.ceil(r * sx));
+  const x0 = Math.max(0, Math.floor(cx - rad)), y0 = Math.max(0, Math.floor(cy - rad));
+  const x1 = Math.min(o.canvas.width, Math.ceil(cx + rad)), y1 = Math.min(o.canvas.height, Math.ceil(cy + rad));
+  if (x1 <= x0 || y1 <= y0) return false;
+  const a = ctxOf(o.canvas).getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  for (let i = 3; i < a.length; i += 4) if (a[i] > 24) return true;
+  return false;
+}
+function getObj(sel = app.selObj) {
+  return sel ? sel.page.objects.find((o) => o.id === sel.id) : null;
+}
+function selectObject(page, o) {
+  const prev = app.selObj?.page;
+  app.selObj = o ? { page, id: o.id } : null;
+  if (prev) app.views.get(prev)?.drawHandles();
+  if (page) app.views.get(page)?.drawHandles();
+  renderPanel();
+}
+app.selectObject = selectObject;
+function replaceObj(page, o) {
+  page.objects = page.objects.map((x) => (x.id === o.id ? o : x));
+}
+
+function moveToolDown(e, hit) {
+  const o = hitObject(hit.page, hit.u);
+  if (!o) {
+    selectObject(null);
+    return;
+  }
+  selectObject(hit.page, o);
+  if (e.altKey) {
+    // duplicate then drag the copy
+    app.history.push();
+    const copy = { ...o, id: uid() };
+    hit.page.objects = [...hit.page.objects, copy];
+    refresh(hit.page);
+    selectObject(hit.page, copy);
+    return startObjectDrag(e, hit, copy, false);
+  }
+  startObjectDrag(e, hit, o, true);
+}
+
+function startObjectDrag(e, hit, o, pushHistory) {
+  let page = hit.page;
+  const view = () => app.views.get(page) || hit.v; // views are rebuilt if the drag visits another tab
+  const u0 = hit.u;
+  let moved = false;
+  const carry = { tab: activeTab, page, id: o.id, u0 };
+  app.drag = {
+    carry,
+    move: (ev, h) => {
+      if (carry.tab !== activeTab) return;
+      const v = view();
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      const dx = u.x - u0.x, dy = u.y - u0.y;
+      if (!moved && Math.hypot(dx, dy) * app.zoom < 2) return;
+      moved = true;
+      v.previewTransform(o.id, `translate(${dx * app.zoom}px, ${dy * app.zoom}px)`);
+      if (v.selBox) v.selBox.style.translate = `${dx * app.zoom}px ${dy * app.zoom}px`;
+    },
+    up: (ev, h) => {
+      const v = view();
+      v.previewTransform(o.id, '');
+      if (!moved) return;
+      if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      let dx = u.x - u0.x, dy = u.y - u0.y;
+      if (pushHistory) app.history.push();
+      // dropped on another page: move it there
+      if (h && h.page !== page) {
+        const cur = page.objects.find((x) => x.id === o.id);
+        if (!cur) return;
+        page.objects = page.objects.filter((x) => x.id !== o.id);
+        refresh(page);
+        const k = page.ptPerUnit / h.page.ptPerUnit;
+        const moved2 = placeAt(cur, k, h.u.x - (u0.x - cur.x) * k, h.u.y - (u0.y - cur.y) * k);
+        h.page.objects = [...h.page.objects, moved2];
+        refresh(h.page);
+        selectObject(h.page, moved2);
+        return;
+      }
+      const cur = page.objects.find((x) => x.id === o.id);
+      if (!cur) return;
+      replaceObj(page, translateObj(cur, dx, dy));
+      refresh(page);
+      selectObject(page, getObjById(page, o.id));
+    },
+  };
+}
+const getObjById = (page, id) => page.objects.find((o) => o.id === id);
+function translateObj(o, dx, dy) {
+  if (o.kind === 'text') return withBox({ ...o, ax: o.ax + dx, y: o.y + dy });
+  return { ...o, x: o.x + dx, y: o.y + dy };
+}
+function placeAt(o, k, x, y) {
+  return withBox(o.kind === 'text' ? scaleText({ ...o }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
+}
+function scaleText(o, k, x, y) {
+  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
+  const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k };
+  const lay = layoutText({ ...out, y: 0, ax: 0 });
+  const ax = o.align === 'right' ? x + lay.w : o.align === 'center' ? x + lay.w / 2 : x;
+  return { ...out, ax, y };
+}
+
+function startHandleDrag(e, hit, handle) {
+  const page = app.selObj.page;
+  const o = getObj();
+  if (!o) return;
+  const v = app.views.get(page);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  let result = null;
+  app.drag = {
+    move: (ev) => {
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      if (handle === 'rot') {
+        let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
+        if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
+        else for (const snap of [0, 90, 180, 270, 360, -90]) if (Math.abs(ang - snap) < 3) ang = snap;
+        result = { ...o, rot: ((ang % 360) + 360) % 360 };
+      } else {
+        // scale about the opposite corner, in the object's local frame
+        const p = objLocal(o, u);
+        const fx = handle.includes('w') ? o.x + o.w : o.x, fy = handle.includes('n') ? o.y + o.h : o.y;
+        let w = Math.max(4 / app.zoom, Math.abs(p.x - fx)), h = Math.max(4 / app.zoom, Math.abs(p.y - fy));
+        if (!ev.shiftKey || o.kind === 'text') {
+          const k = Math.max(w / o.w, h / o.h);
+          w = o.w * k;
+          h = o.h * k;
+        }
+        // new box in the object's local frame, then rotate its center back so
+        // the opposite corner stays put on the page
+        const lx = handle.includes('w') ? fx - w : fx, ly = handle.includes('n') ? fy - h : fy;
+        const a = ((o.rot || 0) * Math.PI) / 180;
+        const dx = lx + w / 2 - cx, dy = ly + h / 2 - cy;
+        const ncx = cx + dx * Math.cos(a) - dy * Math.sin(a), ncy = cy + dx * Math.sin(a) + dy * Math.cos(a);
+        result = { ...o, x: ncx - w / 2, y: ncy - h / 2, w, h };
+      }
+      const z = app.zoom, r = result;
+      const rec = v.objEls.get(o.id);
+      if (rec) {
+        const sx = r.w / o.w, sy = r.h / o.h;
+        const b0 = rec.rect;
+        // preview: map old raster box through the scale/rotate
+        rec.el.style.transformOrigin = `${(cx - b0.x) * z}px ${(cy - b0.y) * z}px`;
+        const ncx = r.x + r.w / 2, ncy = r.y + r.h / 2;
+        rec.el.style.transform = `translate(${(ncx - cx) * z}px, ${(ncy - cy) * z}px) rotate(${(r.rot || 0) - (o.rot || 0)}deg) scale(${sx}, ${sy})`;
+      }
+      if (v.selBox) Object.assign(v.selBox.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px', transform: r.rot ? `rotate(${r.rot}deg)` : '' });
+    },
+    up: () => {
+      const rec = v.objEls.get(o.id);
+      if (rec) {
+        rec.el.style.transform = '';
+        rec.el.style.transformOrigin = '';
+      }
+      if (!result) return;
+      app.history.push();
+      let n = result;
+      if (o.kind === 'text' && handle !== 'rot') {
+        n = withBox({ ...scaleText(o, result.w / o.w, result.x, result.y), rot: o.rot });
+      }
+      replaceObj(page, n);
+      refresh(page);
+      selectObject(page, n);
+    },
+  };
+}
+
+function deleteSelectedObject() {
+  return app.selObj ? deleteObject(app.selObj) : false;
+}
+function deleteObject(target) {
+  const o = getObj(target);
+  if (!o) return false;
+  const page = target.page;
+  app.history.push();
+  page.objects = page.objects.filter((x) => x.id !== o.id);
+  if (app.selObj?.id === o.id) selectObject(null);
+  refresh(page);
+  return true;
+}
+
+function flattenObject(page, o) {
+  const { canvas, rect } = rasterizeObject(o, page.workScale);
+  page.layers = [...page.layers, { kind: 'patch', id: uid(), ...rect, canvas }];
+  page.objects = page.objects.filter((x) => x.id !== o.id);
+}
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+// Bake objects touching `r` into the page. Anything underneath a baked object
+// that overlaps it is baked too (first), so the stacking order looks the same.
+function flattenObjectsIn(page, r) {
+  const objs = page.objects;
+  const bake = new Set();
+  let grew = true;
+  for (const o of objs) if (overlaps(paintBounds(o), r)) bake.add(o);
+  while (grew) {
+    grew = false;
+    objs.forEach((o, i) => {
+      if (bake.has(o)) return;
+      const b = paintBounds(o);
+      if (objs.slice(i + 1).some((up) => bake.has(up) && overlaps(paintBounds(up), b))) {
+        bake.add(o);
+        grew = true;
+      }
+    });
+  }
+  for (const o of objs) if (bake.has(o)) flattenObject(page, o);
+}
+
+// ---------- pixel selection ----------
+function clearSelection() {
+  const p = app.sel?.page;
+  app.sel = null;
+  if (p) {
+    const v = app.views.get(p);
+    v._dirtyOverlay = true;
+    v.drawOverlay();
+  }
+  viewport.classList.remove('over-selection');
+  renderPanel();
+}
+function setSelection(page, mask) {
+  const prev = app.sel?.page;
+  app.sel = mask ? { page, mask } : null;
+  if (prev && prev !== page) {
+    const v = app.views.get(prev);
+    v._dirtyOverlay = true;
+    v.drawOverlay();
+  }
+  const v = app.views.get(page);
+  v._dirtyOverlay = true;
+  v.drawOverlay();
+  renderPanel();
+}
+app.setSelection = setSelection;
+function inSelection(page, u) {
+  const s = app.sel;
+  if (!s || s.page !== page) return false;
+  const ws = page.workScale;
+  const x = Math.floor(u.x * ws - s.mask.x), y = Math.floor(u.y * ws - s.mask.y);
+  return x >= 0 && y >= 0 && x < s.mask.w && y < s.mask.h && s.mask.data[y * s.mask.w + x] > 100;
+}
+const pageWork = (page) => ({ W: Math.round(page.width * page.workScale), H: Math.round(page.height * page.workScale) });
+
+function selectToolDown(e, hit) {
+  const { page, u, v } = hit;
+  if (!e.shiftKey && !e.altKey && inSelection(page, u)) return startSelectionMove(e, hit, e.altKey);
+  if (e.altKey && !e.shiftKey && inSelection(page, u) && app.tool !== 'wand') {
+    // ⌥ inside selection = duplicate-drag (⌥ outside = subtract)
+    return startSelectionMove(e, hit, true);
+  }
+  const so = app.selObj && app.selObj.page === page && getObj();
+  if (so && !e.shiftKey && !e.altKey && hitObject(page, u, (o) => o.id === so.id)) return startObjectDrag(e, hit, so, true);
+  // any placed piece under the pointer (its visible part, not the see-through
+  // box around it): click selects it, drag moves it
+  const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
+  if (placed) {
+    clearSelection();
+    selectObject(page, placed);
+    return startObjectDrag(e, hit, placed, true);
+  }
+  selectObject(null);
+  const mode = e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new';
+  if (app.tool === 'wand') return wandClick(page, u, mode);
+  const pts = [[u.x, u.y]];
+  const marquee = app.tool === 'marquee';
+  app.drag = {
+    view: v,
+    paint: (ctx, s) => {
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (marquee) {
+        const [a, b] = [pts[0], pts[pts.length - 1]];
+        ctx.rect(Math.min(a[0], b[0]) * s + 0.5, Math.min(a[1], b[1]) * s + 0.5, Math.abs(b[0] - a[0]) * s, Math.abs(b[1] - a[1]) * s);
+      } else {
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
+      }
+      ctx.strokeStyle = '#fff';
+      ctx.setLineDash([]);
+      ctx.stroke();
+      ctx.strokeStyle = '#000';
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    },
+    move: (ev) => {
+      const evs = ev.getCoalescedEvents?.() || [ev];
+      for (const ce of evs) {
+        const p = v.toUnits(ce.clientX, ce.clientY);
+        if (marquee) pts[1] = [p.x, p.y];
+        else {
+          const last = pts[pts.length - 1];
+          if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
+        }
+      }
+      v.drawOverlay();
+    },
+    up: () => {
+      const ws = page.workScale;
+      let m = null;
+      if (marquee) {
+        if (pts.length < 2) return mode === 'new' && clearSelection();
+        const [a, b] = pts;
+        const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
+        if (w * app.zoom < 3 || h * app.zoom < 3) return mode === 'new' && clearSelection();
+        m = maskFromRect(x * ws, y * ws, w * ws, h * ws);
+      } else {
+        if (pts.length < 3) return mode === 'new' && clearSelection();
+        m = maskFromPolygons([pts.map(([x, y]) => [x * ws, y * ws])]);
+      }
+      const { W, H } = pageWork(page);
+      m = clipMask(m, W, H);
+      applySelection(page, m, mode);
+    },
+  };
+}
+
+function applySelection(page, m, mode) {
+  const cur = app.sel && app.sel.page === page ? app.sel.mask : null;
+  let out = m;
+  if (mode === 'add') out = combineMasks(cur, m, 'add');
+  else if (mode === 'sub') out = cur ? combineMasks(cur, m, 'sub') : null;
+  if (!out) return clearSelection();
+  setSelection(page, out);
+}
+app.applySelection = applySelection;
+
+async function wandClick(page, u, mode) {
+  const ws = page.workScale;
+  const { W, H } = pageWork(page);
+  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { objects: true });
+  const img = ctxOf(comp).getImageData(0, 0, W, H);
+  const m = wandMask(img, u.x * ws, u.y * ws, app.opts.wandTol, app.opts.wandContig);
+  applySelection(page, m, mode);
+}
+
+// Region (work px) around a mask with some margin, clipped to the page.
+function marginRect(page, mask, frac = 0.25, min = 10, max = 90) {
+  const { W, H } = pageWork(page);
+  const m = Math.round(clamp(Math.max(mask.w, mask.h) * frac, min, max));
+  const x0 = Math.max(0, mask.x - m), y0 = Math.max(0, mask.y - m);
+  const x1 = Math.min(W, mask.x + mask.w + m), y1 = Math.min(H, mask.y + mask.h + m);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// Fill a mask with the surrounding background -> patch layer.
+async function fillPatch(page, mask) {
+  const ws = page.workScale;
+  const r = marginRect(page, mask, 0.6, 24, 220);
+  const region = await workRegion(page, r);
+  const img = ctxOf(region).getImageData(0, 0, r.w, r.h);
+  let fill = new Uint8ClampedArray(r.w * r.h);
+  for (let y = 0; y < mask.h; y++) {
+    const ry = y + mask.y - r.y;
+    if (ry < 0 || ry >= r.h) continue;
+    for (let x = 0; x < mask.w; x++) {
+      const rx = x + mask.x - r.x;
+      if (rx >= 0 && rx < r.w) fill[ry * r.w + rx] = mask.data[y * mask.w + x];
+    }
+  }
+  // grow 1px so anti-aliased edges of what was cut don't leave a halo
+  const grown = dilate(fill, r.w, r.h, 1);
+  for (let i = 0; i < fill.length; i++) fill[i] = Math.max(fill[i], grown[i] > 128 ? 255 : 0);
+  let { image, uniform } = fillHole(img, fill, { asPatch: true, grain: true });
+  // textured surroundings (photos): synthesize from nearby patches, unless that
+  // invents structure the smooth fill says isn't there
+  if (!uniform) {
+    const smooth = fillHole(img, fill, { asPatch: true, grain: false }).image;
+    const tex = await textureFill(img, fill, { asPatch: true });
+    image = inventedStructure(tex, smooth, fill, r.w, r.h) ? smooth : tex;
+  }
+  const c = makeCanvas(r.w, r.h);
+  ctxOf(c).putImageData(image, 0, 0);
+  return { kind: 'patch', id: uid(), x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws, canvas: c };
+}
+
+// Transparent-background version of a lifted piece, or null for photo-like
+// pieces with no clear background (and anything too big to do quickly).
+async function cutBackground(canvas, page) {
+  if (canvas.width * canvas.height > 12e6) return null;
+  const r = await removeBackgroundAsync(canvas).catch(() => null);
+  if (!r?.ok) return null;
+  // automatic only for document backgrounds: paper (white, cream, scans) or a
+  // flat tint (colored box/panel); photos and strong gradients keep their pixels
+  // and the panel checkbox can still remove them
+  const [R, G, B] = r.bg;
+  const paper = 0.299 * R + 0.587 * G + 0.114 * B >= 165 && Math.max(R, G, B) - Math.min(R, G, B) <= 45;
+  return paper || r.bgSpread <= 30 ? r.canvas : null;
+}
+// PDF and blank pages: pieces up to PIECE_PX are rendered fresh at twice the
+// work scale (8 px/pt = 576 dpi on letter pages), so they stay as sharp as the
+// page when zoomed in. Whole multiples only, so the mask maps pixel for pixel.
+// ponytail: fixed cap; bigger pieces stay at work scale, past ~400% zoom on retina softens
+const PIECE_PX = 3e6;
+async function selectionPiece({ objects = true } = {}, sel = app.sel) {
+  const { page, mask } = sel;
+  const ws = page.workScale;
+  const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
+  const k = page.source.type !== 'image' && ws <= 4 && mask.w * mask.h * 4 <= PIECE_PX ? 2 : 1;
+  const region = k > 1 ? await areaRegion(page, rect, ws * k, { objects }) : await workRegion(page, mask, { objects });
+  const piece = makeCanvas(region.width, region.height);
+  const ctx = piece.getContext('2d');
+  ctx.drawImage(region, 0, 0);
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(maskCanvas(mask), 0, 0, piece.width, piece.height);
+  return { canvas: piece, ...rect };
+}
+
+// Turn the pixel selection into a floating object (cutting a hole unless copy).
+function liftSelection(copy) {
+  const sel = app.sel;
+  return mutate(() => liftSelectionNow(sel, copy));
+}
+const liftStates = new WeakMap(); // lifted piece -> history state right after its checkpoint
+async function liftSelectionNow(sel, copy) {
+  if (!sel) throw new Error('Nothing selected');
+  const { page, mask } = sel;
+  const ws = page.workScale;
+  app.history.push();
+  const liftState = app.history.stateId;
+  const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
+  // captured before objects under it are baked into the page, so they stay sharp too
+  const piece = await selectionPiece({ objects: true }, sel);
+  if (!copy) flattenObjectsIn(page, rect);
+  // the piece leaves its background behind (runs while the hole is filled)
+  const cut = cutBackground(piece.canvas, page);
+  if (!copy) {
+    const patch = await fillPatch(page, mask);
+    page.layers = [...page.layers, patch];
+  }
+  const knocked = await cut;
+  const obj = { kind: 'image', id: uid(), x: piece.x, y: piece.y, w: piece.w, h: piece.h, rot: 0, opacity: 1, canvas: knocked || piece.canvas, orig: piece.canvas, knock: !!knocked, fromSelection: true };
+  liftStates.set(obj, liftState);
+  page.objects = [...page.objects, obj];
+  if (app.sel === sel) clearSelection();
+  refresh(page);
+  return obj;
+}
+app.liftSelection = liftSelection;
+
+function startSelectionMove(e, hit, copy) {
+  const { page } = hit;
+  const view = () => app.views.get(page) || hit.v;
+  const u0 = hit.u;
+  let lifting = null;
+  let last = null;
+  const carry = { tab: activeTab, page, id: null, u0 };
+  app.drag = {
+    carry,
+    move: (ev) => {
+      if (carry.tab !== activeTab) return;
+      const v = view();
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      last = u;
+      if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
+      if (!lifting) {
+        lifting = liftSelection(copy || ev.altKey);
+        lifting.then((o) => ((carry.id = o.id), (carry.liftState = liftStates.get(o))), () => {});
+      }
+      lifting.then((o) => v.previewTransform(o.id, `translate(${(last.x - u0.x) * app.zoom}px, ${(last.y - u0.y) * app.zoom}px)`));
+    },
+    up: async (ev, h) => {
+      if (!lifting) return;
+      const o = await lifting;
+      const v = view();
+      v.previewTransform(o.id, '');
+      if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
+      if (carry.tab !== activeTab || (h && h.page !== page)) {
+        // landing on another page or file copies it: undo the lift so the
+        // original stays where it was, then add the piece where it was dropped
+        if (carry.tab.history.stateId === carry.liftState) carry.tab.history.revertLast();
+        else {
+          // something else was checkpointed mid-drag; fall back to moving the piece
+          carry.tab.history.push();
+          page.objects = page.objects.filter((x) => x.id !== o.id);
+        }
+        refresh(page);
+        return landPiece(carry, o, h);
+      }
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      const n = translateObj(o, u.x - u0.x, u.y - u0.y);
+      replaceObj(page, n);
+      refresh(page);
+      selectObject(page, n);
+    },
+  };
+}
+
+async function eraseSelection(sel = app.sel) {
+  if (!sel) return;
+  const { page, mask } = sel;
+  const ws = page.workScale;
+  app.history.push();
+  flattenObjectsIn(page, { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws });
+  const patch = await fillPatch(page, mask);
+  page.layers = [...page.layers, patch];
+  if (app.sel?.page === page && app.sel.mask === mask) clearSelection();
+  refresh(page);
+}
+app.eraseSelection = () => {
+  const sel = app.sel;
+  return mutate(() => eraseSelection(sel));
+};
+
+// ---------- remove brush ----------
+function healDown(e, hit) {
+  const { page, v } = hit;
+  const pts = [[hit.u.x, hit.u.y]];
+  const r = app.opts.brush;
+  app.drag = {
+    view: v,
+    paint: (ctx, s) => {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,70,70,0.45)';
+      ctx.fillStyle = 'rgba(255,70,70,0.45)';
+      ctx.lineWidth = r * 2 * s;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
+      if (pts.length === 1) {
+        ctx.arc(pts[0][0] * s, pts[0][1] * s, r * s, 0, Math.PI * 2);
+        ctx.fill();
+      } else ctx.stroke();
+      ctx.restore();
+    },
+    move: (ev) => {
+      for (const ce of ev.getCoalescedEvents?.() || [ev]) {
+        const p = v.toUnits(ce.clientX, ce.clientY);
+        pts.push([p.x, p.y]);
+      }
+      v.drawOverlay();
+    },
+    up: async () => {
+      const ws = page.workScale;
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      const x0 = Math.floor((Math.min(...xs) - r) * ws) - 2, y0 = Math.floor((Math.min(...ys) - r) * ws) - 2;
+      const w = Math.ceil((Math.max(...xs) + r) * ws) + 2 - x0, h = Math.ceil((Math.max(...ys) + r) * ws) + 2 - y0;
+      const c = makeCanvas(w, h);
+      const ctx = ctxOf(c);
+      ctx.strokeStyle = ctx.fillStyle = '#000';
+      ctx.lineWidth = r * 2 * ws;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * ws - x0, y * ws - y0) : ctx.moveTo(x * ws - x0, y * ws - y0)));
+      if (pts.length === 1) {
+        ctx.arc(pts[0][0] * ws - x0, pts[0][1] * ws - y0, r * ws, 0, Math.PI * 2);
+        ctx.fill();
+      } else ctx.stroke();
+      const d = ctx.getImageData(0, 0, w, h).data;
+      const data = new Uint8ClampedArray(w * h);
+      for (let i = 0; i < data.length; i++) data[i] = d[i * 4 + 3];
+      const { W, H } = pageWork(page);
+      const m = clipMask({ x: x0, y: y0, w, h, data }, W, H);
+      if (!m) return;
+      await mutate(() => busy('Removing…', async () => {
+        app.history.push();
+        flattenObjectsIn(page, { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws });
+        const patch = await fillPatch(page, m);
+        page.layers = [...page.layers, patch];
+        refresh(page);
+      }));
+    },
+  };
+  v.drawOverlay();
+}
+
+// ---------- text ----------
+async function textToolDownNow(e, hit) {
+  const { page, u } = hit;
+  const o = hitObject(page, u, (x) => x.kind === 'text');
+  if (o) return editTextObject(page, o);
+  let model = await busy('Reading text…', () => getTextModel(app, page, { ocr: page.source.type !== 'pdf' }));
+  let ln = hitLine(page, model, u.x, u.y);
+  if (!ln && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
+    model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
+    ln = hitLine(page, model, u.x, u.y);
+  }
+  if (ln) {
+    const lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
+    await mutate(async () => {
+    app.history.push();
+    try {
+      const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
+      page.layers = [...page.layers, ...patches];
+      page.objects = [...page.objects, obj];
+      refresh(page);
+      editor.open(page, app.views.get(page), obj);
+    } catch (err) {
+      app.history.revertLast();
+      throw err;
+    }
+    });
+    return;
+  }
+  app.history.push();
+  const style = app.lastTextStyle || defaultTextStyle(page);
+  const obj = newTextObject(u.x, u.y, style);
+  page.objects = [...page.objects, obj];
+  refresh(page);
+  editor.open(page, app.views.get(page), obj, { fresh: true });
+}
+
+async function inkNear(page, u) {
+  const ws = page.workScale;
+  const rad = 10 * ws * (page.source.type === 'image' ? 1 / ws : 1);
+  const r = { x: Math.max(0, Math.round(u.x * ws - rad)), y: Math.max(0, Math.round(u.y * ws - rad)), w: Math.round(rad * 2), h: Math.round(rad * 2) };
+  const c = await workRegion(page, r);
+  const d = ctxOf(c).getImageData(0, 0, r.w, r.h).data;
+  let min = 255, max = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const l = (d[i] + d[i + 1] + d[i + 2]) / 3;
+    if (l < min) min = l;
+    if (l > max) max = l;
+  }
+  return max - min > 60;
+}
+
+function defaultTextStyle(page) {
+  const size = page.source.type === 'image' ? Math.max(14, page.width / 50) : 12;
+  return { ...familyStyle('Helvetica'), size, color: '#000000' };
+}
+
+function editTextObject(page, o) {
+  app.history.push();
+  selectObject(null);
+  editor.open(page, app.views.get(page), { ...o, original: JSON.stringify(o.lines) });
+}
+
+function commitText() {
+  const res = editor.close(true);
+  if (!res) return;
+  const { obj, changed, empty, page } = res;
+  if (!changed) {
+    app.history.revertLast();
+  } else if (empty) {
+    page.objects = page.objects.filter((o) => o.id !== obj.id);
+  } else {
+    const n = withBox(rejustify(obj));
+    replaceObj(page, n);
+    app.lastTextStyle = { ...primaryStyle(n) };
+  }
+  refresh(page);
+  renderPanel();
+}
+app.commitText = commitText;
+function cancelText() {
+  const res = editor.close(false);
+  if (!res) return;
+  app.history.revertLast();
+  refresh(res.page);
+  renderPanel();
+}
+
+// ---------- signatures ----------
+let sigGen = 0;
+async function loadSignatures() {
+  const gen = ++sigGen;
+  const list = (await host.sigLoad()) || [];
+  const activeId = app.activeSig?.id;
+  const loaded = await Promise.all(
+    list.map(async (s) => {
+      const img = new Image();
+      img.src = s.png;
+      await img.decode().catch(() => {});
+      const c = makeCanvas(img.naturalWidth || 1, img.naturalHeight || 1);
+      c.getContext('2d').drawImage(img, 0, 0);
+      return { ...s, canvas: c };
+    }),
+  );
+  if (gen !== sigGen) return; // a newer reload is in flight
+  app.signatures = loaded;
+  app.activeSig = app.signatures.find((s) => s.id === activeId) || (app.tool === 'sign' ? app.signatures[0] : null) || null;
+  if (app.tool === 'sign') renderPanel();
+}
+host.onSignatures?.(() => loadSignatures().catch(fail));
+async function newSignature() {
+  const c = await openSignatureModal({
+    pickImage: async () => {
+      const [p] = await host.openDialog({ images: true });
+      if (!p) return null;
+      const f = await host.loadFile(p);
+      return imageFromBytes(f.bytes, f.mime);
+    },
+  });
+  if (!c) return;
+  const sig = { id: 'sig' + Date.now(), png: c.toDataURL('image/png'), canvas: c, widthPt: 150 };
+  app.signatures = [sig, ...app.signatures];
+  app.activeSig = sig;
+  await host.sigAdd({ id: sig.id, png: sig.png, widthPt: sig.widthPt });
+  setTool('sign');
+  toast('Signature saved. Click on the page to stamp it.');
+}
+app.newSignature = newSignature;
+
+function sigSize(sig, page) {
+  const wUnits = (sig.widthPt || 150) / page.ptPerUnit;
+  return { w: wUnits, h: (wUnits * sig.canvas.height) / sig.canvas.width };
+}
+let ghost = null;
+function moveGhost(hit) {
+  const sig = app.activeSig;
+  if (!sig) return removeGhost();
+  const v = hit.v;
+  if (!ghost || ghost.parentNode !== v.inner) {
+    removeGhost();
+    ghost = el('img', 'ghost');
+    ghost.src = sig.png;
+    v.inner.appendChild(ghost);
+  }
+  if (ghost.dataset.sig !== sig.id) {
+    ghost.src = sig.png;
+    ghost.dataset.sig = sig.id;
+  }
+  const { w, h } = sigSize(sig, hit.page);
+  const z = app.zoom;
+  Object.assign(ghost.style, { left: (hit.u.x - w / 2) * z + 'px', top: (hit.u.y - h / 2) * z + 'px', width: w * z + 'px', height: h * z + 'px' });
+}
+function removeGhost() {
+  ghost?.remove();
+  ghost = null;
+}
+function signDown(e, hit) {
+  const sig = app.activeSig;
+  if (!sig) return newSignature();
+  const { w, h } = sigSize(sig, hit.page);
+  app.history.push();
+  const o = { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id };
+  hit.page.objects = [...hit.page.objects, o];
+  refresh(hit.page);
+  selectObject(hit.page, o);
+}
+
+// ---------- copy / paste ----------
+async function copySelectionNow(cut = false) {
+  if (editor.isOpen) return false;
+  let item = null;
+  const sel = app.sel, selObj = app.selObj && { ...app.selObj };
+  if (sel) {
+    const p = await selectionPiece({ objects: true }, sel);
+    const knocked = await cutBackground(p.canvas, sel.page);
+    item = { kind: 'image', canvas: knocked || p.canvas, orig: p.canvas, knock: !!knocked, w: p.w, h: p.h, x: p.x, y: p.y, page: sel.page };
+  } else if (getObj()) {
+    const o = getObj();
+    item = { kind: 'object', obj: o, page: app.selObj.page };
+    item.canvas = o.kind === 'image' ? o.canvas : rasterizeObject(o, 4).canvas;
+  } else return false;
+  // the system clipboard gets the piece at the page's work scale (its pixels
+  // map back to the same size when pasted later), the sharp copy stays in app.clip
+  let sys = item.canvas;
+  const pw = item.kind === 'image' ? Math.round(item.w * item.page.workScale) : item.obj.kind === 'image' ? Math.round(item.obj.w * item.page.workScale) : 0;
+  if (pw && pw < sys.width) {
+    sys = makeCanvas(pw, (sys.height * pw) / sys.width);
+    const x = sys.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(item.canvas, 0, 0, sys.width, sys.height);
+  }
+  item.sig = pixelSig(sys);
+  app.clip = item;
+  const text = item.kind === 'object' && item.obj.kind === 'text' ? item.obj.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n') : undefined;
+  const data = { png: await canvasBytes(sys), text };
+  if (app.hiddenMode) app.testClip = data;
+  else await host.clipboardWrite(data);
+  item.clipW = sys.width;
+  item.clipH = sys.height;
+  if (cut) {
+    if (sel) await mutate(() => eraseSelection(sel));
+    else if (selObj) deleteObject(selObj);
+  }
+  toast(cut ? 'Cut. Press ⌘V to paste.' : 'Copied. Press ⌘V to paste.', 1600);
+  return true;
+}
+app.copySelection = copySelection;
+
+function pasteTarget(w, h) {
+  const t = rawPasteTarget(w, h);
+  // keep it on the page (as much as fits)
+  t.x = clamp(t.x, Math.min(0, t.page.width - w), Math.max(0, t.page.width - w));
+  t.y = clamp(t.y, Math.min(0, t.page.height - h), Math.max(0, t.page.height - h));
+  return t;
+}
+function rawPasteTarget(w, h) {
+  const p = app.pointer && app.views.get(app.pointer.page) && app.pointer;
+  if (p) return { page: p.page, x: p.x - w / 2, y: p.y - h / 2 };
+  const page = app.current;
+  const v = app.views.get(page);
+  const r = viewport.getBoundingClientRect();
+  const u = v.toUnits(r.left + r.width / 2, r.top + r.height / 2);
+  return { page, x: clamp(u.x, 0, page.width) - w / 2, y: clamp(u.y, 0, page.height) - h / 2 };
+}
+
+async function pasteFrom({ imageBlob, text }) {
+  if (!app.doc) return;
+  let canvas = null;
+  if (imageBlob) {
+    const bmp = await createImageBitmap(imageBlob);
+    canvas = makeCanvas(bmp.width, bmp.height);
+    canvas.getContext('2d').drawImage(bmp, 0, 0);
+  }
+  const clip = app.clip;
+  const ours = clip && (canvas ? canvas.width === clip.clipW && canvas.height === clip.clipH && sameSig(pixelSig(canvas), clip.sig) : !text);
+  if (ours) {
+    if (clip.kind === 'object') {
+      const o = clip.obj;
+      const k = clip.page.ptPerUnit / (pasteTarget(0, 0).page.ptPerUnit);
+      const t = pasteTarget(o.w * k, o.h * k);
+      app.history.push();
+      const n = o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k };
+      t.page.objects = [...t.page.objects, n];
+      refresh(t.page);
+      selectObject(t.page, n);
+      return;
+    }
+    const k = clip.page.ptPerUnit / pasteTarget(0, 0).page.ptPerUnit;
+    return addImageObject(clip.canvas, clip.w * k, clip.h * k, null, clip.orig ? { orig: clip.orig, knock: clip.knock } : {});
+  }
+  if (canvas) {
+    const page = pasteTarget(0, 0).page;
+    let w = canvas.width / page.workScale, h = canvas.height / page.workScale;
+    const k = Math.min(1, (page.width * 0.9) / w, (page.height * 0.9) / h);
+    return addImageObject(canvas, w * k, h * k);
+  }
+  if (text && text.trim()) {
+    const page = pasteTarget(0, 0).page;
+    const style = app.lastTextStyle || defaultTextStyle(page);
+    const t = pasteTarget(0, style.size);
+    app.history.push();
+    const obj = newTextObject(t.x, t.y + style.size, style);
+    obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
+    const n = withBox(obj);
+    t.page.objects = [...t.page.objects, n];
+    refresh(t.page);
+    selectObject(t.page, n);
+  }
+}
+app.pasteFrom = pasteFrom;
+
+// Tiny thumbnail fingerprint: tells our own clipboard image apart from a
+// different image that happens to have the same size.
+function pixelSig(c) {
+  const t = makeCanvas(8, 8);
+  const x = t.getContext('2d', { willReadFrequently: true });
+  x.drawImage(c, 0, 0, 8, 8);
+  return x.getImageData(0, 0, 8, 8).data;
+}
+const sameSig = (a, b) => !!a && !!b && a.every((v, i) => Math.abs(v - b[i]) <= 12);
+
+// Turn background removal on/off for the selected image (big ones take a
+// moment, so it runs in the worker and is dropped if the object changed meanwhile).
+let knockSeq = 0;
+function setKnockout(on, tol = app.opts.knockTol) {
+  const o = getObj();
+  if (!o || o.kind !== 'image') return Promise.resolve();
+  const page = app.selObj.page, id = o.id, seq = ++knockSeq;
+  return mutate(async () => {
+    if (seq !== knockSeq) return; // a newer click or slider change replaces this one
+    const start = getObjById(page, id);
+    if (!start) return;
+    const base = start.orig || start.canvas;
+    const canvas = on ? await busy('Removing background…', () => knockoutAsync(base, tol)) : base;
+    const cur = getObjById(page, id);
+    if (seq !== knockSeq || !cur || (cur.orig || cur.canvas) !== base) return;
+    app.history.push();
+    replaceObj(page, { ...cur, knock: on, canvas });
+    refresh(page);
+    renderPanel();
+  });
+}
+function addImageObject(canvas, w, h, at, extra = {}) {
+  const t = at || pasteTarget(w, h);
+  app.history.push();
+  const o = { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra };
+  t.page.objects = [...t.page.objects, o];
+  refresh(t.page);
+  if (!['move', 'lasso', 'marquee'].includes(app.tool)) setTool('move');
+  selectObject(t.page, o);
+  return o;
+}
+
+// Hidden test runs keep text copied from editable fields off the real clipboard too.
+// The private clipboard lives right here (app.testClip) so reads are synchronous.
+host.isHidden().then((h) => (app.hiddenMode = h));
+app.testClip = {};
+function typingClipboard(e) {
+  if (!app.hiddenMode) return;
+  e.preventDefault();
+  if (e.type === 'paste') return document.execCommand('insertText', false, app.testClip.text || '');
+  const t = e.target;
+  app.testClip = { text: /^(INPUT|TEXTAREA)$/.test(t.tagName) ? t.value.slice(t.selectionStart, t.selectionEnd) : getSelection().toString() };
+  if (e.type === 'cut') document.execCommand('delete');
+}
+document.addEventListener('copy', (e) => {
+  if (isTyping(e.target)) return typingClipboard(e);
+  e.preventDefault();
+  guard(copySelection)(false);
+});
+document.addEventListener('cut', (e) => {
+  if (isTyping(e.target)) return typingClipboard(e);
+  e.preventDefault();
+  guard(copySelection)(true);
+});
+document.addEventListener('paste', (e) => {
+  if (isTyping(e.target)) return typingClipboard(e);
+  e.preventDefault();
+  const items = [...(e.clipboardData?.items || [])];
+  const img = items.find((i) => i.type.startsWith('image/'));
+  const text = e.clipboardData?.getData('text/plain');
+  const imageBlob = img?.getAsFile() || null;
+  // hidden test runs paste from the private clipboard, never the real one
+  const fake = app.hiddenMode ? app.testClip : null;
+  guard(() => withTabLock(() => (fake
+    ? pasteFrom({ imageBlob: fake.png ? new Blob([fake.png], { type: 'image/png' }) : null, text: fake.text })
+    : pasteFrom({ imageBlob, text }))))();
+});
+const isTyping = (t) => t && (t.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+
+async function insertImageFileNow() {
+  const paths = await host.openDialog({ images: true });
+  if (!paths.length) return;
+  const f = await host.loadFile(paths[0]);
+  const canvas = await imageFromBytes(f.bytes, f.mime);
+  const page = app.current;
+  let w = canvas.width / page.workScale, h = canvas.height / page.workScale;
+  const k = Math.min(1, (page.width * 0.8) / w, (page.height * 0.8) / h);
+  const r = viewport.getBoundingClientRect();
+  const u = app.views.get(page).toUnits(r.left + r.width / 2, r.top + r.height / 2);
+  addImageObject(canvas, w * k, h * k, { page, x: clamp(u.x, 0, page.width) - (w * k) / 2, y: clamp(u.y, 0, page.height) - (h * k) / 2 });
+}
+
+// ---------- pages ----------
+function rotatePage(page, deg) {
+  app.history.push();
+  page.userRotation = (page.userRotation + deg) % 360;
+  app.views.get(page).layout();
+  scheduleThumb(page);
+}
+function deletePage(page) {
+  if (app.doc.pages.length < 2) return toast("Can't delete the only page.");
+  app.history.push();
+  app.doc.pages = app.doc.pages.filter((p) => p !== page);
+  if (app.current === page) app.current = app.doc.pages[0];
+  if (app.sel?.page === page) app.sel = null;
+  if (app.selObj?.page === page) app.selObj = null;
+  refreshAll();
+}
+function movePage(page, dir) {
+  const i = app.doc.pages.indexOf(page), j = i + dir;
+  if (j < 0 || j >= app.doc.pages.length) return;
+  app.history.push();
+  const pages = app.doc.pages.slice();
+  [pages[i], pages[j]] = [pages[j], pages[i]];
+  app.doc.pages = pages;
+  refreshAll();
+}
+function insertBlank(after) {
+  app.history.push();
+  const ref = after || app.current;
+  const p = new Page({ source: { type: 'blank' }, width: ref.source.type === 'image' ? 612 : ref.width, height: ref.source.type === 'image' ? 792 : ref.height });
+  const pages = app.doc.pages.slice();
+  pages.splice(pages.indexOf(ref) + 1, 0, p);
+  app.doc.pages = pages;
+  refreshAll();
+  scrollToPage(p);
+}
+async function addPagesFromFileNow() {
+  const paths = await host.openDialog({ multi: true });
+  for (const path of paths) {
+    const f = await busy('Adding pages…', () => host.loadFile(path));
+    const pages = await pagesFromFile(f, app.doc);
+    app.history.push();
+    const all = app.doc.pages.slice();
+    all.splice(all.indexOf(app.current) + 1, 0, ...pages);
+    app.doc.pages = all;
+    refreshAll();
+    toast(`Added ${pages.length} page${pages.length > 1 ? 's' : ''}.`);
+  }
+}
+
+// ---------- saving ----------
+function baseName() {
+  const n = app.doc.name.replace(/\.[^.]+$/, '');
+  return n;
+}
+function dirOf(p) {
+  return p ? p.slice(0, p.lastIndexOf('/') + 1) : '';
+}
+async function saveNow(as = false) {
+  if (!app.doc) return;
+  if (editor.isOpen) commitText();
+  const d = app.doc;
+  const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
+  await queue; // let pending edits land first
+  let path = !as && d.savePath;
+  // a multi-page document can't be saved into a single image
+  if (path && /\.(png|jpe?g)$/i.test(path) && d.pages.length > 1) path = null;
+  if (!path) {
+    const ext = imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
+    const filters = imageDoc && d.pages.length === 1
+      ? [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }, { name: 'PDF', extensions: ['pdf'] }]
+      : [{ name: 'PDF', extensions: ['pdf'] }];
+    if (ext === 'jpg') [filters[0], filters[1]] = [filters[1], filters[0]];
+    path = await host.saveDialog({ defaultPath: dirOf(d.path) + `${baseName()} (edited).${ext}`, filters });
+    if (!path) return false;
+  }
+  const top = historyTop();
+  await writeDoc(path);
+  d.savePath = path;
+  markClean(top);
+  toast('Saved ' + path.split('/').pop());
+  return true;
+}
+async function writeDoc(path, { flatten = false } = {}) {
+  await queue;
+  const ext = path.split('.').pop().toLowerCase();
+  const bytes = await busy('Saving…', async () => {
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(app.current, ext === 'png' ? 'image/png' : 'image/jpeg');
+    return exportPdf(app.doc, { flatten });
+  });
+  await host.writeFile(path, bytes);
+}
+app.writeDoc = writeDoc;
+async function exportFlatNow() {
+  if (editor.isOpen) commitText();
+  const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (!path) return;
+  await writeDoc(path, { flatten: true });
+  toast('Exported ' + path.split('/').pop());
+}
+async function exportPageImageNow() {
+  if (editor.isOpen) commitText();
+  const idx = app.doc.pages.indexOf(app.current) + 1;
+  const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} page ${idx}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg'] }] });
+  if (!path) return;
+  await writeDoc(path);
+  toast('Exported ' + path.split('/').pop());
+}
+
+// ---------- commands ----------
+const commands = {
+  open: async () => {
+    const paths = await host.openDialog({ multi: true });
+    for (const p of paths) await openPath(p);
+  },
+  save: () => save(false),
+  saveAs: () => save(true),
+  'save-and-close': async () => {
+    for (const t of [...tabs]) {
+      if (!tabDirty(t)) continue;
+      if (t !== activeTab) await activate(t);
+      if (t !== activeTab || !(await save(false))) return;
+    }
+    await whenTabFree();
+    await queue;
+    // only close if nothing changed while the files were being written
+    if (tabs.some(tabDirty) || editor.isOpen) return toast('Changes were made while saving. Save again before closing.');
+    host.forceClose();
+  },
+  closeTab: () => closeTab(),
+  // the Paste button: the mouse is on the button, so paste mid-view, not at an old pointer spot
+  paste: () => {
+    app.pointer = null;
+    host.paste();
+  },
+  // empty tab with the start screen; reuses one that's already open
+  newTab: () => {
+    const t = tabs.find((x) => !x.doc) || { doc: null, history: null, savedTop: 0, current: null, zoom: 0, sel: null, selObj: null, scroll: null };
+    if (!tabs.includes(t)) tabs.push(t);
+    renderTabs();
+    return activate(t);
+  },
+  nextTab: () => cycleTab(1),
+  prevTab: () => cycleTab(-1),
+  exportImage: exportPageImage,
+  exportFlat,
+  undo: () => {
+    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
+    if (editor.isOpen) commitText();
+    cancelDrag();
+    return mutate(() => app.history?.undo() && afterHistory());
+  },
+  redo: () => {
+    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
+    cancelDrag();
+    return mutate(() => app.history?.redo() && afterHistory());
+  },
+  delete: async () => {
+    if (app.sel) {
+      const sel = app.sel;
+      return mutate(() => eraseSelection(sel));
+    }
+    deleteSelectedObject();
+  },
+  duplicate: async () => {
+    if (app.sel) {
+      const o = await liftSelection(true);
+      const n = translateObj(o, 10 / app.zoom, 10 / app.zoom);
+      replaceObj(app.selObj?.page || app.current, n);
+      const page = app.doc.pages.find((p) => p.objects.includes(n));
+      refresh(page);
+      selectObject(page, n);
+      return;
+    }
+    const o = getObj();
+    if (!o) return;
+    const page = app.selObj.page;
+    app.history.push();
+    const n = translateObj({ ...o, id: uid() }, 10, 10);
+    page.objects = [...page.objects, n];
+    refresh(page);
+    selectObject(page, n);
+  },
+  selectAll: () => {
+    if (!app.doc) return;
+    const page = app.current;
+    const { W, H } = pageWork(page);
+    if (!['lasso', 'marquee', 'wand'].includes(app.tool)) setTool('marquee');
+    setSelection(page, maskFromRect(0, 0, W, H));
+  },
+  deselect: () => {
+    clearSelection();
+    selectObject(null);
+  },
+  zoomIn: () => setZoom(app.zoom * 1.25),
+  zoomOut: () => setZoom(app.zoom / 1.25),
+  zoomFit,
+  zoom100: () => setZoom(1),
+  signature: () => setTool('sign'),
+  insertImage: insertImageFile,
+  addPages: addPagesFromFile,
+  rotatePage: () => app.current && rotatePage(app.current, 90),
+  deletePage: () => app.current && deletePage(app.current),
+  blankPage: () => app.current && insertBlank(app.current),
+  tutorial: () => host.openTutorial(),
+};
+app.commands = commands;
+// Drop an in-progress drag (e.g. undo pressed with the mouse still down).
+function cancelDrag() {
+  if (!app.drag) return;
+  app.drag = null;
+  removeCarryGhost();
+  for (const v of app.views.values()) {
+    for (const rec of v.objEls.values()) rec.el.style.transform = '';
+    if (v.selBox) v.selBox.style.translate = '';
+    v._dirtyOverlay = true;
+    v.drawOverlay();
+  }
+  viewport.classList.remove('panning');
+}
+function afterHistory() {
+  clearSelection();
+  if (app.selObj && !getObj()) app.selObj = null;
+  refreshAll();
+  for (const p of app.doc.pages) app.views.get(p)?.layout();
+  renderPanel();
+}
+let lastCmd = { cmd: '', at: 0 };
+function runCommand(cmd) {
+  // the same shortcut can arrive from the menu and from keydown; run it once
+  const now = performance.now();
+  if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
+  lastCmd = { cmd, at: now };
+  if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
+    if (cmd === 'selectAll') document.execCommand('selectAll');
+    return;
+  }
+  if (cmd.startsWith('tool:')) return setTool(cmd.slice(5));
+  if (cmd === 'nextTab' || cmd === 'prevTab' || cmd === 'closeTab' || cmd === 'newTab') return Promise.resolve(commands[cmd]()).catch(fail);
+  if (!app.doc && !['open', 'tutorial'].includes(cmd)) return;
+  const fn = commands[cmd];
+  if (fn) guard(fn)();
+}
+app.run = runCommand;
+host.onMenu(runCommand);
+host.onOpenPath((p) => guard(openPath)(p));
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cmd]');
+  if (b && !b.closest('#panel')) runCommand(b.dataset.cmd);
+  const t = e.target.closest('[data-tool]');
+  if (t) setTool(t.dataset.tool);
+});
+
+// ---------- keyboard ----------
+const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.key === 'Tab') {
+    e.preventDefault();
+    return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
+  }
+  if (isTyping(e.target)) return;
+  if (!app.doc) return;
+  const k = e.key.toLowerCase();
+  // Editing text: plain keys are typing even if the box lost focus, so send
+  // them back to it instead of switching tools.
+  if (editor.isOpen && !e.metaKey && !e.ctrlKey) {
+    if (e.key === 'Escape') return commitText();
+    editor.active.el.focus();
+    return;
+  }
+  // Text still loading ("Reading text…", "Matching the font…"): a typed
+  // letter must not switch tools out from under it.
+  if (busyCount && TOOL_KEYS[k]) return e.preventDefault();
+  if (e.key === ' ' && !app.spaceDown) {
+    app.spaceDown = true;
+    viewport.classList.add('panning');
+    e.preventDefault();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey) {
+    if (k === 'enter' && editor.isOpen) commitText();
+    if (k === 'z') {
+      e.preventDefault();
+      runCommand(e.shiftKey ? 'redo' : 'undo');
+    }
+    return;
+  }
+  if (TOOL_KEYS[k] && !e.altKey) {
+    setTool(TOOL_KEYS[k]);
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (app.tool === 'sign') setTool('move');
+    clearSelection();
+    selectObject(null);
+    return;
+  }
+  if (e.key === 'Backspace' || e.key === 'Delete') {
+    e.preventDefault();
+    runCommand('delete');
+    return;
+  }
+  if (e.key === 'Enter') {
+    const o = getObj();
+    if (o?.kind === 'text') editTextObject(app.selObj.page, o);
+    return;
+  }
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (arrows[e.key]) {
+    const o = getObj();
+    if (!o) return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 10 : 1) * (app.selObj.page.source.type === 'image' ? 1 : 1);
+    app.history.push();
+    const n = translateObj(o, arrows[e.key][0] * step, arrows[e.key][1] * step);
+    replaceObj(app.selObj.page, n);
+    refresh(app.selObj.page);
+    app.views.get(app.selObj.page).drawHandles();
+    renderPanel();
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === ' ') {
+    app.spaceDown = false;
+    viewport.classList.remove('panning');
+  }
+});
+
+// ---------- drag & drop files ----------
+viewport.addEventListener('dragover', (e) => {
+  if (e.dataTransfer.types.includes('Files')) {
+    e.preventDefault();
+    viewport.classList.add('drag-over');
+  }
+});
+viewport.addEventListener('dragleave', () => viewport.classList.remove('drag-over'));
+viewport.addEventListener('drop', guard(async (e) => {
+  viewport.classList.remove('drag-over');
+  const files = [...e.dataTransfer.files];
+  if (!files.length) return;
+  e.preventDefault();
+  const paths = files.map((f) => host.pathForFile(f)).filter(Boolean);
+  if (!app.doc) {
+    for (const p of paths) await openPath(p);
+    return;
+  }
+  const hit = pagePoint(e);
+  const images = files.filter((f) => f.type.startsWith('image/'));
+  if (hit && images.length) {
+    return withTabLock(async () => {
+    for (const f of images) {
+      const bmp = await createImageBitmap(f);
+      const c = makeCanvas(bmp.width, bmp.height);
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      let w = c.width / hit.page.workScale, h = c.height / hit.page.workScale;
+      const k = Math.min(1, (hit.page.width * 0.8) / w, (hit.page.height * 0.8) / h);
+      addImageObject(c, w * k, h * k, { page: hit.page, x: hit.u.x - (w * k) / 2, y: hit.u.y - (h * k) / 2 });
+    }
+    });
+  }
+  for (const p of paths) await openPath(p);
+}));
+
+// ---------- panel ----------
+const panel = $('#panel');
+function renderPanel() {
+  if (!app.doc) {
+    panel.innerHTML = '';
+    return;
+  }
+  if (editor.isOpen) return textPanel();
+  const o = getObj();
+  if (o) return objectPanel(o);
+  switch (app.tool) {
+    case 'lasso':
+    case 'marquee':
+    case 'wand': return selectionPanel();
+    case 'heal': return healPanel();
+    case 'sign': return signPanel();
+    case 'text': return (panel.innerHTML = `<h3>Edit text</h3><p>${HINTS.text}</p><div class="note">Works on real PDF text and on scans or photos (OCR). The font, size, color, spacing and alignment are matched automatically, and you can change them while editing.</div>`);
+    default:
+      panel.innerHTML = `<h3>${escapeHtml(app.doc.name)}</h3><p>${app.doc.pages.length} page${app.doc.pages.length > 1 ? 's' : ''}</p><h3>Quick start</h3>
+        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to retype it<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste</p>
+        <button class="btn" data-pcmd="tutorial">Open tutorial</button>`;
+  }
+  bindPanel();
+}
+app.renderPanel = renderPanel;
+
+function bindPanel() {
+  for (const b of panel.querySelectorAll('[data-pcmd]')) b.onclick = () => panelCmd(b.dataset.pcmd, b);
+}
+function panelCmd(cmd, b) {
+  const fn = panelActions[cmd] || commands[cmd];
+  if (fn) guard(fn)(b);
+}
+
+function selectionPanel() {
+  const has = !!app.sel;
+  panel.innerHTML = `<h3>${{ lasso: 'Lasso', marquee: 'Rectangle select', wand: 'Magic wand' }[app.tool]}</h3>
+    <p>${HINTS[app.tool]}</p>
+    ${app.tool === 'wand' ? `<div class="row"><label>Tolerance</label><input type="range" min="1" max="120" value="${app.opts.wandTol}" data-opt="wandTol"><span class="val">${app.opts.wandTol}</span></div>
+      <label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}> Contiguous only</label>` : ''}
+    <h3>Selection</h3>
+    <div class="btn-grid">
+      <button class="btn" data-pcmd="liftMove" ${has ? '' : 'disabled'}>Float to move</button>
+      <button class="btn" data-pcmd="duplicate" ${has ? '' : 'disabled'}>Duplicate</button>
+      <button class="btn" data-pcmd="copy" ${has ? '' : 'disabled'}>Copy</button>
+      <button class="btn" data-pcmd="cut" ${has ? '' : 'disabled'}>Cut</button>
+      <button class="btn wide" data-pcmd="delete" ${has ? '' : 'disabled'}>Erase (fill with background)</button>
+      <button class="btn wide" data-pcmd="selectAll">Select whole page</button>
+    </div>`;
+  for (const inp of panel.querySelectorAll('[data-opt]')) {
+    inp.oninput = () => {
+      app.opts[inp.dataset.opt] = inp.type === 'checkbox' ? inp.checked : +inp.value;
+      const v = inp.parentNode.querySelector('.val');
+      if (v) v.textContent = inp.value;
+    };
+  }
+  bindPanel();
+}
+const panelActions = {
+  liftMove: async () => {
+    const o = await liftSelection(false);
+    selectObject(app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id)), o);
+  },
+  copy: () => copySelection(false),
+  cut: () => copySelection(true),
+  newSig: () => newSignature(),
+  textDone: () => commitText(),
+  textCancel: () => cancelText(),
+  objDelete: () => deleteSelectedObject(),
+  objFlatten: () => {
+    const o = getObj();
+    const page = app.selObj.page;
+    app.history.push();
+    flattenObject(page, o);
+    selectObject(null);
+    refresh(page);
+  },
+  objAllPages: () => {
+    const o = getObj();
+    const page = app.selObj.page;
+    app.history.push();
+    let n = 0;
+    for (const p of app.doc.pages) {
+      if (p === page) continue;
+      const k = page.ptPerUnit / p.ptPerUnit;
+      const c = o.kind === 'text' ? withBox({ ...scaleText(o, k, o.x * k, o.y * k), id: uid() }) : { ...o, id: uid(), x: o.x * k, y: o.y * k, w: o.w * k, h: o.h * k };
+      p.objects = [...p.objects, c];
+      refresh(p);
+      n++;
+    }
+    toast(`Placed on ${n} other page${n === 1 ? '' : 's'}.`);
+  },
+  objFront: () => {
+    const o = getObj();
+    const page = app.selObj.page;
+    app.history.push();
+    page.objects = [...page.objects.filter((x) => x.id !== o.id), o];
+    refresh(page);
+  },
+  objBack: () => {
+    const o = getObj();
+    const page = app.selObj.page;
+    app.history.push();
+    page.objects = [o, ...page.objects.filter((x) => x.id !== o.id)];
+    refresh(page);
+  },
+  objKnockout: (b) => guard(() => setKnockout(b ? b.checked : !getObj()?.knock))(),
+  objEdit: () => {
+    const o = getObj();
+    editTextObject(app.selObj.page, o);
+  },
+};
+
+function objectPanel(o) {
+  const page = app.selObj.page;
+  const unit = page.source.type === 'image' ? 'px' : 'pt';
+  const r1 = (v) => Math.round(v * 10) / 10;
+  panel.innerHTML = `<h3>${o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image'}</h3>
+    <div class="row"><label>X</label><input type="number" step="1" data-f="x" value="${r1(o.x)}"><label style="min-width:auto">Y</label><input type="number" step="1" data-f="y" value="${r1(o.y)}"></div>
+    <div class="row"><label>Width</label><input type="number" step="1" data-f="w" value="${r1(o.w)}"><label style="min-width:auto">H</label><input type="number" step="1" data-f="h" value="${r1(o.h)}"></div>
+    <div class="row"><label>Rotate</label><input type="range" min="-180" max="180" value="${Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0)}" data-f="rot"><span class="val">${Math.round(o.rot || 0)}°</span></div>
+    <div class="row"><label>Opacity</label><input type="range" min="0.05" max="1" step="0.05" value="${o.opacity ?? 1}" data-f="opacity"><span class="val">${Math.round((o.opacity ?? 1) * 100)}%</span></div>
+    <p style="font-size:11px">Units: ${unit}. Drag corners to resize (⇧ for free aspect on images).</p>
+    ${o.kind === 'image' ? `<label class="check"><input type="checkbox" data-pcmd="objKnockout" ${o.knock ? 'checked' : ''}> Remove background</label>
+      <div class="row"><label>Tolerance</label><input type="range" min="5" max="120" value="${app.opts.knockTol}" data-k="knockTol"><span class="val">${app.opts.knockTol}</span></div>` : ''}
+    <div class="btn-grid">
+      ${o.kind === 'text' ? '<button class="btn wide primary" data-pcmd="objEdit">Edit text</button>' : ''}
+      <button class="btn" data-pcmd="duplicate">Duplicate</button>
+      <button class="btn" data-pcmd="copy">Copy</button>
+      <button class="btn wide" data-pcmd="objAllPages">Copy to all pages</button>
+      <button class="btn" data-pcmd="objFront">Bring to front</button>
+      <button class="btn" data-pcmd="objBack">Send to back</button>
+      <button class="btn" data-pcmd="objFlatten" title="Bake into the page so it moves with lasso">Merge into page</button>
+      <button class="btn danger" data-pcmd="objDelete">Delete</button>
+    </div>`;
+  for (const inp of panel.querySelectorAll('[data-f]')) {
+    const live = inp.type === 'range';
+    inp.addEventListener(live ? 'input' : 'change', () => {
+      const cur = getObj();
+      if (!cur) return;
+      const f = inp.dataset.f;
+      let v = +inp.value;
+      if (!panel._pushed || !live) app.history.push();
+      panel._pushed = live;
+      let n;
+      if (f === 'x' || f === 'y') n = translateObj(cur, f === 'x' ? v - cur.x : 0, f === 'y' ? v - cur.y : 0);
+      else if (f === 'w' || f === 'h') {
+        if (v <= 0) return;
+        const k = f === 'w' ? v / cur.w : v / cur.h;
+        n = cur.kind === 'text' ? withBox({ ...scaleText(cur, k, cur.x, cur.y), rot: cur.rot }) : { ...cur, w: cur.w * k, h: cur.h * k };
+      } else if (f === 'rot') n = { ...cur, rot: (v + 360) % 360 };
+      else n = { ...cur, [f]: v };
+      replaceObj(page, n);
+      refresh(page);
+      const val = inp.parentNode.querySelector('.val');
+      if (val) val.textContent = f === 'rot' ? Math.round(v) + '°' : Math.round(v * 100) + '%';
+    });
+    if (live) inp.addEventListener('change', () => (panel._pushed = false));
+  }
+  const kt = panel.querySelector('[data-k=knockTol]');
+  if (kt) {
+    kt.oninput = () => (kt.nextElementSibling.textContent = kt.value);
+    kt.onchange = () => {
+      app.opts.knockTol = +kt.value;
+      if (getObj()?.knock) guard(() => setKnockout(true, app.opts.knockTol))();
+    };
+  }
+  bindPanel();
+}
+
+function healPanel() {
+  panel.innerHTML = `<h3>Remove brush</h3><p>${HINTS.heal}</p>
+    <div class="row"><label>Size</label><input type="range" min="1" max="80" value="${app.opts.brush}" data-opt="brush"><span class="val">${app.opts.brush}</span></div>
+    <div class="note">Tip: for bigger areas, lasso them and press <kbd>⌫</kbd>.</div>`;
+  const inp = panel.querySelector('[data-opt]');
+  inp.oninput = () => {
+    app.opts.brush = +inp.value;
+    inp.nextElementSibling.textContent = inp.value;
+  };
+}
+
+function signPanel() {
+  panel.innerHTML = `<h3>Signatures</h3>
+    <div class="sig-list">${app.signatures.map((s) => `<div class="sig-item ${s === app.activeSig ? 'active' : ''}" data-sid="${s.id}"><img src="${s.png}"><button class="x" data-del="${s.id}" title="Delete">×</button></div>`).join('')}</div>
+    <button class="btn primary" data-pcmd="newSig" style="width:100%">New signature…</button>
+    ${app.activeSig ? `<div class="row" style="margin-top:12px"><label>Width</label><input type="range" min="30" max="400" value="${app.activeSig.widthPt || 150}" data-sw><span class="val">${app.activeSig.widthPt || 150}pt</span></div>` : ''}
+    <p style="margin-top:12px">${app.signatures.length ? 'Click the page to stamp the selected signature. Each stamp can be moved, resized, or copied to every page.' : 'Draw one, import a photo of your signature, or type it.'}</p>`;
+  for (const it of panel.querySelectorAll('[data-sid]')) {
+    it.onclick = (e) => {
+      if (e.target.dataset.del) return;
+      app.activeSig = app.signatures.find((s) => s.id === it.dataset.sid);
+      removeGhost();
+      renderPanel();
+    };
+  }
+  for (const x of panel.querySelectorAll('[data-del]')) {
+    x.onclick = async () => {
+      app.signatures = app.signatures.filter((s) => s.id !== x.dataset.del);
+      if (app.activeSig?.id === x.dataset.del) app.activeSig = app.signatures[0] || null;
+      await host.sigRemove(x.dataset.del);
+      removeGhost();
+      renderPanel();
+    };
+  }
+  const sw = panel.querySelector('[data-sw]');
+  if (sw) {
+    sw.oninput = () => {
+      app.activeSig.widthPt = +sw.value;
+      sw.nextElementSibling.textContent = sw.value + 'pt';
+    };
+    sw.onchange = () => host.sigUpdate(app.activeSig.id, { widthPt: app.activeSig.widthPt });
+  }
+  bindPanel();
+}
+
+function textPanel() {
+  const a = editor.active;
+  const st = editor.currentStyle() || a.obj.style;
+  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : null;
+  const families = [...FONT_CHOICES];
+  const curFam = st.family;
+  const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
+  panel.innerHTML = `<h3>Text</h3>
+    <div class="row"><select data-t="family">
+      ${!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : ''}
+      ${families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join('')}
+    </select></div>
+    <div class="row"><label>Size</label><input type="number" min="1" step="0.5" value="${Math.round(st.size * 10) / 10}" data-t="size"><input type="color" value="${st.color}" data-t="color"></div>
+    <div class="row"><div class="seg" style="flex:1">
+      <button class="btn ${st.weight >= 600 ? 'on' : ''}" data-t="bold"><b>B</b></button>
+      <button class="btn ${st.italic ? 'on' : ''}" data-t="italic"><i>I</i></button>
+      <button class="btn ${st.underline ? 'on' : ''}" data-t="underline"><u>U</u></button>
+    </div></div>
+    <div class="row"><div class="seg" style="flex:1">${['left', 'center', 'right'].map((al) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}">${al[0].toUpperCase() + al.slice(1)}</button>`).join('')}</div></div>
+    <div class="row"><label>Line gap</label><input type="number" min="1" step="0.5" value="${Math.round(a.obj.lineHeight * 10) / 10}" data-t="lh"></div>
+    <div class="row"><label>Spacing</label><input type="range" min="-0.1" max="0.4" step="0.005" value="${(st.spacing || 0) / st.size}" data-t="spacing"></div>
+    <div class="row"><label>Scan blur</label><input type="range" min="0" max="1.5" step="0.05" value="${a.obj.softness || 0}" data-t="soft"></div>
+    <div class="btn-grid" style="margin-top:12px">
+      <button class="btn" data-pcmd="textCancel">Cancel</button>
+      <button class="btn primary" data-pcmd="textDone">Done</button>
+    </div>
+    <div class="note">${a.obj.matched ? `Matched: <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${a.page.source.type === 'image' ? 'px' : 'pt'}. ` : ''}Select some text first to style just that part. <kbd>Esc</kbd> or click outside to finish.</div>`;
+  const q = (s) => panel.querySelector(s);
+  // keep the editor's selection when using the panel
+  panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  q('[data-t=family]').onchange = (e) => editor.applyStyle({ family: e.target.value });
+  q('[data-t=size]').onchange = (e) => +e.target.value > 0 && editor.applyStyle({ size: +e.target.value });
+  q('[data-t=color]').oninput = (e) => editor.applyStyle({ color: e.target.value });
+  q('[data-t=bold]').onclick = () => editor.applyStyle(editor.hasSelection() ? { weight: 1 } : { toggle: (s) => ({ weight: s.weight >= 600 ? 400 : 700 }) });
+  q('[data-t=italic]').onclick = () => editor.applyStyle(editor.hasSelection() ? { italic: 1 } : { toggle: (s) => ({ italic: !s.italic }) });
+  q('[data-t=underline]').onclick = () => editor.applyStyle(editor.hasSelection() ? { underline: 1 } : { toggle: (s) => ({ underline: !s.underline }) });
+  panel.querySelectorAll('[data-align]').forEach((b) => (b.onclick = () => { editor.setObjProps({ align: b.dataset.align }); renderPanel(); }));
+  q('[data-t=lh]').onchange = (e) => +e.target.value > 0 && editor.setObjProps({ lineHeight: +e.target.value });
+  q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ toggle: (s) => ({ spacing: +e.target.value * s.size }) });
+  q('[data-t=soft]').oninput = (e) => editor.setObjProps({ softness: +e.target.value });
+  bindPanel();
+}
+
+// ---------- misc ----------
+function askText(message, value = '', password = false) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:420px"><h2>${escapeHtml(message)}</h2>
+      <div class="row"><input type="${password ? 'password' : 'text'}" value="${escapeHtml(value)}" data-in></div>
+      <div class="modal-actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>OK</button></div></div></div>`;
+    const inp = root.querySelector('[data-in]');
+    const done = (v) => {
+      root.innerHTML = '';
+      resolve(v);
+    };
+    root.querySelector('[data-x]').onclick = () => done(null);
+    root.querySelector('[data-ok]').onclick = () => done(inp.value);
+    inp.onkeydown = (e) => e.key === 'Enter' && done(inp.value);
+    inp.focus();
+  });
+}
+
+window.addEventListener('resize', () => {
+  if (app.doc) for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
+});
+
+applyIcons();
+preloadFonts();
+loadSignatures().catch(fail);
+setTool('move');

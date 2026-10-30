@@ -1,0 +1,389 @@
+// Lasso Studio main process: windows, menus, file conversion, OCR, clipboard.
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, clipboard, ClipboardItem, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const { execFile } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+
+const RENDERER = path.join(__dirname, 'renderer');
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
+const SIPS_EXT = ['heic', 'heif', 'tif', 'tiff', 'psd', 'jp2', 'ico'];
+const OFFICE_EXT = ['docx', 'doc', 'odt', 'rtf', 'txt', 'md', 'html', 'htm', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'ods', 'csv', 'pages', 'key', 'numbers', 'wpd'];
+const OPEN_EXT = ['pdf', ...IMAGE_EXT, ...SIPS_EXT, ...OFFICE_EXT];
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+const pendingOpen = [];
+let ready = false;
+
+function run(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: 180000, ...opts }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`${path.basename(cmd)} failed: ${stderr || err.message}`));
+      else resolve(stdout);
+    });
+  });
+}
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'lasso-'));
+}
+
+function findSoffice() {
+  const candidates = [
+    '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+    '/opt/homebrew/bin/soffice',
+    '/usr/local/bin/soffice',
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+// Read any supported file and hand the renderer either PDF bytes or image bytes.
+async function loadFile(filePath) {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const name = path.basename(filePath);
+  if (ext === 'pdf') return { name, path: filePath, kind: 'pdf', bytes: fs.readFileSync(filePath) };
+  if (IMAGE_EXT.includes(ext)) {
+    const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    return { name, path: filePath, kind: 'image', mime, bytes: fs.readFileSync(filePath) };
+  }
+  if (SIPS_EXT.includes(ext)) {
+    const dir = tmpDir();
+    const out = path.join(dir, 'converted.png');
+    await run('/usr/bin/sips', ['-s', 'format', 'png', filePath, '--out', out]);
+    return { name, path: filePath, kind: 'image', mime: 'image/png', bytes: fs.readFileSync(out), convertedFrom: ext };
+  }
+  if (OFFICE_EXT.includes(ext)) {
+    const soffice = findSoffice();
+    if (!soffice) throw new Error('Opening Office documents needs LibreOffice (free). Install it from libreoffice.org and try again.');
+    const dir = tmpDir();
+    const profile = pathToFileURL(path.join(os.tmpdir(), 'lasso-studio-lo-profile')).href;
+    await run(soffice, [`-env:UserInstallation=${profile}`, '--headless', '--convert-to', 'pdf', '--outdir', dir, filePath]);
+    const pdf = fs.readdirSync(dir).find((f) => f.endsWith('.pdf'));
+    if (!pdf) throw new Error(`LibreOffice could not convert ${name}.`);
+    return { name, path: filePath, kind: 'pdf', bytes: fs.readFileSync(path.join(dir, pdf)), convertedFrom: ext };
+  }
+  throw new Error(`Unsupported file type: .${ext}`);
+}
+
+function ocrBinary() {
+  return app.isPackaged ? path.join(process.resourcesPath, 'lsocr') : path.join(__dirname, 'bin', 'lsocr');
+}
+
+// ---------- windows ----------
+const windows = new Set();
+// Automated tests run with LS_HIDDEN=1: no visible window, no dock icon, never
+// takes focus, so the real mouse and keyboard can't interfere (or be disturbed).
+const HIDDEN = process.env.LS_HIDDEN === '1';
+
+function createWindow(paths = []) {
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 940,
+    minWidth: 900,
+    minHeight: 600,
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 14 },
+    backgroundColor: '#1d1e21',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: !HIDDEN,
+    },
+  });
+  win.lasso = { dirty: false, forceClose: false };
+  windows.add(win);
+  win.loadURL('app://lasso/index.html');
+  if (!HIDDEN) win.once('ready-to-show', () => win.show());
+  win.webContents.once('did-finish-load', () => {
+    for (const p of paths) win.webContents.send('open-path', p);
+  });
+  win.on('close', (e) => {
+    if (!win.lasso.dirty || win.lasso.forceClose) return;
+    e.preventDefault();
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Save…', "Don't Save", 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      message: 'Save changes before closing?',
+      detail: 'Your edits will be lost if you don\'t save them.',
+    });
+    if (choice === 0) win.webContents.send('menu', 'save-and-close');
+    else if (choice === 1) {
+      win.lasso.forceClose = true;
+      win.close();
+    }
+  });
+  win.on('closed', () => windows.delete(win));
+  // Links in the tutorial open in the browser, never inside the app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http')) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  return win;
+}
+
+// Files open as tabs in the front window (a new window only if there is none).
+function openPaths(paths) {
+  for (const p of paths) app.addRecentDocument(p);
+  const win = [BrowserWindow.getFocusedWindow(), ...windows].find((w) => w && windows.has(w) && !w.webContents.isLoading());
+  if (!win) return void createWindow(paths);
+  for (const p of paths) win.webContents.send('open-path', p);
+  win.focus();
+}
+
+function send(cmd) {
+  const win = BrowserWindow.getFocusedWindow();
+  if (win) win.webContents.send('menu', cmd);
+}
+
+async function showOpenDialog() {
+  const res = await dialog.showOpenDialog({
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Documents and images', extensions: OPEN_EXT }, { name: 'All files', extensions: ['*'] }],
+  });
+  if (!res.canceled) openPaths(res.filePaths);
+}
+
+function buildMenu() {
+  const item = (label, accelerator, cmd) => ({
+    label,
+    accelerator,
+    click: (_i, win) => {
+      if (win && !windows.has(win)) return cmd === 'closeTab' && win.close(); // e.g. the tutorial window
+      win ? win.webContents.send('menu', cmd) : send(cmd);
+    },
+  });
+  const template = [
+    { role: 'appMenu' },
+    {
+      label: 'File',
+      submenu: [
+        { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => createWindow() },
+        { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: showOpenDialog },
+        { role: 'recentDocuments', submenu: [{ role: 'clearRecentDocuments' }] },
+        { type: 'separator' },
+        item('Save', 'CmdOrCtrl+S', 'save'),
+        item('Save As…', 'CmdOrCtrl+Shift+S', 'saveAs'),
+        item('Export Page as Image…', 'CmdOrCtrl+Shift+E', 'exportImage'),
+        item('Export Flattened PDF…', 'CmdOrCtrl+Alt+Shift+S', 'exportFlat'),
+        { type: 'separator' },
+        item('Insert Pages from File…', null, 'addPages'),
+        item('Insert Image…', 'CmdOrCtrl+Shift+I', 'insertImage'),
+        { type: 'separator' },
+        item('New Tab', 'CmdOrCtrl+T', 'newTab'),
+        item('Close Tab', 'CmdOrCtrl+W', 'closeTab'),
+        { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', role: 'close' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        item('Undo', 'CmdOrCtrl+Z', 'undo'),
+        item('Redo', 'CmdOrCtrl+Shift+Z', 'redo'),
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        item('Duplicate', 'CmdOrCtrl+J', 'duplicate'),
+        item('Erase Selection (fill with background)', 'Backspace', 'delete'),
+        { type: 'separator' },
+        item('Select All', 'CmdOrCtrl+A', 'selectAll'),
+        item('Deselect', 'CmdOrCtrl+D', 'deselect'),
+      ],
+    },
+    {
+      label: 'Tools',
+      submenu: [
+        item('Move / Select', 'V', 'tool:move'),
+        item('Lasso', 'L', 'tool:lasso'),
+        item('Rectangle Select', 'M', 'tool:marquee'),
+        item('Magic Wand', 'W', 'tool:wand'),
+        item('Remove Brush', 'B', 'tool:heal'),
+        item('Edit Text', 'T', 'tool:text'),
+        item('Signatures…', 'S', 'signature'),
+      ],
+    },
+    {
+      label: 'Page',
+      submenu: [
+        item('Rotate Page Right', 'CmdOrCtrl+R', 'rotatePage'),
+        item('Delete Page', 'CmdOrCtrl+Backspace', 'deletePage'),
+        item('Insert Blank Page', null, 'blankPage'),
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        item('Zoom In', 'CmdOrCtrl+=', 'zoomIn'),
+        item('Zoom Out', 'CmdOrCtrl+-', 'zoomOut'),
+        item('Fit Page', 'CmdOrCtrl+0', 'zoomFit'),
+        item('Actual Size', 'CmdOrCtrl+1', 'zoom100'),
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'toggleDevTools' },
+      ],
+    },
+    {
+      role: 'window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        item('Show Next Tab', 'CmdOrCtrl+Shift+]', 'nextTab'),
+        item('Show Previous Tab', 'CmdOrCtrl+Shift+[', 'prevTab'),
+        { type: 'separator' },
+        { role: 'front' },
+      ],
+    },
+    {
+      role: 'help',
+      submenu: [{ label: 'Lasso Studio Tutorial', click: openTutorial }],
+    },
+  ];
+  // Single-key accelerators would swallow typing in text boxes, so tool keys
+  // are handled in the renderer; the menu just shows them.
+  for (const m of template) {
+    for (const it of m.submenu || []) {
+      if (it.accelerator && /^[A-Z]$|^Backspace$/.test(it.accelerator)) it.registerAccelerator = false;
+    }
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+let tutorialWin = null;
+function openTutorial() {
+  if (tutorialWin) return tutorialWin.focus();
+  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Studio Tutorial', backgroundColor: '#ffffff' });
+  tutorialWin.loadURL('app://lasso/tutorial.html');
+  tutorialWin.on('closed', () => (tutorialWin = null));
+}
+
+// ---------- IPC ----------
+const fromWin = (e) => BrowserWindow.fromWebContents(e.sender);
+
+ipcMain.handle('load-file', (_e, p) => loadFile(p));
+ipcMain.handle('open-dialog', async (e, opts = {}) => {
+  const res = await dialog.showOpenDialog(fromWin(e), {
+    properties: ['openFile', ...(opts.multi ? ['multiSelections'] : [])],
+    filters: opts.images
+      ? [{ name: 'Images', extensions: [...IMAGE_EXT, ...SIPS_EXT] }]
+      : [{ name: 'Documents and images', extensions: OPEN_EXT }],
+  });
+  return res.canceled ? [] : res.filePaths;
+});
+ipcMain.handle('save-dialog', async (e, { defaultPath, filters }) => {
+  const res = await dialog.showSaveDialog(fromWin(e), { defaultPath, filters });
+  return res.canceled ? null : res.filePath;
+});
+ipcMain.handle('write-file', (_e, p, bytes) => {
+  fs.writeFileSync(p, Buffer.from(bytes));
+  app.addRecentDocument(p);
+  return true;
+});
+ipcMain.handle('ocr', async (_e, pngBytes) => {
+  const dir = tmpDir();
+  const file = path.join(dir, 'page.png');
+  fs.writeFileSync(file, Buffer.from(pngBytes));
+  try {
+    return JSON.parse(await run(ocrBinary(), [file]));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+// Hidden test runs keep a private clipboard in the renderer; never write the real one.
+ipcMain.handle('is-hidden', () => HIDDEN);
+ipcMain.handle('clipboard-write', async (_e, { png, text }) => {
+  if (HIDDEN) return false;
+  const item = {};
+  if (png) item['image/png'] = new Blob([Buffer.from(png)], { type: 'image/png' });
+  if (text) item['text/plain'] = text;
+  await clipboard.write([new ClipboardItem(item)]);
+  return true;
+});
+
+const sigFile = () => path.join(app.getPath('userData'), 'signatures.json');
+function readSigs() {
+  try {
+    return JSON.parse(fs.readFileSync(sigFile(), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+// One shared list for every window; each change is applied here and broadcast.
+function changeSigs(fn) {
+  const list = fn(readSigs());
+  fs.writeFileSync(sigFile(), JSON.stringify(list));
+  for (const w of windows) w.webContents.send('signatures-changed');
+  return true;
+}
+ipcMain.handle('sig-load', () => readSigs());
+ipcMain.handle('sig-add', (_e, sig) => changeSigs((l) => [sig, ...l.filter((s) => s.id !== sig.id)]));
+ipcMain.handle('sig-remove', (_e, id) => changeSigs((l) => l.filter((s) => s.id !== id)));
+ipcMain.handle('sig-update', (_e, id, patch) => changeSigs((l) => l.map((s) => (s.id === id ? { ...s, ...patch } : s))));
+ipcMain.on('set-state', (e, state) => {
+  const win = fromWin(e);
+  if (!win) return;
+  Object.assign(win.lasso, state);
+  if ('dirty' in state) win.setDocumentEdited(!!state.dirty);
+  if (state.title) win.setTitle(state.title);
+  if ('representedFilename' in state) win.setRepresentedFilename(state.representedFilename);
+});
+ipcMain.on('force-close', (e) => {
+  const win = fromWin(e);
+  if (win) {
+    win.lasso.forceClose = true;
+    win.close();
+  }
+});
+ipcMain.on('open-tutorial', openTutorial);
+// the Paste button: same as ⌘V (fires the page's paste event with the clipboard)
+ipcMain.on('paste', (e) => e.sender.paste());
+ipcMain.handle('confirm-close', (e, name) =>
+  dialog.showMessageBox(fromWin(e), {
+    type: 'warning',
+    buttons: ['Save…', "Don't Save", 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    message: `Save changes to "${name}" before closing?`,
+    detail: "Your edits will be lost if you don't save them.",
+  }).then((r) => r.response));
+
+// ---------- app lifecycle ----------
+app.on('open-file', (e, p) => {
+  e.preventDefault();
+  if (ready) openPaths([p]);
+  else pendingOpen.push(p);
+});
+
+app.whenReady().then(() => {
+  if (HIDDEN) app.dock?.hide();
+  protocol.handle('app', (req) => {
+    const { pathname } = new URL(req.url);
+    const file = path.normalize(path.join(RENDERER, decodeURIComponent(pathname)));
+    const rel = path.relative(RENDERER, file);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(file).href);
+  });
+  buildMenu();
+  ready = true;
+  const cliFiles = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
+  const initial = [...pendingOpen, ...cliFiles];
+  if (initial.length) openPaths(initial);
+  else createWindow();
+});
+
+app.on('activate', () => {
+  if (windows.size === 0) createWindow();
+});
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
