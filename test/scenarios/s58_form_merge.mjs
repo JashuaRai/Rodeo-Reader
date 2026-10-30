@@ -118,5 +118,24 @@ print(json.dumps(dict(js=[str(n.JavaScript.Names[i+1].JS) for i in range(0,len(n
   const got = [run('output'), run('output_2')];
   if (got.join() !== '10,27') throw new Error('calculations give ' + got + ', expected 10,27');
   if (j.files.join() !== 'notes.txt,notes.txt (2)' || j.ap.join() !== 'stampB' || j.af !== 1) throw new Error('name trees / associated files not merged: ' + JSON.stringify(j));
+  await t.close();
+
+  // what a regex renamer breaks: regex after if(...), ${...}, methods, getters,
+  // shorthand {g}, class members; and a new name must not be one a script uses
+  t = await launch('test/fixtures/struct_jsx_a.pdf');
+  await addSource(t, fx('struct_jsx_b.pdf'));
+  out = '/tmp/ls_s58h.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const x = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);r=p.Root;n=r.Names.JavaScript.Names
+print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f.T):str(f.AA.C.JS) for f in r.AcroForm.Fields if '/AA' in f})))`, out);
+  console.log(JSON.stringify(x));
+  const cx = vm.createContext({ event: {} });
+  for (const js of x.js) vm.runInContext(js, cx);
+  const calcs = ['output', 'output_2'].map((k) => (vm.runInContext(x.calc[k], cx), cx.event.value));
+  const got2 = [calcs.join(), cx.g, cx.r1, cx.r2, cx.r3].join(' | ');
+  if (got2 !== '10,119 | 1 | 20 | <20[20]> | 7,20,20,20,20,3') throw new Error('combined scripts run wrong: ' + got2);
+  if (!/\bf_3\(/.test(x.calc.output_2)) throw new Error('new name not clear of names in use: ' + x.calc.output_2);
   console.log('ok merged forms');
 };

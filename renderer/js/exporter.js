@@ -5,9 +5,9 @@ import {
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, glyphEnds } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsTokens, jsDeclared, jsRename } from './scripts.js';
+import { jsDeclared, jsIdentifiers, jsRename } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -221,42 +221,110 @@ const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
 // Is text op `b` invisible in the app, i.e. do the page's patches hide every
 // pixel it paints? Render its area with and without it, patches on top, and
-// compare. Invisible text (an OCR layer) counts as under the patches when
-// they cover (nearly) every column of its box at least half way: OCR text
-// sits a bit off the scanned glyphs, but a line erased part way across stays.
+// compare: true or false. Invisible text (an OCR layer) paints nothing, so it
+// is judged per glyph (see hiddenGlyphs): true, false, or which glyphs to keep.
 async function hiddenByLayers(page, b) {
   const s = Math.max(2, page.workScale);
   const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
   if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
   const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
   const px = [];
-  let w = 1, h = 1;
   for (const skip of [new Set(), new Set([b.op])]) {
     const c = await renderWithout(page, { scale: s, rect, skip });
     const ctx = c.getContext('2d');
-    ({ width: w, height: h } = c);
-    px.push(ctx.getImageData(0, 0, w, h).data);
+    px.push(ctx.getImageData(0, 0, c.width, c.height).data);
     ctx.translate(-rect.x * s, -rect.y * s);
     drawLayers(ctx, page, s);
-    px.push(ctx.getImageData(0, 0, w, h).data);
+    px.push(ctx.getImageData(0, 0, c.width, c.height).data);
   }
   if (!same(px[0], px[2])) return same(px[1], px[3]);
-  const c = makeCanvas(w, h);
-  const ctx = c.getContext('2d');
-  ctx.translate(-rect.x * s, -rect.y * s);
-  drawLayers(ctx, page, s);
-  const a = ctx.getImageData(0, 0, w, h).data;
-  let open = 0;
-  for (let x = 0; x < w; x++) {
-    let n = 0;
-    for (let y = 0; y < h; y++) if (a[(y * w + x) * 4 + 3] === 255) n++;
-    if (n < h / 2) open++;
+  return hiddenGlyphs(page, b, s);
+}
+
+// Invisible text, glyph by glyph: a glyph goes when the patches cover 90% of
+// its box, or a quarter of it and 90% of the scanned ink around it (OCR text
+// sits a little off the ink it stands for; the ink decides). Glyph boxes come from the op's advances,
+// laid along the line between where its first and last glyph land.
+async function hiddenGlyphs(page, b, s) {
+  const gl = [];
+  let pen = 0;
+  b.parts.forEach((p, k) => {
+    if (b.glyph[k]) gl.push({ t0: pen, t1: pen - p });
+    pen -= p;
+  });
+  if (!gl.length) return false;
+  // where the glyphs are (units)
+  let boxes = [{ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }];
+  if (gl.length > 1) {
+    const [f, l] = await glyphEnds(page, b.op);
+    if (!f || !l) return coverage(page, boxes[0], s) >= 0.99;
+    const across = Math.abs((l.x0 + l.x1) - (f.x0 + f.x1)) >= Math.abs((l.y0 + l.y1) - (f.y0 + f.y1));
+    const [a0, a1] = across ? ['x0', 'x1'] : ['y0', 'y1'];
+    const fwd = l[a0] + l[a1] >= f[a0] + f[a1];
+    const u0 = fwd ? f[a0] : f[a1], u1 = fwd ? l[a1] : l[a0];
+    const t0 = gl[0].t0, t1 = gl[gl.length - 1].t1;
+    const u = (t) => u0 + ((t - t0) / (t1 - t0 || 1)) * (u1 - u0);
+    // across the line: as tall as the end glyphs (the op's box also spans every descender)
+    const [c0, c1] = across ? ['y0', 'y1'] : ['x0', 'x1'];
+    const lo = Math.min(f[c0], l[c0]), hi = Math.max(f[c1], l[c1]);
+    boxes = gl.map((g) => {
+      const p = u(g.t0), q = u(g.t1);
+      return across ? { x0: Math.min(p, q), x1: Math.max(p, q), y0: lo, y1: hi } : { x0: lo, x1: hi, y0: Math.min(p, q), y1: Math.max(p, q) };
+    });
   }
-  return open <= 0.05 * w; // a sliver at the ends (OCR boxes overhang a little)
+  // patches (alpha) and the page's own ink around the op, at `s` px/unit
+  const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.1 + Math.min(b.x1 - b.x0, b.y1 - b.y0) * 0.5;
+  const R = { x: b.x0 - pad, y: b.y0 - pad, w: b.x1 - b.x0 + 2 * pad, h: b.y1 - b.y0 + 2 * pad };
+  const W = Math.max(1, Math.round(R.w * s)), H = Math.max(1, Math.round(R.h * s));
+  const lc = makeCanvas(W, H);
+  const lctx = lc.getContext('2d');
+  lctx.translate(-R.x * s, -R.y * s);
+  drawLayers(lctx, page, s);
+  const alpha = lctx.getImageData(0, 0, W, H).data;
+  const base = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d').getImageData(0, 0, W, H).data;
+  const count = (r, test) => {
+    let n = 0, all = 0;
+    const x0 = Math.max(0, Math.floor((r.x0 - R.x) * s)), x1 = Math.min(W, Math.ceil((r.x1 - R.x) * s));
+    const y0 = Math.max(0, Math.floor((r.y0 - R.y) * s)), y1 = Math.min(H, Math.ceil((r.y1 - R.y) * s));
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * W + x) * 4;
+      if (test && !test(i)) continue;
+      all++;
+      if (alpha[i + 3] === 255) n++;
+    }
+    return [n, all];
+  };
+  const ink = (i) => 0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2] < 100;
+  const hide = boxes.map((g) => {
+    const [n, all] = count(g);
+    const area = all ? n / all : 0;
+    if (area >= 0.9) return true;
+    if (area < 0.25) return false;
+    const wx = (g.x1 - g.x0) * (b.x1 - b.x0 > b.y1 - b.y0 ? 0.1 : 0.35), wy = (g.y1 - g.y0) * (b.x1 - b.x0 > b.y1 - b.y0 ? 0.35 : 0.1);
+    const [ni, inks] = count({ x0: g.x0 - wx, x1: g.x1 + wx, y0: g.y0 - wy, y1: g.y1 + wy }, ink);
+    return inks >= 4 && ni >= 0.9 * inks;
+  });
+  if (hide.every(Boolean)) return true;
+  if (!hide.some(Boolean)) return false;
+  return { keep: hide.map((h) => !h) };
+}
+
+// Share of box `r` (units) under fully opaque patch pixels.
+function coverage(page, r, s) {
+  const W = Math.max(1, Math.round((r.x1 - r.x0) * s)), H = Math.max(1, Math.round((r.y1 - r.y0) * s));
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.translate(-r.x0 * s, -r.y0 * s);
+  drawLayers(ctx, page, s);
+  const a = ctx.getImageData(0, 0, W, H).data;
+  let n = 0;
+  for (let i = 3; i < a.length; i += 4) if (a[i] === 255) n++;
+  return n / (W * H);
 }
 
 // Replace the text-show operators at positions `remove` (ordinal -> TJ
-// advance) by plain pen advances, if the stream has `expect` of them.
+// advance) by plain pen advances, or keep only some of their glyphs
+// ({keep, blanks}), if the stream has `expect` of them.
 function blankShows(s, ops, remove, expect) {
   if (!remove?.size || ops.filter((o) => SHOWS.has(o.op)).length !== expect) return s; // pdf.js read it differently
   let k = 0, last = 0;
@@ -265,7 +333,8 @@ function blankShows(s, ops, remove, expect) {
     if (!SHOWS.has(o.op)) continue;
     const adv = remove.get(k++);
     if (adv === undefined) continue;
-    let rep = `[${num(adv)}] TJ`;
+    let rep = typeof adv === 'number' ? `[${num(adv)}] TJ` : keepGlyphs(s.slice(o.start, o.end), o.op, adv);
+    if (!rep) continue; // couldn't match the glyphs to the string's codes: leave it
     if (o.op === "'") rep = 'T* ' + rep;
     else if (o.op === '"') {
       const [aw, ac] = s.slice(o.start, o.end).match(/[+\-]?(\d+\.?\d*|\.\d+)/g);
@@ -278,6 +347,72 @@ function blankShows(s, ops, remove, expect) {
   return parts.join('');
 }
 
+// A TJ for text-show operator `src` (operands and operator `op`) that paints
+// only the glyphs `keep` marks; the others become their pen advance `blanks`.
+// Glyphs are matched to the string's codes (1 or 2 bytes each); null when
+// they don't line up.
+function keepGlyphs(src, op, { keep, blanks }) {
+  const els = [];
+  const nums = [];
+  for (let i = 0, depth = 0; i < src.length - op.length;) {
+    const c = src[i];
+    if (c === '(') {
+      const bytes = [];
+      let d = 0;
+      for (i++; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '\\') {
+          const e = src[++i];
+          if (/[0-7]/.test(e)) {
+            let o = e;
+            while (o.length < 3 && /[0-7]/.test(src[i + 1])) o += src[++i];
+            bytes.push(parseInt(o, 8) & 255);
+          } else if (e === '\r' || e === '\n') {
+            if (e === '\r' && src[i + 1] === '\n') i++;
+          } else bytes.push({ n: 10, r: 13, t: 9, b: 8, f: 12 }[e] ?? e.charCodeAt(0));
+        } else if (ch === '(') d++, bytes.push(40);
+        else if (ch === ')') {
+          if (d-- === 0) { i++; break; }
+          bytes.push(41);
+        } else bytes.push(ch.charCodeAt(0));
+      }
+      els.push(bytes);
+    } else if (c === '<') {
+      const j = src.indexOf('>', i);
+      let hex = src.slice(i + 1, j).replace(/\s/g, '');
+      if (hex.length % 2) hex += '0';
+      els.push(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+      i = j + 1;
+    } else if (/[\d.+-]/.test(c)) {
+      const m = /^[+\-]?(\d+\.?\d*|\.\d+)/.exec(src.slice(i));
+      if (depth) els.push(+m[0]);
+      else nums.push(m[0]); // the word and char spacing of "
+      i += m[0].length;
+    } else {
+      if (c === '[') depth++;
+      if (c === ']') depth--;
+      i++;
+    }
+  }
+  const bytes = els.filter(Array.isArray).reduce((n, b) => n + b.length, 0);
+  const len = bytes / keep.length;
+  if (len !== 1 && len !== 2) return null;
+  const out = [];
+  let cur = '', g = 0;
+  const flush = () => cur && (out.push(`<${cur}>`), (cur = ''));
+  for (const el of els) {
+    if (!Array.isArray(el)) { flush(); out.push(num(el)); continue; }
+    if (el.length % len) return null;
+    for (let k = 0; k < el.length; k += len, g++) {
+      if (keep[g]) cur += el.slice(k, k + len).map((v) => v.toString(16).padStart(2, '0')).join('');
+      else flush(), out.push(num(blanks[g]));
+    }
+  }
+  flush();
+  const tj = `[${out.join(' ')}] TJ`;
+  return op === "'" ? 'T* ' + tj : op === '"' ? `${nums[0]} Tw ${nums[1]} Tc T* ${tj}` : tj;
+}
+
 // Rewrite the copied page's content so additions start from a clean graphics
 // state, and text-show operators the patches hide completely are replaced by a
 // plain pen advance: what can't be seen can't be found or copied either. That
@@ -285,14 +420,16 @@ function blankShows(s, ops, remove, expect) {
 // live there); those forms get a copy private to this page.
 async function rewriteContent(out, pg, page) {
   const ctx = out.context;
-  const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance)
+  const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance or {keep, blanks})
   let boxes = null;
   if (page.layers.length) {
     boxes = await textOpBoxes(page);
     for (const b of boxes) {
-      if (b.ord < 0 || b.adv == null || !(await hiddenByLayers(page, b))) continue;
+      const hidden = b.ord >= 0 && b.adv != null && (await hiddenByLayers(page, b));
+      if (!hidden) continue;
       if (!remove.has(b.form)) remove.set(b.form, new Map());
-      remove.get(b.form).set(b.ord, b.adv);
+      // all of it: one pen advance; some glyphs: which to keep, and each one's advance
+      remove.get(b.form).set(b.ord, hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) });
     }
   }
   let s;
@@ -718,7 +855,7 @@ async function finishCatalog(st, doc, flatten) {
       // bookmarks, open and document actions (page refs already point at output
       // pages; ones whose page was left out are cleared below); name trees
       // of all sources are merged further down
-      for (const k of ['Outlines', 'Dests', 'OpenAction', 'AA']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
+      for (const k of ['Outlines', 'OpenAction', 'AA']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
     }
   }
 
@@ -752,22 +889,21 @@ async function finishCatalog(st, doc, flatten) {
   }
 
   // document JavaScript shares one namespace in a viewer: a top-level name a
-  // later source declares again gets a suffix throughout that source's scripts
+  // later source declares again gets a suffix throughout that source's
+  // scripts, one no script of any source uses yet
+  const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
+  const reserved = new Set();
+  for (const s of sources) for (const js of scriptsOf(s)) for (const id of jsIdentifiers(js)) reserved.add(id);
   const declared = new Set();
-  for (const s of [main, ...used.filter((s) => s !== main)]) {
-    if (!s) continue;
-    const mine = new Set(), idents = new Set();
+  for (const s of sources) {
+    const mine = new Set();
     const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-    for (const [, v] of nameTree(s.pdf.context, tree)) {
-      const js = jsText(s.pdf.context, v);
-      for (const f of jsDeclared(js)) mine.add(f);
-      for (const t of jsTokens(js)) if (t.t === 'id') idents.add(t.v);
-    }
+    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsDeclared(jsText(s.pdf.context, v))) mine.add(f);
     s.fnRenamed = new Map();
     for (const f of mine) {
       let name = f;
-      for (let n = 2; declared.has(name) || (name !== f && idents.has(name)); n++) name = `${f}_${n}`;
-      if (name !== f) s.fnRenamed.set(f, name);
+      for (let n = 2; declared.has(name) || (name !== f && reserved.has(name)); n++) name = `${f}_${n}`;
+      if (name !== f) s.fnRenamed.set(f, name), reserved.add(name);
       declared.add(name);
     }
   }
@@ -854,27 +990,35 @@ async function finishCatalog(st, doc, flatten) {
   }
 
   // name trees of every source in one (destinations, document JavaScript,
-  // attachments, appearances, templates...): later sources' keys made unique,
-  // their scripts told about renamed fields and names; entries pointing at a
-  // page that was left out are dropped. Associated files (/AF) are joined.
+  // attachments, appearances, templates...), and the old /Dests dictionaries
+  // likewise: later sources' keys made unique (and that source's links and
+  // actions follow renamed destinations), their scripts told about renamed
+  // fields and names; entries pointing at a page that was left out are
+  // dropped. Associated files (/AF) are joined.
   if (!flatten && main) {
     const trees = new Map();
+    const dict = new Map();
     const af = [];
-    for (const s of [main, ...used.filter((s) => s !== main)]) {
+    for (const s of sources) {
       af.push(...items(s.pdf.catalog.lookup(N('AF'))).map((r) => s.copier.copy(r)));
+      s.destRenamed = { str: new Map(), name: new Map() };
+      const add = (list, k, v, renames) => {
+        if (deadDest(ctx, v)) return;
+        let key = k;
+        for (let n = 2; list.has(key); n++) key = `${k} (${n})`;
+        if (key !== k && renames) renames.set(k, key);
+        list.set(key, v);
+      };
+      for (const [k, v] of s.pdf.catalog.lookupMaybe(N('Dests'), PDFDict)?.entries() ?? []) add(dict, k.decodeText(), s.copier.copy(v), s.destRenamed.name);
       const names = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict);
       if (!names) continue;
       for (const [tk, tree] of names.entries()) {
         const kind = String(tk).slice(1);
         if (!trees.has(kind)) trees.set(kind, new Map());
-        const list = trees.get(kind);
         for (const [k, v] of nameTree(s.pdf.context, tree)) {
           const val = s.copier.copy(v);
-          if (deadDest(ctx, val)) continue;
           if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size)) renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed);
-          let key = k;
-          for (let n = 2; list.has(key); n++) key = `${k} (${n})`;
-          list.set(key, val);
+          add(trees.get(kind), k, val, kind === 'Dests' ? s.destRenamed.str : null);
         }
       }
     }
@@ -885,20 +1029,30 @@ async function finishCatalog(st, doc, flatten) {
       names.set(N(kind), ctx.obj({ Names: sorted.flatMap(([k, r]) => [PDFHexString.fromText(k), r]) }));
     }
     if (names.entries().length) cat.set(N('Names'), names);
+    if (dict.size) cat.set(N('Dests'), ctx.obj(Object.fromEntries(dict)));
     if (af.length) cat.set(N('AF'), ctx.obj(af));
+    // a later source's links and actions follow its renamed destinations
+    for (const p of out.getPages()) {
+      const s = st.pageSrc.get(String(p.ref));
+      if (s?.destRenamed?.str.size || s?.destRenamed?.name.size) for (const r of items(p.node.Annots())) retarget(ctx, r, s.destRenamed);
+    }
   }
 
-  // nothing may point at a page that was left out: such open actions,
-  // destinations and bookmark targets are dropped, links to them removed
-  if (deadDest(ctx, cat.get(N('OpenAction')))) cat.delete(N('OpenAction'));
-  const dests = cat.lookupMaybe(N('Dests'), PDFDict);
-  if (dests) for (const [k, v] of dests.entries()) if (deadDest(ctx, v)) dests.delete(k);
+  // nothing may point at a page that was left out, or at a named destination
+  // that is gone: such open actions, destinations and bookmark targets are
+  // dropped, links to them removed
+  const named = {
+    str: new Map(nameTree(ctx, cat.lookupMaybe(N('Names'), PDFDict)?.get(N('Dests')))),
+    name: new Map((cat.lookupMaybe(N('Dests'), PDFDict)?.entries() ?? []).map(([k, v]) => [k.decodeText(), v])),
+  };
+  const dead = (d) => deadDest(ctx, d, named);
+  if (dead(cat.get(N('OpenAction')))) cat.delete(N('OpenAction'));
   const seen = new Set();
   const outline = (ref) => {
     const o = ctx.lookup(ref);
     if (!(o instanceof PDFDict) || seen.has(o)) return;
     seen.add(o);
-    for (const k of ['Dest', 'A']) if (o.get(N(k)) && deadDest(ctx, o.get(N(k)))) o.delete(N(k));
+    for (const k of ['Dest', 'A']) if (o.get(N(k)) && dead(o.get(N(k)))) o.delete(N(k));
     outline(o.get(N('First')));
     outline(o.get(N('Next')));
   };
@@ -908,19 +1062,76 @@ async function finishCatalog(st, doc, flatten) {
     if (!annots) continue;
     const keep = annots.asArray().filter((r) => {
       const a = ctx.lookup(r);
-      return !(a instanceof PDFDict && a.lookup(N('Subtype')) === N('Link') && ['Dest', 'A'].some((k) => a.get(N(k)) && deadDest(ctx, a.get(N(k)))));
+      return !(a instanceof PDFDict && a.lookup(N('Subtype')) === N('Link') && ['Dest', 'A'].some((k) => a.get(N(k)) && dead(a.get(N(k)))));
     });
     if (keep.length !== annots.size()) p.node.set(N('Annots'), ctx.obj(keep));
   }
 }
 
-// Is `d` a destination (array, or a dictionary / GoTo action with /D) whose
-// page was left out of the output, or that page itself?
-function deadDest(ctx, d) {
+// Point /Dest and GoTo /D of annotation `ref` (its actions, triggers and
+// their /Next chains) at renamed destinations ({str, name}: old -> new).
+function retarget(ctx, ref, renamed) {
+  const seen = new Set();
+  const fix = (holder, key) => {
+    const v = ctx.lookup(holder.get(N(key)));
+    if (v instanceof PDFName && renamed.name.has(v.decodeText())) holder.set(N(key), N(renamed.name.get(v.decodeText())));
+    else if ((v instanceof PDFString || v instanceof PDFHexString) && renamed.str.has(v.decodeText())) holder.set(N(key), PDFHexString.fromText(renamed.str.get(v.decodeText())));
+  };
+  const action = (r) => {
+    const a = ctx.lookup(r);
+    if (!(a instanceof PDFDict) || seen.has(a)) return;
+    seen.add(a);
+    if (a.get(N('S')) === N('GoTo')) fix(a, 'D');
+    const next = ctx.lookup(a.get(N('Next')));
+    if (next instanceof PDFArray) next.asArray().forEach(action);
+    else if (next) action(next);
+  };
+  const a = ctx.lookup(ref);
+  if (!(a instanceof PDFDict)) return;
+  fix(a, 'Dest');
+  if (a.get(N('A'))) action(a.get(N('A')));
+  for (const [, v] of a.lookupMaybe(N('AA'), PDFDict)?.entries() ?? []) action(v);
+}
+
+// Script text of every JavaScript action of a source: document scripts,
+// field and widget actions, other annotation actions.
+function scriptsOf(s) {
+  const ctx = s.pdf.context, out = [], seen = new Set();
+  const action = (r) => {
+    const a = ctx.lookup(r);
+    if (!(a instanceof PDFDict) || seen.has(a)) return;
+    seen.add(a);
+    if (a.get(N('S')) === N('JavaScript')) out.push(jsText(ctx, r));
+    const next = ctx.lookup(a.get(N('Next')));
+    if (next instanceof PDFArray) next.asArray().forEach(action);
+    else if (next) action(next);
+  };
+  const holder = (r) => {
+    const f = ctx.lookup(r);
+    if (!(f instanceof PDFDict) || seen.has(f)) return;
+    seen.add(f);
+    for (const [, v] of f.lookupMaybe(N('AA'), PDFDict)?.entries() ?? []) action(v);
+    if (f.get(N('A'))) action(f.get(N('A')));
+    items(f.lookup(N('Kids'))).forEach(holder);
+  };
+  for (const [, v] of nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript')))) action(v);
+  items(s.af?.lookup(N('Fields'))).forEach(holder);
+  for (const p of s.pages) items(p.node.Annots()).forEach(holder);
+  return out;
+}
+
+// Is `d` a destination (array, a dictionary / GoTo action with /D, or a name
+// looked up in `named` {str, name}) whose page was left out of the output, or
+// that page itself, or a name that no longer exists?
+function deadDest(ctx, d, named) {
   d = ctx.lookup(d);
   if (d === PDFNull) return true;
   if (d instanceof PDFArray) return d.size() > 0 && ctx.lookup(d.get(0)) === PDFNull;
-  if (d instanceof PDFDict && d.get(N('D'))) return deadDest(ctx, d.get(N('D')));
+  if (d instanceof PDFDict && d.get(N('D'))) return deadDest(ctx, d.get(N('D')), named);
+  if (named && (d instanceof PDFString || d instanceof PDFHexString || d instanceof PDFName)) {
+    const v = (d instanceof PDFName ? named.name : named.str).get(d.decodeText());
+    return v === undefined || deadDest(ctx, v);
+  }
   return false;
 }
 
@@ -1003,7 +1214,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), screenOnly: null };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1041,6 +1252,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       src.copied.add(page.index);
       pg = PDFPage.of(node, ref, out);
       out.addPage(pg);
+      st.pageSrc.set(String(ref), src);
       if (repeat) baked = await separateAnnots(out, pg, st, src);
       const vp = baseViewport(page.pdfPage);
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);

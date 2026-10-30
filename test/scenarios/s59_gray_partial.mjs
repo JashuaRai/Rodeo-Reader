@@ -1,5 +1,7 @@
 // Gray PNGs with an ICC profile save in the colors the app shows (8 and 16
-// bit), and invisible OCR text an erase covers only partly stays searchable.
+// bit), and invisible OCR text is erased glyph by glyph: what an erase covers
+// goes, what it only partly covers (half a word, the end of a line) stays.
+import { execFileSync } from 'node:child_process';
 import { qpdfCheck, gsRender, pixels, pdftext, addPatches } from '../pdfcheck.mjs';
 export default async ({ launch }) => {
   for (const depth of [8, 16]) {
@@ -26,5 +28,33 @@ export default async ({ launch }) => {
   qpdfCheck(out);
   const text = pdftext(out);
   if (!/seven/.test(text)) throw new Error('uncovered OCR words lost: ' + JSON.stringify(text.trim()));
+  await t.close();
+
+  // per glyph: erasing six of the seven words drops those, keeps the seventh
+  const t2 = await launch('test/fixtures/struct_ocrline.pdf');
+  const box2 = await t2.eval(async () => {
+    const { textOpBoxes } = await import('./js/pdfengine.js');
+    const [b] = await textOpBoxes(window.__ls.doc.pages[0]);
+    return [b.x0, b.y0, b.x1, b.y1];
+  });
+  const w7 = execFileSync('pdftotext', ['-bbox', new URL('../fixtures/struct_ocrline.pdf', import.meta.url).pathname, '-']).toString().match(/xMin="([\d.]+)"[^>]*>seven</);
+  await addPatches(t2, 0, [{ x: box2[0] - 2, y: box2[1] - 3, w: +w7[1] - 3 - box2[0], h: box2[3] - box2[1] + 6 }]);
+  await t2.save('/tmp/ls_s59_seven.pdf');
+  await t2.close();
+  qpdfCheck('/tmp/ls_s59_seven.pdf');
+  const seven = pdftext('/tmp/ls_s59_seven.pdf');
+  if (!/seven/.test(seven) || /one|two|three|four|five|six/.test(seven)) throw new Error('per-glyph erase wrong: ' + JSON.stringify(seven.trim()));
+
+  // the lower half of an OCR word and its ink erased: the word is still readable, so it stays
+  const t3 = await launch('test/fixtures/struct_ocrink.pdf');
+  const b3 = await t3.eval(async () => {
+    const { textOpBoxes } = await import('./js/pdfengine.js');
+    const [b] = await textOpBoxes(window.__ls.doc.pages[0]);
+    return [b.x0, b.y0, b.x1, b.y1];
+  });
+  await addPatches(t3, 0, [{ x: b3[0] - 2, y: (b3[1] + b3[3]) / 2 - 1, w: b3[2] - b3[0] + 4, h: (b3[3] - b3[1]) / 2 + 4 }]);
+  await t3.save('/tmp/ls_s59_half.pdf');
+  await t3.close();
+  if (!/SEARCHABLE/.test(pdftext('/tmp/ls_s59_half.pdf'))) throw new Error('half-erased OCR word removed');
   console.log('ok gray ICC + partial OCR erase');
 };

@@ -120,3 +120,6 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_mixedap.pdf | 2 (400x400) | Field `shared` on both pages: page 1 Courier-Bold appearance, page 2 none |
 | struct_docjs_a.pdf / struct_docjs_b.pdf | 1 (400x400) | Document JavaScript `doubleInput()` used by `output`, /OpenAction, catalog /AA, a field named `SUM`; b has an empty /CO |
 | struct_js_a.pdf / struct_js_b.pdf | 1 (400x400) | Colliding document scripts (`var twice = function` vs `function twice`, `obj.twice()`, `{twice: ...}`, `var alias = twice`), same-key attachments, /AP name tree and /AF in b |
+| struct_ocrink.pdf | 1 (400x200) | Invisible "SEARCHABLE" over black bars standing in for its scanned ink |
+| struct_jsx_a.pdf / struct_jsx_b.pdf | 1 (400x400) | Scripts a regex renamer breaks: regex after `if(...)`, nested template `${...}`, method/getter/shorthand/class members; b's field script already uses `f_2` |
+| struct_dest_a.pdf / struct_dest_b.pdf | 2 (400x400) | Named destinations to page 2 (string in /Names /Dests, name in /Dests), page-1 links to both, open action by name |

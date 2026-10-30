@@ -100,7 +100,9 @@ await layered('struct_layers_b.pdf', { baseOff: true, color: '1 0 0' });
   };
   const ocr = d.context.register(d.context.flateStream(words(650, ['Hidden', 'gamma', 'delta'], 3), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: { Font: { F1: font.ref } } }));
   p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref }, XObject: { OCR: ocr } }));
-  const ops = [words(700, ['Visible', 'alpha', 'beta'], 0), '0.85 g 60 590 300 80 re f 0 g', '/OCR Do', words(600, ['Plain', 'epsilon', 'zeta'], 3)].join('\n');
+  // like a scan: the visible ink of 'zeta' sits 4 pt below its OCR text
+  const zx = 72 + font.widthOfTextAtSize('Plain epsilon ', 14);
+  const ops = [words(700, ['Visible', 'alpha', 'beta'], 0), '0.85 g 60 590 300 80 re f 0 g', '/OCR Do', words(600, ['Plain', 'epsilon', 'zeta'], 3), `BT 0 Tr /F1 14 Tf 1 0 0 1 ${zx} 596 Tm (zeta) Tj ET`].join('\n');
   p.node.set(N('Contents'), d.context.register(d.context.flateStream(ops)));
   writeFileSync(out('struct_ocrform.pdf'), await d.save());
 }
@@ -273,6 +275,49 @@ for (const [file, js, calc, input] of [
   writeFileSync(out('struct_ocrline.pdf'), await d.save());
 }
 
+// An invisible OCR word over its scanned ink (black bars), to erase half of.
+{
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([400, 200]);
+  p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  const w = font.widthOfTextAtSize('SEARCHABLE', 24);
+  p.node.set(N('Contents'), d.context.register(d.context.flateStream(`0 g 40 100 ${w} 17 re f\nBT 3 Tr /F1 24 Tf 40 100 Td (SEARCHABLE) Tj ET`)));
+  writeFileSync(out('struct_ocrink.pdf'), await d.save());
+}
+
+// Scripts that a naive renamer breaks: a regex right after if(...), template
+// substitutions, a method and getter named like the function, a shorthand
+// property, class members; the b field script already uses f_2.
+for (const [file, js, calc] of [
+  ['struct_jsx_a.pdf', 'function f(){return 10;} var g = 1;', 'event.value = f();'],
+  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.test("f") && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, get h(){return f();}, k: f}; var sh={g}; class K { f(){ return g; } static g(){ return 3; } } var r3=[o.f(), o.h, o.k(), sh.g, new K().f(), K.g()].join();', 'var f_2 = 99; event.value = f() + f_2;'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const form = d.getForm();
+  const o = form.createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(calc) } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(js) }))] } }));
+  writeFileSync(out(file), await d.save());
+}
+
+// Named destinations: a string one in the name tree and a name one in /Dests,
+// both on page 2, links on page 1 to each, and an open action by name.
+for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
+  const d = await PDFDocument.create();
+  const p1 = d.addPage([400, 400]), p2 = d.addPage([400, 400]);
+  const ctx = d.context;
+  d.catalog.set(N('Names'), ctx.obj({ Dests: { Names: [PDFString.of('target'), [p2.ref, 'Fit']] } }));
+  d.catalog.set(N('Dests'), ctx.obj({ chapter: [p2.ref, 'Fit'] }));
+  d.catalog.set(N('OpenAction'), ctx.obj({ S: 'GoTo', D: PDFString.of('target') }));
+  for (const [y, link] of [[300, { A: { S: 'GoTo', D: PDFString.of('target') } }], [200, { Dest: 'chapter' }]]) {
+    p1.node.addAnnot(ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [40, y, 200, y + 30], Border: [0, 0, 0], ...link })));
+  }
+  writeFileSync(out(file), await d.save());
+}
+
 // Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
 {
   const W = 300, H = 200;
@@ -316,4 +361,4 @@ for (const [file, js, calc, input] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
