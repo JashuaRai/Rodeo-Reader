@@ -116,3 +116,6 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_gray8.png / struct_gray16.png | 200x100 | Gray 128 with the Generic Gray profile (shows as about 146) |
 | struct_noap.pdf | 1 (400x500) | Filled text field without /AP, /NeedAppearances true |
 | struct_calc_a.pdf / struct_calc_b.pdf | 1 (400x500) | `output = input*2` and AFSimple_Calculate `total`, /CO [output total]; input 5 / 7 |
+| struct_buttons.pdf | 1 (400x400) | No /AP: check box on-state /Approved (checked), radio group with option 0 selected, empty signature field; /NeedAppearances |
+| struct_mixedap.pdf | 2 (400x400) | Field `shared` on both pages: page 1 Courier-Bold appearance, page 2 none |
+| struct_docjs_a.pdf / struct_docjs_b.pdf | 1 (400x400) | Document JavaScript `doubleInput()` used by `output`, /OpenAction, catalog /AA, a field named `SUM`; b has an empty /CO |

@@ -1,7 +1,7 @@
 // Saving: vector PDF with edits overlaid, flattened PDF, or images.
 import {
   PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees,
-  createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
+  PDFWidgetAnnotation, createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, rasterizeObject, layoutText, drawLayers } from './render.js';
@@ -271,7 +271,10 @@ function bakeAnnot(out, pg, a, st, src) {
   const r = numbers(a.lookup(N('Rect')));
   let apRef = a.lookupMaybe(N('AP'), PDFDict)?.get(N('N'));
   const states = ctx.lookup(apRef);
-  if (states instanceof PDFDict) apRef = states.get(a.lookup(N('AS')) || N('Off'));
+  if (states instanceof PDFDict) {
+    const v = a.lookup(N('V')) ?? a.lookupMaybe(N('Parent'), PDFDict)?.lookup(N('V'));
+    apRef = states.get(a.lookup(N('AS')) || (v instanceof PDFName && states.get(v) ? v : N('Off')));
+  }
   const ap = ctx.lookup(apRef);
   if (!(ap instanceof PDFStream) || !r || r.length < 4) return null;
   const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
@@ -311,7 +314,10 @@ async function flattenAnnots(out, pg, hits, st, src) {
     const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
     if (!hits.some((h) => overlaps(h, rect))) { keep.push(ref); continue; }
     let draw = bakeAnnot(out, pg, a, st, src);
-    if (draw == null && sub === '/Widget' && (await fieldAppearance(out, ref, st))) draw = bakeAnnot(out, pg, a, st, src);
+    if (draw == null && sub === '/Widget') {
+      const w = await widgetAppearance(out, a, ref, st, src);
+      if (w) draw = bakeAnnot(out, pg, w, st, src);
+    }
     if (draw == null) { keep.push(ref); continue; } // no appearance to bake: stays interactive
     ops += draw;
     drop.add(ref);
@@ -449,29 +455,88 @@ async function sourceFor(st, doc, key) {
   return st.srcs.get(key);
 }
 
-// Give the field of widget `ref` appearance streams, the way a viewer draws
-// it from /V and /DA when they're missing. True if it could.
+// An appearance for widget `a` (ref `ref`) that has none, drawn the way a
+// viewer would from /V and /DA. Only this widget changes, never one that has
+// an appearance. Buttons keep their state names: /AS, or a check box's /V.
+// When the name can't be known (an unselected radio button) the appearance
+// goes on a copy that is only used for painting. Returns the widget dict to
+// paint, or null.
 const FIELD_KINDS = [[PDFAcroPushButton, PDFButton], [PDFAcroCheckBox, PDFCheckBox], [PDFAcroComboBox, PDFDropdown], [PDFAcroListBox, PDFOptionList], [PDFAcroText, PDFTextField], [PDFAcroRadioButton, PDFRadioGroup]];
-async function fieldAppearance(out, ref, st) {
+async function widgetAppearance(out, a, ref, st, src) {
   try {
-    let dict = out.context.lookup(ref);
-    if (!dict.get(N('T')) && dict.get(N('Parent'))) ref = dict.get(N('Parent'));
-    dict = out.context.lookup(ref);
-    const acro = createPDFAcroField(dict, ref);
+    const ctx = out.context;
+    const fref = !a.get(N('T')) && a.get(N('Parent')) ? a.get(N('Parent')) : ref;
+    const acro = createPDFAcroField(ctx.lookup(fref), fref);
     const Kind = FIELD_KINDS.find(([A]) => acro instanceof A)?.[1];
-    if (!Kind) return false;
-    st.helv ||= await out.embedFont(StandardFonts.Helvetica);
-    Kind.of(acro, ref, out).defaultUpdateAppearances(st.helv);
-    return true;
+    if (!Kind) return null;
+    const field = Kind.of(acro, fref, out);
+    let target = a;
+    if (field instanceof PDFCheckBox || field instanceof PDFRadioGroup) {
+      const off = N('Off'), as = a.get(N('AS')), v = ctx.lookup(fref).lookup(N('V'));
+      let on = as instanceof PDFName && as !== off ? as : field instanceof PDFCheckBox && v instanceof PDFName && v !== off ? v : null;
+      if (!on) {
+        target = a.clone(ctx);
+        on = N(v === N('Yes') ? 'On' : 'Yes');
+      }
+      field.updateWidgetAppearance(PDFWidgetAnnotation.fromDict(target), on);
+    } else {
+      // pdf-lib rewrites /DA to the font it draws with; viewers redraw every
+      // widget of the field from /DA, so put the original back afterwards
+      const fd = ctx.lookup(fref);
+      const da = [[a, a.get(N('DA'))], [fd, fd.get(N('DA'))]];
+      const name = /\/([^\s/]+)\s+[\d.]+\s+Tf/.exec((a.lookup(N('DA')) ?? fd.lookup(N('DA')) ?? src.af?.lookup(N('DA')))?.decodeText?.() ?? '')?.[1];
+      const base = src.dr()?.lookupMaybe?.(N('Font'), PDFDict)?.lookupMaybe?.(N(name || '-'), PDFDict)?.get(N('BaseFont'))?.decodeText?.() ?? name;
+      const std = Object.values(StandardFonts).includes(base) ? base : StandardFonts.Helvetica;
+      st.fonts ||= {};
+      st.fonts[std] ||= await out.embedFont(std);
+      field.updateWidgetAppearance(PDFWidgetAnnotation.fromDict(target), st.fonts[std]);
+      for (const [d, v] of da) v ? d.set(N('DA'), v) : d.delete(N('DA'));
+    }
+    return target;
   } catch {
-    return false;
+    return null;
   }
+}
+
+// Last resort for a widget on a repeated page that can't be painted: the copy
+// becomes a second widget of the same field, so it stays visible and in sync.
+// A merged field/widget is split into a field with two widget kids first.
+const FIELD_KEYS = ['FT', 'T', 'TU', 'TM', 'Ff', 'V', 'DV', 'DA', 'Q', 'DS', 'RV', 'Opt', 'TI', 'I', 'MaxLen', 'Lock', 'SV', 'Parent'];
+function addWidgetCopy(out, st, wref, pageRef) {
+  const ctx = out.context;
+  const w = ctx.lookup(wref);
+  if (w.get(N('T'))) {
+    const f = ctx.obj({});
+    for (const k of FIELD_KEYS) if (w.get(N(k))) f.set(N(k), w.get(N(k)));
+    const aa = w.lookupMaybe(N('AA'), PDFDict);
+    if (aa) {
+      // field triggers (keystroke, format, validate, calculate) go with the field
+      const fa = ctx.obj({}), wa = ctx.obj({});
+      for (const [k, v] of aa.entries()) (['/K', '/F', '/V', '/C'].includes(String(k)) ? fa : wa).set(k, v);
+      f.set(N('AA'), fa);
+      w.set(N('AA'), wa);
+    }
+    for (const k of FIELD_KEYS) if (k !== 'DA') w.delete(N(k));
+    const fref = ctx.register(f);
+    f.set(N('Kids'), ctx.obj([wref]));
+    w.set(N('Parent'), fref);
+    const up = f.lookup(N('Parent'));
+    if (up instanceof PDFDict) up.set(N('Kids'), ctx.obj(items(up.lookup(N('Kids'))).map((r) => (r === wref ? fref : r))));
+    st.split.set(String(wref), fref);
+  }
+  const c = w.clone(ctx);
+  c.delete(N('Popup'));
+  c.set(N('P'), pageRef);
+  const cref = ctx.register(c);
+  w.lookup(N('Parent')).lookup(N('Kids')).push(cref);
+  return cref;
 }
 
 // A second appearance of the same source page gets its own annotation
 // objects (an annotation belongs to one page). Form widgets stay interactive
 // on the first copy only; later copies get their appearance painted in
-// (generated first if the widget has none, as with /NeedAppearances).
+// (generated first if the widget has none, as with /NeedAppearances); one
+// that still can't be painted becomes a second widget of its field.
 // Returns that content, to add once the page content is final.
 async function separateAnnots(out, pg, st, src) {
   const annots = pg.node.Annots();
@@ -485,8 +550,12 @@ async function separateAnnots(out, pg, st, src) {
     if (sub === '/Popup') continue;
     if (sub === '/Widget') {
       let draw = bakeAnnot(out, pg, a, st, src);
-      if (draw == null && (await fieldAppearance(out, r, st))) draw = bakeAnnot(out, pg, a, st, src);
-      ops += draw || '';
+      if (draw == null) {
+        const w = await widgetAppearance(out, a, r, st, src);
+        if (w) draw = bakeAnnot(out, pg, w, st, src);
+      }
+      if (draw == null) own.push(addWidgetCopy(out, st, r, pg.ref));
+      else ops += draw;
       continue;
     }
     const c = a.clone(out.context);
@@ -523,10 +592,9 @@ async function finishCatalog(st, doc, flatten) {
     }
     // /MarkInfo is left out: it promises a structure tree the output doesn't carry
     if (!flatten) {
-      // bookmarks and named destinations (page refs already point at output pages)
-      for (const k of ['Outlines', 'Dests']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
-      const dests = mc.lookupMaybe(N('Names'), PDFDict)?.get(N('Dests'));
-      if (dests) cat.set(N('Names'), ctx.obj({ Dests: main.copier.copy(dests) }));
+      // bookmarks, name trees (destinations, document JavaScript, attachments...),
+      // open and document actions; page refs already point at output pages
+      for (const k of ['Outlines', 'Dests', 'Names', 'OpenAction', 'AA']) if (mc.get(N(k))) cat.set(N(k), main.copier.copy(mc.get(N(k))));
     }
   }
 
@@ -559,10 +627,28 @@ async function finishCatalog(st, doc, flatten) {
     cat.set(N('OCProperties'), ctx.obj({ OCGs: ocgs, D }));
   }
 
+  // document JavaScript shares one namespace in a viewer: a function a later
+  // source declares again gets a suffix in that source's scripts
+  const declared = new Set();
+  for (const s of [main, ...used.filter((s) => s !== main)]) {
+    if (!s) continue;
+    const mine = new Set();
+    const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
+    for (const [, v] of nameTree(s.pdf.context, tree)) for (const m of jsText(s.pdf.context, v).matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) mine.add(m[1]);
+    s.fnRenamed = new Map();
+    for (const f of mine) {
+      let name = f;
+      for (let n = 2; declared.has(name); n++) name = `${f}_${n}`;
+      if (name !== f) s.fnRenamed.set(f, name);
+      declared.add(name);
+    }
+  }
+
   // forms: fields with a widget on an output page, minus flattened widgets
   let form = null;
   const names = new Set();
   const co = [];
+  let hadCO = false;
   for (const s of used) {
     if (!s.af) continue;
     const onPages = new Set();
@@ -576,9 +662,12 @@ async function finishCatalog(st, doc, flatten) {
       }
       return seen.get(String(r));
     };
-    const fields = items(s.af.lookup(N('Fields'))).filter(live).map((r) => s.copier.copy(r));
+    // (a merged field/widget split for a repeated page is now its new parent)
+    const copy = (r) => { const c = s.copier.copy(r); return st.split.get(String(c)) ?? c; };
+    const fields = items(s.af.lookup(N('Fields'))).filter(live).map(copy);
     // calculation order, in source order
-    co.push(...items(s.af.lookup(N('CO'))).filter(live).map((r) => s.copier.copy(r)));
+    if (s.af.get(N('CO'))) hadCO = true;
+    co.push(...items(s.af.lookup(N('CO'))).filter(live).map(copy));
     // a field name taken by an earlier source gets a suffix, so both fields
     // keep their own values; that source's scripts are told the new names
     const renamed = new Map(), own = new Set();
@@ -592,7 +681,9 @@ async function finishCatalog(st, doc, flatten) {
       if (name !== t) f.set(N('T'), PDFHexString.fromText(name)), renamed.set(t, name);
       names.add(name);
     }
-    if (renamed.size) renameInScripts(ctx, fields, renamed, own);
+    s.renamed = renamed;
+    s.own = own;
+    if (renamed.size || s.fnRenamed?.size) renameInScripts(ctx, fields, renamed, own, s.fnRenamed);
     if (!form) {
       const af = s.af.clone();
       for (const k of ['Fields', 'CO', 'XFA']) af.delete(N(k)); // an XFA form would replace the edited pages in Acrobat
@@ -630,18 +721,63 @@ async function finishCatalog(st, doc, flatten) {
     const fields = form.lookup(N('Fields')).asArray().filter(prune);
     form.set(N('Fields'), ctx.obj(fields));
     const order = co.filter((r) => kept.has(String(r)));
-    if (co.length) form.set(N('CO'), ctx.obj(order));
+    if (hadCO) form.set(N('CO'), ctx.obj(order));
     cat.set(N('AcroForm'), ctx.register(form));
+  }
+
+  // document JavaScript of every source, in one name tree (later sources'
+  // keys made unique, their scripts told about renamed fields)
+  if (!flatten && main) {
+    const entries = [];
+    const keys = new Set();
+    for (const s of [main, ...used.filter((s) => s !== main)]) {
+      const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
+      for (const [k, v] of nameTree(s.pdf.context, tree)) {
+        let key = k;
+        for (let n = 2; keys.has(key); n++) key = `${k} (${n})`;
+        keys.add(key);
+        const ref = s.copier.copy(v);
+        if (s.renamed?.size || s.fnRenamed?.size) renameInScripts(ctx, [ref], s.renamed || new Map(), s.own || new Set(), s.fnRenamed);
+        entries.push([key, ref]);
+      }
+    }
+    if (entries.length) {
+      let names = cat.lookupMaybe(N('Names'), PDFDict);
+      if (!names) cat.set(N('Names'), (names = ctx.obj({})));
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      names.set(N('JavaScript'), ctx.obj({ Names: entries.flatMap(([k, r]) => [PDFHexString.fromText(k), r]) }));
+    }
   }
 }
 
+// Script of a JavaScript action (string or stream), '' otherwise.
+function jsText(ctx, ref) {
+  const js = ctx.lookup(ctx.lookup(ref)?.get?.(N('JS')));
+  try {
+    return js instanceof PDFStream ? latin1(decodePDFRawStream(js).decode()) : js?.decodeText?.() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+// [key, value] pairs of a name tree.
+function nameTree(ctx, node, out = [], seen = new Set()) {
+  node = ctx.lookup(node);
+  if (!(node instanceof PDFDict) || seen.has(node)) return out;
+  seen.add(node);
+  const kv = items(node.lookup(N('Names')));
+  for (let i = 0; i + 1 < kv.length; i += 2) out.push([ctx.lookup(kv[i])?.decodeText?.() ?? '', kv[i + 1]]);
+  for (const k of items(node.lookup(N('Kids')))) nameTree(ctx, k, out, seen);
+  return out;
+}
+
 // After fields of a later source were renamed (`renamed`: old -> new name),
-// rewrite field names in that source's JavaScript actions: string literals
-// such as getField("total") or AFSimple_Calculate("SUM", "a, b") whose every
-// comma-separated part is a field of the source (`own`, by original name, or
-// a dotted path below one) get the new names.
-// ponytail: a literal that merely equals a field name is renamed too.
-function renameInScripts(ctx, fields, renamed, own) {
+// rewrite field names in that source's JavaScript (field actions and document
+// scripts): string literals inside getField(...) and the field-list arguments
+// of AFSimple_Calculate(...) whose every comma-separated part is a field of
+// the source (`own`, by original name, or a dotted path below one). Calls and
+// declarations of functions in `fns` (old -> new) are renamed too.
+function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
   const swap = (body) => {
     const parts = body.split(',');
     const tops = parts.map((p) => p.trim().split('.')[0]);
@@ -651,9 +787,16 @@ function renameInScripts(ctx, fields, renamed, own) {
       return renamed.has(top) ? p.replace(t, renamed.get(top) + t.slice(top.length)) : p;
     }).join(',');
   };
-  const fix = (js) => js.replace(/(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g, (m, q, body) => {
-    const r = swap(body);
-    return r == null ? m : q + r + q;
+  const LIT = /(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  const fnRe = fns.size ? new RegExp(`\\b(${[...fns.keys()].map((f) => f.replace(/\$/g, '\\$')).join('|')})(?=\\s*\\()`, 'g') : null;
+  const fix = (js) => (fnRe ? js.replace(fnRe, (f) => fns.get(f)) : js).replace(/\b(getField|AFSimple_Calculate)(\s*\()((?:[^()]|\([^()]*\))*)\)/g, (call, fn, open, args) => {
+    let skip = fn === 'AFSimple_Calculate'; // its first argument is the operation ("SUM"...)
+    const out = args.replace(LIT, (m, q, body) => {
+      if (skip) return (skip = false), m;
+      const r = swap(body);
+      return r == null ? m : q + r + q;
+    });
+    return fn + open + out + ')';
   });
   const seen = new Set();
   const action = (ref) => {
@@ -674,6 +817,7 @@ function renameInScripts(ctx, fields, renamed, own) {
   };
   const field = (ref) => {
     const f = ctx.lookup(ref);
+    if (f instanceof PDFDict && f.get(N('S'))) return action(ref);
     if (!(f instanceof PDFDict) || seen.has(f)) return;
     seen.add(f);
     const aa = f.lookupMaybe(N('AA'), PDFDict);
@@ -681,12 +825,12 @@ function renameInScripts(ctx, fields, renamed, own) {
     if (f.get(N('A'))) action(f.get(N('A')));
     items(f.lookup(N('Kids'))).forEach(field);
   };
-  fields.forEach(field);
+  refs.forEach(field);
 }
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), screenOnly: null };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), screenOnly: null };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {

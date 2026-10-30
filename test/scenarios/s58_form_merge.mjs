@@ -1,7 +1,9 @@
 // Combining PDFs with forms: a field name already used by an earlier source
 // gets a suffix (both fields keep their own values) and that source's scripts
-// follow the new names; /CO merges in source order and loses fields that are
-// gone; widgets on pages left out of the output are dropped from their field.
+// follow the new names; document JavaScript is kept and merged (a function a
+// later source declares again is renamed there); /CO merges in source order
+// and loses fields that are gone (an empty one stays); widgets on pages left
+// out of the output are dropped from their field.
 import { qpdfCheck, addSource, addPatches, py } from '../pdfcheck.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const fields = (pdf) => py(`import sys,json,pikepdf
@@ -63,5 +65,33 @@ print(json.dumps(dict(fields={str(f.T):dict(v=str(f.V),js=str(f.AA.C.JS) if '/AA
   const d = calc(out);
   console.log(JSON.stringify(d));
   if ('output' in d.fields || d.co.join() !== 'total' || !d.coInFields) throw new Error('/CO keeps a removed field: ' + JSON.stringify(d));
+  await t.close();
+
+  const docjs = (pdf) => py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);r=p.Root;af=r.AcroForm
+js=r.Names.JavaScript.Names if '/Names' in r and '/JavaScript' in r.Names else []
+print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)},open='/OpenAction' in r,aa='/AA' in r,
+  fields={str(f.T):str(f.AA.C.JS) if '/AA' in f else None for f in af.Fields},co=[str(f.T) for f in af.CO] if '/CO' in af else None)))`, pdf);
+  const fx = (f) => root + 'test/fixtures/' + f;
+  t = await launch('test/fixtures/struct_docjs_b.pdf');
+  out = '/tmp/ls_s58e.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const one = docjs(out);
+  console.log(JSON.stringify(one));
+  if (!one.js.helpers || !one.open || !one.aa) throw new Error('document JavaScript / open / close actions dropped: ' + JSON.stringify(one));
+  if (!Array.isArray(one.co) || one.co.length) throw new Error('empty /CO not kept: ' + one.co);
+  await t.close();
+  t = await launch('test/fixtures/struct_docjs_a.pdf');
+  await addSource(t, fx('struct_docjs_b.pdf'));
+  out = '/tmp/ls_s58f.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const two = docjs(out);
+  console.log(JSON.stringify(two));
+  if (two.js.helpers !== 'function doubleInput() { return this.getField("input").value * 2; }') throw new Error('first document script changed: ' + two.js.helpers);
+  if (two.js['helpers (2)'] !== 'function doubleInput_2() { return this.getField("input_2").value * 2; }') throw new Error('second document script not merged/renamed: ' + two.js['helpers (2)']);
+  if (two.fields.output !== 'event.value = doubleInput();' || two.fields.output_2 !== 'event.value = doubleInput_2();') throw new Error('calculations call the wrong helper: ' + JSON.stringify(two.fields));
+  if (two.fields.total_2 !== 'AFSimple_Calculate("SUM", new Array ("output_2", "SUM_2"));') throw new Error('operation name renamed or field list not: ' + two.fields.total_2);
   console.log('ok merged forms');
 };

@@ -170,6 +170,70 @@ for (const [file, input] of [['struct_calc_a.pdf', '5'], ['struct_calc_b.pdf', '
   writeFileSync(out(file), await d.save());
 }
 
+// Buttons without appearance streams: a check box whose on-state is
+// /Approved, a radio group with A selected, an empty signature field.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const form = d.getForm();
+  const cb = form.createCheckBox('agree');
+  cb.addToPage(p, { x: 50, y: 300, width: 40, height: 40 });
+  cb.check();
+  cb.acroField.dict.set(N('V'), N('Approved'));
+  for (const w of cb.acroField.getWidgets()) w.dict.set(N('AS'), N('Approved')), w.dict.delete(N('AP'));
+  const rg = form.createRadioGroup('choice');
+  rg.addOptionToPage('A', p, { x: 140, y: 300, width: 40, height: 40 });
+  rg.addOptionToPage('B', p, { x: 210, y: 300, width: 40, height: 40 });
+  rg.select('A');
+  for (const w of rg.acroField.getWidgets()) w.dict.delete(N('AP'));
+  const sig = d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('sig'), Rect: [50, 100, 250, 150], F: 4, P: p.ref }));
+  p.node.addAnnot(sig);
+  form.acroForm.dict.set(N('Fields'), d.context.obj([...form.acroForm.dict.lookup(N('Fields')).asArray(), sig]));
+  form.acroForm.dict.set(N('NeedAppearances'), d.context.obj(true));
+  writeFileSync(out('struct_buttons.pdf'), await d.save({ updateFieldAppearances: false }));
+}
+
+// One field on two pages: page 1 has a Courier-Bold appearance, page 2 none.
+{
+  const d = await PDFDocument.create();
+  const p1 = d.addPage([400, 400]), p2 = d.addPage([400, 400]);
+  const form = d.getForm();
+  const f = form.createTextField('shared');
+  f.setText('ORIGINAL');
+  f.addToPage(p1, { x: 50, y: 300, width: 260, height: 45 });
+  f.addToPage(p2, { x: 50, y: 300, width: 260, height: 45 });
+  f.updateAppearances(await d.embedFont(StandardFonts.CourierBold));
+  f.acroField.getWidgets()[1].dict.delete(N('AP'));
+  form.acroForm.dict.set(N('NeedAppearances'), d.context.obj(true));
+  writeFileSync(out('struct_mixedap.pdf'), await d.save({ updateFieldAppearances: false }));
+}
+
+// Document JavaScript used by a field calculation, open and close actions,
+// and a field literally named SUM next to AFSimple_Calculate("SUM", ...).
+// The b copy has an explicitly empty /CO.
+for (const [file, n, co] of [['struct_docjs_a.pdf', 10, true], ['struct_docjs_b.pdf', 20, false]]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const form = d.getForm();
+  const field = (name, value, y, js) => {
+    const f = form.createTextField(name);
+    f.setText(value);
+    f.addToPage(p, { x: 50, y, width: 100, height: 30 });
+    if (js) f.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(js) } }));
+    return f.acroField.ref;
+  };
+  field('input', String(n), 340);
+  const o = field('output', String(2 * n), 290, 'event.value = doubleInput();');
+  field('SUM', '1', 240);
+  const t = field('total', String(2 * n + 1), 190, 'AFSimple_Calculate("SUM", new Array ("output", "SUM"));');
+  const js = (code) => d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(code) }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), js('function doubleInput() { return this.getField("input").value * 2; }')] } }));
+  d.catalog.set(N('OpenAction'), d.context.obj([p.ref, 'Fit']));
+  d.catalog.set(N('AA'), d.context.obj({ WC: js('console.println("closing");') }));
+  form.acroForm.dict.set(N('CO'), d.context.obj(co ? [o, t] : []));
+  writeFileSync(out(file), await d.save());
+}
+
 // Seven invisible (Tr 3) words in one text-show operator, as some OCR writes lines.
 {
   const d = await PDFDocument.create();
@@ -223,4 +287,4 @@ for (const [file, input] of [['struct_calc_a.pdf', '5'], ['struct_calc_b.pdf', '
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
