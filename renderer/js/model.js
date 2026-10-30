@@ -8,18 +8,34 @@ let nextId = 1;
 export const HISTORY_BYTES = 1.5 * 2 ** 30;
 export const uid = () => nextId++;
 
-// Physical resolution an image file declares (JPEG JFIF/EXIF, PNG pHYs), or
-// null. ponytail: 72 dpi counts as unknown, it's the placeholder cameras and
-// most tools write when nobody set a resolution.
+// Physical resolution an image file declares (JPEG JFIF/EXIF, PNG pHYs/eXIf),
+// or null. ponytail: 72 dpi counts as unknown, it's the placeholder cameras
+// and most tools write when nobody set a resolution; a placeholder in one
+// segment doesn't hide a real value in another.
 export function imageDpi(b) {
   if (!b?.length) return null;
   const ok = (v) => (v > 1 && Math.abs(v - 72) > 0.5 ? v : null);
+  // XResolution + ResolutionUnit of a TIFF/EXIF structure starting at t
+  const tiff = (t) => {
+    const le = b[t] === 0x49;
+    const u16 = (o) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1]);
+    const u32 = (o) => (le ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 2 ** 24 : b[o] * 2 ** 24 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]));
+    const ifd = t + u32(t + 4);
+    let res = null, unit = 2;
+    for (let k = 0, n = u16(ifd); k < n && ifd + 14 + k * 12 < b.length; k++) {
+      const e = ifd + 2 + k * 12, tag = u16(e);
+      if (tag === 0x011a) res = u32(t + u32(e + 8)) / (u32(t + u32(e + 8) + 4) || 1);
+      if (tag === 0x0128) unit = u16(e + 8);
+    }
+    return res && unit !== 1 ? ok(unit === 3 ? res * 2.54 : res) : null;
+  };
   if (b[0] === 0x89 && b[1] === 0x50) {
     for (let i = 8; i + 8 < b.length; ) {
       const len = ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
       const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
-      if (type === 'pHYs' && b[i + 16] === 1) return ok((((b[i + 8] << 24) | (b[i + 9] << 16) | (b[i + 10] << 8) | b[i + 11]) >>> 0) * 0.0254);
-      if (type === 'IDAT') break;
+      const v = type === 'pHYs' && b[i + 16] === 1 ? ok((((b[i + 8] << 24) | (b[i + 9] << 16) | (b[i + 10] << 8) | b[i + 11]) >>> 0) * 0.0254) : type === 'eXIf' ? tiff(i + 8) : null;
+      if (v) return v;
+      if (type === 'IEND') break;
       i += 12 + len;
     }
     return null;
@@ -27,25 +43,13 @@ export function imageDpi(b) {
   if (b[0] !== 0xff || b[1] !== 0xd8) return null;
   for (let i = 2; i + 18 < b.length && b[i] === 0xff; ) {
     const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    let v = null;
     if (m === 0xe0 && b[i + 4] === 0x4a && b[i + 5] === 0x46 && b[i + 6] === 0x49 && b[i + 7] === 0x46) {
       const u = b[i + 11], x = (b[i + 12] << 8) | b[i + 13];
-      if (u === 1) return ok(x);
-      if (u === 2) return ok(x * 2.54);
+      v = u === 1 ? ok(x) : u === 2 ? ok(x * 2.54) : null;
     }
-    if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78) {
-      // EXIF: XResolution (rational) + ResolutionUnit
-      const t = i + 10, le = b[t] === 0x49;
-      const u16 = (o) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1]);
-      const u32 = (o) => (le ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 2 ** 24 : b[o] * 2 ** 24 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]));
-      const ifd = t + u32(t + 4);
-      let res = null, unit = 2;
-      for (let k = 0, n = u16(ifd); k < n && ifd + 14 + k * 12 < b.length; k++) {
-        const e = ifd + 2 + k * 12, tag = u16(e);
-        if (tag === 0x011a) res = u32(t + u32(e + 8)) / (u32(t + u32(e + 8) + 4) || 1);
-        if (tag === 0x0128) unit = u16(e + 8);
-      }
-      if (res && unit !== 1) return ok(unit === 3 ? res * 2.54 : res);
-    }
+    if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78) v = tiff(i + 10);
+    if (v) return v;
     if (m === 0xda) break;
     i += 2 + len;
   }

@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness } from './textmodel.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -1710,10 +1710,8 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
     return;
   }
   if (existingOnly) return;
+  const { obj, style } = await newTextLike(page, u.x, u.y, app.lastTextStyle || defaultTextStyle(page));
   app.history.push();
-  const style = app.lastTextStyle || defaultTextStyle(page);
-  const obj = newTextObject(u.x, u.y, style);
-  obj.rasterScale = rasterScaleAt(page, { x: u.x, y: u.y - style.size, w: style.size, h: style.size });
   page.objects = [...page.objects, obj];
   refresh(page);
   editor.open(page, app.views.get(page), obj, { fresh: true });
@@ -1777,6 +1775,16 @@ async function inkNear(page, u) {
     if (l > max) max = l;
   }
   return max - min > 60;
+}
+
+// New text on raster content looks like the scan around it (resolution,
+// blur, grain, ink tone unless a color was chosen), so it isn't pasted on.
+async function newTextLike(page, x, y, base) {
+  const look = await scanLook(page, { x, y }, base);
+  const style = look.color && base.color === '#000000' ? { ...base, color: look.color } : base;
+  const obj = newTextObject(x, y, style);
+  Object.assign(obj, { rasterScale: look.rasterScale ?? null, softness: look.softness || 0, texture: look.texture ?? null, bilevel: look.bilevel ?? null });
+  return { obj, style };
 }
 
 function defaultTextStyle(page) {
@@ -2007,11 +2015,10 @@ async function pasteFrom({ imageBlob, text }) {
   }
   if (text && text.trim()) {
     const page = pasteTarget(0, 0).page;
-    const style = app.lastTextStyle || defaultTextStyle(page);
-    const t = pasteTarget(0, style.size);
+    const base = app.lastTextStyle || defaultTextStyle(page);
+    const t = pasteTarget(0, base.size);
+    const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
     app.history.push();
-    const obj = newTextObject(t.x, t.y + style.size, style);
-    obj.rasterScale = rasterScaleAt(t.page, { x: t.x, y: t.y, w: style.size, h: style.size });
     obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
     const n = withBox(obj);
     t.page.objects = [...t.page.objects, n];

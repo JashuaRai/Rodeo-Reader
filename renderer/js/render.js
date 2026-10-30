@@ -12,18 +12,41 @@ export const TEXT_DPI = 450;
 const IMAGE_MAX_DPI = 600;
 const area = (r) => Math.max(0, r.w) * Math.max(0, r.h);
 const inter = (a, b) => area({ w: Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h: Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) });
+// inside a convex quad (corners in order, either winding)
+const inQuad = (q, x, y) => {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = q[i], [bx, by] = q[(i + 1) % 4];
+    const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    if (Math.abs(c) < 1e-9) continue;
+    if (sign && Math.sign(c) !== sign) return false;
+    sign = Math.sign(c);
+  }
+  return true;
+};
+// Does image `im` paint the point? Its own (possibly rotated) quad, inside
+// every clip rectangle; under any other clip shape it counts as not painting.
+const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h);
+// sample points spread over a rect
+const samples = (r, n) => {
+  const pts = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) pts.push([r.x + ((i + 0.5) * r.w) / n, r.y + ((j + 0.5) * r.h) / n]);
+  return pts;
+};
 
 // Where the page paints images (units) and at how many px/unit, plus boxes of
-// visible text drawn over them. A page one image covers with no visible text
-// on it is a scan: its `scanScale` is the finest of its big images (a scan's
-// background, or the sharper text layer of a mixed-raster scan), and it
-// becomes the page's work scale.
+// visible vector content drawn over them (text anywhere, paths painted over an
+// image). A page images cover with nothing vector on it is a scan: its
+// `scanScale` is the finest of its big images (a scan's background, or the
+// sharper text layer of a mixed-raster scan), and it becomes the work scale.
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (page.source.type === 'pdf' && !page.images) Object.assign(page, await pdfRaster(page.pdfPage));
-    const A = page.width * page.height;
-    page.scan = page.source.type === 'image' || (page.source.type === 'pdf' && !page.vectorText.length && page.images.some((im) => inter(im, { x: 0, y: 0, w: page.width, h: page.height }) >= 0.9 * A));
-    page.scanScale = page.scan ? Math.max(...page.images.filter((im) => area(im) >= 0.05 * A).map((im) => im.scale)) : null;
+    const pts = samples({ x: 0, y: 0, w: page.width, h: page.height }, 24);
+    const hits = page.images.map((im) => pts.filter(([x, y]) => paints(im, x, y)).length);
+    const covered = pts.filter(([x, y]) => page.images.some((im) => paints(im, x, y))).length;
+    page.scan = page.source.type === 'image' || (page.source.type === 'pdf' && !page.vectorText.length && covered >= 0.9 * pts.length);
+    page.scanScale = page.scan ? Math.max(...page.images.filter((im, i) => hits[i] >= 0.05 * pts.length).map((im) => im.scale)) : null;
     if (page.scan && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
     return page;
   })());
@@ -34,65 +57,114 @@ async function pdfRaster(pp) {
   const { fnArray, argsArray } = await pp.getOperatorList({ intent: 'any' });
   const vp = baseViewport(pp).transform;
   const images = [], vectorText = [];
-  const box = (m, x0, y0, x1, y1) => {
+  const quad = (m, x0, y0, x1, y1) => {
     const t = Util.transform(vp, m);
-    const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]);
-    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), t };
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]);
   };
-  const image = (w, h, m) => {
-    if (!(w > 1 && h > 1)) return;
-    const b = box(m, 0, 0, 1, 1);
-    const ax = Math.hypot(b.t[0], b.t[1]), ay = Math.hypot(b.t[2], b.t[3]);
-    if (ax > 0 && ay > 0) images.push({ x: b.x, y: b.y, w: b.w, h: b.h, scale: Math.min(w / ax, h / ay) });
+  const bounds = (q) => {
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
   };
-  let ctm = [1, 0, 0, 1, 0, 0], tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, fs = 0, lead = 0, tr = 0, annot = 0;
+  const fontOf = (name) => {
+    try {
+      return pp.commonObjs.has(name) ? pp.commonObjs.get(name) : null;
+    } catch {
+      return null;
+    }
+  };
+  // graphics state: ctm, rectangular clips (quads in units), a clip of any
+  // other shape, text state
+  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0 };
+  let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
+  const image = (w, h) => {
+    if (!(w > 1 && h > 1)) return;
+    const t = Util.transform(vp, st.ctm);
+    const ax = Math.hypot(t[0], t[1]), ay = Math.hypot(t[2], t[3]);
+    const q = quad(st.ctm, 0, 0, 1, 1);
+    if (ax > 0 && ay > 0) images.push({ ...bounds(q), quad: q, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay) });
+  };
+  const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
+  // a rectangle path (moveTo + 3 lineTo, optional close) -> its corners
+  const rectOf = (d) => {
+    if (!d || d.length < 12 || d[0] !== 0 || d[3] !== 1 || d[6] !== 1 || d[9] !== 1 || (d.length > 12 && !(d.length === 13 && d[12] === 4))) return null;
+    const p = [[d[1], d[2]], [d[4], d[5]], [d[7], d[8]], [d[10], d[11]]];
+    const xs = new Set(p.map((v) => v[0])), ys = new Set(p.map((v) => v[1]));
+    return xs.size <= 2 && ys.size <= 2 ? p : null;
+  };
   for (let i = 0; i < fnArray.length; i++) {
     const f = fnArray[i], a = argsArray[i];
-    if (f === OPS.beginAnnotation) annot++, stack.push([ctm, tr]);
-    else if (f === OPS.endAnnotation) annot--, ([ctm, tr] = stack.pop() || [ctm, tr]);
-    else if (f === OPS.save) stack.push([ctm, tr]);
-    else if (f === OPS.restore) [ctm, tr] = stack.pop() || [ctm, tr];
-    else if (f === OPS.transform) ctm = Util.transform(ctm, a);
+    if (f === OPS.beginAnnotation) annot++, stack.push(st);
+    else if (f === OPS.endAnnotation) annot--, (st = stack.pop() || st);
+    else if (f === OPS.save) stack.push(st);
+    else if (f === OPS.restore) st = stack.pop() || st;
+    else if (f === OPS.transform) st = { ...st, ctm: Util.transform(st.ctm, a) };
     else if (f === OPS.paintFormXObjectBegin) {
-      stack.push([ctm, tr]);
-      if (Array.isArray(a[0])) ctm = Util.transform(ctm, a[0]);
-    } else if (f === OPS.paintFormXObjectEnd) [ctm, tr] = stack.pop() || [ctm, tr];
+      stack.push(st);
+      if (Array.isArray(a[0])) st = { ...st, ctm: Util.transform(st.ctm, a[0]) };
+      if (a[1]?.length === 4) clipTo(quad(st.ctm, a[1][0], a[1][1], a[1][2], a[1][3]));
+    } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
-    else if (f === OPS.paintImageXObject) image(a[1], a[2], ctm);
-    else if (f === OPS.paintInlineImageXObject || f === OPS.paintImageMaskXObject) image(a[0]?.width, a[0]?.height, ctm);
-    // text: just enough state to know where visible glyphs are
+    else if (f === OPS.clip || f === OPS.eoClip) pendingClip = true;
+    else if (f === OPS.constructPath) {
+      const [op, data, mm] = a;
+      if (pendingClip) {
+        const r = rectOf(data?.[0]);
+        if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
+        else st = { ...st, complex: true };
+        pendingClip = false;
+      }
+      // a path painted over an image is vector content there
+      if (op !== OPS.endPath && mm && images.length) {
+        const pad = op === OPS.fill || op === OPS.eoFill ? 0 : 1;
+        const b = bounds(quad(st.ctm, mm[0] - pad, mm[1] - pad, mm[2] + pad, mm[3] + pad));
+        if (images.some((im) => inter(im, b) > 0)) vectorText.push(b);
+      }
+    } else if (f === OPS.paintImageXObject) image(a[1], a[2]);
+    else if (f === OPS.paintInlineImageXObject) image(a[0]?.width, a[0]?.height);
+    else if (f === OPS.paintImageMaskXObject) {
+      image(a[0]?.width, a[0]?.height);
+      if (images.at(-1)) images.at(-1).bilevel = true;
+    }
+    // text: where visible glyphs are, from their advances (Tz, Tc, Tw, rise)
     else if (f === OPS.beginText) (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0);
     else if (f === OPS.setTextMatrix) (tm = Array.isArray(a[0]) ? a[0] : a), (tx = ty = lx = ly = 0);
     else if (f === OPS.moveText || f === OPS.setLeadingMoveText) {
-      if (f === OPS.setLeadingMoveText) lead = -a[1];
+      if (f === OPS.setLeadingMoveText) st = { ...st, lead: -a[1] };
       tx = lx += a[0];
       ty = ly += a[1];
-    } else if (f === OPS.nextLine) (tx = lx), (ty = ly -= lead);
-    else if (f === OPS.setLeading) lead = a[0];
-    else if (f === OPS.setFont) fs = Math.abs(a[1]) || fs;
-    else if (f === OPS.setTextRenderingMode) tr = a[0];
+    } else if (f === OPS.nextLine) (tx = lx), (ty = ly -= st.lead);
+    else if (f === OPS.setLeading) st = { ...st, lead: a[0] };
+    else if (f === OPS.setFont) st = { ...st, fs: a[1], fm: fontOf(a[0])?.fontMatrix?.[0] || 0.001 };
+    else if (f === OPS.setCharSpacing) st = { ...st, tc: a[0] };
+    else if (f === OPS.setWordSpacing) st = { ...st, tw: a[0] };
+    else if (f === OPS.setHScale) st = { ...st, th: a[0] / 100 };
+    else if (f === OPS.setTextRise) st = { ...st, rise: a[0] };
+    else if (f === OPS.setTextRenderingMode) st = { ...st, tr: a[0] };
     else if (f === OPS.showText && Array.isArray(a[0])) {
       let adv = 0;
-      for (const g of a[0]) adv += typeof g === 'number' ? -g / 1000 : (g?.width || 0) / 1000;
-      if (tr !== 3 && tr !== 7 && fs) vectorText.push(box(Util.transform(ctm, tm), tx, ty - 0.25 * fs, tx + adv * fs, ty + 0.9 * fs));
-      tx += adv * fs;
+      for (const g of a[0]) adv += typeof g === 'number' ? (-g * st.fs) / 1000 : (g?.width || 0) * st.fs * st.fm + st.tc + (g?.isSpace ? st.tw : 0);
+      const x1 = tx + adv * st.th, s = Math.abs(st.fs);
+      if (st.tr !== 3 && st.tr !== 7 && s) vectorText.push(bounds(quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s)));
+      tx = x1;
     }
   }
   return { images, vectorText };
 }
 
 // px/unit of the raster content under `r`, or null where it is vector (or
-// visible text is drawn there). Several images (a scan's background plus
-// sharper text layers) give the finest of them.
-export function rasterScaleAt(page, r) {
+// vector content is drawn there, or images don't paint 90% of it). Several
+// images (a scan's background plus sharper text layers) give the finest.
+export function rasterAt(page, r) {
   const ims = page.images;
   if (!ims?.length || page.vectorText?.some((b) => inter(b, r) > 0)) return null;
-  const A = Math.max(1e-6, area(r));
-  if (!ims.some((im) => inter(im, r) >= 0.9 * A)) return null;
-  return Math.max(...ims.filter((im) => inter(im, r) >= Math.min(0.02 * A, 0.5 * area(im))).map((im) => im.scale));
+  const pts = samples(r, 9);
+  if (pts.filter(([x, y]) => ims.some((im) => paints(im, x, y))).length < 0.9 * pts.length) return null;
+  const under = ims.filter((im) => pts.some(([x, y]) => paints(im, x, y)) || (!im.complex && inter(im, r) >= 0.5 * area(im)));
+  const best = under.reduce((m, im) => (im.scale > m.scale ? im : m));
+  return { scale: best.scale, bilevel: !!best.bilevel };
 }
+export const rasterScaleAt = (page, r) => rasterAt(page, r)?.scale ?? null;
 
 // Resolution an object is saved (and baked) at: images keep their own pixels
 // (never enlarged; at most the raster source's resolution under them, or 600
@@ -262,7 +334,8 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
   const ctx = c.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
   drawObject(ctx, o, scale, raw);
-  if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture);
+  if (o.bilevel) toBilevel(ctx, c.width, c.height, o.bilevel);
+  else if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture);
   return { canvas: c, rect: r };
 }
 
@@ -286,10 +359,17 @@ function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0 }) {
   ctx.putImageData(im, 0, 0);
 }
 
+// Text replacing a 1-bit layer is 1-bit too: ink where coverage reaches `cut`.
+function toBilevel(ctx, w, h, cut) {
+  const im = ctx.getImageData(0, 0, w, h), d = im.data;
+  for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= cut * 255 ? 255 : 0;
+  ctx.putImageData(im, 0, 0);
+}
+
 // The raster-source text bitmap, cached until the object changes.
 const textRasters = new WeakMap();
 function textRaster(o) {
-  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.lineHeight, o.align, o.lines]);
+  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines]);
   let r = textRasters.get(o);
   if (r?.key !== key) textRasters.set(o, (r = { key, ...rasterizeObject(o, o.rasterScale, 0, true) }));
   return r;

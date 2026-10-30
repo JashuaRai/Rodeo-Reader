@@ -14,6 +14,10 @@ im.save('/tmp/ls_s32_300.png',dpi=(300,300))
 e=Image.Exif(); e[282]=240.0; e[283]=240.0; e[296]=2
 im.save('/tmp/ls_s32_exif.jpg',exif=e.tobytes())
 im.save('/tmp/ls_s32_none.png')
+# a placeholder 72 dpi in front of a real value elsewhere
+e2=Image.Exif(); e2[282]=300.0; e2[283]=300.0; e2[296]=2
+im.save('/tmp/ls_s32_jfif72_exif300.jpg',dpi=(72,72),exif=e2.tobytes())
+im.save('/tmp/ls_s32_phys72_exif300.png',dpi=(72,72),exif=e2.tobytes())
 print(json.dumps(1))`);
   const head = py(`import sys,json;b=open(sys.argv[1],'rb').read();print(json.dumps(list(b[:20])))`, '/tmp/ls_s32_exif.jpg');
   assert(!(head[6] === 0x4a && head[13] === 1), 'test JPEG should carry no JFIF density');
@@ -35,12 +39,14 @@ print(json.dumps(1))`);
     out.insertNone = 600 / placeScale(p, null);
     out.ppu = p.ptPerUnit;
     return out;
-  }, ['/tmp/ls_s32_300.png', '/tmp/ls_s32_exif.jpg', '/tmp/ls_s32_none.png', root + 'test/fixtures/photo_sign.jpg', root + 'test/fixtures/scanned_page.jpg']);
+  }, ['/tmp/ls_s32_300.png', '/tmp/ls_s32_exif.jpg', '/tmp/ls_s32_none.png', '/tmp/ls_s32_jfif72_exif300.jpg', '/tmp/ls_s32_phys72_exif300.png', root + 'test/fixtures/photo_sign.jpg', root + 'test/fixtures/scanned_page.jpg']);
   console.log('density', res);
   assert(Math.abs(res['ls_s32_300.png'] - 300) < 0.5, 'PNG pHYs not read');
   assert(Math.abs(res['ls_s32_exif.jpg'] - 240) < 0.5, 'EXIF resolution not read');
   assert(res['ls_s32_none.png'] === null && res['photo_sign.jpg'] === null, 'files without density should have none');
   assert(Math.abs(res['scanned_page.jpg'] - 200) < 0.5, 'JFIF density not read');
+  assert(Math.abs(res['ls_s32_jfif72_exif300.jpg'] - 300) < 0.5, 'JFIF 72 placeholder hid the EXIF 300 dpi: ' + res['ls_s32_jfif72_exif300.jpg']);
+  assert(Math.abs(res['ls_s32_phys72_exif300.png'] - 300) < 0.5, 'pHYs 72 placeholder hid the eXIf 300 dpi: ' + res['ls_s32_phys72_exif300.png']);
   // 600 px at 300 dpi = 2 in = 144 pt = 400 page px (0.36 pt/px); unknown: page pixels
   assert(Math.abs(res.insert300 * res.ppu - 144) < 0.5, 'inserted 300 dpi image not 144 pt wide');
   assert(Math.abs(res.insertNone - 600) < 0.5, 'image without density not placed pixel for pixel on an image page');
