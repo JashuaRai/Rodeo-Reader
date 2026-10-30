@@ -53,6 +53,10 @@ export class History {
       states: this.doc.pages.map((p) => [p, p.layers, p.objects, p.userRotation]),
     };
   }
+  // the document is exactly snapshot `s` (arrays are immutable, so refs suffice)
+  matches(s) {
+    return s.pages.length === this.doc.pages.length && s.states.every(([p, l, o, r], i) => this.doc.pages[i] === p && p.layers === l && p.objects === o && p.userRotation === r);
+  }
   restore(s) {
     this.doc.pages = s.pages.slice();
     for (const [p, l, o, r] of s.states) {
@@ -98,7 +102,8 @@ export class History {
     };
     for (const p of this.doc.pages) visit(p, p.layers, p.objects, false); // on screen: not freeable
     for (let i = this.undoStack.length - 1; i >= 0; i--) {
-      for (const [p, l, o] of this.undoStack[i].states) visit(p, l, o, true);
+      const s = this.undoStack[i];
+      for (const x of [s, ...(s.redo || [])]) for (const [p, l, o] of x.states) visit(p, l, o, true);
       if (bytes > budget && i < this.undoStack.length - 1) return void this.undoStack.splice(0, i + 1);
     }
   }

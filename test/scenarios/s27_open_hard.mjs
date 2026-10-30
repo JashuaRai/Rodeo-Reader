@@ -50,10 +50,30 @@ export default async ({ launch }) => {
   await t.idle(800);
   s = await t.eval(() => ({ tabs: window.__ls.tabs.length, name: window.__ls.doc.name, w: window.__ls.doc.pages[0].width, base: document.querySelector('.page canvas.base')?.width, toast: document.querySelector('#toast').textContent }));
   assert(s.tabs === 3 && s.name === 'big.jpg' && s.w === 12000 && s.base > 10, 'big photo opens and renders: ' + JSON.stringify(s));
-  // and edits / saves at full size
-  await t.eval(async () => { const a = window.__ls; const { maskFromRect } = await import('./js/raster.js'); a.applySelection(a.current, maskFromRect(5000, 4000, 800, 600)); await a.eraseSelection(); });
+  // and edits / saves in place at full size; the erase is in the file on reopen
+  const R = [5000, 4000, 800, 600];
+  // pixels on a 20 px grid inside R, from the page's image or from a layer covering it
+  const sample = (h, from) => h.eval(([R, from]) => {
+    const p = window.__ls.current, l = from === 'layer' ? p.layers.at(-1) : null;
+    const c = l ? l.canvas : p.source.canvas, ox = l ? l.x : 0, oy = l ? l.y : 0;
+    const d = c.getContext('2d').getImageData(R[0] - ox, R[1] - oy, R[2], R[3]).data, out = [];
+    for (let y = 0; y < R[3]; y += 20) for (let x = 0; x < R[2]; x += 20) out.push(d[(y * R[2] + x) * 4], d[(y * R[2] + x) * 4 + 1], d[(y * R[2] + x) * 4 + 2]);
+    return out;
+  }, [R, from]);
+  const diff = (a, b) => a.reduce((n, v, i) => n + Math.abs(v - b[i]), 0) / a.length;
+  const before = await sample(t, 'source');
+  const bigBytes = readFileSync(dir + 'big.jpg');
+  await t.eval(async (R) => { const a = window.__ls; const { maskFromRect } = await import('./js/raster.js'); a.applySelection(a.current, maskFromRect(...R)); await a.eraseSelection(); }, R);
+  const edited = await sample(t, 'layer');
   assert(await t.eval(() => window.__ls.commands.save()), 'big photo saves');
+  assert((await t.app.evaluate(() => global.offered)).length === 1, 'big photo saved in place, no dialog');
+  assert(!bigBytes.equals(readFileSync(dir + 'big.jpg')), 'big.jpg itself was rewritten');
   const sz = execSync(`sips -g pixelWidth -g pixelHeight "${dir}big.jpg"`).toString();
   assert(/pixelWidth: 12000/.test(sz) && /pixelHeight: 9000/.test(sz), 'saved at full size: ' + sz);
-  console.log('s27 ok');
+  await t.close();
+  const r = await launch(dir + 'big.jpg');
+  const reopened = await sample(r, 'source');
+  const d = { editVsOrig: diff(edited, before), reopenVsEdit: diff(reopened, edited), reopenVsOrig: diff(reopened, before) };
+  assert(d.reopenVsEdit < 6 && d.reopenVsOrig > d.reopenVsEdit * 2, 'erase persisted after reopen: ' + JSON.stringify(d));
+  console.log('s27 ok', JSON.stringify(d));
 };

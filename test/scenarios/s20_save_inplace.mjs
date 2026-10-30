@@ -1,10 +1,10 @@
 // Save writes back to the opened PDF / PNG with no dialog; Save As asks once and
 // later Saves follow it; files that can't be written back ask for a PDF.
-import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const root = new URL('../..', import.meta.url).pathname;
-const { PDFDocument, PDFName } = createRequire(root + 'package.json')('pdf-lib');
+const { PDFDocument, PDFName, PDFString } = createRequire(root + 'package.json')('pdf-lib');
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const dir = '/tmp/ls-s20/';
 const pngSize = (f) => { const b = readFileSync(f); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
@@ -56,6 +56,32 @@ export default async ({ launch }) => {
   t = await launch(dir + 'letter.pdf');
   const re = await t.eval(() => ({ pages: window.__ls.doc.pages.length, rot: window.__ls.doc.pages[0].pdfPage.rotate }));
   assert(re.pages === n + 1 && re.rot === 90, 'reopened file has both saves: ' + JSON.stringify(re));
+  await t.close();
+
+  // --- Save in place keeps the document's information: form field + value,
+  // /Info Title, catalog /Lang (needs the exporter's structure preservation)
+  const src = await PDFDocument.create();
+  src.addPage([612, 792]);
+  src.setTitle('Lasso preservation fixture');
+  const fld = src.getForm().createTextField('patient_id');
+  fld.setText('A-123');
+  fld.addToPage(src.getPage(0), { x: 40, y: 700, width: 160, height: 24 });
+  src.catalog.set(PDFName.of('Lang'), PDFString.of('en-US'));
+  writeFileSync(dir + 'form.pdf', await src.save());
+  t = await launch(dir + 'form.pdf');
+  dlg = await stubDialog(t);
+  await run(t, 'rotatePage');
+  assert(await run(t, 'save'), 'form save');
+  assert(!(await dlg.offered()).length, 'form PDF saved in place');
+  const fo = await PDFDocument.load(readFileSync(dir + 'form.pdf'));
+  const kept = { fields: fo.getForm().getFields().map((f) => f.getName()), value: fo.getForm().getFields()[0]?.getText?.(), title: fo.getTitle() || null, lang: fo.catalog.get(PDFName.of('Lang'))?.decodeText?.() || null, rot: fo.getPage(0).getRotation().angle };
+  assert(String(kept.fields) === 'patient_id' && kept.value === 'A-123', 'form field kept: ' + JSON.stringify(kept));
+  assert(kept.title === 'Lasso preservation fixture', '/Info Title kept: ' + JSON.stringify(kept));
+  assert(kept.lang === 'en-US', 'catalog /Lang kept: ' + JSON.stringify(kept));
+  assert(kept.rot === 90, 'rotation saved: ' + JSON.stringify(kept));
+  await t.close();
+  t = await launch(dir + 'form.pdf');
+  assert((await t.eval(() => window.__ls.doc.pages[0].pdfPage.rotate)) === 90, 'form PDF rotation survives reopen');
   await t.close();
 
   // --- PNG: Save in place, Save As, then Save goes to the copy

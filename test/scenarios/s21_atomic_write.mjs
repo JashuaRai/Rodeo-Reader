@@ -48,5 +48,13 @@ export default async ({ launch }) => {
   assert((await t.eval(() => window.__ls.commands.save())) === false, 'read-only save fails');
   assert(locked.equals(readFileSync(dir + 'letter.pdf')) && String(readdirSync(dir)) === 'letter.pdf', 'read-only file untouched');
   assert(/EACCES|permission/i.test(await t.eval(() => document.querySelector('#toast').textContent)), 'permission error shown');
+  // a new file follows the umask (077 -> 0600) instead of a fixed mode
+  await t.app.evaluate(() => (global.oldUmask = process.umask(0o077)));
+  try {
+    await t.eval((p) => host.writeFile(p, new Uint8Array([1, 2, 3])), dir + 'new.bin');
+  } finally {
+    await t.app.evaluate(() => process.umask(global.oldUmask));
+  }
+  assert((statSync(dir + 'new.bin').mode & 0o777) === 0o600, 'new file mode with umask 077: ' + (statSync(dir + 'new.bin').mode & 0o777).toString(8));
   console.log('s21 ok');
 };

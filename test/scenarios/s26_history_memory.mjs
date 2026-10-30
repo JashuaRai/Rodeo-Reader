@@ -36,10 +36,21 @@ export default async ({ launch }) => {
     h.push();
     page.layers = [];
     h.push();
-    return { payloads, kept, undid, budgetMB: HISTORY_BYTES / 2 ** 20, single: h.undoStack.length };
+    const single = h.undoStack.length;
+    // a big canvas held only by the newest checkpoint's rollback redo branch counts too
+    ({ page, h } = fresh());
+    for (let i = 0; i < 3; i++) h.push(), (page.objects = [{ i }]);
+    h.push();
+    page.layers = [{ canvas: { width: 8192, height: 8192 } }];
+    h.undo();
+    h.push();
+    const beforeTrim = h.undoStack.length;
+    h.trim(100 * 2 ** 20);
+    return { payloads, kept, undid, budgetMB: HISTORY_BYTES / 2 ** 20, single, redoTrim: [beforeTrim, h.undoStack.length] };
   });
   assert(r.payloads <= 1, 'discarded redo payloads retained: ' + r.payloads);
   assert(r.kept >= 1 && r.kept * 256 <= r.budgetMB + 256 && r.undid, 'history trimmed to budget: ' + JSON.stringify(r));
   assert(r.single >= 1, 'newest checkpoint kept: ' + JSON.stringify(r));
+  assert(r.redoTrim[1] < r.redoTrim[0], 'redo branch canvases count toward the budget: ' + JSON.stringify(r));
   console.log('s26 ok', JSON.stringify(r));
 };

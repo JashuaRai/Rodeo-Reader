@@ -653,7 +653,7 @@ async function loadDocument(f) {
   // any new checkpoint while text is open finishes that edit first, so a later
   // "no change" rollback can't take other actions with it
   history.beforePush = () => editor.isOpen && commitText();
-  const t = { doc, history, savedTop: 0, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+  const t = { doc, history, savedTop: 0, savedSnap: null, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
   // an empty tab that's showing takes the file; otherwise it gets a new tab
   const blank = activeTab && !activeTab.doc ? activeTab : null;
   if (blank) tabs[tabs.indexOf(blank)] = t;
@@ -669,7 +669,7 @@ async function loadDocument(f) {
 const tabs = [];
 let activeTab = null;
 app.tabs = tabs;
-const TAB_STATE = ['doc', 'history', 'savedTop', 'current', 'zoom', 'sel', 'selObj'];
+const TAB_STATE = ['doc', 'history', 'savedTop', 'savedSnap', 'current', 'zoom', 'sel', 'selObj'];
 function stashTab() {
   if (!activeTab) return;
   for (const k of TAB_STATE) activeTab[k] = app[k];
@@ -764,10 +764,10 @@ function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
 function exportFlat() { return withTabLock(exportFlatNow); }
 function exportPageImage() { return withTabLock(exportPageImageNow); }
-const tabDirty = (t) => {
-  const s = t === activeTab ? app : t;
-  return (s.history?.stateId ?? 0) !== s.savedTop;
-};
+const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
+// Dirty = not at the saved checkpoint, or at it but changed since the save
+// (an edit that amended that checkpoint instead of pushing a new one).
+const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)));
 const tabsEl = $('#tabs');
 function renderTabs() {
   tabsEl.innerHTML = '';
@@ -920,14 +920,15 @@ function onHistory() {
 // Clean = the newest undo checkpoint is the one that was saved, so undoing
 // back to the saved state clears "Edited" again.
 const historyTop = () => app.history?.stateId ?? 0;
-function markClean(top = historyTop()) {
+function markClean(top, snap) {
   app.savedTop = top;
+  app.savedSnap = snap;
   updateTitle();
 }
 function updateTitle() {
   const d = app.doc;
   if (!d) return;
-  const dirty = historyTop() !== app.savedTop;
+  const dirty = stateDirty(app);
   $('#doc-title').innerHTML = `${escapeHtml(d.name)}${dirty ? ' <span class="dim">— Edited</span>' : ''}`;
   host.setState({ dirty: tabs.some(tabDirty), title: d.name, representedFilename: d.path || '' });
   renderTabs();
@@ -1569,8 +1570,9 @@ function startSelectionMove(e, hit, copy) {
       }
       const u = v.toUnits(ev.clientX, ev.clientY);
       const n = translateObj(o, u.x - u0.x, u.y - u0.y);
-      // saved mid-drag: the move needs its own checkpoint or it would count as saved
-      if (app.history.stateId === app.savedTop) app.history.push();
+      // saved (or being saved) mid-drag: the move gets its own checkpoint so it
+      // never counts as part of what was written
+      if (app.history.stateId === app.savedTop || app.history.stateId === app.savingTop) app.history.push();
       replaceObj(page, n);
       refresh(page);
       selectObject(page, n);
@@ -2104,13 +2106,18 @@ async function saveNow(as = false) {
     path = await host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
     if (!path) return false;
   }
-  const top = historyTop();
+  // what gets encoded: edits that land after this make the tab dirty again
+  await queue;
+  const top = historyTop(), snap = app.history.snap();
+  app.savingTop = top;
   try {
     await writeDoc(path);
   } catch (e) {
     console.warn(e);
     toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
     return false;
+  } finally {
+    app.savingTop = null;
   }
   d.savePath = path;
   // after Save As the tab is that file
@@ -2118,7 +2125,7 @@ async function saveNow(as = false) {
     d.path = path;
     d.name = path.split('/').pop();
   }
-  markClean(top);
+  markClean(top, snap);
   toast('Saved ' + d.name);
   return true;
 }
@@ -2268,6 +2275,8 @@ function cancelDrag() {
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
+  // undo/redo can take the current page away (an inserted page); page commands act on it
+  if (!app.doc.pages.includes(app.current)) app.current = app.doc.pages[0];
   refreshAll();
   for (const p of app.doc.pages) app.views.get(p)?.layout();
   renderPanel();
