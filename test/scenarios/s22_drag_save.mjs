@@ -37,8 +37,10 @@ export default async ({ launch }) => {
     }
     await t.win.mouse.move(end.x, end.y, { steps: 4 });
     await t.win.mouse.up();
-    await t.idle();
+    // while the save is held, "Saving…" stays up, so wait for the drop itself instead of idle
+    await t.win.waitForFunction(() => window.__ls.current.objects[0]?.x > 400 && !window.__ls.drag);
     if (during) assert(await t.eval(async () => (window.held(), window.saving)), 'save during drag');
+    await t.idle();
     const midSave = readFileSync(dir + 'sig.png');
     const s = await t.eval(() => { const a = window.__ls; return { x: a.current.objects[0].x, clean: a.history.stateId === a.savedTop, dirty: document.querySelectorAll('.tab.dirty').length, title: document.title }; });
     assert(s.x > 400 && !s.clean && s.dirty === 1, `finished drag is unsaved (save ${during ? 'during' : 'before'} drop): ` + JSON.stringify(s));

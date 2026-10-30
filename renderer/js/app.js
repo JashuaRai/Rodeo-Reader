@@ -2106,12 +2106,15 @@ async function saveNow(as = false) {
     path = await host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
     if (!path) return false;
   }
-  // what gets encoded: edits that land after this make the tab dirty again
+  // the file gets exactly this state (a frozen copy), and it's what gets marked
+  // clean: edits that land while it's written make the tab dirty again
   await queue;
+  if (editor.isOpen) commitText(); // its object is edited in place while open
   const top = historyTop(), snap = app.history.snap();
+  const frozen = frozenDoc(d, snap);
   app.savingTop = top;
   try {
-    await writeDoc(path);
+    await writeDoc(path, { doc: frozen, page: frozen.pages[snap.pages.indexOf(app.current)] || frozen.pages[0] });
   } catch (e) {
     console.warn(e);
     toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
@@ -2135,12 +2138,21 @@ async function pdfRewritable(src) {
   src.rewritable ??= PDFDocument.load(src.bytes, { ignoreEncryption: true, updateMetadata: false }).then((x) => !x.isEncrypted, () => false);
   return src.rewritable;
 }
-async function writeDoc(path, { flatten = false } = {}) {
+// The document as it was in history snapshot `snap`, detached from later edits
+// and undo (layer/object arrays are never changed in place, so copying the page
+// records is enough).
+function frozenDoc(d, snap) {
+  const pages = snap.states.map(([p, layers, objects, userRotation]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation }));
+  return Object.assign(Object.create(Object.getPrototypeOf(d)), d, { pages, sources: d.sources.slice() });
+}
+async function writeDoc(path, { flatten = false, doc, page } = {}) {
   await queue;
+  doc ??= app.doc;
+  page ??= app.current;
   const ext = path.split('.').pop().toLowerCase();
   const bytes = await busy('Saving…', async () => {
-    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(app.current, ext === 'png' ? 'image/png' : 'image/jpeg');
-    return exportPdf(app.doc, { flatten });
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
+    return exportPdf(doc, { flatten });
   });
   await host.writeFile(path, bytes);
 }
