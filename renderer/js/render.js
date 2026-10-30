@@ -33,21 +33,58 @@ const samples = (r, n) => {
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) pts.push([r.x + ((i + 0.5) * r.w) / n, r.y + ((j + 0.5) * r.h) / n]);
   return pts;
 };
+// The images whose visible box (quad bounds cut by the clip bounds) can
+// contain a point: a 16x16 grid over the page, so pages with thousands of
+// image tiles stay quick.
+const G = 16;
+function imagesNear(page, x, y) {
+  if (!page._grid) {
+    page._grid = Array.from({ length: G * G }, () => []);
+    const cw = page.width / G, ch = page.height / G;
+    for (const im of page.images) {
+      const v = im.vis || im;
+      if (im.complex || v.w <= 0 || v.h <= 0) continue;
+      for (let j = Math.max(0, Math.floor(v.y / ch)); j <= Math.min(G - 1, Math.floor((v.y + v.h) / ch)); j++)
+        for (let i = Math.max(0, Math.floor(v.x / cw)); i <= Math.min(G - 1, Math.floor((v.x + v.w) / cw)); i++) page._grid[j * G + i].push(im);
+    }
+  }
+  const i = Math.min(G - 1, Math.max(0, Math.floor((x / page.width) * G))), j = Math.min(G - 1, Math.max(0, Math.floor((y / page.height) * G)));
+  return page._grid[j * G + i];
+}
+const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(im, x, y));
 
-// Where the page paints images (units) and at how many px/unit, plus boxes of
-// visible vector content drawn over them (text anywhere, paths painted over an
-// image). A page images cover with nothing vector on it is a scan: its
-// `scanScale` is the finest of its big images (a scan's background, or the
-// sharper text layer of a mixed-raster scan), and it becomes the work scale.
+// Where the page paints images (units) and at how many px/unit, and where
+// vector ink is painted over them (a coarse mask, 1 cell per unit: glyphs,
+// stroke bands, opaque fills). A page images cover is a scan, whatever vector
+// marks it has; its `scanScale` (the finest resolution that paints at least
+// 5% of it: a scan's background, the sharper text layer of a mixed-raster
+// scan, or tiles of one resolution) becomes its work scale and export
+// resolution, unless vector ink covers more than a tenth of it (a vector form
+// over a background image).
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (page.source.type === 'pdf' && !page.images) Object.assign(page, await pdfRaster(page.pdfPage));
     const pts = samples({ x: 0, y: 0, w: page.width, h: page.height }, 24);
-    const hits = page.images.map((im) => pts.filter(([x, y]) => paints(im, x, y)).length);
-    const covered = pts.filter(([x, y]) => page.images.some((im) => paints(im, x, y))).length;
-    page.scan = page.source.type === 'image' || (page.source.type === 'pdf' && !page.vectorText.length && covered >= 0.9 * pts.length);
-    page.scanScale = page.scan ? Math.max(...page.images.filter((im, i) => hits[i] >= 0.05 * pts.length).map((im) => im.scale)) : null;
-    if (page.scan && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
+    const byScale = new Map();
+    let covered = 0;
+    for (const [x, y] of pts) {
+      const ims = paintedBy(page, x, y);
+      if (ims.length) covered++;
+      // images within 1% of one resolution are one layer (a tiled scan)
+      const seen = new Set();
+      for (const im of ims) {
+        const k = Math.round(Math.log(im.scale) * 100);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const g = byScale.get(k) || { n: 0, scale: 0 };
+        byScale.set(k, { n: g.n + 1, scale: Math.max(g.scale, im.scale) });
+      }
+    }
+    const fine = [...byScale.values()].filter((g) => g.n >= 0.05 * pts.length).map((g) => g.scale);
+    page.scan = page.source.type === 'image' || (page.source.type === 'pdf' && covered >= 0.9 * pts.length && fine.length > 0);
+    const heavy = (page.vectorInk?.share || 0) > 0.1;
+    page.scanScale = page.scan && !heavy ? Math.max(...fine) : null;
+    if (page.scanScale && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
     return page;
   })());
 }
@@ -65,6 +102,10 @@ async function pdfRaster(pp) {
     const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
     return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
   };
+  const cut = (a, b) => {
+    const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+    return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
+  };
   const fontOf = (name) => {
     try {
       return pp.commonObjs.has(name) ? pp.commonObjs.get(name) : null;
@@ -72,17 +113,63 @@ async function pdfRaster(pp) {
       return null;
     }
   };
+  // vector ink mask, 1 cell per unit
+  const view = baseViewport(pp);
+  const mask = makeCanvas(Math.max(1, Math.ceil(view.width)), Math.max(1, Math.ceil(view.height))), mx = mask.getContext('2d', { willReadFrequently: true });
+  mx.fillStyle = mx.strokeStyle = '#000';
+  let inked = false;
+  const onMask = (m, draw) => {
+    const t = Util.transform(vp, m);
+    mx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
+    draw(Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
+    mx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+  const pathOf = (d) => {
+    const p = new Path2D();
+    for (let i = 0; d && i < d.length; ) {
+      const op = d[i++];
+      if (op === 0) p.moveTo(d[i++], d[i++]);
+      else if (op === 1) p.lineTo(d[i++], d[i++]);
+      else if (op === 2) p.bezierCurveTo(d[i++], d[i++], d[i++], d[i++], d[i++], d[i++]);
+      else if (op === 3) p.quadraticCurveTo(d[i++], d[i++], d[i++], d[i++]);
+      else if (op === 4) p.closePath();
+      else break;
+    }
+    return p;
+  };
+  const light = (hex) => {
+    const n = parseInt(String(hex).slice(1, 7), 16);
+    return Number.isFinite(n) && 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) >= 230;
+  };
   // graphics state: ctm, rectangular clips (quads in units), a clip of any
-  // other shape, text state
-  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0 };
+  // other shape, text state, what vector paint looks like
+  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
   let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
-  const image = (w, h) => {
+  const image = (w, h, stencil) => {
     if (!(w > 1 && h > 1)) return;
     const t = Util.transform(vp, st.ctm);
     const ax = Math.hypot(t[0], t[1]), ay = Math.hypot(t[2], t[3]);
     const q = quad(st.ctm, 0, 0, 1, 1);
-    if (ax > 0 && ay > 0) images.push({ ...bounds(q), quad: q, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay) });
+    if (!(ax > 0 && ay > 0)) return;
+    const box = bounds(q);
+    const im = { ...box, quad: q, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box) };
+    if (stencil) im.bilevel = true;
+    images.push(im);
+    // an opaque image hides the vector ink under it
+    if (inked && !stencil && !st.complex) {
+      mx.save();
+      mx.globalCompositeOperation = 'destination-out';
+      for (const c of st.clips) {
+        const cp = new Path2D();
+        c.forEach(([x, y], i) => (i ? cp.lineTo(x, y) : cp.moveTo(x, y)));
+        mx.clip(cp);
+      }
+      mx.beginPath();
+      q.forEach(([x, y], i) => (i ? mx.lineTo(x, y) : mx.moveTo(x, y)));
+      mx.fill();
+      mx.restore();
+    }
   };
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
   // a rectangle path (moveTo + 3 lineTo, optional close) -> its corners
@@ -92,6 +179,8 @@ async function pdfRaster(pp) {
     const xs = new Set(p.map((v) => v[0])), ys = new Set(p.map((v) => v[1]));
     return xs.size <= 2 && ys.size <= 2 ? p : null;
   };
+  const FILLS = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   for (let i = 0; i < fnArray.length; i++) {
     const f = fnArray[i], a = argsArray[i];
     if (f === OPS.beginAnnotation) annot++, stack.push(st);
@@ -105,7 +194,22 @@ async function pdfRaster(pp) {
       if (a[1]?.length === 4) clipTo(quad(st.ctm, a[1][0], a[1][1], a[1][2], a[1][3]));
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
-    else if (f === OPS.clip || f === OPS.eoClip) pendingClip = true;
+    else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
+    else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0] };
+    else if (f === OPS.setStrokeRGBColor) st = { ...st, stroke: a[0] };
+    else if (f === OPS.setFillColorN || f === OPS.setFillTransparent) st = { ...st, fill: f === OPS.setFillTransparent ? '#ffffff' : '#000000' };
+    else if (f === OPS.setStrokeColorN || f === OPS.setStrokeTransparent) st = { ...st, stroke: f === OPS.setStrokeTransparent ? '#ffffff' : '#000000' };
+    else if (f === OPS.setGState) {
+      const g = {};
+      for (const [k, v] of a[0] || []) {
+        if (k === 'LW') g.lw = v;
+        else if (k === 'ca') g.ca = v;
+        else if (k === 'CA') g.CA = v;
+        else if (k === 'BM') g.bm = v;
+        else if (k === 'Font' && Array.isArray(v)) (g.fs = v[1]), (g.fm = fontOf(v[0])?.fontMatrix?.[0] || 0.001);
+      }
+      st = { ...st, ...g };
+    } else if (f === OPS.clip || f === OPS.eoClip) pendingClip = true;
     else if (f === OPS.constructPath) {
       const [op, data, mm] = a;
       if (pendingClip) {
@@ -114,18 +218,25 @@ async function pdfRaster(pp) {
         else st = { ...st, complex: true };
         pendingClip = false;
       }
-      // a path painted over an image is vector content there
-      if (op !== OPS.endPath && mm && images.length) {
-        const pad = op === OPS.fill || op === OPS.eoFill ? 0 : 1;
-        const b = bounds(quad(st.ctm, mm[0] - pad, mm[1] - pad, mm[2] + pad, mm[3] + pad));
-        if (images.some((im) => inter(im, b) > 0)) vectorText.push(b);
+      // vector ink: a stroke's band, an opaque fill's area; not highlights
+      // (translucent or blended) or white/paper-colored fills
+      const normal = st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
+      const fill = FILLS.has(op) && st.ca >= 0.9 && normal && !light(st.fill);
+      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal && !light(st.stroke);
+      if ((fill || stroke) && mm) {
+        const path = data?.[0] instanceof Path2D ? data[0] : pathOf(data?.[0]);
+        onMask(st.ctm, (s) => {
+          if (fill) mx.fill(path, op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero');
+          if (stroke) {
+            mx.lineWidth = Math.max(0, st.lw) + 2 / s;
+            mx.stroke(path);
+          }
+        });
+        inked = true;
       }
-    } else if (f === OPS.paintImageXObject) image(a[1], a[2]);
-    else if (f === OPS.paintInlineImageXObject) image(a[0]?.width, a[0]?.height);
-    else if (f === OPS.paintImageMaskXObject) {
-      image(a[0]?.width, a[0]?.height);
-      if (images.at(-1)) images.at(-1).bilevel = true;
-    }
+    } else if (f === OPS.paintImageXObject) image(a[1], a[2], false);
+    else if (f === OPS.paintInlineImageXObject) image(a[0]?.width, a[0]?.height, false);
+    else if (f === OPS.paintImageMaskXObject) image(a[0]?.width, a[0]?.height, true);
     // text: where visible glyphs are, from their advances (Tz, Tc, Tw, rise)
     else if (f === OPS.beginText) (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0);
     else if (f === OPS.setTextMatrix) (tm = Array.isArray(a[0]) ? a[0] : a), (tx = ty = lx = ly = 0);
@@ -145,23 +256,58 @@ async function pdfRaster(pp) {
       let adv = 0;
       for (const g of a[0]) adv += typeof g === 'number' ? (-g * st.fs) / 1000 : (g?.width || 0) * st.fs * st.fm + st.tc + (g?.isSpace ? st.tw : 0);
       const x1 = tx + adv * st.th, s = Math.abs(st.fs);
-      if (st.tr !== 3 && st.tr !== 7 && s) vectorText.push(bounds(quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s)));
+      if (st.tr !== 3 && st.tr !== 7 && s) {
+        const q = quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s);
+        vectorText.push(bounds(q));
+        mx.beginPath();
+        q.forEach(([x, y], k) => (k ? mx.lineTo(x, y) : mx.moveTo(x, y)));
+        mx.fill();
+        inked = true;
+      }
       tx = x1;
     }
   }
-  return { images, vectorText };
+  let vectorInk = null;
+  if (inked) {
+    const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);
+    let n = 0;
+    for (let i = 0; i < cells.length; i++) if (d[i * 4 + 3] > 0) (cells[i] = 1), n++;
+    if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / cells.length };
+  }
+  return { images, vectorText, vectorInk };
 }
 
-// px/unit of the raster content under `r`, or null where it is vector (or
-// vector content is drawn there, or images don't paint 90% of it). Several
-// images (a scan's background plus sharper text layers) give the finest.
+// Is vector ink painted anywhere in `r`?
+function inkIn(page, r) {
+  const v = page.vectorInk;
+  if (!v) return false;
+  const x0 = Math.max(0, Math.floor(r.x)), x1 = Math.min(v.w, Math.ceil(r.x + r.w)), y0 = Math.max(0, Math.floor(r.y)), y1 = Math.min(v.h, Math.ceil(r.y + r.h));
+  for (let y = y0; y < y1; y++) for (let x = x0, i = y * v.w + x0; x < x1; x++, i++) if (v.cells[i]) return true;
+  return false;
+}
+
+// px/unit of the raster content under `r`, or null where it is vector (vector
+// ink painted there, or images don't paint 90% of it). Several images (a
+// scan's background plus sharper text layers) give the finest of those that
+// visibly paint in it.
 export function rasterAt(page, r) {
-  const ims = page.images;
-  if (!ims?.length || page.vectorText?.some((b) => inter(b, r) > 0)) return null;
+  if (!page.images?.length || inkIn(page, r)) return null;
   const pts = samples(r, 9);
-  if (pts.filter(([x, y]) => ims.some((im) => paints(im, x, y))).length < 0.9 * pts.length) return null;
-  const under = ims.filter((im) => pts.some(([x, y]) => paints(im, x, y)) || (!im.complex && inter(im, r) >= 0.5 * area(im)));
-  const best = under.reduce((m, im) => (im.scale > m.scale ? im : m));
+  const under = new Set();
+  let covered = 0;
+  for (const [x, y] of pts) {
+    const ims = paintedBy(page, x, y);
+    if (ims.length) covered++;
+    for (const im of ims) under.add(im);
+  }
+  if (covered < 0.9 * pts.length) return null;
+  // small images the samples can miss: probe their visible part inside r
+  for (const im of page.images) {
+    if (under.has(im) || im.complex) continue;
+    const v = im.vis || im, x = Math.max(v.x, r.x), y = Math.max(v.y, r.y), w = Math.min(v.x + v.w, r.x + r.w) - x, h = Math.min(v.y + v.h, r.y + r.h) - y;
+    if (w > 0 && h > 0 && samples({ x, y, w, h }, 4).some(([px, py]) => paints(im, px, py))) under.add(im);
+  }
+  const best = [...under].reduce((m, im) => (im.scale > m.scale ? im : m));
   return { scale: best.scale, bilevel: !!best.bilevel };
 }
 export const rasterScaleAt = (page, r) => rasterAt(page, r)?.scale ?? null;
@@ -333,8 +479,9 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
   const c = makeCanvas(x1 - x0, y1 - y0);
   const ctx = c.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
-  drawObject(ctx, o, scale, raw);
-  if (o.bilevel) toBilevel(ctx, c.width, c.height, o.bilevel);
+  // 1-bit text: threshold the glyph coverage first, then apply the opacity
+  drawObject(ctx, o.bilevel ? { ...o, opacity: 1 } : o, scale, raw);
+  if (o.bilevel) toBilevel(ctx, c.width, c.height, o.bilevel, o.opacity ?? 1);
   else if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture);
   return { canvas: c, rect: r };
 }
@@ -360,9 +507,9 @@ function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0 }) {
 }
 
 // Text replacing a 1-bit layer is 1-bit too: ink where coverage reaches `cut`.
-function toBilevel(ctx, w, h, cut) {
+function toBilevel(ctx, w, h, cut, opacity) {
   const im = ctx.getImageData(0, 0, w, h), d = im.data;
-  for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= cut * 255 ? 255 : 0;
+  for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= cut * 255 ? 255 * opacity : 0;
   ctx.putImageData(im, 0, 0);
 }
 

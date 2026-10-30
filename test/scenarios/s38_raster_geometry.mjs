@@ -1,7 +1,11 @@
 // Where raster content really is: vector text over an image is protected by
 // its real glyph extent (Tz, Tc, Tw, rise); a rotated image doesn't cover its
 // bounding box's corners; a clipped image covers only its clip (any clip that
-// isn't a rectangle: nothing). Such pages aren't scans.
+// isn't a rectangle: nothing). Such pages aren't scans. Vector marks on a
+// scan (border, rule, footer) protect only where their ink is: the page stays
+// a scan, edits elsewhere stay at the scan's resolution; highlights and white
+// boxes protect nothing. Clipped-away layers don't raise an edit's resolution,
+// and a scan made of tiles is a scan.
 import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const PDF = '/tmp/ls_s38.pdf';
@@ -66,5 +70,63 @@ p.save('${PDF}'); print(json.dumps(1))`);
     return [(b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19]];
   });
   assert(png[0] === 2550, 'clipped-image page exported at ' + png[0] + ' px wide, not 2550 (300 dpi)');
+  await t.close();
+
+  // --- vector marks, clipped layers and tiles on a 150 dpi scan ---
+  const MARKS = '/tmp/ls_s38_marks.pdf';
+  py(`import json,numpy as np
+from PIL import Image,ImageDraw,ImageFont,ImageFilter
+from pikepdf import Pdf,Name,Dictionary,Stream
+rng=np.random.default_rng(8); w,h=1275,1650
+m=Image.new('L',(w,h),0); d=ImageDraw.Draw(m); f=ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf',25)
+for y in range(240,1050,60): d.text((150,y),'SAMPLE SCANNED INK FOR COMPARISON',font=f,fill=255)
+a=np.asarray(m.filter(ImageFilter.GaussianBlur(.8)))/255
+im=np.clip((235+rng.normal(0,4,(h,w)))*(1-a)+(70+rng.normal(0,10,(h,w)))*a,0,255).astype('uint8')
+p=Pdf.new(); img=Stream(p,im.tobytes(),Type=Name.XObject,Subtype=Name.Image,Width=w,Height=h,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+hi=Stream(p,bytes([80])*1000*1000,Type=Name.XObject,Subtype=Name.Image,Width=1000,Height=1000,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+tile=Stream(p,bytes([200])*255*330,Type=Name.XObject,Subtype=Name.Image,Width=255,Height=330,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
+scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
+marks=[b'0.4 w 20 20 572 752 re S',                                  # 1 page border
+ b'BT /F 9 Tf 40 20 Td (Page 1 Bates 0001) Tj ET 0.4 w 60 620 m 530 620 l S',  # 2 footer + rule
+ b'q /GS gs 1 1 0 rg 60 520 470 165 re f Q q /BM gs 1 0.9 0 rg 60 300 470 100 re f Q 1 g 300 100 100 50 re f',  # 3 highlights, white box
+ b'q 100 100 5 5 re W n 120 0 0 120 100 100 cm /Hi Do Q q 0 0 1 1 re W n 100 0 0 100 300 300 cm /Hi Do Q']  # 4 a 600 dpi layer clipped to its 5x5 pt corner, a 720 dpi one clipped away
+for mk in marks:
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=img,Hi=hi),Font=Dictionary(F=font),ExtGState=Dictionary(GS=Dictionary(ca=.2),BM=Dictionary(BM=Name.Multiply))); pg.Contents=Stream(p,scan+mk)
+c=b''.join(b'q 122.4 0 0 158.4 %d %d cm /T Do Q ' % (122.4*i, 158.4*j) for i in range(5) for j in range(5))
+pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(T=tile)); pg.Contents=Stream(p,c)  # 5 tiles
+p.save('${MARKS}'); print(json.dumps(1))`);
+  const u = await launch(MARKS);
+  const m = await u.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), T = await import('./js/textmodel.js'), E = await import('./js/exporter.js'), { maskFromRect } = await import('./js/raster.js');
+    const out = [];
+    for (const p of a.doc.pages) {
+      await R.rasterInfo(p);
+      const s = p.workScale;
+      a.current = p;
+      a.setSelection(p, maskFromRect(Math.round(75 * s), Math.round(350 * s), Math.round(180 * s), Math.round(25 * s)));
+      const o = await a.liftSelection(true);
+      p.objects = [];
+      const b = await E.exportImage(p).catch((e) => e.message);
+      out.push({ nearClip: Math.round(R.rasterScaleAt(p, { x: 115, y: 560, w: 100, h: 100 }) * 72), overHidden: Math.round(R.rasterScaleAt(p, { x: 290, y: 380, w: 130, h: 130 }) * 72), scan: p.scan, scanDpi: Math.round(p.scanScale * 72), lift: Math.round((o.canvas.width / o.w) * 72), png: typeof b === 'string' ? b : (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19],
+        onBorder: R.rasterScaleAt(p, { x: 15, y: 300, w: 10, h: 10 }), onRule: R.rasterScaleAt(p, { x: 100, y: 168, w: 40, h: 8 }), underHighlight: Math.round(R.rasterScaleAt(p, { x: 80, y: 120, w: 100, h: 30 }) * 72), onWhite: Math.round(R.rasterScaleAt(p, { x: 310, y: 650, w: 30, h: 30 }) * 72) });
+    }
+    // retyping a scan line inside the border: scan resolution, grain
+    const p = a.doc.pages[0], ln = (await T.getTextModel(a, p, { ocr: true })).lines.find((l) => l.top > 120 && l.top < 190);
+    const ed = await T.buildTextEdit(p, [ln]);
+    out.retype = { dpi: Math.round(ed.obj.rasterScale * 72), texture: !!ed.obj.texture };
+    return { pages: out, retype: out.retype };
+  });
+  console.log('marks', JSON.stringify(m));
+  const [border, footer, highlight, clipped, tiles] = m.pages;
+  for (const [k, pg] of Object.entries({ border, footer, highlight, clipped })) {
+    assert(pg.scan && pg.scanDpi === 150 && pg.png === 1275, `${k}: page no longer a 150 dpi scan / exported at ${pg.png} px`);
+    assert(pg.lift === 150, `${k}: lift away from the marks at ${pg.lift} dpi, not 150`);
+  }
+  assert(border.onBorder === null && footer.onRule === null, 'stroked marks not protected where their ink is');
+  assert(highlight.underHighlight === 150 && highlight.onWhite === 150, 'a highlight or white box turned scan content vector');
+  assert(m.retype.dpi === 150 && m.retype.texture, 'retyped text inside a page border not at the scan resolution with grain');
+  assert(clipped.nearClip === 150 && clipped.overHidden === 150, `clipped-away layers raise an edit's resolution: ${clipped.nearClip} / ${clipped.overHidden} dpi`);
+  assert(tiles.scan && tiles.scanDpi === 150 && tiles.png === 1275, 'tiled scan not a 150 dpi scan: ' + JSON.stringify(tiles));
   console.log('s38 ok');
 };
