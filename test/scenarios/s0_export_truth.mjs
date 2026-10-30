@@ -2,9 +2,11 @@
 // Ghostscript, OCR it with the app's own Vision helper, and assert the new
 // text is there and the old text is gone.
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+const tmp = mkdtempSync('/tmp/ls_truth-'); // own folder, so parallel runs don't share files
 const ocr = (pdf, page = 1) => {
-  execFileSync('gs', ['-q', '-sDEVICE=png16m', '-r200', `-dFirstPage=${page}`, `-dLastPage=${page}`, '-o', '/tmp/ls_truth.png', pdf]);
-  return JSON.parse(execFileSync(new URL('../../bin/lsocr', import.meta.url).pathname, ['/tmp/ls_truth.png']).toString()).lines.map((l) => l.text).join('\n');
+  execFileSync('gs', ['-q', '-sDEVICE=png16m', '-r200', `-dFirstPage=${page}`, `-dLastPage=${page}`, '-o', tmp + '/page.png', pdf]);
+  return JSON.parse(execFileSync(new URL('../../bin/lsocr', import.meta.url).pathname, [tmp + '/page.png']).toString()).lines.map((l) => l.text).join('\n');
 };
 const cases = [
   ['test/fixtures/word_letter.pdf', [[0, 130, 792 - 607, 'Eleanor', 'Margaret', 'embedded']]],
@@ -25,7 +27,7 @@ export default async ({ launch }) => {
       }
       await t.key('Escape');
     }
-    const out = '/tmp/ls_truth.pdf';
+    const out = tmp + '/out.pdf';
     await t.save(out);
     await t.close();
     const text = ocr(out);

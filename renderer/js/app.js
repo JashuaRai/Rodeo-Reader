@@ -2139,49 +2139,68 @@ async function saveNow(as = false) {
   if (!app.doc) return;
   if (editor.isOpen) commitText();
   const d = app.doc;
-  await queue; // let pending edits land first
+  let path = !as && d.savePath, asked = false;
+  for (;;) {
+    if (!path) {
+      await queue;
+      path = await askSavePath(d, as);
+      if (!path) return false;
+      asked = true;
+    }
+    // the file gets exactly this state (a frozen copy), and it's what gets marked
+    // clean: edits that land while it's written make the tab dirty again
+    await queue;
+    if (editor.isOpen) commitText(); // its object is edited in place while open
+    const top = historyTop(), snap = app.history.snap();
+    const frozen = frozenDoc(d, snap);
+    // checked against that state, not the one before the dialog (pages can be
+    // imported while it's open): if the target can't hold it, ask (again)
+    const why = await cantHold(path, frozen);
+    if (why) {
+      if (asked) toast(why, 6000);
+      path = null;
+      continue;
+    }
+    app.savingTop = top;
+    try {
+      await writeDoc(path, { doc: frozen, page: frozen.pages[snap.pages.indexOf(app.current)] || frozen.pages[0] });
+    } catch (e) {
+      console.warn(e);
+      toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
+      return false;
+    } finally {
+      app.savingTop = null;
+    }
+    d.savePath = path;
+    // after Save As the tab is that file
+    if (path !== d.path) {
+      d.path = path;
+      d.name = path.split('/').pop();
+    }
+    markClean(top, snap);
+    toast('Saved ' + d.name);
+    return true;
+  }
+}
+// Where to save; the document as it is now only picks the dialog's defaults.
+function askSavePath(d, as) {
   const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
-  let path = !as && d.savePath;
-  // a multi-page document can't be saved into a single image
-  if (path && /\.(png|jpe?g)$/i.test(path) && d.pages.length > 1) path = null;
-  const src = d.sources.find((x) => x.path === path);
-  if (src && !(await pdfRewritable(src))) path = null;
-  if (!path) {
-    const ext = as && imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
-    const img = [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }];
-    if (ext === 'jpg') img.reverse();
-    const pdf = { name: 'PDF', extensions: ['pdf'] };
-    const filters = !imageDoc ? [pdf] : ext === 'pdf' ? [pdf, ...img] : [...img, pdf];
-    let name = `${baseName()}${as ? ' (edited)' : ''}.${ext}`;
-    if (dirOf(d.path) + name === d.path) name = `${baseName()} (edited).${ext}`; // never offer to replace what couldn't be written back
-    path = await host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
-    if (!path) return false;
-  }
-  // the file gets exactly this state (a frozen copy), and it's what gets marked
-  // clean: edits that land while it's written make the tab dirty again
-  await queue;
-  if (editor.isOpen) commitText(); // its object is edited in place while open
-  const top = historyTop(), snap = app.history.snap();
-  const frozen = frozenDoc(d, snap);
-  app.savingTop = top;
-  try {
-    await writeDoc(path, { doc: frozen, page: frozen.pages[snap.pages.indexOf(app.current)] || frozen.pages[0] });
-  } catch (e) {
-    console.warn(e);
-    toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
-    return false;
-  } finally {
-    app.savingTop = null;
-  }
-  d.savePath = path;
-  // after Save As the tab is that file
-  if (path !== d.path) {
-    d.path = path;
-    d.name = path.split('/').pop();
-  }
-  markClean(top, snap);
-  toast('Saved ' + d.name);
-  return true;
+  const ext = as && imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
+  const img = [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }];
+  if (ext === 'jpg') img.reverse();
+  const pdf = { name: 'PDF', extensions: ['pdf'] };
+  const filters = !imageDoc ? [pdf] : ext === 'pdf' ? [pdf, ...img] : [...img, pdf];
+  let name = `${baseName()}${as ? ' (edited)' : ''}.${ext}`;
+  if (dirOf(d.path) + name === d.path) name = `${baseName()} (edited).${ext}`; // never offer to replace what couldn't be written back
+  return host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
+}
+// Why `path` can't take document `doc`, or '' if it can.
+async function cantHold(path, doc) {
+  const file = path.split('/').pop();
+  if (/\.(png|jpe?g)$/i.test(path) && doc.pages.length > 1) return `${file} can hold one page, and this document has ${doc.pages.length}. Save it as a PDF.`;
+  const src = doc.sources.find((x) => x.path === path);
+  if (src && !(await pdfRewritable(src))) return `${file} is encrypted or damaged, so it can't be saved over without flattening it. Choose another name.`;
+  return '';
 }
 // Overwriting a PDF this document was opened from copies its pages. pdf-lib
 // can't copy encrypted or broken files (they'd be flattened), so those ask.

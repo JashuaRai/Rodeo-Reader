@@ -7,7 +7,7 @@ export const OUT = root + 'test/out/';
 mkdirSync(OUT, { recursive: true });
 
 // tests never share the real app's profile (zoom, signatures, window state)
-export async function launch(file, { userData = '/tmp/ls-test-profile' } = {}) {
+export async function launch(file, { userData = '/tmp/ls-test-profile', timeout = 30000 } = {}) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked
@@ -22,7 +22,7 @@ export async function launch(file, { userData = '/tmp/ls-test-profile' } = {}) {
   win.on('console', (m) => { if (m.type() !== 'debug') logs.push(`[${m.type()}] ${m.text()}`); });
   win.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}\n${e.stack}`));
   await win.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
-  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10, null, { timeout: 30000 });
+  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10, null, { timeout });
   await win.waitForTimeout(800);
   const t = makeHelpers(app, win, logs);
   return t;

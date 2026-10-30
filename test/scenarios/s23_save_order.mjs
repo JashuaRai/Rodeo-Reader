@@ -1,8 +1,10 @@
 // Two saves in a row where the first one's encoding is slow: the newer save's
 // content must end up on disk, and the document is clean. And a save writes
 // exactly the state it marks clean, even when later pages are encoded after
-// edits and an Undo that land mid-save.
-import { copyFileSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
+// edits and an Undo that land mid-save. And the target format is checked
+// against what's written: pages imported while Save As is open can't be
+// squeezed into a PNG.
+import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -69,5 +71,48 @@ export default async ({ launch }) => {
   await p.eval(() => window.__ls.commands.closeTab());
   const after = await p.eval(() => window.__ls.tabs.length);
   assert(after === 0 && (await p.app.evaluate(() => global.prompts)) === 0, 'clean tab closed without a prompt');
+  await p.close();
+
+  // PNG open, an Insert Pages import finishes while the Save As dialog is up,
+  // and a PNG target is picked: Save asks again (as PDF) instead of writing one page
+  copyFileSync(root + 'test/fixtures/signature_clean.png', dir + 'imp.png');
+  const q = await launch(dir + 'imp.png');
+  await q.app.evaluate(({ ipcMain, dialog }, [img, out]) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [img] });
+    const load = ipcMain._invokeHandlers.get('load-file');
+    ipcMain.removeHandler('load-file');
+    ipcMain.handle('load-file', async (...a) => { global.loading = true; await new Promise((r) => (global.releaseLoad = r)); return load(...a); });
+    global.asked = [];
+    dialog.showSaveDialog = async (_w, o) => {
+      global.asked.push(o.defaultPath);
+      if (global.asked.length > 1) return { canceled: false, filePath: out + '.pdf' };
+      global.dialogUp = true;
+      await new Promise((r) => (global.releaseDialog = r));
+      return { canceled: false, filePath: out + '.png' };
+    };
+    global.prompts = 0;
+    dialog.showMessageBox = async () => (global.prompts++, { response: 2 });
+  }, [root + 'test/fixtures/signature_clean.png', dir + 'imp out']);
+  const until = async (fn) => { for (let i = 0; i < 400 && !(await q.app.evaluate(fn)); i++) await q.win.waitForTimeout(25); };
+  await q.eval(() => {
+    window.toasts = [];
+    const el = document.querySelector('#toast');
+    new MutationObserver(() => window.toasts.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+    window.adding = window.__ls.commands.addPages();
+  });
+  await until(() => !!global.loading);
+  await q.eval(() => { window.saving = window.__ls.commands.saveAs(); });
+  await until(() => !!global.dialogUp);
+  await q.app.evaluate(() => global.releaseLoad());
+  await q.eval(() => window.adding);
+  await q.app.evaluate(() => global.releaseDialog());
+  const r = await q.eval(async () => ({ ok: await window.saving, pages: window.__ls.doc.pages.length, dirty: !!document.querySelector('.tab.dirty'), name: window.__ls.doc.name, toasts: window.toasts }));
+  const asked = await q.app.evaluate(() => global.asked);
+  assert(!existsSync(dir + 'imp out.png'), 'no one-page PNG written for a two-page document');
+  assert(asked.length === 2 && asked[1] === dir + 'imp (edited).pdf' && r.toasts.some((x) => /can hold one page/.test(x)), 'asked again, as PDF, saying why: ' + JSON.stringify({ asked, r }));
+  assert(r.ok && !r.dirty && r.pages === 2 && r.name === 'imp out.pdf', 'saved as PDF and clean: ' + JSON.stringify(r));
+  assert((await PDFDocument.load(readFileSync(dir + 'imp out.pdf'))).getPageCount() === 2, 'both pages in the PDF');
+  await q.eval(() => window.__ls.commands.closeTab());
+  assert((await q.app.evaluate(() => global.prompts)) === 0, 'clean after the PDF save, closes without a prompt');
   console.log('s23 ok');
 };

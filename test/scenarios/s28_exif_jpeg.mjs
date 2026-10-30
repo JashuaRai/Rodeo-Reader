@@ -28,7 +28,7 @@ export default async ({ launch }) => {
     dims[o] = [before.w, before.h];
     assert(await t.eval(() => window.__ls.commands.save()), `orientation ${o}: save`);
     await t.close();
-    t = await launch(f);
+    t = await launch(f, { timeout: 90000 }); // reopening can be slow when other runs load the machine
     const after = await look(t);
     await t.close();
     const d = before.px.reduce((n, v, i) => n + Math.abs(v - after.px[i]), 0) / before.px.length;
