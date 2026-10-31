@@ -280,18 +280,16 @@ async function pdfRasterOf(pp, gone) {
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
   // pdf.js hands matrices and boxes over as plain or typed arrays
   const isList = (v, n) => (Array.isArray(v) || ArrayBuffer.isView(v)) && v.length === n;
-  // a form's or group's own matrix and bbox (the bbox clips what it paints)
-  const enterForm = (matrix, bbox) => {
-    if (isList(matrix, 6)) st = { ...st, ctm: Util.transform(st.ctm, matrix) };
-    if (isList(bbox, 4)) {
-      clipTo(quad(st.ctm, bbox[0], bbox[1], bbox[2], bbox[3]));
-      const r = new Path2D();
-      r.rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
-      clipPath(r);
-    }
+  // a form's bbox (in the form's own space, `m` = its CTM) clips what it paints
+  const clipBox = (bbox, m = st.ctm) => {
+    if (!isList(bbox, 4)) return;
+    clipTo(quad(m, bbox[0], bbox[1], bbox[2], bbox[3]));
+    const r = new Path2D();
+    r.rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
+    clipPath(r, 'nonzero', m);
   };
-  const clipPath = (path, rule = 'nonzero') => {
-    const t = Util.transform(vp, st.ctm);
+  const clipPath = (path, rule = 'nonzero', m = st.ctm) => {
+    const t = Util.transform(vp, m);
     st = { ...st, clipPaths: [...st.clipPaths, { path, t, rule }] };
   };
   // a rectangle path (moveTo + 3 lineTo, optional close) -> its corners
@@ -312,14 +310,18 @@ async function pdfRasterOf(pp, gone) {
     else if (f === OPS.transform) st = { ...st, ctm: Util.transform(st.ctm, a) };
     else if (f === OPS.paintFormXObjectBegin) {
       stack.push(st);
-      enterForm(a[0], a[1]);
+      // the form's matrix, applied here only (a group repeats it, see beginGroup)
+      if (isList(a[0], 6)) st = { ...st, ctm: Util.transform(st.ctm, a[0]) };
+      clipBox(a[1]);
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
     else if (f === OPS.beginGroup) {
-      // a transparency group's form: its matrix and bbox come with the group
-      // (its paintFormXObjectBegin has neither)
+      // a transparency group's form: the bbox comes with the group (its
+      // paintFormXObjectBegin has none), in the form's space. The group's
+      // matrix only places that bbox, as in pdf.js; the form's own
+      // paintFormXObjectBegin applies the matrix to what it paints.
       stack.push(st);
-      enterForm(a[0]?.matrix, a[0]?.bbox);
+      clipBox(a[0]?.bbox, isList(a[0]?.matrix, 6) ? Util.transform(st.ctm, a[0].matrix) : st.ctm);
       if (maskMode) maskMode.depth++;
       else if (a[0]?.smask) {
         const canvas = makeCanvas(mask.width, mask.height), ctx = canvas.getContext('2d', { willReadFrequently: true });

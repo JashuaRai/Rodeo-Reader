@@ -234,6 +234,65 @@ p.save('${SM}'); print(json.dumps(1))`);
 
   await w.close();
 
+  // --- group and soft-mask form matrices apply once: shrunk, enlarged,
+  // translated and nested forms put the scan (and vector text) where pdf.js
+  // paints them ---
+  const GM = '/tmp/ls_s38_groups.pdf';
+  py(`import json
+from pikepdf import Pdf,Name,Dictionary,Stream,Array
+src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
+hi=Stream(p,bytes([160])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
+def form(content,bbox,matrix,xo=None):
+  f=Stream(p,content,Type=Name.XObject,Subtype=Name.Form,BBox=Array(list(bbox)),Matrix=Array(list(matrix)),Resources=Dictionary(XObject=Dictionary(**(xo or {'Im':im})),Font=Dictionary(F=font)),Group=Dictionary(S=Name.Transparency,I=True))
+  return f
+def mask(content,bbox,matrix):
+  m=Stream(p,content,Type=Name.XObject,Subtype=Name.Form,BBox=Array(list(bbox)),Matrix=Array(list(matrix)),Resources=Dictionary(),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
+  return Dictionary(SMask=Dictionary(S=Name.Luminosity,G=m))
+half=form(b'1224 0 0 1584 0 0 cm /Im Do',(0,0,1224,1584),(0.5,0,0,0.5,0,0))
+double=form(b'306 0 0 396 0 0 cm /Im Do',(0,0,306,396),(2,0,0,2,0,0))
+moved=form(b'612 0 0 792 -80 0 cm /Im Do',(-80,0,532,792),(1,0,0,1,80,0))
+inner=form(b'612 0 0 792 0 0 cm /Im Do',(0,0,612,792),(2,0,0,2,0,0))
+outer=form(b'/Inner Do',(0,0,1224,1584),(0.5,0,0,0.5,0,0),{'Inner':inner})
+label=form(b'BT /F 24 Tf 70 600 Td (VECTOR LABEL) Tj ET',(0,0,612,792),(1,0,0,1,200,0))
+big=form(b'BT /F 12 Tf 35 300 Td (VECTOR LABEL) Tj ET',(0,0,306,396),(2,0,0,2,0,0))
+scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
+pages=[(b'/Half Do',{}),                                   # 0 scan in a 0.5x group (drawn at 2x)
+ (b'/Double Do',{}),                                       # 1 scan in a 2x group (drawn at 0.5x)
+ (b'/Moved Do',{}),                                        # 2 scan in a group translated 80 pt (drawn shifted back)
+ (b'/Outer Do',{}),                                        # 3 nested: 0.5x group around a 2x group
+ (b'q /MHalf gs 612 0 0 792 0 0 cm /Im Do Q',{}),          # 4 scan under a white mask drawn at 2x in a 0.5x form
+ (scan+b'q /MRight gs 612 0 0 792 0 0 cm /Hi Do Q',{}),    # 5 300 dpi layer under a mask translated to the right half
+ (scan+b'/Label Do',{}),                                   # 6 vector text in a group translated 200 pt
+ (scan+b'/Big Do',{})]                                     # 7 vector text in a 2x group
+for c,_ in pages:
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im,Hi=hi,Half=half,Double=double,Moved=moved,Outer=outer,Label=label,Big=big),ExtGState=Dictionary(MHalf=mask(b'1 g 0 0 1224 1584 re f',(0,0,1224,1584),(0.5,0,0,0.5,0,0)),MRight=mask(b'1 g 0 0 306 792 re f',(0,0,306,792),(1,0,0,1,306,0)))); pg.Contents=Stream(p,c)
+p.save('${GM}'); print(json.dumps(1))`);
+  const g = await launch(GM);
+  const gm = await g.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), { maskFromRect } = await import('./js/raster.js');
+    const dpi = (p, r) => Math.round((R.rasterScaleAt(p, r) || 0) * 72);
+    const out = [];
+    for (const p of a.doc.pages) {
+      await R.rasterInfo(p);
+      const s = p.workScale;
+      a.current = p;
+      a.setSelection(p, maskFromRect(Math.round(10 * s), Math.round(400 * s), Math.round(30 * s), Math.round(30 * s))); // the left strip
+      const o = await a.liftSelection(true);
+      p.objects = [];
+      out.push({ scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), strip: dpi(p, { x: 10, y: 400, w: 30, h: 30 }),
+        left: dpi(p, { x: 80, y: 400, w: 80, h: 40 }), right: dpi(p, { x: 400, y: 400, w: 80, h: 40 }),
+        at270: dpi(p, { x: 275, y: 175, w: 40, h: 15 }), at70: dpi(p, { x: 75, y: 175, w: 40, h: 15 }), at470: dpi(p, { x: 475, y: 175, w: 40, h: 15 }), at35: dpi(p, { x: 40, y: 480, w: 40, h: 10 }) });
+    }
+    return out;
+  });
+  console.log('group matrices', JSON.stringify(gm));
+  gm.slice(0, 5).forEach((r, i) => assert(r.scan && r.scanDpi === 150 && r.lift === 150 && r.strip === 150 && r.right === 150, `page ${i}: a scan placed by a group/mask matrix read wrong: ${JSON.stringify(r)}`));
+  assert(gm[5].left === 150 && gm[5].right === 300, `a mask translated to the right half applies at ${gm[5].left} / ${gm[5].right}`);
+  assert(gm[6].at270 === 0 && gm[6].at70 === 150 && gm[6].at470 === 150, `translated vector text protected at the wrong place: ${JSON.stringify(gm[6])}`);
+  assert(gm[7].at70 === 0 && gm[7].at35 === 150, `scaled vector text protected at the wrong place: ${JSON.stringify(gm[7])}`);
+  await g.close();
+
   // closing a tab destroys its document (its decoded images close), and an
   // analysis of a page of a destroyed document settles instead of hanging
   const z = await launch(SM);
