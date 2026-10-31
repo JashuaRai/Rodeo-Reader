@@ -1467,12 +1467,12 @@ async function fillPatch(page, mask) {
   // grow 1px so anti-aliased edges of what was cut don't leave a halo
   const grown = dilate(fill, r.w, r.h, 1);
   for (let i = 0; i < fill.length; i++) fill[i] = Math.max(fill[i], grown[i] > 128 ? 255 : 0);
-  let { image, uniform } = fillHole(img, fill, { asPatch: true, grain: true });
+  let { image, uniform, avoid } = fillHole(img, fill, { asPatch: true, grain: true });
   // textured surroundings (photos): synthesize from nearby patches, unless that
   // invents structure the smooth fill says isn't there
   if (!uniform) {
     const smooth = fillHole(img, fill, { asPatch: true, grain: false }).image;
-    const tex = await textureFill(img, fill, { asPatch: true });
+    const tex = await textureFill(img, fill, { asPatch: true, avoid });
     image = inventedStructure(tex, smooth, fill, r.w, r.h) ? smooth : tex;
   }
   const c = makeCanvas(r.w, r.h);
@@ -1494,13 +1494,13 @@ async function cutBackground(canvas, page) {
   return paper || r.bgSpread <= 30 ? r.canvas : null;
 }
 // Pieces are rendered fresh at the finest resolution the content under them
-// has: a raster source's own resolution, vector content up to twice the work
-// scale (576 dpi on letter pages), within PIECE_PX pixels (never below work
-// scale for vector content).
+// has: a raster source's own resolution, vector content up to twice the
+// page's vector work scale (576 dpi on letter pages, scans included), within
+// PIECE_PX pixels (never below work scale for vector content).
 const PIECE_PX = 3e6;
 function pieceScale(page, rect, n) {
   const ws = page.workScale;
-  const cap = rasterScaleAt(page, rect) ?? 2 * ws;
+  const cap = rasterScaleAt(page, rect) ?? 2 * page.baseScale;
   return Math.min(cap, Math.max(ws, ws * Math.sqrt(PIECE_PX / Math.max(1, n))));
 }
 async function selectionPiece({ objects = true } = {}, sel = app.sel) {

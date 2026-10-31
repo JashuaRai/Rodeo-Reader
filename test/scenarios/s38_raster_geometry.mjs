@@ -5,7 +5,9 @@
 // scan (border, rule, footer) protect only where their ink is: the page stays
 // a scan, edits elsewhere stay at the scan's resolution; highlights and white
 // boxes protect nothing. Clipped-away layers don't raise an edit's resolution,
-// and a scan made of tiles is a scan.
+// and a scan made of tiles is a scan. Vector ink nobody can see (clipped
+// away, transparent, invisible text modes) protects nothing; an image painted
+// over vector ink only hides it where it is opaque.
 import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const PDF = '/tmp/ls_s38.pdf';
@@ -128,5 +130,50 @@ p.save('${MARKS}'); print(json.dumps(1))`);
   assert(m.retype.dpi === 150 && m.retype.texture, 'retyped text inside a page border not at the scan resolution with grain');
   assert(clipped.nearClip === 150 && clipped.overHidden === 150, `clipped-away layers raise an edit's resolution: ${clipped.nearClip} / ${clipped.overHidden} dpi`);
   assert(tiles.scan && tiles.scanDpi === 150 && tiles.png === 1275, 'tiled scan not a 150 dpi scan: ' + JSON.stringify(tiles));
+  await u.close();
+
+  // --- invisible vector ink, and images painted over visible ink ---
+  const INV = '/tmp/ls_s38_invisible.pdf';
+  py(`import json
+from pikepdf import Pdf,Name,Dictionary,Stream
+src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
+cover=Stream(p,bytes([245])*100*100,Type=Name.XObject,Subtype=Name.Image,Width=100,Height=100,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+masked=Stream(p,bytes([245])*100*100,Type=Name.XObject,Subtype=Name.Image,Width=100,Height=100,ColorSpace=Name.DeviceGray,BitsPerComponent=8,SMask=Stream(p,bytes([0])*100*100,Type=Name.XObject,Subtype=Name.Image,Width=100,Height=100,ColorSpace=Name.DeviceGray,BitsPerComponent=8))
+font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
+scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
+text=b'BT /F 24 Tf 70 600 Td (VECTOR FORM LABEL) Tj ET '
+marks=[b'q 0 0 10 10 re W n 0 g 30 60 550 650 re f Q',      # 0 fill clipped away
+ b'q 0 0 10 10 re W n '+text+b'Q',                           # 1 text clipped away
+ b'q /Zero gs '+text+b'Q',                                   # 2 transparent text
+ b'3 Tr '+text+b'7 Tr '+text+b'0 Tr q /Faint gs 0 g 30 60 550 650 re f Q',  # 3 invisible/clip-only text, 5% fill
+ b'q 0 0 m 10 0 l 0 10 l h W n 0 g 30 60 550 650 re f Q',    # 4 fill outside a triangle clip
+ text+b'q /Zero gs 612 0 0 792 0 0 cm /C Do Q',              # 5 text under a 0% image
+ text+b'q /Tenth gs 612 0 0 792 0 0 cm /C Do Q',             # 6 text under a 10% image
+ text+b'q 612 0 0 792 0 0 cm /S Do Q',                       # 7 text under an image whose soft mask is 0
+ text+b'q 612 0 0 792 0 0 cm /C Do Q']                       # 8 control: text under an opaque image
+for mk in marks:
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im,C=cover,S=masked),Font=Dictionary(F=font),ExtGState=Dictionary(Zero=Dictionary(ca=0),Tenth=Dictionary(ca=0.1),Faint=Dictionary(ca=0.05))); pg.Contents=Stream(p,scan+mk)
+p.save('${INV}'); print(json.dumps(1))`);
+  const v = await launch(INV);
+  const inv = await v.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), T = await import('./js/textmodel.js'), E = await import('./js/exporter.js'), { maskFromRect } = await import('./js/raster.js');
+    const out = [];
+    for (const p of a.doc.pages) {
+      await R.rasterInfo(p);
+      const s = p.workScale;
+      a.current = p;
+      a.setSelection(p, maskFromRect(Math.round(70 * s), Math.round(170 * s), Math.round(250 * s), Math.round(28 * s))); // over the label
+      const o = await a.liftSelection(true);
+      p.objects = [];
+      const b = await E.exportImage(p);
+      const look = await T.scanLook(p, { x: 75, y: 190 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' });
+      out.push({ lift: Math.round((o.canvas.width / o.w) * 72), png: (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], newText: Math.round((look.rasterScale || 0) * 72), soft: look.softness || 0 });
+    }
+    return out;
+  });
+  console.log('invisible ink', JSON.stringify(inv));
+  inv.slice(0, 5).forEach((r, i) => assert(r.lift === 150 && r.png === 1275 && r.newText === 150 && r.soft > 0, `invisible vector ink on page ${i} still protects: ${JSON.stringify(r)}`));
+  inv.slice(5, 8).forEach((r, i) => assert(r.lift === 576 && r.newText === 0, `visible vector text under a ${['0%', '10%', 'soft-masked'][i]} image lost its protection: ${JSON.stringify(r)}`));
+  assert(inv[8].lift === 150, 'text under an opaque image still protected');
   console.log('s38 ok');
 };

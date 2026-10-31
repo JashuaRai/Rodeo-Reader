@@ -1,5 +1,6 @@
 // Content-aware fill: multi-scale PatchMatch image completion (Wexler/Barnes).
-// in:  { rgba: Uint8ClampedArray, w, h, hole: Uint8Array (1 = fill), budget }
+// in:  { rgba: Uint8ClampedArray, w, h, hole: Uint8Array (1 = fill), budget,
+//        avoid: Uint8Array | null (1 = no source patch may contain it) }
 // Levels with more than `budget` hole pixels only refine what the coarser
 // level found (one pass, short local search), so big holes stay quick.
 // out: { rgba } with hole pixels synthesized from the surrounding texture.
@@ -7,9 +8,9 @@ const R = 3; // patch radius (7x7)
 const HOLE_W = 0.35; // synthesized pixels count less than real ones when matching
 
 self.onmessage = (e) => {
-  const { rgba, w, h, hole, id, budget = Infinity } = e.data;
+  const { rgba, w, h, hole, id, budget = Infinity, avoid = null } = e.data;
   try {
-    const out = complete(rgba, w, h, hole, budget);
+    const out = complete(rgba, w, h, hole, budget, avoid);
     self.postMessage({ id, rgba: out }, [out.buffer]);
   } catch (err) {
     self.postMessage({ id, error: String(err) });
@@ -28,20 +29,21 @@ function toRGB(rgba, n) {
 
 function downsample(L) {
   const w = Math.max(1, L.w >> 1), h = Math.max(1, L.h >> 1);
-  const img = new Float32Array(w * h * 3), hole = new Uint8Array(w * h);
+  const img = new Float32Array(w * h * 3), hole = new Uint8Array(w * h), avoid = L.avoid && new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let r = 0, g = 0, b = 0, n = 0, anyHole = 0;
     for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
       const xx = Math.min(L.w - 1, x * 2 + dx), yy = Math.min(L.h - 1, y * 2 + dy);
       const j = yy * L.w + xx;
       if (L.hole[j]) anyHole = 1;
+      if (avoid && L.avoid[j]) avoid[y * w + x] = 1;
       else { r += L.img[j * 3]; g += L.img[j * 3 + 1]; b += L.img[j * 3 + 2]; n++; }
     }
     const o = y * w + x;
     hole[o] = anyHole;
     if (n) { img[o * 3] = r / n; img[o * 3 + 1] = g / n; img[o * 3 + 2] = b / n; }
   }
-  return { w, h, img, hole };
+  return { w, h, img, hole, avoid };
 }
 
 function dilate(hole, w, h, r) {
@@ -101,8 +103,8 @@ function diffuse(L) {
   for (let i = 0; i < w * h; i++) if (hole[i]) for (let q = 0; q < 3; q++) img[i * 3 + q] = up[i * 3 + q];
 }
 
-function complete(rgba, W, H, hole0, budget) {
-  let L0 = { w: W, h: H, img: toRGB(rgba, W * H), hole: hole0 };
+function complete(rgba, W, H, hole0, budget, avoid) {
+  let L0 = { w: W, h: H, img: toRGB(rgba, W * H), hole: hole0, avoid };
   const levels = [L0];
   let holeCount = hole0.reduce((a, b) => a + b, 0);
   L0.holes = holeCount;
@@ -150,7 +152,7 @@ function complete(rgba, W, H, hole0, budget) {
 // A source patch center is valid when its whole patch is known image.
 function buildValid(L) {
   const { w, h, hole } = L;
-  const bad = dilate(hole, w, h, R);
+  const bad = dilate(L.avoid ? hole.map((v, i) => v || L.avoid[i]) : hole, w, h, R);
   const ok = new Uint8Array(w * h);
   const list = [];
   for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {

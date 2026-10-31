@@ -118,12 +118,28 @@ async function pdfRaster(pp) {
   const mask = makeCanvas(Math.max(1, Math.ceil(view.width)), Math.max(1, Math.ceil(view.height))), mx = mask.getContext('2d', { willReadFrequently: true });
   mx.fillStyle = mx.strokeStyle = '#000';
   let inked = false;
-  const onMask = (m, draw) => {
-    const t = Util.transform(vp, m);
+  // draw on the mask with transform `t` inside the active clip (every clip
+  // path, rectangle or not, rasterized exactly)
+  const onMask = (t, draw, out = false) => {
+    mx.save();
+    for (const c of st.clipPaths) {
+      mx.setTransform(...c.t);
+      mx.clip(c.path, c.rule);
+    }
+    if (out) mx.globalCompositeOperation = 'destination-out';
     mx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
     draw(Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
-    mx.setTransform(1, 0, 0, 1, 0, 0);
+    mx.restore();
   };
+  // decoded images (their alpha says where they hide what's under them);
+  // pdf.js may hand them over a moment after the operator list
+  const imageData = new Map();
+  await Promise.all(fnArray.map((f, i) => {
+    if (f !== OPS.paintImageXObject) return null;
+    const id = argsArray[i][0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
+    return Promise.race([new Promise((r) => objs.get(id, r)), new Promise((r) => setTimeout(r, 2000))]).then((o) => imageData.set(id, o || null), () => {});
+  }));
+  const imageObject = (id) => imageData.get(id) || null;
   const pathOf = (d) => {
     const p = new Path2D();
     for (let i = 0; d && i < d.length; ) {
@@ -143,11 +159,13 @@ async function pdfRaster(pp) {
   };
   // graphics state: ctm, rectangular clips (quads in units), a clip of any
   // other shape, text state, what vector paint looks like
-  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
+  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], clipPaths: [], smask: false, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
   let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
-  const image = (w, h, stencil) => {
-    if (!(w > 1 && h > 1)) return;
+  const normal = () => st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
+  const image = (w, h, stencil, data) => {
+    // fully transparent or soft-masked images: no telling what they paint
+    if (!(w > 1 && h > 1) || st.ca < 0.1 || st.smask) return;
     const t = Util.transform(vp, st.ctm);
     const ax = Math.hypot(t[0], t[1]), ay = Math.hypot(t[2], t[3]);
     const q = quad(st.ctm, 0, 0, 1, 1);
@@ -156,22 +174,25 @@ async function pdfRaster(pp) {
     const im = { ...box, quad: q, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box) };
     if (stencil) im.bilevel = true;
     images.push(im);
-    // an opaque image hides the vector ink under it
-    if (inked && !stencil && !st.complex) {
-      mx.save();
-      mx.globalCompositeOperation = 'destination-out';
-      for (const c of st.clips) {
-        const cp = new Path2D();
-        c.forEach(([x, y], i) => (i ? cp.lineTo(x, y) : cp.moveTo(x, y)));
-        mx.clip(cp);
-      }
-      mx.beginPath();
-      q.forEach(([x, y], i) => (i ? mx.lineTo(x, y) : mx.moveTo(x, y)));
-      mx.fill();
-      mx.restore();
+    // an image hides the vector ink under it as much as it is opaque there:
+    // its own alpha (soft mask) times the fill opacity, inside its clip
+    if (inked && !stencil && normal()) {
+      const src = data?.bitmap || (data?.data && data.kind === 3 ? makeCanvas(data.width, data.height) : null);
+      if (src && !data.bitmap) src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.data.buffer, data.data.byteOffset, data.width * data.height * 4), data.width, data.height), 0, 0);
+      onMask(t, () => {
+        mx.globalAlpha = Math.min(1, st.ca);
+        if (src) {
+          mx.transform(1 / src.width, 0, 0, -1 / src.height, 0, 1);
+          mx.drawImage(src, 0, 0);
+        } else mx.fillRect(0, 0, 1, 1);
+      }, true);
     }
   };
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
+  const clipPath = (path, rule = 'nonzero') => {
+    const t = Util.transform(vp, st.ctm);
+    st = { ...st, clipPaths: [...st.clipPaths, { path, t, rule }] };
+  };
   // a rectangle path (moveTo + 3 lineTo, optional close) -> its corners
   const rectOf = (d) => {
     if (!d || d.length < 12 || d[0] !== 0 || d[3] !== 1 || d[6] !== 1 || d[9] !== 1 || (d.length > 12 && !(d.length === 13 && d[12] === 4))) return null;
@@ -191,7 +212,12 @@ async function pdfRaster(pp) {
     else if (f === OPS.paintFormXObjectBegin) {
       stack.push(st);
       if (Array.isArray(a[0])) st = { ...st, ctm: Util.transform(st.ctm, a[0]) };
-      if (a[1]?.length === 4) clipTo(quad(st.ctm, a[1][0], a[1][1], a[1][2], a[1][3]));
+      if (a[1]?.length === 4) {
+        clipTo(quad(st.ctm, a[1][0], a[1][1], a[1][2], a[1][3]));
+        const r = new Path2D();
+        r.rect(a[1][0], a[1][1], a[1][2] - a[1][0], a[1][3] - a[1][1]);
+        clipPath(r);
+      }
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
     else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
@@ -206,26 +232,30 @@ async function pdfRaster(pp) {
         else if (k === 'ca') g.ca = v;
         else if (k === 'CA') g.CA = v;
         else if (k === 'BM') g.bm = v;
+        else if (k === 'SMask') g.smask = !!v;
         else if (k === 'Font' && Array.isArray(v)) (g.fs = v[1]), (g.fm = fontOf(v[0])?.fontMatrix?.[0] || 0.001);
       }
       st = { ...st, ...g };
-    } else if (f === OPS.clip || f === OPS.eoClip) pendingClip = true;
+    } else if (f === OPS.clip || f === OPS.eoClip) pendingClip = f === OPS.eoClip ? 'evenodd' : 'nonzero';
     else if (f === OPS.constructPath) {
       const [op, data, mm] = a;
+      const path = data?.[0] instanceof Path2D ? data[0] : pathOf(data?.[0]);
       if (pendingClip) {
+        // images: rectangle clips exactly, any other shape = not covered;
+        // vector ink: every clip, exactly
         const r = rectOf(data?.[0]);
         if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
         else st = { ...st, complex: true };
+        clipPath(path, pendingClip);
         pendingClip = false;
       }
-      // vector ink: a stroke's band, an opaque fill's area; not highlights
-      // (translucent or blended) or white/paper-colored fills
-      const normal = st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
-      const fill = FILLS.has(op) && st.ca >= 0.9 && normal && !light(st.fill);
-      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal && !light(st.stroke);
+      // vector ink: a stroke's band, an opaque fill's area, where the clip
+      // shows them; not highlights (translucent or blended), white or
+      // paper-colored fills, or anything under a soft mask
+      const fill = FILLS.has(op) && st.ca >= 0.9 && normal() && !st.smask && !light(st.fill);
+      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal() && !st.smask && !light(st.stroke);
       if ((fill || stroke) && mm) {
-        const path = data?.[0] instanceof Path2D ? data[0] : pathOf(data?.[0]);
-        onMask(st.ctm, (s) => {
+        onMask(Util.transform(vp, st.ctm), (s) => {
           if (fill) mx.fill(path, op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero');
           if (stroke) {
             mx.lineWidth = Math.max(0, st.lw) + 2 / s;
@@ -234,8 +264,8 @@ async function pdfRaster(pp) {
         });
         inked = true;
       }
-    } else if (f === OPS.paintImageXObject) image(a[1], a[2], false);
-    else if (f === OPS.paintInlineImageXObject) image(a[0]?.width, a[0]?.height, false);
+    } else if (f === OPS.paintImageXObject) image(a[1], a[2], false, imageObject(a[0]));
+    else if (f === OPS.paintInlineImageXObject) image(a[0]?.width, a[0]?.height, false, a[0]);
     else if (f === OPS.paintImageMaskXObject) image(a[0]?.width, a[0]?.height, true);
     // text: where visible glyphs are, from their advances (Tz, Tc, Tw, rise)
     else if (f === OPS.beginText) (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0);
@@ -256,12 +286,17 @@ async function pdfRaster(pp) {
       let adv = 0;
       for (const g of a[0]) adv += typeof g === 'number' ? (-g * st.fs) / 1000 : (g?.width || 0) * st.fs * st.fm + st.tc + (g?.isSpace ? st.tw : 0);
       const x1 = tx + adv * st.th, s = Math.abs(st.fs);
-      if (st.tr !== 3 && st.tr !== 7 && s) {
+      // painted glyphs only: not invisible or clip-only modes (3, 7), not
+      // (nearly) transparent, white, blended or soft-masked, and inside the clip
+      const filled = [0, 2, 4, 6].includes(st.tr) && st.ca >= 0.1 && !light(st.fill), stroked = [1, 2, 5, 6].includes(st.tr) && st.CA >= 0.1 && !light(st.stroke);
+      if ((filled || stroked) && normal() && !st.smask && s) {
         const q = quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s);
         vectorText.push(bounds(q));
-        mx.beginPath();
-        q.forEach(([x, y], k) => (k ? mx.lineTo(x, y) : mx.moveTo(x, y)));
-        mx.fill();
+        onMask([1, 0, 0, 1, 0, 0], () => {
+          mx.beginPath();
+          q.forEach(([x, y], k) => (k ? mx.lineTo(x, y) : mx.moveTo(x, y)));
+          mx.fill();
+        });
         inked = true;
       }
       tx = x1;
@@ -271,7 +306,8 @@ async function pdfRaster(pp) {
   if (inked) {
     const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);
     let n = 0;
-    for (let i = 0; i < cells.length; i++) if (d[i * 4 + 3] > 0) (cells[i] = 1), n++;
+    // ink that more than a quarter of shows through what's painted over it
+    for (let i = 0; i < cells.length; i++) if (d[i * 4 + 3] > 64) (cells[i] = 1), n++;
     if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / cells.length };
   }
   return { images, vectorText, vectorInk };

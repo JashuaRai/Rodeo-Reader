@@ -211,7 +211,7 @@ export function fillHole(img, fill, { ring = 6, grain = true, asPatch = false } 
   }
   const known = new Float32Array(N);
   for (let i = 0; i < N; i++) known[i] = hole[i] ? 0 : 1;
-  let mr = 255, mg = 255, mb = 255, uniform = false, sigma = 0;
+  let mr = 255, mg = 255, mb = 255, uniform = false, sigma = 0, avoid = null;
   if (ringCount) {
     mr = median(hr, ringCount); mg = median(hg, ringCount); mb = median(hb, ringCount);
     let inl = 0, mid = 0;
@@ -227,13 +227,43 @@ export function fillHole(img, fill, { ring = 6, grain = true, asPatch = false } 
     // photos have a continuous spread of in-between values instead.
     uniform = inl / ringCount >= 0.6 && mid / ringCount <= 0.12;
     if (uniform) {
-      // Pixels that clearly aren't background (ink sliced by the lasso) don't vote.
+      // Pixels that clearly aren't background (ink sliced by the lasso) don't
+      // vote, and texture fills don't copy them.
+      avoid = new Uint8Array(N);
       for (let i = 0; i < N; i++) {
         if (hole[i]) continue;
         const d = Math.max(Math.abs(data[i * 4] - mr), Math.abs(data[i * 4 + 1] - mg), Math.abs(data[i * 4 + 2] - mb));
-        if (d > 40) known[i] = 0;
+        if (d > 40) (known[i] = 0), (avoid[i] = 1);
       }
       sigma = Math.min(12, 1.4826 * median(devs, ringCount) * 0.8);
+    } else {
+      // not one flat color but still paper (paper next to shading, rules or
+      // another line's ink): nothing darker than the paper by the ink
+      // threshold feeds the fill, so it never brings in ink, shading or a
+      // neighbor's period; `avoid` keeps texture fills from copying it either
+      const lum = (i) => 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+      const ls = [];
+      for (let i = 0; i < N; i++) if (!hole[i] && near[i] > 4) ls.push(lum(i));
+      ls.sort((a, b) => a - b);
+      const paper = ls[Math.floor(ls.length * 0.75)];
+      const onPaper = ls.filter((v) => Math.abs(v - paper) <= 25);
+      // paper: bright, neutral and a good part of the ring (photos rarely are)
+      const neutral = Math.max(mr, mg, mb) - Math.min(mr, mg, mb) <= 25;
+      if (paper >= 200 && neutral && onPaper.length >= 0.3 * ls.length) {
+        const dev = onPaper.map((v) => Math.abs(v - paper)).sort((a, b) => a - b);
+        const sp = 1.4826 * dev[dev.length >> 1], cut = paper - Math.max(25, 4 * sp);
+        avoid = new Uint8Array(N);
+        const pr = [], pg = [], pb = [];
+        for (let i = 0; i < N; i++) {
+          if (hole[i]) continue;
+          const l = lum(i);
+          if (l < cut) (known[i] = 0), (avoid[i] = 1);
+          else if (near[i] > 4 && Math.abs(l - paper) <= 25) pr.push(data[i * 4]), pg.push(data[i * 4 + 1]), pb.push(data[i * 4 + 2]);
+        }
+        const med = (v) => v.sort((a, b) => a - b)[v.length >> 1];
+        if (pr.length) (mr = med(pr)), (mg = med(pg)), (mb = med(pb));
+        sigma = Math.min(12, sp * 0.8);
+      }
     }
   }
   const out = pushPull(data, known, W, H, [mr, mg, mb]);
@@ -257,7 +287,7 @@ export function fillHole(img, fill, { ring = 6, grain = true, asPatch = false } 
     d[i * 4 + 3] = 255;
   }
   if (asPatch) for (let i = 0; i < N; i++) if (fill[i] <= 0) d[i * 4 + 3] = 0;
-  return { image: res, uniform, background: hex(mr, mg, mb) };
+  return { image: res, uniform, background: hex(mr, mg, mb), avoid };
 }
 
 // Pyramid push-pull interpolation of unknown pixels (known[i] in 0..1).
@@ -824,22 +854,23 @@ function inpaintWorker() {
   }
   return worker;
 }
-function runInpaint(rgba, w, h, hole, budget) {
+function runInpaint(rgba, w, h, hole, budget, avoid) {
   return new Promise((resolve, reject) => {
     const id = ++jobId;
     jobs.set(id, { resolve, reject });
-    inpaintWorker().postMessage({ id, rgba, w, h, hole, budget }, [rgba.buffer, hole.buffer]);
+    inpaintWorker().postMessage({ id, rgba, w, h, hole, budget, avoid }, [rgba.buffer, hole.buffer]);
   });
 }
 
 // Synthesize `fill` pixels from surrounding texture, at full resolution: holes
 // past ~120k px get the full search only on the coarse levels and a quick
 // refinement on the fine ones, so they keep the source's detail.
-export async function textureFill(img, fill, { asPatch = false } = {}) {
+// `avoid`: pixels no source patch may contain (ink on a paper background).
+export async function textureFill(img, fill, { asPatch = false, avoid = null } = {}) {
   const { width: W, height: H } = img;
   const hole = new Uint8Array(W * H);
   for (let i = 0; i < hole.length; i++) hole[i] = fill[i] > 4 ? 1 : 0;
-  const full = new ImageData(await runInpaint(new Uint8ClampedArray(img.data), W, H, hole, 120000), W, H);
+  const full = new ImageData(await runInpaint(new Uint8ClampedArray(img.data), W, H, hole, 120000, avoid), W, H);
   const res = new ImageData(new Uint8ClampedArray(img.data), W, H);
   const d = res.data, f = full.data, o = img.data;
   for (let i = 0; i < W * H; i++) {
