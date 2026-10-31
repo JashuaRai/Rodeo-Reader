@@ -247,6 +247,18 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
     await t.close();
   }
 
+  // a host name no list has: a later var without a value keeps the host's
+  // value alone, so it can't be renamed; read later, it isn't either
+  for (const [first, second] of [['struct_scroll_a.pdf', 'struct_scroll_b.pdf'], ['struct_scroll_b.pdf', 'struct_scroll_a.pdf']]) {
+    t = await launch('test/fixtures/' + first);
+    await addSource(t, fx(second));
+    out = '/tmp/ls_s58scroll.pdf';
+    await t.save(out);
+    const sc2 = JSON.stringify(docjs(out));
+    if (sc2.includes('scrollbars_2') || !t.logs.some((l) => /Combined form scripts may conflict: scrollbars/.test(l))) throw new Error(`${first} + ${second}: ${sc2}`);
+    await t.close();
+  }
+
   // a standard name one document binds (var Math;) isn't renamed in either:
   // Save warns
   for (const [first, second, name] of [['struct_stdmath_a.pdf', 'struct_stdmath_b.pdf', 'Math'], ['struct_stdmath_b.pdf', 'struct_stdmath_a.pdf', 'Math'], ['struct_stdparse_a.pdf', 'struct_stdparse_b.pdf', 'parseInt'], ...['Intl', 'Uint8Array', 'WeakRef', 'border', 'position', 'cursor'].flatMap((g) => [[`struct_std${g}_a.pdf`, `struct_std${g}_b.pdf`, g], [`struct_std${g}_b.pdf`, `struct_std${g}_a.pdf`, g]])]) {
@@ -366,8 +378,8 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   if ([ys.join(), cy.r3].join(' | ') !== '10,20 | true,f,3,4,6,5') throw new Error('parsed renames run wrong: ' + [ys.join(), cy.r3].join(' | '));
   await t.close();
 
-  // scope: only what resolves to the global is renamed (a var in a block is a
-  // global; parameters and catch bindings of the same name are not)
+  // scope: only what resolves to the global is renamed (parameters and catch
+  // bindings of the same name are not)
   t = await launch('test/fixtures/struct_scope_a.pdf');
   await addSource(t, fx('struct_scope_b.pdf'));
   out = '/tmp/ls_s58j.pdf';
@@ -396,7 +408,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;

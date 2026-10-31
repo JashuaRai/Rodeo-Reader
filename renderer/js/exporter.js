@@ -994,7 +994,7 @@ async function finishCatalog(st, doc, flatten) {
     // the globals it declares, in any script it brings (a field's calculation
     // or an open action shares the document's namespace too), and the ones it
     // reads that none of its scripts declare
-    const all = scriptsOf(s, s === main).map(jsAnalyze);
+    const texts = scriptsOf(s, s === main), all = texts.map(jsAnalyze);
     const mine = new Set(all.flatMap((x) => [...(x?.declared ?? [])]));
     const free = new Set(all.flatMap((x) => [...(x?.globalReads ?? [])]).filter((f) => !mine.has(f)));
     s.fnRenamed = new Map();
@@ -1006,7 +1006,13 @@ async function finishCatalog(st, doc, flatten) {
     // the read could hide a global the viewer provides): no renames, and Save
     // warns
     const shadowed = [...free].filter((f) => declared.has(f));
-    const clash = [...[...mine].filter((f) => declared.has(f) || freeRead.has(f)), ...shadowed];
+    const renaming = [...mine].filter((f) => declared.has(f) || freeRead.has(f));
+    const clash = [...renaming, ...shadowed];
+    // a declaration renamed must give the name its value before anything
+    // reads it, as the viewer's own (a host property a var would keep) can't
+    // follow: see unsafeDecl in scripts.js; a var in a field's or page's
+    // script, read by another script, may be read first
+    const risky = renaming.filter((f) => all.some((x) => x?.unsafeDecl.has(f)) || all.some((x, i) => x?.varDecl.has(f) && i >= texts.doc && all.some((y, k) => k !== i && y?.globalReads.has(f))));
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can
     // observe of a renamed name is the same either way; the first source's
@@ -1017,6 +1023,7 @@ async function finishCatalog(st, doc, flatten) {
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
         : jsDocUnsafe(all, clash) || '');
       if (shadowed.length && !s.scriptWhy) s.scriptWhy = 'it reads a name another document declares';
+      if (risky.length && !s.scriptWhy) s.scriptWhy = `${risky.join(', ')} may keep a value the viewer gives it until set`;
       if (clash.length && s.scriptWhy) {
         s.warned = true;
         conflicts.push(`${clash.join(', ')} (${s.scriptWhy})`);
@@ -1300,11 +1307,17 @@ function eachJsAction(ctx, roots, visit, seen = new Set()) {
 
 // The scripts a source brings into the output: its named scripts, fields,
 // copied pages and (the first source's) catalog.
+// `doc`: which of them are document-level (named scripts, the first
+// source's open action), the ones that run before any field's.
 function scriptsOf(s, withCatalog = false) {
-  const ctx = s.pdf.context, out = [];
-  const roots = [...nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'))).map(([, v]) => v), ...items(s.af?.lookup(N('Fields'))), ...[...s.copied].map((i) => s.pages[i].ref)];
+  const ctx = s.pdf.context, out = [], seen = new Set();
+  const docRoots = nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'))).map(([, v]) => v);
+  if (withCatalog && s.pdf.catalog.lookup(N('OpenAction')) instanceof PDFDict) docRoots.push(s.pdf.catalog.get(N('OpenAction')));
+  eachJsAction(ctx, docRoots, (a) => out.push(jsText(ctx, a)), seen);
+  out.doc = out.length;
+  const roots = [...items(s.af?.lookup(N('Fields'))), ...[...s.copied].map((i) => s.pages[i].ref)];
   if (withCatalog) roots.push(s.pdf.catalog);
-  eachJsAction(ctx, roots, (a) => out.push(jsText(ctx, a)));
+  eachJsAction(ctx, roots, (a) => out.push(jsText(ctx, a)), seen);
   return out;
 }
 

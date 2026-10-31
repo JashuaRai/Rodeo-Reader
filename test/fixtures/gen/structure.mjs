@@ -437,11 +437,11 @@ for (const gap of [8, 11]) {
   writeFileSync(out(`struct_ocrnear_${gap}.pdf`), await d.save());
 }
 
-// Scope: a later document's globals clash (one declared in a block), its
+// Scope: a later document's globals clash, its
 // locals with the same names must stay; one using eval is left alone.
 for (const [file, js, calc] of [
   ['struct_scope_a.pdf', 'var f = 10; var g = 1;', 'event.value = f + g;'],
-  ['struct_scope_b.pdf', 'var f = 20; if (true) { var g = 2; } function loc(f) { return f; } function cat() { try { throw 5; } catch (f) { f = 6; } return 5; } var r = [loc(7), cat(), f, g].join();', 'event.value = f + g;'],
+  ['struct_scope_b.pdf', 'var f = 20; var g = 2; function loc(f) { return f; } function cat() { try { throw 5; } catch (f) { f = 6; } return 5; } var r = [loc(7), cat(), f, g].join();', 'event.value = f + g;'],
   ['struct_scope_c.pdf', 'var f = 30; var r2 = eval("f");', 'event.value = f;'],
 ]) {
   const d = await PDFDocument.create();
@@ -649,6 +649,9 @@ for (const [file, js, calc] of [
   ['struct_stdparse_a.pdf', 'var parseInt;', 'event.value = 1;'],
   ['struct_stdparse_b.pdf', null, 'event.value = parseInt("7");'],
   // (and the less common built-ins)
+  // ... and a host name no list has: a var without a value keeps the host's
+  ['struct_scroll_a.pdf', null, 'event.value = typeof scrollbars === "undefined" ? 7 : 1;'],
+  ['struct_scroll_b.pdf', 'var scrollbars;', 'event.value = typeof scrollbars === "undefined" ? 7 : 1;'],
   ...['Intl', 'Uint8Array', 'WeakRef', 'border', 'position', 'cursor'].flatMap((g) => [[`struct_std${g}_a.pdf`, `var ${g};`, 'event.value = 1;'], [`struct_std${g}_b.pdf`, null, `event.value = typeof ${g} === "undefined" ? 7 : 1;`]]),
 ]) {
   const d = await PDFDocument.create();
@@ -745,6 +748,12 @@ for (const [name, js] of [
   ['inevent', 'function f(){return 20;} var result=(("f_"+2) in event["target"])?20:10;'],
   ['inop', 'function f(){return 20;} var o={a:1}; var result=("f_"+2) in o;'],
   ['deleteop', 'function f(){return 20;} var o={a:1}; delete o.a; var result=1;'],
+  // a clashing var that may keep the viewer's value of its name until set:
+  // in a block, without a value, read before it, its value reading it
+  ['blockvar', 'var f=20; if (true) { var g=2; } var result=f+g;'],
+  ['uninit', 'var f; f = 20; var result=f;'],
+  ['readfirst', 'var result = typeof f; var f = 5;'],
+  ['selfinit', 'var f = f || 5; var result = f;'],
   // an element of getArray() on a field variable or a field: only a field
   ['arrname', 'function f(){return 20;} var fld=getField("output"); var result=fld.getArray()[0].name.length;'],
   ['arrdoc', 'function f(){return 20;} var fld=getField("output"); var result=fld.getArray()[0].doc;'],
@@ -815,4 +824,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_oaname_a/b.pdf struct_bookmark_a.pdf struct_declopen_a.pdf struct_declnext_b.pdf struct_free_a/b.pdf struct_stdmath_a/b.pdf struct_stdparse_a/b.pdf struct_std{Intl,Uint8Array,WeakRef,border,position,cursor}_a/b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_oaname_a/b.pdf struct_bookmark_a.pdf struct_declopen_a.pdf struct_declnext_b.pdf struct_free_a/b.pdf struct_scroll_a/b.pdf struct_stdmath_a/b.pdf struct_stdparse_a/b.pdf struct_std{Intl,Uint8Array,WeakRef,border,position,cursor}_a/b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

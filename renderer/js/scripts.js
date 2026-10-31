@@ -332,6 +332,7 @@ export function jsAnalyze(src) {
   if (!ast) return null;
   const declared = hoisted(ast.body);
   lexical(ast.body, declared);
+  const declaredBy = new Set(declared); // (before assignments to undeclared names join it)
   let alias = '';
   const values = new Set(); // names read (in any scope) other than as a direct callee
   const reads = [], globalReads = new Set(); // (globals read: the caller finds those nothing in the document declares)
@@ -409,7 +410,43 @@ export function jsAnalyze(src) {
   };
   elems(ast);
   for (const f of declared) bound.add(f); // (and assignments to undeclared names)
-  return { declared, bound, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  // Global names whose declaration can leave the viewer's own value in place
+  // (a var keeps a host property of that name until it is assigned): unsafe
+  // to rename unless every declaration of it is a top-level function, a
+  // top-level let/const, or a top-level var whose value nothing could have
+  // read around: no mention of the name before it (or in its value) and no
+  // call to one of the document's own functions before it. `varDecl`: names
+  // that rest on such a var (whether other scripts may read it, the caller
+  // decides).
+  const unsafeDecl = new Set([...declared].filter((f) => !declaredBy.has(f))), varDecl = new Set();
+  const nodesOf = (n, out = []) => (out.push(n), children(n).forEach((c) => nodesOf(c, out)), out);
+  const all = nodesOf(ast);
+  const mentions = (name, end) => all.some((n) => n.type === 'Identifier' && n.name === name && n.start < end);
+  const ownCall = (end) => all.some((n) => (n.type === 'CallExpression' || n.type === 'NewExpression') && n.start < end && n.callee.type === 'Identifier' && !PURE_CALLS.test(n.callee.name) && !DOC_METHODS.has(n.callee.name) && n.callee.name !== 'Array');
+  const nested = (n) => {
+    if (n.type === 'FunctionDeclaration') return unsafeDecl.add(n.id.name); // (in a block: Annex B, a var until the block runs)
+    if (isFn(n)) return;
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') n.declarations.forEach((d) => patternNames(d.id, unsafeDecl));
+    children(n).forEach(nested);
+  };
+  for (const st of ast.body) {
+    if (st.type === 'FunctionDeclaration') continue;
+    if (st.type === 'VariableDeclaration' && st.kind === 'var') {
+      for (const d of st.declarations) {
+        const name = d.id.name;
+        if (!d.init || mentions(name, d.id.start) || nodesOf(d.init).some((n) => n.type === 'Identifier' && n.name === name) || ownCall(d.end)) unsafeDecl.add(name);
+        else varDecl.add(name);
+        if (d.init) nested(d.init);
+      }
+      continue;
+    }
+    if (st.type === 'VariableDeclaration') {
+      st.declarations.forEach((d) => d.init && nested(d.init));
+      continue;
+    }
+    children(st).forEach(nested);
+  }
+  return { declared, bound, unsafeDecl, varDecl, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
