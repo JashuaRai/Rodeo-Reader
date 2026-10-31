@@ -305,6 +305,7 @@ hatch=Stream(p,b'0 g 0.5 w 0 0 m 10 10 l S',Type=Name.Pattern,PatternType=1,Pain
 white=Stream(p,b'1 g 0 0 612 792 re f',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,612,792]),XStep=612,YStep=792,Resources=Dictionary())
 dots=Stream(p,b'1 g 0 0 51 66 re f',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,51,66]),XStep=51,YStep=66,Resources=Dictionary())
 uncol=Stream(p,b'1 w 0 0 m 10 10 l S',Type=Name.Pattern,PatternType=1,PaintType=2,TilingType=1,BBox=Array([0,0,10,10]),XStep=10,YStep=10,Resources=Dictionary())  # 400 tiles over the box
+blk=Stream(p,b'0 g 0 0 612 792 re f',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,612,792]),XStep=612,YStep=792,Resources=Dictionary())
 def pmask(name):
   form=Stream(p,b'/Pattern cs /'+name+b' scn 0 0 612 792 re f',Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=Dictionary(Pattern=Dictionary(W=white,D=dots)),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
   return Dictionary(SMask=Dictionary(S=Name.Luminosity,G=form))
@@ -320,9 +321,17 @@ pages=[scan,                                                            # A dire
  b'q /MD gs 612 0 0 792 0 0 cm /Im Do Q',                               # G ... with 192 small white tiles
  b'/Pattern CS /Wrap SCN 612 w 306 0 m 306 792 l S',                    # H the scan painted by a page-wide stroke
  scan+b'/PC cs 1 /Un scn 300 300 200 200 re f',                         # I a white uncolored hatch over a box of the scan
- scan+b'/PC cs 0 /Un scn 300 300 200 200 re f']                         # J a black one
+ scan+b'/PC cs 0 /Un scn 300 300 200 200 re f',                         # J a black one
+ scan+b'/Pattern CS /Blk SCN 30 w [40 40] 0 d 100 400 m 500 400 l S',  # K a dashed black pattern stroke: the gaps are scan
+ scan+b'/Pattern CS /Blk SCN 20 w 1 M 100 300 m 300 330 l 100 360 l S', # L miter limit 1: no miter tip past the corner
+ scan+b'q /CA0 gs /Pattern CS /Blk SCN 30 w 100 400 m 500 400 l S Q',   # M the same stroke at CA 0
+ scan+b'q /CA2 gs /Pattern CS /Blk SCN 30 w 100 400 m 500 400 l S Q',   # N ... at CA 0.2
+ scan+b'/Pattern CS /Blk SCN 30 w 100 400 m 500 400 l S',               # O control: opaque
+ scan+b'0 G 30 w [40 40] 0 d 100 400 m 500 400 l S',                    # P plain strokes take the same state: dashed
+ scan+b'0 G 20 w 1 M 100 300 m 300 330 l 100 360 l S',                  # Q ... miter limit 1
+ scan+b'q /CA0 gs 0 G 30 w 100 400 m 500 400 l S Q']                     # R ... CA 0
 for c in pages:
-  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'))); pg.Contents=Stream(p,c)
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol,Blk=blk),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'),CA0=Dictionary(CA=0),CA2=Dictionary(CA=0.2))); pg.Contents=Stream(p,c)
 p.save('${PT}'); print(json.dumps(1))`);
   const q = await launch(PT);
   const pt = await q.eval(async () => {
@@ -342,13 +351,20 @@ p.save('${PT}'); print(json.dumps(1))`);
         r.retype = Math.round(R.objectScale((await T.buildTextEdit(p, [ln])).obj, p) * 72);
         r.newText = Math.round(((await T.scanLook(p, { x: 80, y: 650 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' })).rasterScale || 0) * 72);
       }
+      // the stroke band at y 392 (units): a dash (x 105-135), a gap (x 150-170); the would-be miter tip (x 320-340, y 457-467)
+      Object.assign(r, { dash: dpi(p, { x: 105, y: 385, w: 30, h: 14 }), gap: dpi(p, { x: 150, y: 385, w: 20, h: 14 }), tip: dpi(p, { x: 320, y: 457, w: 20, h: 10 }) });
       r.boxText = Math.round(((await T.scanLook(p, { x: 350, y: 400 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' })).rasterScale || 0) * 72);
       out.push(r);
     }
     return out;
   });
   console.log('patterns', JSON.stringify(pt));
-  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch] = pt;
+  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch, dashed, mitered, clear, faint, opaque, plainDash, plainMiter, plainClear] = pt;
+  assert(plainDash.dash === 0 && plainDash.gap === 150 && plainMiter.tip === 150 && plainClear.dash === 150, 'plain strokes ignore dash / miter limit / CA: ' + JSON.stringify([plainDash, plainMiter, plainClear]));
+  assert(dashed.dash === 0 && dashed.gap === 150, 'a dashed pattern stroke protects its gaps (or not its dashes): ' + JSON.stringify(dashed));
+  assert(mitered.tip === 150, 'a pattern stroke with miter limit 1 protects a miter tip it does not paint: ' + JSON.stringify(mitered));
+  assert(clear.dash === 150 && clear.gap === 150 && faint.dash === 150, `a transparent pattern stroke (CA 0 / 0.2) counts as ink: ${clear.dash} / ${faint.dash}`);
+  assert(opaque.dash === 0 && opaque.gap === 0, 'an opaque pattern stroke does not protect its band');
   for (const [k, r] of Object.entries({ maskWhite, maskTiles })) assert(r.scan && r.scanDpi === 150 && r.lift === 150 && r.box === 150, `${k}: a scan under a white-pattern soft mask is read differently: ${JSON.stringify(r)}`);
   assert(stroked.scan && ['scanDpi', 'lift', 'retype', 'newText'].every((k) => stroked[k] === direct[k]), 'a scan painted by a stroke pattern edits differently from the direct scan: ' + JSON.stringify(stroked));
   assert(whiteHatch.box === 150 && whiteHatch.boxText === 150, 'a white uncolored pattern counts as vector ink: ' + JSON.stringify(whiteHatch));

@@ -40,18 +40,28 @@ function alphaAt(im, x, y) {
   }
   return a;
 }
-// Does image `im` paint the point? Its own (possibly rotated) quad, inside
-// every clip rectangle (under any other clip shape it counts as not
-// painting), and at least 10% opaque there.
+// A stroke's full state on a canvas: width (+ `extra`), cap, join, miter
+// limit, dash array and phase.
+function applyStroke(ctx, k, extra = 0) {
+  ctx.lineWidth = Math.max(k.lw ?? 1, 1e-3) + extra;
+  ctx.lineCap = k.cap || 'butt';
+  ctx.lineJoin = k.join || 'miter';
+  ctx.miterLimit = k.ml ?? 10;
+  ctx.setLineDash(k.dash || []);
+  ctx.lineDashOffset = k.phase || 0;
+}
 // Path clips (a pattern's fill or stroke shape) are tested exactly.
 let hit = null;
 function inPathClip(c, x, y) {
   hit ||= makeCanvas(1, 1).getContext('2d');
   hit.setTransform(...c.t);
-  if (c.lw == null) return hit.isPointInPath(c.path, x, y, c.rule);
-  Object.assign(hit, { lineWidth: c.lw, lineCap: c.cap, lineJoin: c.join });
+  if (!c.sk) return hit.isPointInPath(c.path, x, y, c.rule);
+  applyStroke(hit, c.sk);
   return hit.isPointInStroke(c.path, x, y);
 }
+// Does image `im` paint the point? Its own (possibly rotated) quad, inside
+// every clip rectangle (under any other clip shape it counts as not
+// painting), and at least 10% opaque there.
 const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) && (im.pathClips || []).every((c) => inPathClip(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
 // sample points spread over a rect
 const samples = (r, n) => {
@@ -161,10 +171,10 @@ async function pdfRasterOf(pp, gone) {
   // path, rectangle or not, rasterized exactly)
   // Clips: paths clip the canvas; a stroke clip (a pattern stroked) can't, so
   // what's drawn under it is drawn apart and kept where the stroke paints.
-  const strokeClips = () => st.clipPaths.filter((c) => c.lw != null);
+  const strokeClips = () => st.clipPaths.filter((c) => c.sk);
   const drawClipped = (ctx, t, draw) => {
     ctx.save();
-    for (const c of st.clipPaths) if (c.lw == null) (ctx.setTransform(...c.t), ctx.clip(c.path, c.rule));
+    for (const c of st.clipPaths) if (!c.sk) (ctx.setTransform(...c.t), ctx.clip(c.path, c.rule));
     ctx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
     draw(ctx, Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
     ctx.restore();
@@ -174,7 +184,8 @@ async function pdfRasterOf(pp, gone) {
       ctx.save();
       ctx.globalCompositeOperation = 'destination-in';
       ctx.setTransform(...c.t);
-      Object.assign(ctx, { lineWidth: c.lw, lineCap: c.cap, lineJoin: c.join, strokeStyle: '#000' });
+      applyStroke(ctx, c.sk);
+      ctx.strokeStyle = '#000';
       ctx.stroke(c.path);
       ctx.restore();
     }
@@ -353,8 +364,9 @@ async function pdfRasterOf(pp, gone) {
     const saved = { st, tm, tx, ty, lx, ly, pendingClip };
     const r = !stroke && rectOf(data?.[0]);
     if (r) (clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0])), clipPath(path, rule));
-    else clipPath(path, rule, st.ctm, stroke ? { lw: Math.max(st.lw, 1e-3), cap: st.cap || 'butt', join: st.join || 'miter', cover: true } : { cover: true });
-    const pad = stroke ? Math.max(st.lw, 0) : 0;
+    else clipPath(path, rule, st.ctm, stroke ? { sk: { lw: st.lw, cap: st.cap, join: st.join, ml: st.ml, dash: st.dash, phase: st.phase }, cover: true } : { cover: true });
+    // a stroke reaches half its width out, a miter tip up to half the miter limit times that
+    const pad = stroke ? (Math.max(st.lw, 0) / 2) * Math.max(2, st.join === 'miter' || !st.join ? st.ml ?? 10 : 2) : 0;
     mm = [mm[0] - pad, mm[1] - pad, mm[2] + pad, mm[3] + pad];
     const M = Util.transform(st.base, isList(pm, 6) ? pm : [1, 0, 0, 1, 0, 0]);
     const inv = (m, [x, y]) => {
@@ -367,10 +379,12 @@ async function pdfRasterOf(pp, gone) {
     const i0 = Math.floor((Math.min(...pts.map((p) => p[0])) - bb[2]) / sx) + 1, i1 = Math.ceil((Math.max(...pts.map((p) => p[0])) - bb[0]) / sx) - 1;
     const j0 = Math.floor((Math.min(...pts.map((p) => p[1])) - bb[3]) / sy) + 1, j1 = Math.ceil((Math.max(...pts.map((p) => p[1])) - bb[1]) / sy) - 1;
     if ((i1 - i0 + 1) * (j1 - j0 + 1) <= 400) {
-      const fillSt = st;
+      // the content is painted with the opacity of the paint using the
+      // pattern: the stroke's (CA) for a stroke, the fill's (ca) for a fill
+      const fillSt = st, alpha = stroke ? st.CA : st.ca;
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const ctm = Util.transform(M, [1, 0, 0, 1, i * sx, j * sy]);
-        st = { ...fillSt, ctm, base: ctm, pattern: null, strokePattern: null, ...(paintType === 2 ? { fill: color || '#000000', stroke: color || '#000000', uncolored: true } : { uncolored: false }) };
+        st = { ...fillSt, ctm, base: ctm, pattern: null, strokePattern: null, ca: alpha, CA: alpha, alphaScale: alpha, ...(paintType === 2 ? { fill: color || '#000000', stroke: color || '#000000', uncolored: true } : { uncolored: false }) };
         clipBox(bb);
         (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0), (pendingClip = false);
         run(ops.fnArray, ops.argsArray, depth + 1);
@@ -421,12 +435,19 @@ async function pdfRasterOf(pp, gone) {
     else if (f === OPS.setStrokeColorN || f === OPS.setStrokeTransparent) st = { ...st, stroke: f === OPS.setStrokeTransparent ? '#ffffff' : '#000000', strokePattern: f === OPS.setStrokeColorN && a?.[0] === 'TilingPattern' ? a : null };
     else if (f === OPS.setLineCap) st = { ...st, cap: ['butt', 'round', 'square'][a[0]] || 'butt' };
     else if (f === OPS.setLineJoin) st = { ...st, join: ['miter', 'round', 'bevel'][a[0]] || 'miter' };
+    else if (f === OPS.setMiterLimit) st = { ...st, ml: a[0] };
+    else if (f === OPS.setDash) st = { ...st, dash: Array.from(a[0] || []), phase: a[1] || 0 };
     else if (f === OPS.setGState) {
       const g = {};
       for (const [k, v] of a[0] || []) {
         if (k === 'LW') g.lw = v;
-        else if (k === 'ca') g.ca = v;
-        else if (k === 'CA') g.CA = v;
+        else if (k === 'LC') g.cap = ['butt', 'round', 'square'][v] || 'butt';
+        else if (k === 'LJ') g.join = ['miter', 'round', 'bevel'][v] || 'miter';
+        else if (k === 'ML') g.ml = v;
+        else if (k === 'D' && Array.isArray(v)) (g.dash = Array.from(v[0] || [])), (g.phase = v[1] || 0);
+        // inside a pattern, times the opacity of the paint using it
+        else if (k === 'ca') g.ca = v * (st.alphaScale ?? 1);
+        else if (k === 'CA') g.CA = v * (st.alphaScale ?? 1);
         else if (k === 'BM') g.bm = v;
         else if (k === 'SMask') g.smask = v ? lastMask : null;
         else if (k === 'Font' && Array.isArray(v)) (g.fs = v[1]), (g.fm = fontOf(v[0])?.fontMatrix?.[0] || 0.001);
@@ -453,7 +474,7 @@ async function pdfRasterOf(pp, gone) {
         // inside a soft mask's form: painted as it is, to evaluate the mask
         clipped(maskMode.ctx, Util.transform(vp, st.ctm), (c) => {
           if (FILLS.has(op) && !st.pattern) (c.globalAlpha = Math.min(1, st.ca)), (c.fillStyle = st.fill), c.fill(path, rule);
-          if (STROKES.has(op) && !st.strokePattern) Object.assign(c, { globalAlpha: Math.min(1, st.CA), strokeStyle: st.stroke, lineWidth: Math.max(0, st.lw), lineCap: st.cap || 'butt', lineJoin: st.join || 'miter' }), c.stroke(path);
+          if (STROKES.has(op) && !st.strokePattern) (c.globalAlpha = Math.min(1, st.CA)), (c.strokeStyle = st.stroke), applyStroke(c, st), c.stroke(path);
         });
         continue;
       }
@@ -466,7 +487,7 @@ async function pdfRasterOf(pp, gone) {
         onMask(Util.transform(vp, st.ctm), (c, s) => {
           if (fill) c.fill(path, rule);
           if (stroke) {
-            c.lineWidth = Math.max(0, st.lw) + 2 / s;
+            applyStroke(c, st, 2 / s);
             c.stroke(path);
           }
         });
