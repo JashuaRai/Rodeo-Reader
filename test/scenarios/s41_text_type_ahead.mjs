@@ -88,6 +88,18 @@ export default async ({ launch }) => {
     [['Shift+Alt+ArrowUp', 'X'], ''],
     [['A', 'B', 'C', 'Control+a', 'X'], ''],
     [['A', 'B', 'C', 'Control+h', 'Control+b', 'X'], 'lineAXB'],
+    // PageUp/PageDown, ⌘Home/End, ⌃↑/↓ and ⌘Delete do nothing natively;
+    // ⇧PageUp/Down select to the ends, ⌘↑/↓ go there, ⌃←/→ to the line's
+    [['A', 'B', 'C', 'PageUp', 'X'], 'lineABCX'],
+    [['A', 'B', 'C', 'Shift+PageUp', 'X'], ''],
+    [['A', 'B', 'C', 'ArrowLeft', 'Shift+PageDown', 'X'], 'lineABX'],
+    [['A', 'B', 'C', 'Meta+Home', 'X'], 'lineABCX'],
+    [['A', 'B', 'C', 'Meta+ArrowDown', 'X'], ''],
+    [['A', 'B', 'C', 'Shift+Meta+ArrowUp', 'X'], ''],
+    [['A', 'B', 'C', 'Control+ArrowLeft', 'X'], ''],
+    [['A', 'B', 'C', 'Control+ArrowUp', 'X'], 'lineABCX'],
+    [['A', 'B', 'C', 'ArrowLeft', 'Meta+Delete', 'X'], 'lineABXC'],
+    [['A', 'B', 'C', 'ArrowLeft', 'Alt+Delete', 'X'], 'lineABX'],
     // IME, paste and deletes in order (the editor's own composition too)
     [['ime', 'paste', 'Alt+Backspace', 'Z'], 'line仮名PASTE\nZ'],
     [['A', 'ime', 'Backspace', 'paste', 'Meta+Backspace', 'Z'], 'lineA仮PASTE\nZ'],
@@ -96,4 +108,8 @@ export default async ({ launch }) => {
     console.log(keys.join(' '), JSON.stringify(during.slice(-14)), JSON.stringify(after.slice(-14)));
     assert(during === after && during.endsWith(want), `${keys.join(' ')}: during load ${JSON.stringify(during)}, after ${JSON.stringify(after)}`);
   }
+  // any other ⌃ key during the load (⌃T transpose here) is swallowed: no
+  // effect, by design (a documented limit; after loading it transposes)
+  const swallowed = await run(true, ['A', 'B', 'C', 'ArrowLeft', 'Control+t', 'X']);
+  assert(swallowed.endsWith('lineABXC'), '⌃T during load has no effect: ' + JSON.stringify(swallowed.slice(-12)));
 };

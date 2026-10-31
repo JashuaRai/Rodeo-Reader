@@ -102,9 +102,11 @@ export default async ({ launch }) => {
   await t.idle(200);
   const lines2 = await t.eval(async () => {
     const a = window.__ls, m = await (await import('./js/textmodel.js')).getTextModel(a, a.doc.pages[1], { ocr: true });
-    return m.lines.map((l) => { const cx = l.x + Math.min(l.w / 2, 30), cy = (l.top + l.bottom) / 2, A = l.angle; return { text: l.text, angle: A, base: l.baseline, x: cx * Math.cos(A) - cy * Math.sin(A), y: cx * Math.sin(A) + cy * Math.cos(A) }; });
+    return m.lines.map((l) => { const cx = l.x + Math.min(l.w / 2, 30), cy = (l.top + l.bottom) / 2, A = l.angle; return { text: l.text, angle: A, base: l.baseline, left: l.x, right: l.x + l.w, x: cx * Math.cos(A) - cy * Math.sin(A), y: cx * Math.sin(A) + cy * Math.cos(A) }; });
   });
-  const dark = (r) => t.eval(async (r) => {
+  // dark pixels in a rect, or summed over a list of rects
+  const dark = async (r) => { if (!Array.isArray(r[0])) return darkIn(r); let n = 0; for (const q of r) n += await darkIn(q); return n; };
+  const darkIn = (r) => t.eval(async (r) => {
     const { areaRegion } = await import('./js/render.js');
     const c = await areaRegion(window.__ls.doc.pages[1], { x: r[0], y: r[1], w: r[2], h: r[3] }, 3, { objects: false });
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
@@ -112,28 +114,44 @@ export default async ({ launch }) => {
     for (let i = 0; i < d.length; i += 4) if (d[i] < 160) n++;
     return n;
   }, r);
-  // [text start, line band (its own ink), neighbor band that must stay]: the
+  // [text in the line, line band (its own ink), neighbor bands that must stay]: the
   // line under an underlined one keeps that underline; the underlined line
   // takes its own underline; accents, dots of ; ! ? and tails below the
   // baseline go too, rotated or not
+  // (tight leading: 12 pt lines 12 pt apart, glyphs all but touching across
+  // both valleys; a 30 pt logo line tightly over another and small type)
   const cases = [
-    ['Neighbor', [72, 116 - 15, 270, 20], [72, 95, 270, 2.5]],
-    ['Separate', [72, 92 - 16, 270, 22], null],
-    ['gyp caf', [72, 172 - 17, 240, 23], null],
-    ['rotated', [66, 272 - 48, 180, 56], null],
+    ['Neighbor', [72, 116 - 15, 270, 20], [[72, 95, 270, 2.5]]],
+    ['Separate', [72, 92 - 16, 270, 22], []],
+    ['gyp caf', [72, 172 - 17, 240, 23], []],
+    ['rotated', [66, 272 - 48, 180, 56], []],
+    ['nationa', [72, 518, 140, 24], [[72, 543, 180, 19.5]]],
+    ['Middle line', [72, 465.8, 330, 10.4], [[72, 452, 330, 12.6], [72, 477.4, 330, 10]]],
+    ['SERVICES', [150, 567.2, 80, 9.2], [[72, 543, 180, 23.5]]],
+    // (12 pt on 10.5 pt: the upper line's descenders and the lower line's
+    // ascenders share rows, side by side; each line's ink in two rects)
+    ['jog gyp', [[72, 622.8, 162, 9.9], [72, 632.7, 66, 2.4]], [[72, 635.6, 105, 7.4], [177, 633.2, 41, 9.3]]],
+    ['macaw', [[72, 635.6, 105, 7.4], [177, 633.2, 41, 9.3]], [[72, 622.8, 162, 9.9], [72, 632.7, 66, 2.4]]],
   ];
-  for (const [start, own, keep] of cases) {
-    const l = start === 'rotated' ? lines2.find((l) => l.angle) : lines2.find((l) => !l.angle && l.text.startsWith(start));
+  // (a line's own ink is what OCR read: a letter it left out of its box, as
+  // the l of 'national' here, isn't the line's to erase)
+  for (const [start, ownRect, keeps] of cases) {
+    const l = start === 'rotated' ? lines2.find((l) => l.angle) : lines2.find((l) => !l.angle && l.text.includes(start));
     assert(l, 'page 2 line ' + start);
-    const before = await dark(own), keptBefore = keep && (await dark(keep));
+    const own = (Array.isArray(ownRect[0]) ? ownRect : [ownRect]).map((o) => (l.angle ? o : [Math.max(o[0], l.left - 1), o[1], Math.min(o[0] + o[2], l.right + 1) - Math.max(o[0], l.left - 1), o[3]]));
+    await t.eval(([y]) => { const c = window.__ls.toClient(1, 0, y); document.getElementById('viewport').scrollBy(0, c.y - 400); }, [l.y]);
+    await t.idle(100);
+    const before = await dark(own), keptBefore = [];
+    for (const k of keeps) keptBefore.push(await dark(k));
     await t.click(1, l.x, l.y, ['Alt']);
     assert(await t.eval(() => window.__ls.editor.isOpen), 'opened ' + start);
     await t.eval(() => (window.__ls.editor.active.dirtyProps = true));
     await t.key('Escape');
-    const after = await dark(own), keptAfter = keep && (await dark(keep));
-    console.log(`erase ${start}: own ink ${before} -> ${after}` + (keep ? `, neighbor ${keptBefore} -> ${keptAfter}` : ''));
+    const after = await dark(own), keptAfter = [];
+    for (const k of keeps) keptAfter.push(await dark(k));
+    console.log(`erase ${start}: own ink ${before} -> ${after}, neighbors ${keptBefore} -> ${keptAfter}`);
     assert(before > 300 && after <= 0.01 * before, `${start}: the line's own ink left after erasing: ${before} -> ${after}`);
-    if (keep) assert(keptAfter >= 0.95 * keptBefore, `${start}: the neighbor lost ink: ${keptBefore} -> ${keptAfter}`);
+    keeps.forEach((_, i) => assert(keptAfter[i] >= 0.97 * keptBefore[i], `${start}: a neighbor lost ink: ${keptBefore[i]} -> ${keptAfter[i]}`));
   }
   // phrases decide slant: quoted words italic, labels and the text between upright
   for (const { y, runs: want } of JSON.parse(src.getKeywords())) {

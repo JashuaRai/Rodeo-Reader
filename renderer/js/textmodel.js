@@ -696,8 +696,12 @@ async function rasterEdit(page, lines) {
     let below = 0;
     for (let i = 0; i <= thr; i++) below += hist[i];
     const darkInk = below < tot / 2;
+    // ink is also read a little past the OCR box's top and bottom: OCR boxes
+    // can clip a line's ascenders or descenders, and the band below ends at
+    // valleys, not at the box
+    const pad = Math.round(0.3 * lh * ws), ey0 = Math.max(0, by0 - pad), ey1 = Math.min(r.h, by1 + pad);
     const ink = new Uint8ClampedArray(r.w * r.h);
-    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+    for (let y = ey0; y < ey1; y++) for (let x = bx0; x < bx1; x++) {
       const l = lumaOf(d, (y * r.w + x) * 4);
       if (darkInk ? l <= thr : l > thr) ink[y * r.w + x] = 255;
     }
@@ -705,7 +709,7 @@ async function rasterEdit(page, lines) {
     // not glyphs: they stay out of the metrics, and only this line's own
     // underline (in its descender zone) is erased with it
     const rule = new Uint8Array(r.w * r.h), longRun = Math.round(1.5 * lh * ws);
-    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; ) {
+    for (let y = ey0; y < ey1; y++) for (let x = bx0; x < bx1; ) {
       let e = x;
       while (e < bx1 && ink[y * r.w + e]) e++;
       if (e - x >= longRun) for (let k = x; k < e; k++) (rule[y * r.w + k] = 1), (ink[y * r.w + k] = 0);
@@ -713,28 +717,69 @@ async function rasterEdit(page, lines) {
     }
     // metrics from the ink
     const rows = new Float32Array(r.h), cols = new Float32Array(r.w);
-    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (ink[y * r.w + x]) { rows[y]++; cols[x]++; }
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (ink[y * r.w + x]) { rows[y]++; if (y >= by0 && y < by1) cols[x]++; }
     let left = bx0, right = bx1 - 1;
     while (left < right && !cols[left]) left++;
     while (right > left && !cols[right]) right--;
-    // The line's band, anchored on its own OCR baseline: the baseline is the
-    // lowest dense row at or above just under it (tight leading puts the next
-    // line's capitals right below), the cap top where the text body hanging
-    // together above it ends. Marks above a gap (accents, i-dots, quotes) and
-    // the line above stay out of the band.
-    const lowest = Math.min(by1 - 1, Math.round((ln.baseline + 0.15 * lh) * ws - r.y));
+    // The line's band. Under tight leading (or past a big logo line) the OCR
+    // box takes in the neighbors' ink, so its rows are split into bands at
+    // the valleys between dense runs (the thinnest row between them), and the
+    // band whose baseline is nearest OCR's, of those holding a fair share of
+    // the ink, is this line. Its valleys bound everything below; the cap top
+    // is where the text body hanging together above its baseline ends, so
+    // accents and dots above a gap stay out of the measurements.
     let maxRow = 0;
-    for (let y = by0; y <= lowest; y++) maxRow = Math.max(maxRow, rows[y]);
-    let baseline = lowest;
-    while (baseline > by0 && rows[baseline] < maxRow * 0.4) baseline--;
-    let capTop = baseline;
-    while (capTop > by0 && rows[capTop - 1] > maxRow * 0.05) capTop--;
-    baseline += 1;
-    // the matcher sees this line only, not the neighbors' ascenders: its band
-    // ends at the thinnest row between its descenders and the next line
-    let valley = baseline;
-    for (let y = baseline; y < Math.min(by1, baseline + Math.round(0.35 * (baseline - capTop)) + 2); y++) if (rows[y] < rows[valley]) valley = y;
-    const textBox = [bx0, bx1, Math.max(by0, capTop - 2), valley + 1];
+    for (let y = ey0; y < ey1; y++) maxRow = Math.max(maxRow, rows[y]);
+    const runs = [];
+    for (let y = ey0; y < ey1; y++) {
+      if (rows[y] < 0.25 * maxRow) continue;
+      const last = runs[runs.length - 1];
+      if (last && last.end === y - 1) (last.end = y), (last.peak = Math.max(last.peak, rows[y]));
+      else runs.push({ start: y, end: y, peak: rows[y] });
+    }
+    // a valley is far thinner than the ink on both sides of it (a line's own
+    // ascenders over its x-height are not two lines)
+    const cuts = [];
+    for (let i = 1; i < runs.length; i++) {
+      let v = runs[i - 1].end + 1;
+      for (let k = v; k < runs[i].start; k++) if (rows[k] < rows[v]) v = k;
+      if (rows[v] <= 0.25 * Math.min(runs[i - 1].peak, runs[i].peak)) cuts.push(v);
+      else (runs[i].peak = Math.max(runs[i].peak, runs[i - 1].peak));
+    }
+    const ocrBase = Math.round(ln.baseline * ws - r.y);
+    const bands = [ey0 - 1, ...cuts, ey1].slice(0, -1).map((v, i, arr) => {
+      const lo = v + 1, hi = i + 1 < arr.length ? arr[i + 1] : ey1;
+      let mass = 0, top = 0, pk = lo;
+      for (let y = lo; y < hi; y++) (mass += rows[y]), rows[y] > top && ((top = rows[y]), (pk = y));
+      // the body: the dense run holding the heaviest row (a neighbor's
+      // ascenders or descenders across the valley are a run of their own)
+      let body = pk, base = pk;
+      while (body > lo && rows[body - 1] >= 0.25 * maxRow) body--;
+      while (base < hi - 1 && rows[base + 1] >= 0.25 * maxRow) base++;
+      while (body < pk && rows[body] < 0.4 * top) body++;
+      while (base > pk && rows[base] < 0.4 * top) base--;
+      return { lo, hi, mass, top, body, base: base + 1 };
+    });
+    const heaviest = Math.max(...bands.map((bd) => bd.mass));
+    const band = bands.filter((bd) => bd.mass >= 0.3 * heaviest).sort((p, q) => Math.abs(p.base - ocrBase) - Math.abs(q.base - ocrBase))[0];
+    const baseline = band.base;
+    // the retyped line sits where most columns' ink ends (a line full of
+    // descenders and parentheses has dense rows under its baseline too); a
+    // deskewed rotated line can still lean a little, so it keeps its band's
+    const bots = [];
+    if (!ln.angle) for (let x = left; x <= right; x++) for (let y = band.hi - 1; y >= band.lo; y--) if (ink[y * r.w + x]) { bots.push(y + 1); break; }
+    bots.sort((p, q) => p - q);
+    const placeBase = bots.length ? Math.max(band.body + 1, Math.min(baseline, bots[bots.length >> 1])) : baseline;
+    let capTop = baseline - 1;
+    while (capTop > band.lo && rows[capTop - 1] > band.top * 0.05) capTop--;
+    const bandLo = band.lo, bandHi = band.hi; // first and past-last rows of the band
+    // a piece of ink is wholly this line's if it stays under the line above's
+    // baseline and over the line below's body (its ascenders can rise past
+    // the valley; a glyph merged with a neighbor's reaches into its body)
+    const up = bands[bands.indexOf(band) - 1], dn = bands[bands.indexOf(band) + 1];
+    // the matcher sees this line only, not the neighbors' ascenders/descenders
+    // (and, as it was tuned on, no more than OCR's box)
+    const textBox = [bx0, bx1, Math.max(bandLo, by0, Math.min(by1 - 1, capTop - 2)), Math.min(bandHi, by1)];
     const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox });
     const famStyle = match ? familyStyle(match.family, match.bold, match.italic) : familyStyle('Helvetica');
     const size = match ? match.sizePx / ws : ln.size;
@@ -766,24 +811,30 @@ async function rasterEdit(page, lines) {
       softSum += (rs ? shapeBlur(d, r.w, r.h, [[bx0, bx1, by0, by1]], med(paperV), inkL, g) / ws : 0);
     }
     // erase: dilated ink, feathered
-    // only this line's ink: what's connected to its cap-to-baseline band (its
-    // descenders are; the next line's ascenders, inside the OCR box when the
-    // leading is tight, aren't)
-    const ty1 = textBox[3];
-    // (seeded from a third of the cap height above the cap row, where i-dots,
-    // accents and quote marks sit, to just under the baseline, where the dots
-    // of ? ; and commas that dip below it start (descenders are connected);
-    // rotated lines the same, in their frame)
-    const seedTop = Math.max(by0, capTop - Math.round(0.35 * (baseline - capTop)));
-    const seedEnd = Math.max(baseline, Math.min(ty1 - 1, baseline + Math.round(0.12 * (baseline - capTop))));
+    // only this line's ink: what's connected to its cap-to-baseline rows,
+    // within its band (descenders are; neighbors touching across a valley
+    // aren't), plus the marks a third of a cap height above the cap row
+    // (i-dots, accents, quotes) and just under the baseline (dots of ? ;,
+    // commas) whose whole piece stays near the band; rotated lines the same,
+    // in their frame
+    const cap = baseline - capTop;
+    const upper = Math.max(bandLo, ey0, capTop - Math.round(0.35 * cap)), seedEnd = Math.min(bandHi, baseline + Math.round(0.12 * cap));
     let pageInk;
-    if (ln.angle) pageInk = inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: seedTop, by1: Math.max(ty1, seedEnd), thr, darkInk });
+    // (rotated lines take all the ink in their rows, so no further than OCR's box)
+    if (ln.angle) pageInk = inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: Math.max(upper, by0), by1: Math.min(by1, Math.max(bandHi, seedEnd)), thr, darkInk });
     else {
-      pageInk = lineInk(ink, r.w, r.h, seedTop, baseline, Math.max(ty1, seedEnd + 1), seedEnd);
-      const zone = baseline + Math.round(0.45 * (baseline - capTop));
-      for (let y = baseline; y < Math.min(by1, zone); y++) for (let x = bx0; x < bx1; x++) if (rule[y * r.w + x]) pageInk[y * r.w + x] = 255;
+      pageInk = lineInk(ink, r.w, r.h, { above: bandLo, below: bandHi, capTop, baseline, upper, seedEnd, boxTop: ey0, boxBottom: ey1, upBase: up?.base, dnBody: dn?.body });
+      const zone = baseline + Math.round(0.45 * cap);
+      for (let y = baseline; y < Math.min(ey1, zone); y++) for (let x = bx0; x < bx1; x++) if (rule[y * r.w + x]) pageInk[y * r.w + x] = 255;
     }
     const fill = dilate(pageInk, reg.w, reg.h, Math.max(2, Math.round(ws * 0.6)));
+    // the widened mask never covers a neighbor's ink, or its soft edge
+    if (!ln.angle) {
+      const theirs = new Uint8ClampedArray(ink.length);
+      for (let i = 0; i < ink.length; i++) if (ink[i] && !pageInk[i]) theirs[i] = 255;
+      const near = dilate(theirs, reg.w, reg.h, 1);
+      for (let i = 0; i < fill.length; i++) if (near[i] && !pageInk[i]) fill[i] = 0;
+    }
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);
     ctxOf(pc).putImageData(filled, 0, 0);
@@ -791,7 +842,7 @@ async function rasterEdit(page, lines) {
     const style = { ...famStyle, size, color };
     if (match?.wordSpacingPx) style.wordSpacing = match.wordSpacingPx / ws;
     const text = match?.text || ln.text.trim(); // with the scan's runs of spaces
-    const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + baseline) / ws, w: (right + 1 - left) / ws };
+    const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + placeBase) / ws, w: (right + 1 - left) / ws };
     // nudge x so the rendered ink starts where the scanned ink started
     const mctx = makeCanvas(4, 4).getContext('2d');
     mctx.font = cssFont(style, size * 10);
@@ -850,49 +901,57 @@ async function refineAngle(page, lines) {
   });
 }
 
-// The ink connected (8-way) to rows [y0, y1) of a 0/255 mask, staying above
-// row yMax (the valley before the next line: tight leading makes descenders
-// touch the next line's ascenders). Pieces that start in rows [y1, y2) (dots
-// of ? and ;, commas, just under the baseline) belong too if they end above
-// yMax; the next line's ascender tips there go on down, so they don't.
-function lineInk(ink, w, h, y0, y1, yMax = h, y2 = y1) {
-  const out = new Uint8ClampedArray(w * h);
-  const grow = (seeds, mark, lo, hi) => {
-    const stack = [...seeds];
-    for (const i of seeds) mark[i] = 255;
-    while (stack.length) {
-      const i = stack.pop(), x = i % w, y = (i - x) / w;
+// A line's own ink in a 0/255 mask, by connected (8-way) pieces of ink:
+// - a piece in its cap-to-baseline rows is ours if it stays within its band
+//   [above, below) give or take a tail (descenders, ascender tips), or at
+//   least under the line above's baseline (upBase) and over the line below's
+//   body (dnBody); one that
+//   runs on into a neighbor (tight leading makes glyphs touch) gives only its
+//   part inside the band, and only if it reaches the line's body (a
+//   neighbor's descender dipping into our cap rows doesn't);
+// - a mark in [upper, capTop) or [baseline, seedEnd) (i-dots, accents,
+//   quotes; dots of ? ;, commas) is ours if it stays within reach of the band.
+// Pieces cut by the edge of the window read (past the OCR box) go on into a
+// neighbor, so they aren't.
+function lineInk(ink, w, h, { above, below, capTop, baseline, upper, seedEnd, boxTop, boxBottom, upBase, dnBody }) {
+  const out = new Uint8ClampedArray(w * h), seen = new Uint8Array(w * h), cap = baseline - capTop;
+  const tail = Math.max(2, Math.round(0.2 * cap)), reach = Math.round(0.45 * cap), core = capTop + Math.round(0.4 * cap);
+  const pieceAt = (i0) => {
+    const px = [i0];
+    seen[i0] = 1;
+    let top = h, low = 0, seed = false, body = false, mark = false;
+    for (let n = 0; n < px.length; n++) {
+      const i = px[n], x = i % w, y = (i - x) / w;
+      top = Math.min(top, y);
+      low = Math.max(low, y);
+      if (y >= capTop && y < baseline) seed = true;
+      if (y >= core && y < baseline) body = true;
+      if ((y >= upper && y < capTop) || (y >= baseline && y < seedEnd)) mark = true;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const xx = x + dx, yy = y + dy, j = yy * w + xx;
-        if (xx >= 0 && yy >= lo && xx < w && yy < hi && ink[j] && !mark[j]) (mark[j] = 255), stack.push(j);
+        if (xx >= 0 && yy >= 0 && xx < w && yy < h && ink[j] && !seen[j]) (seen[j] = 1), px.push(j);
       }
     }
+    return { px, top, low, seed, body, mark, cut: top <= boxTop || low >= boxBottom - 1 };
   };
-  const band = [];
-  for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) band.push(y * w + x);
-  grow(band, out, y0, yMax);
-  for (let y = y1; y < y2; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    if (!ink[i] || out[i]) continue;
-    const piece = new Uint8ClampedArray(w * h);
-    grow([i], piece, y0, h);
-    let low = 0;
-    for (let j = 0; j < piece.length; j++) if (piece[j]) low = Math.max(low, (j - (j % w)) / w);
-    for (let j = 0; j < piece.length; j++) if (piece[j]) out[j] = low < yMax ? 255 : out[j] || 1; // 1: seen, not ours
+  for (let y = Math.min(upper, capTop); y < Math.max(baseline, seedEnd); y++) for (let x = 0; x < w; x++) {
+    const i0 = y * w + x;
+    if (!ink[i0] || seen[i0]) continue;
+    const p = pieceAt(i0);
+    const inside = !p.cut && p.top >= Math.min(above - tail, upBase ?? h) && p.low < Math.max(below + tail, dnBody ?? 0);
+    if (p.seed && inside) for (const i of p.px) out[i] = 255;
+    else if (p.seed && p.body) for (const i of p.px) { const yy = (i - (i % w)) / w; if (yy >= above && yy < below) out[i] = 255; }
+    else if (!p.seed && p.mark && !p.cut && p.top >= capTop - reach && p.low < below) for (const i of p.px) out[i] = 255;
   }
-  // a stroke of ours that runs on past yMax (a descender's tail) and ends
-  // soon is ours too; one that goes on (the next line's ascender) isn't
-  const tail = Math.max(2, Math.round(0.2 * (y1 - y0)));
-  for (let x = 0; x < w && yMax < h; x++) {
-    const i = yMax * w + x;
-    if (!ink[i] || out[i] || ![-1, 0, 1].some((dx) => out[(yMax - 1) * w + x + dx] === 255)) continue;
-    const piece = new Uint8ClampedArray(w * h);
-    grow([i], piece, yMax, h);
-    let low = 0;
-    for (let j = 0; j < piece.length; j++) if (piece[j]) low = Math.max(low, (j - (j % w)) / w);
-    for (let j = 0; j < piece.length; j++) if (piece[j]) out[j] = low < yMax + tail ? 255 : out[j] || 1;
+  // past the valley above (under the line above's baseline): dots and accents
+  // with this line's ink right under them
+  if (upBase != null) for (let y = Math.max(upBase, capTop - reach); y < Math.min(upper, capTop); y++) for (let x = 0; x < w; x++) {
+    const i0 = y * w + x;
+    if (!ink[i0] || seen[i0]) continue;
+    const p = pieceAt(i0);
+    if (p.cut || p.top < upBase || p.low >= capTop) continue;
+    if (p.px.some((i) => { for (let k = 1; k <= reach && i + k * w < out.length; k++) if (out[i + k * w]) return true; return false; })) for (const i of p.px) out[i] = 255;
   }
-  for (let j = 0; j < out.length; j++) if (out[j] === 1) out[j] = 0;
   return out;
 }
 

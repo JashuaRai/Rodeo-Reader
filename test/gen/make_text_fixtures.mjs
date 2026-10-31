@@ -167,6 +167,22 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
       mx += (it ? hvo : hv).widthOfTextAtSize(text + ' ', 14);
     }
   }
+  // tight leading on both sides (12 pt type on 12 pt), and a big logo line
+  // over a second one 20 pt below (its t reaches the first's baseline) and
+  // small bold type
+  const hb = await vec.embedFont(StandardFonts.HelveticaBold);
+  q.drawText('Upper line with descenders gypqj gypqj', { x: 72, y: 330, size: 12, font: hv });
+  q.drawText('Middle line ascenders bdfhkl and gypqj', { x: 72, y: 318, size: 12, font: hv });
+  q.drawText('Lower line ascenders bdfhklt below', { x: 72, y: 306, size: 12, font: hv });
+  q.drawText('national', { x: 72, y: 250, size: 30, font: hv });
+  q.drawText('government', { x: 72, y: 230, size: 30, font: hv });
+  // (right-aligned under it, as in the real logo)
+  q.drawText('SERVICES', { x: 72 + hv.widthOfTextAtSize('government', 30) - hb.widthOfTextAtSize('SERVICES', 11), y: 217, size: 11, font: hb });
+  // ascenders and descenders sharing rows (12 pt on 10.5 pt): the upper
+  // line's descenders are left of the lower line's ascenders, which rise
+  // past the valley between the two
+  q.drawText('gyp jog gyp more summer sun', { x: 72, y: 160, size: 12, font: hv });
+  q.drawText('case macaw ocean If lift hill', { x: 72, y: 149.5, size: 12, font: hv });
   const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
   writeFileSync(tmp + '/v.pdf', await vec.save());
   // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)

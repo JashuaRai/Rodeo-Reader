@@ -1739,7 +1739,7 @@ function startTypeAhead() {
       const op = typeAheadOp(e);
       if (!op) return;
       e.preventDefault();
-      ops.push(op);
+      if (!op.swallow) ops.push(op);
     });
     ta.addEventListener('beforeinput', (e) => {
       const t = e.inputType;
@@ -1770,28 +1770,45 @@ function startTypeAhead() {
   setTimeout(() => typeAhead?.ta === ta && !editor.isOpen && ta.focus({ preventScroll: true }));
 }
 // What a key does to a contentEditable (Chromium on macOS, measured): caret
-// moves and selections for Selection.modify, deletes, select all.
+// moves and selections for Selection.modify, deletes, select all. Keys with
+// no effect there (PageUp/PageDown, ⌘Home/End, ⌃↑/↓, ⌘Delete) are swallowed,
+// and so is any other ⌃ combination or modified navigation/editing key not
+// listed here (⌃T transpose, ⌃O open line, ⌃Y yank: not replayed, a known
+// limit). ⌥ with a letter types a character, other ⌘ keys go to the menu.
 const ARROWS = { ArrowLeft: ['backward', 'character'], ArrowRight: ['forward', 'character'], ArrowUp: ['backward', 'line'], ArrowDown: ['forward', 'line'] };
 const EMACS = { a: ['backward', 'paragraphboundary'], e: ['forward', 'paragraphboundary'], b: ['backward', 'character'], f: ['forward', 'character'], p: ['backward', 'line'], n: ['forward', 'line'] };
+const EDIT_KEYS = /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown|Backspace|Delete)$/;
+const SWALLOW = { swallow: true };
 function typeAheadOp(e) {
   const nav = e.shiftKey ? 'extend' : 'move', k = e.key, low = k.toLowerCase();
   if (e.ctrlKey && !e.metaKey && !e.altKey) {
     if (EMACS[low]) return { nav, dir: EMACS[low][0], unit: EMACS[low][1] };
     if (low === 'h' || low === 'd') return { back: low === 'h', unit: 'character' };
     if (low === 'k') return { back: false, unit: 'paragraphboundary' };
-    return null;
+    if (k === 'ArrowLeft' || k === 'ArrowRight') return { nav, dir: k === 'ArrowLeft' ? 'backward' : 'forward', unit: 'lineboundary' };
+    return SWALLOW;
   }
-  if (e.metaKey && low === 'a') return { selectAll: true };
-  // Home/End go to the line's ends; with ⇧ they select to the document's
-  if (k === 'Home' || k === 'End') return { nav, dir: k === 'Home' ? 'backward' : 'forward', unit: e.shiftKey ? 'documentboundary' : 'lineboundary' };
+  if (e.metaKey && !e.ctrlKey && low === 'a') return { selectAll: true };
+  if (!EDIT_KEYS.test(k)) return e.ctrlKey ? SWALLOW : null;
+  if (e.ctrlKey) return SWALLOW;
+  // Home/End go to the line's ends; with ⇧ they select to the document's;
+  // PageUp/PageDown only select (with ⇧) to the document's ends
+  if (k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') {
+    const dir = k === 'Home' || k === 'PageUp' ? 'backward' : 'forward';
+    if (e.metaKey || e.altKey || (!e.shiftKey && k.startsWith('Page'))) return SWALLOW;
+    return { nav, dir, unit: e.shiftKey ? 'documentboundary' : 'lineboundary' };
+  }
   if (ARROWS[k]) {
     let [dir, unit] = ARROWS[k];
+    if (e.metaKey && e.altKey) return SWALLOW;
     if (e.metaKey) unit = unit === 'line' ? 'documentboundary' : 'lineboundary';
     else if (e.altKey) unit = unit === 'line' ? (e.shiftKey ? 'paragraph' : 'paragraphboundary') : 'word';
     return { nav, dir, unit };
   }
-  if (k === 'Backspace' || k === 'Delete') return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
-  return null;
+  // Backspace / Delete; ⌘Delete does nothing natively
+  if (k === 'Delete' && e.metaKey) return SWALLOW;
+  if (e.metaKey && e.altKey) return SWALLOW;
+  return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
 }
 function flushTypeAhead() {
   if (!typeAhead || !editor.isOpen) return;
