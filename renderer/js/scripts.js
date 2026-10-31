@@ -281,6 +281,9 @@ function outsideSubset(ast, src, okField = new Set(), okArray = new Set()) {
         // anything else on it can be a global, a function among them
         if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : calls.has(n) ? looked.add(n.object) : no('this.name other than a field method call');
         else if (isTarget(n) && !calls.has(n)) no(`event.${n.property.name} other than a field method call`);
+        // the rest of event only for values that name nothing renamed
+        // (event.targetName is the field's name)
+        else if (!n.computed && n.object.type === 'Identifier' && n.object.name === 'event' && !isTarget(n) && !EVENT_PROPS.has(n.property.name)) no(`event.${n.property.name}`);
         break;
       case 'ThisExpression':
         // `this` as a value can be the global object under another name
@@ -550,6 +553,7 @@ const PURE_CALLS = /^(AFSimple_Calculate|AFNumber_(Format|Keystroke)|AF(Percent|
 const DOC_METHODS = new Set(['getField', 'getArray', 'setFocus', 'setItems', 'buttonGetCaption', 'buttonSetCaption', 'clearItems', 'getItemAt', 'insertItemAt', 'deleteItemAt', 'isBoxChecked', 'checkThisBox', 'resetForm', 'calculateNow']);
 const VALUE_METHODS = new Set(['toFixed', 'toString', 'toUpperCase', 'toLowerCase', 'indexOf', 'substring', 'substr', 'slice', 'split', 'join', 'replace', 'trim', 'charAt', 'push', 'pop']);
 const APP_CALLS = new Set(['alert', 'beep']);
+const EVENT_PROPS = new Set(['value', 'change', 'changeEx', 'willCommit', 'rc', 'selStart', 'selEnd', 'keyDown', 'modifier', 'shift', 'commitKey', 'fieldFull', 'richChange', 'richChangeEx', 'richValue', 'name', 'type']);
 const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__', 'stack', 'callee', 'caller']);
 // Object.prototype's names and the Acrobat document's (it is the global object)
 const RESERVED_NAMES = new Set([

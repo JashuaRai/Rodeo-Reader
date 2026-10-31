@@ -599,6 +599,10 @@ for (const [name, js] of [
   ['arrdoc', 'function f(){return 20;} var fld=getField("output"); var result=fld.getArray()[0].doc;'],
   ['arridx', 'function f(){return 20;} var i=0; var result=getField("output").getArray()[i].name;'],
   ['arralias', 'function f(){return 20;} var fld=getField("output"); var a=fld.getArray(); var b=a; var result=b[0].name;'],
+  // event members other than plain values: the field's name, anything unknown
+  ['targetname', 'function f(){return event.targetName.length;} var result=1;'],
+  ['alerttarget', 'function f(){return 20;} app.alert(event.targetName); var result=1;'],
+  ['eventunknown', 'function f(){return 20;} var result=event.foo;'],
   // a document declaring a name objects look up themselves (combined with itself)
   ['reserved', 'function toString(){return "x";} var result=1;'],
 ]) {
