@@ -7,7 +7,7 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsRewrite } from './scripts.js';
+import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -1003,7 +1003,11 @@ async function finishCatalog(st, doc, flatten) {
     // a name it declares that an earlier source declares or reads (that one
     // would start seeing it), or reads that an earlier source declares (it
     // would start seeing that one): its own gets a new name either way
-    const shadowed = [...free].filter((f) => declared.has(f));
+    // (a standard name an earlier source binds isn't renamed: that source
+    // can't be renamed safely, and this one's reads are of the standard one)
+    const shadowed = [...free].filter((f) => declared.has(f) && !jsIsStandard(f));
+    const lost = [...free].filter((f) => declared.has(f) && jsIsStandard(f));
+    if (lost.length) conflicts.push(`${lost.join(', ')} (another document binds this standard name)`), (s.warned = true);
     const clash = [...[...mine].filter((f) => declared.has(f) || freeRead.has(f)), ...shadowed];
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can

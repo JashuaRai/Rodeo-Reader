@@ -643,6 +643,11 @@ for (const [file, doc, open, calc] of [
 for (const [file, js, calc] of [
   ['struct_free_a.pdf', 'var total = 5;', 'event.value = total;'],
   ['struct_free_b.pdf', null, 'event.value = typeof total === "undefined" ? 7 : total;'],
+  // ... but a standard name: one document binding it at all (var Math;)
+  ['struct_stdmath_a.pdf', 'var Math;', 'event.value = Math.PI;'],
+  ['struct_stdmath_b.pdf', null, 'event.value = typeof Math === "undefined" ? 7 : Math.PI;'],
+  ['struct_stdparse_a.pdf', 'var parseInt;', 'event.value = 1;'],
+  ['struct_stdparse_b.pdf', null, 'event.value = parseInt("7");'],
 ]) {
   const d = await PDFDocument.create();
   const o = d.getForm().createTextField('result');
@@ -808,4 +813,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_oaname_a/b.pdf struct_bookmark_a.pdf struct_declopen_a.pdf struct_declnext_b.pdf struct_free_a/b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_oaname_a/b.pdf struct_bookmark_a.pdf struct_declopen_a.pdf struct_declnext_b.pdf struct_free_a/b.pdf struct_stdmath_a/b.pdf struct_stdparse_a/b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

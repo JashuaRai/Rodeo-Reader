@@ -366,7 +366,12 @@ export function jsAnalyze(src) {
   const kindOf = (e) => (isFn(e) ? 'fn' : fieldCall(e) ? 'field' : arrayCall(e) ? 'array' : 'other');
   const aliases = []; // [name, name it is set from]
   const aliasOf = (to, e) => e?.type === 'Identifier' && aliases.push([to, e.name]);
+  const bound = new Set(); // every name it binds, in any scope, initialized or not
   const vars = (n) => {
+    if (n.type === 'VariableDeclarator') patternNames(n.id, bound);
+    if ((n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ClassDeclaration' || n.type === 'ClassExpression') && n.id) bound.add(n.id.name);
+    if (n.type === 'CatchClause') patternNames(n.param, bound);
+    if (isFn(n)) n.params.forEach((q) => patternNames(q, bound));
     if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier') aliasOf(n.id.name, n.init);
     if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') aliasOf(n.left.name, n.right);
     if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque), n.init && n.id.type === 'Identifier' && put(n.id.name, kindOf(n.init));
@@ -403,7 +408,8 @@ export function jsAnalyze(src) {
     children(n).forEach(elems);
   };
   elems(ast);
-  return { declared, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  for (const f of declared) bound.add(f); // (and assignments to undeclared names)
+  return { declared, bound, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -529,9 +535,11 @@ export function jsDocUnsafe(all, clash) {
   if (all.some((x) => clash.some((f) => x.words.has(f)))) return 'a string with a clashing name';
   // x[key] with a computed key on anything but a plain variable can reach any name
   if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v) && !arrays.has(v)))) return 'x[...] with a computed key';
-  // the allow-list trusts these names to be the viewer's own
-  const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
-  if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
+  // the allow-list trusts these names to be the viewer's own, and other
+  // documents' scripts read them as such: binding one at all (var Math;,
+  // a parameter...) changes both
+  const trusted = all.flatMap((x) => [...x.bound]).find(jsIsStandard);
+  if (trusted) return `it binds ${trusted}, a standard or viewer name`;
   // a function's source shows the renamed names, and a renamed function its
   // new name, to anything that reads it as a value (f.name, String(f),
   // "" + f, var g = f, ...): a name that holds one of the document's
@@ -591,6 +599,9 @@ const RESERVED_NAMES = new Set([
   'modDate', 'numFields', 'numPages', 'pageNum', 'path', 'producer', 'subject', 'title', 'URL', 'zoom', 'zoomType',
 ]);
 const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval']);
+// Names the language or the viewer provides (or the allow-list trusts).
+const STANDARD_GLOBALS = new Set(['Math', 'Array', 'Object', 'Date', 'RegExp', 'JSON', 'Boolean', 'Number', 'String', 'Symbol', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Proxy', 'Reflect', 'Function', 'eval', 'undefined', 'NaN', 'Infinity', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURI', 'decodeURI', 'encodeURIComponent', 'decodeURIComponent', 'escape', 'unescape', 'arguments']);
+export const jsIsStandard = (name) => STANDARD_GLOBALS.has(name) || /^AF/.test(name) || PURE_CALLS.test(name) || DOC_METHODS.has(name) || VIEWER_OBJECTS.has(name) || GLOBAL_ALIASES.has(name) || BANNED_GLOBALS.has(name);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 
