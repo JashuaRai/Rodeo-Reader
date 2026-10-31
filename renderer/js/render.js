@@ -224,14 +224,16 @@ async function pdfRasterOf(pp, gone) {
   // Strokes: every cell a stroke touches is ink, however little of it (the
   // 0.5 pt dashes of a dotted rule cover a quarter of a cell or less, while
   // its gaps stay clear): drawn on a scratch canvas, made opaque wherever
-  // drawn, then put through the soft mask and merged. Hairlines are at least
-  // one cell across, whichever way the transform squeezes them. Strokes in a
-  // row under the same soft mask are drawn together and merged at once,
-  // before anything else goes on the mask.
+  // drawn, then put through the soft mask and merged at the stroke's
+  // opacity. Hairlines are at least one cell across, whichever way the
+  // transform squeezes them. Opaque strokes in a row with no soft mask are
+  // drawn together and merged at once, before anything else goes on the
+  // mask; any other stroke is merged on its own, so overlapping faint ones
+  // add up the way the page paints them.
   let scratch = null, pending = null;
-  const flushStrokes = () => {
+  const flushStrokes = (smask = null, alpha = 1) => {
     if (!pending) return;
-    const { x0, y0, smask } = pending, w = pending.x1 - x0, h = pending.y1 - y0, sc = scratch.getContext('2d');
+    const { x0, y0 } = pending, w = pending.x1 - x0, h = pending.y1 - y0, sc = scratch.getContext('2d');
     pending = null;
     sc.save();
     sc.setTransform(1, 0, 0, 1, 0, 0);
@@ -240,7 +242,10 @@ async function pdfRasterOf(pp, gone) {
     for (let k = 0; k < 6; k++) sc.drawImage(scratch, x0, y0, w, h, x0, y0, w, h);
     if (smask) (sc.globalCompositeOperation = 'destination-in'), sc.drawImage(smask.canvas, x0, y0, w, h, x0, y0, w, h);
     sc.restore();
+    mx.save();
+    mx.globalAlpha = alpha;
     mx.drawImage(scratch, x0, y0, w, h, x0, y0, w, h);
+    mx.restore();
     sc.clearRect(0, 0, mask.width, mask.height);
   };
   const strokeOnMask = (t, path, mm) => {
@@ -254,9 +259,9 @@ async function pdfRasterOf(pp, gone) {
     const x0 = Math.max(0, Math.floor(Math.min(...pts.map((q) => q[0])) - ext)), x1 = Math.min(mask.width, Math.ceil(Math.max(...pts.map((q) => q[0])) + ext));
     const y0 = Math.max(0, Math.floor(Math.min(...pts.map((q) => q[1])) - ext)), y1 = Math.min(mask.height, Math.ceil(Math.max(...pts.map((q) => q[1])) + ext));
     if (x1 <= x0 || y1 <= y0) return;
-    // a stroke clip is applied to everything on the scratch: drawn alone
-    const alone = strokeClips().length > 0;
-    if (pending && (alone || pending.smask !== st.smask)) flushStrokes();
+    // (a stroke clip is applied to everything on the scratch, too)
+    const alpha = Math.min(1, st.CA), alone = alpha < 1 || !!st.smask || strokeClips().length > 0;
+    if (alone) flushStrokes();
     scratch ||= makeCanvas(mask.width, mask.height);
     const sc = scratch.getContext('2d');
     drawClipped(sc, t, (c) => {
@@ -266,8 +271,8 @@ async function pdfRasterOf(pp, gone) {
       c.stroke(path);
     });
     if (alone) keepStrokes(sc);
-    pending = pending ? { ...pending, x0: Math.min(pending.x0, x0), y0: Math.min(pending.y0, y0), x1: Math.max(pending.x1, x1), y1: Math.max(pending.y1, y1) } : { x0, y0, x1, y1, smask: st.smask };
-    if (alone) flushStrokes();
+    pending = pending ? { x0: Math.min(pending.x0, x0), y0: Math.min(pending.y0, y0), x1: Math.max(pending.x1, x1), y1: Math.max(pending.y1, y1) } : { x0, y0, x1, y1 };
+    if (alone) flushStrokes(st.smask, alpha);
   };
   // decoded images (their alpha says where they hide what's under them).
   // pdf.js sends them after the operator list; objs.get with a callback is
@@ -527,13 +532,16 @@ async function pdfRasterOf(pp, gone) {
         });
         continue;
       }
-      // vector ink: a stroke's band, an opaque fill's area, where the clip
-      // and a soft mask show them; not highlights (translucent or blended),
-      // or white/paper-colored fills
-      const fill = FILLS.has(op) && !st.pattern && st.ca >= 0.9 && normal() && !light(st.fill);
-      const stroke = STROKES.has(op) && !st.strokePattern && st.CA >= 0.9 && normal() && !light(st.stroke);
+      // vector ink: a stroke's band, a fill's area, where the clip and a soft
+      // mask show them, put on the mask at their opacity (ca / CA) the way
+      // the page paints them; a cell is ink where more than a quarter of it
+      // shows (see below): so a 20% highlight or rule is not, a 50% one or
+      // two 20% ones on top of each other are. Not blended marks, or white /
+      // paper-colored ones.
+      const fill = FILLS.has(op) && !st.pattern && st.ca > 0 && normal() && !light(st.fill);
+      const stroke = STROKES.has(op) && !st.strokePattern && st.CA > 0 && normal() && !light(st.stroke);
       if ((fill || stroke) && mm) {
-        if (fill) onMask(Util.transform(vp, st.ctm), (c) => c.fill(path, rule));
+        if (fill) onMask(Util.transform(vp, st.ctm), (c) => ((c.globalAlpha = Math.min(1, st.ca)), c.fill(path, rule)));
         if (stroke) strokeOnMask(Util.transform(vp, st.ctm), path, mm);
         inked = true;
       }
@@ -572,10 +580,12 @@ async function pdfRasterOf(pp, gone) {
         tx = x1;
         continue;
       }
-      const filled = [0, 2, 4, 6].includes(st.tr) && st.ca >= 0.1 && !light(st.fill), stroked = [1, 2, 5, 6].includes(st.tr) && st.CA >= 0.1 && !light(st.stroke);
+      // (at their opacity, as fills and strokes are)
+      const filled = [0, 2, 4, 6].includes(st.tr) && st.ca > 0 && !light(st.fill), stroked = [1, 2, 5, 6].includes(st.tr) && st.CA > 0 && !light(st.stroke);
+      const alpha = Math.min(1, Math.max(filled ? st.ca : 0, stroked ? st.CA : 0));
       if ((filled || stroked) && normal() && q) {
-        vectorText.push(bounds(q));
-        onMask([1, 0, 0, 1, 0, 0], glyphs);
+        if (alpha > 0.25) vectorText.push(bounds(q));
+        onMask([1, 0, 0, 1, 0, 0], (c) => ((c.globalAlpha = alpha), glyphs(c)));
         inked = true;
       }
       tx = x1;
@@ -588,7 +598,8 @@ async function pdfRasterOf(pp, gone) {
   if (inked) {
     const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);
     let n = 0;
-    // ink that more than a quarter of shows through what's painted over it
+    // ink: more than a quarter of it shows, after its own opacity, soft
+    // masks and what's painted over it (the one opacity rule for every mark)
     for (let i = 0; i < cells.length; i++) if (d[i * 4 + 3] > 64) (cells[i] = 1), n++;
     if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / cells.length };
   }

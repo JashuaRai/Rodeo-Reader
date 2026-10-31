@@ -331,9 +331,17 @@ pages=[scan,                                                            # A dire
  scan+b'0 G 20 w 1 M 100 300 m 300 330 l 100 360 l S',                  # Q ... miter limit 1
  scan+b'q /CA0 gs 0 G 30 w 100 400 m 500 400 l S Q',                     # R ... CA 0
  scan+b'q 1 0 0 1 0.75 0 cm 0 G 0.5 w [0.5 1.5] 0 d 100 400 m 500 400 l S Q', # S a dotted rule: dashes under a cell, astride cells
- scan+b'q 1 0 0 0.005 0 399.5 cm 0 G 0 w 100 100 m 500 100 l S Q']      # T a hairline squeezed flat by its transform
+ scan+b'q 1 0 0 0.005 0 399.5 cm 0 G 0 w 100 100 m 500 100 l S Q',     # T a hairline squeezed flat by its transform
+ # one opacity rule for every mark, as painted: ink where more than a quarter shows
+ scan+b'q /CA5 gs 0 G 30 w 100 400 m 500 400 l S Q',                     # U a 50% rule: ink
+ scan+b'q /CA5 gs /Pattern CS /Blk SCN 30 w 100 400 m 500 400 l S Q',   # V ... as a pattern stroke: ink
+ scan+b'q /CA2 gs 0 G 30 w 100 400 m 500 400 l S Q',                     # W a 20% rule: not ink (as N)
+ scan+b'q /CA2 gs 0 G 30 w 100 400 m 500 400 l S 100 400 m 500 400 l S Q', # X two 20% rules on top of each other: ink
+ scan+b'q /M20 gs 0 G 30 w 100 400 m 500 400 l S Q',                     # Y a rule under a 20% soft mask: not ink
+ scan+b'q /M20 gs 0 G 30 w 100 400 m 500 400 l S 100 400 m 500 400 l S Q', # Z ... twice: ink
+ scan+b'q /F5 gs 0 g 100 385 400 30 re f Q']                             # AA a 50% fill: ink
 for c in pages:
-  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol,Blk=blk),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'),CA0=Dictionary(CA=0),CA2=Dictionary(CA=0.2))); pg.Contents=Stream(p,c)
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol,Blk=blk),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'),CA0=Dictionary(CA=0),CA2=Dictionary(CA=0.2),CA5=Dictionary(CA=0.5),F5=Dictionary(ca=0.5),M20=Dictionary(SMask=Dictionary(S=Name.Luminosity,G=Stream(p,b'.2 g 0 0 612 792 re f',Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=Dictionary(),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray)))))); pg.Contents=Stream(p,c)
 p.save('${PT}'); print(json.dumps(1))`);
   const q = await launch(PT);
   const pt = await q.eval(async () => {
@@ -361,7 +369,8 @@ p.save('${PT}'); print(json.dumps(1))`);
     return out;
   });
   console.log('patterns', JSON.stringify(pt));
-  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch, dashed, mitered, clear, faint, opaque, plainDash, plainMiter, plainClear, dotted, squeezed] = pt;
+  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch, dashed, mitered, clear, faint, opaque, plainDash, plainMiter, plainClear, dotted, squeezed, ...op] = pt;
+  assert(JSON.stringify(op.map((r) => r.dash)) === JSON.stringify([0, 0, 150, 0, 150, 0, 0]), 'marks are not ink by how much of them shows (50% rule, 50% pattern stroke, 20% rule, two 20% rules, 20% soft mask once / twice, 50% fill): ' + JSON.stringify(op.map((r) => r.dash)));
   assert(dotted.dash === 0 && squeezed.dash === 0, 'a dotted rule (dashes smaller than a cell) / a hairline under a flattening transform is not ink: ' + JSON.stringify([dotted, squeezed]));
   assert(plainDash.dash === 0 && plainDash.gap === 150 && plainMiter.tip === 150 && plainClear.dash === 150, 'plain strokes ignore dash / miter limit / CA: ' + JSON.stringify([plainDash, plainMiter, plainClear]));
   assert(dashed.dash === 0 && dashed.gap === 150, 'a dashed pattern stroke protects its gaps (or not its dashes): ' + JSON.stringify(dashed));
