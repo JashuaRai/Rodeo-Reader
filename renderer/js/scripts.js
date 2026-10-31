@@ -411,54 +411,45 @@ export function jsAnalyze(src) {
   elems(ast);
   for (const f of declared) bound.add(f); // (and assignments to undeclared names)
   // Global names whose declaration can leave the viewer's own value in place
-  // (a var keeps a host property of that name until it is assigned): unsafe
-  // to rename unless every declaration of it is a top-level function, a
-  // top-level let/const, or a top-level var whose value nothing could have
-  // read around: no mention of the name before it (or in its value) and
-  // nothing but pure computation before it (see pureCall). `varDecl`: names
-  // that rest on such a var (whether other scripts may read it, the caller
-  // decides).
+  // (a var keeps a host property of that name until it is assigned), so
+  // renaming it can show a different value: unsafe unless every declaration
+  // of it is a top-level function, a top-level let/const, or a top-level var
+  // with a constant value (see constant) after nothing but such declarations
+  // and functions, so nothing in the script runs or throws before it.
+  // `varDecl`: names that rest on such a var (where it may be, and who may
+  // read it, the caller decides). `triggers`: the script can start field
+  // calculations or other scripts (calculateNow, a field method, a field or
+  // event.value write, AF* formatting, app...).
   const unsafeDecl = new Set([...declared].filter((f) => !declaredBy.has(f))), varDecl = new Set();
   const nodesOf = (n, out = []) => (out.push(n), children(n).forEach((c) => nodesOf(c, out)), out);
-  const all = nodesOf(ast);
-  const mentions = (name, end) => all.some((n) => n.type === 'Identifier' && n.name === name && n.start < end);
-  // anything but a pure computation (calculateNow, a field write, one of the
-  // document's own functions...) can run scripts that read the name first
-  const pureCall = (n) => {
-    const f = n.callee;
-    if (n.type === 'NewExpression') return f.type === 'Identifier' && f.name === 'Array';
-    if (f.type === 'Identifier') return ['Number', 'String', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'AFMakeNumber', 'getField', 'getArray'].includes(f.name);
-    if (f.type !== 'MemberExpression' || f.computed) return false;
-    const o = f.object, m = f.property.name;
-    if (o.type === 'Identifier' && o.name === 'Math') return true;
-    if (o.type === 'Identifier' && o.name === 'util') return ['printf', 'printd', 'printx', 'scand'].includes(m);
-    return m === 'getField' || m === 'getArray' || VALUE_METHODS.has(m);
-  };
-  const ownCall = (end) => all.some((n) => n.start < end && (((n.type === 'CallExpression' || n.type === 'NewExpression') && !pureCall(n)) || ((n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression') || (n.type === 'UpdateExpression' && n.argument.type === 'MemberExpression'))));
   const nested = (n) => {
     if (n.type === 'FunctionDeclaration') return unsafeDecl.add(n.id.name); // (in a block: Annex B, a var until the block runs)
     if (isFn(n)) return;
     if (n.type === 'VariableDeclaration' && n.kind === 'var') n.declarations.forEach((d) => patternNames(d.id, unsafeDecl));
     children(n).forEach(nested);
   };
+  let quiet = true; // nothing so far can run code or throw
   for (const st of ast.body) {
-    if (st.type === 'FunctionDeclaration') continue;
-    if (st.type === 'VariableDeclaration' && st.kind === 'var') {
+    if (st.type === 'FunctionDeclaration' || st.type === 'EmptyStatement') continue;
+    if (st.type === 'VariableDeclaration') {
       for (const d of st.declarations) {
-        const name = d.id.name;
-        if (!d.init || mentions(name, d.id.start) || nodesOf(d.init).some((n) => n.type === 'Identifier' && n.name === name) || ownCall(d.end)) unsafeDecl.add(name);
-        else varDecl.add(name);
+        const still = !d.init || constant(d.init);
+        if (st.kind === 'var') (quiet && d.init && constant(d.init) ? varDecl : unsafeDecl).add(d.id.name);
+        if (!still) quiet = false;
         if (d.init) nested(d.init);
       }
       continue;
     }
-    if (st.type === 'VariableDeclaration') {
-      st.declarations.forEach((d) => d.init && nested(d.init));
-      continue;
-    }
+    quiet = false;
     children(st).forEach(nested);
   }
-  return { declared, bound, unsafeDecl, varDecl, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  const trigger = (f) => {
+    const name = f.type === 'Identifier' ? f.name : f.type === 'MemberExpression' && !f.computed ? f.property.name : null;
+    if (f.type === 'MemberExpression' && f.object.type === 'Identifier' && f.object.name === 'app') return true;
+    return !!name && ((DOC_METHODS.has(name) && name !== 'getField' && name !== 'getArray') || (/^AF/.test(name) && name !== 'AFMakeNumber'));
+  };
+  const triggers = nodesOf(ast).some((n) => (n.type === 'CallExpression' && trigger(n.callee)) || (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression') || (n.type === 'UpdateExpression' && n.argument.type === 'MemberExpression'));
+  return { declared, bound, unsafeDecl, varDecl, triggers, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -610,6 +601,22 @@ export function jsDocUnsafe(all, clash) {
     if (notPlain) return `a method call on ${notPlain}, not only a plain value`;
   }
   return '';
+}
+
+// An expression that reads, calls and throws nothing: literals and operators,
+// arrays and objects of them.
+function constant(e) {
+  switch (e.type) {
+    case 'Literal': return !e.bigint;
+    case 'TemplateLiteral': return !e.expressions.length;
+    case 'UnaryExpression': return e.operator !== 'delete' && constant(e.argument);
+    case 'BinaryExpression': return e.operator !== 'in' && e.operator !== 'instanceof' && constant(e.left) && constant(e.right);
+    case 'LogicalExpression': return constant(e.left) && constant(e.right);
+    case 'ConditionalExpression': return constant(e.test) && constant(e.consequent) && constant(e.alternate);
+    case 'ArrayExpression': return e.elements.every((x) => x && constant(x));
+    case 'ObjectExpression': return e.properties.every((p) => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && !p.shorthand && constant(p.value));
+    default: return false;
+  }
 }
 
 // An expression that can only be a literal, an object or array it builds, a

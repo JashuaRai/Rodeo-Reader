@@ -259,9 +259,10 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
     await t.close();
   }
 
-  // a var a script that runs earlier reads (or calls a function reading it)
-  // can't be renamed: Save warns
-  for (const file of ['struct_order_b.pdf', 'struct_order2_b.pdf']) {
+  // a var another document script reads (or calls a function reading it), in
+  // a source whose document scripts start calculations or with
+  // NeedAppearances, can't be renamed whatever order scripts run in: Save warns
+  for (const file of ['struct_order_b.pdf', 'struct_order2_b.pdf', 'struct_reorder_b.pdf', 'struct_calcfirst_b.pdf', 'struct_needapp_b.pdf']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(file));
     out = '/tmp/ls_s58order.pdf';
@@ -270,6 +271,22 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
     if (od.includes('f_2') || !t.logs.some((l) => /Combined form scripts may conflict: f \(f may keep a value the viewer gives it until set\)/.test(l))) throw new Error(`${file}: ${od}`);
     await t.close();
   }
+
+  // ... but a constant one in a document script, read by field calculations, is
+  t = await launch('test/fixtures/struct_tax_a.pdf');
+  await addSource(t, fx('struct_tax_b.pdf'));
+  out = '/tmp/ls_s58tax.pdf';
+  await t.save(out);
+  const tx = docjs(out);
+  if (JSON.stringify([tx.js.rates, tx.js['rates (2)'], tx.fields.price, tx.fields.price_2]) !== JSON.stringify(['var TAX = 0.1;', 'var TAX_2 = 0.08;', 'event.value = 100 * TAX;', 'event.value = 100 * TAX_2;']) || t.logs.some((l) => /Combined form/.test(l))) throw new Error('constant var not renamed: ' + JSON.stringify(tx));
+  {
+    const vm = await import('node:vm');
+    const c = vm.createContext({ event: {} });
+    for (const js of [tx.js.rates, tx.js['rates (2)']]) vm.runInContext(js, c);
+    const vals = [tx.fields.price, tx.fields.price_2].map((js) => (vm.runInContext(js, c), Math.round(c.event.value)));
+    if (vals.join() !== '10,8') throw new Error('constant var renamed wrongly: ' + vals);
+  }
+  await t.close();
 
   // a standard name one document binds (var Math;) isn't renamed in either:
   // Save warns
@@ -420,7 +437,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'calcnow', 'fieldwritefirst', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'calcnow', 'fieldwritefirst', 'purethrow', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;
