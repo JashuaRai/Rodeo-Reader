@@ -497,6 +497,15 @@ for (const [file, fm, content] of [
   writeFileSync(out(file), await d.save());
 }
 
+// A first document whose script refers to a global doubleInput_2, spelled
+// with an escape: a later doubleInput must not be renamed to that.
+{
+  const d = await PDFDocument.create();
+  d.addPage([400, 400]);
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFHexString.fromText('function doubleInput() { return 1; } function probe() { return typeof doubleInput_\\u0032; }') }))] } }));
+  writeFileSync(out('struct_esc_a.pdf'), await d.save());
+}
+
 // Scripts outside the subset the renamer handles: combined with a clashing
 // document their identifiers must stay as they are (and Save warns); only the
 // field name in getField("output") follows the renamed field.
@@ -552,6 +561,11 @@ for (const [name, js] of [
   ['asgchain', 'function f(){return 20;} var a, b; a = b = function(){return f();}; var result=1;'],
   ['asgseq', 'function f(){return 20;} var g; (0, g = function(){return f();}); var result=1;'],
   ['asgarrow', 'function f(){return 20;} var g; var result=String(g = () => f()).length;'],
+  // a function's source through a property of the document, an identifier
+  // spelled with an escape (f_\u0032 is f_2), a string escape spelling f
+  ['thisprop', 'function f(){return 20;} function helper(){return f();} var result=String(this.helper).length;'],
+  ['escaped', 'function f(){return 20;} function helper(){function f_\\u0032(){return 9;} return f();} var result=helper();'],
+  ['strescape', 'function f(){return 20;} var s="\\x66"; var result=f();'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -605,4 +619,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

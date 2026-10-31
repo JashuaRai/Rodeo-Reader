@@ -78,7 +78,7 @@ function lexical(stmts, out = new Set()) {
 function walkScopes(ast, visit) {
   const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), calls: [], banned: '', caught: false, held: new Set(), callees: new Set() };
   const ban = (what) => (info.banned ||= what);
-  const words = (t) => t && jsIdentifiers(t).forEach((w) => info.words.add(w));
+  const words = (t) => t && wordsOf(t).forEach((w) => info.words.add(w));
   const resolves = (scopes, name) => scopes.some((s) => s.has(name));
   const ident = (n, scopes, write = false) => {
     const s = scopes.find((x) => x.has(n.name));
@@ -212,13 +212,15 @@ function walkScopes(ast, visit) {
 // Renaming is only attempted in scripts written in a plain subset, where the
 // scope resolver below is known to be right. Returns why `ast` is outside it
 // (the first reason found), or ''.
-function outsideSubset(ast) {
+function outsideSubset(ast, src) {
   let why = '';
   const no = (r) => (why ||= r);
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
   const looked = new Set(); // `this` nodes of this.name
   const bound = new Set(); // function expressions bound straight to a name
   const statements = new Set(); // assignments that are a whole statement
+  const calls = new Set(); // this.m / event.target.m of a field method call
+  const isTarget = (n) => n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.object.name === 'event' && n.property.name === 'target';
   const visit = (n) => {
     if (why) return;
     switch (n.type) {
@@ -247,8 +249,14 @@ function outsideSubset(ast) {
       case 'ForOfStatement':
         if (n.left.type !== 'VariableDeclaration') no('a for-in/of loop without a declaration');
         break;
+      case 'CallExpression':
+        if (n.callee.type === 'MemberExpression' && !n.callee.computed && DOC_METHODS.has(n.callee.property.name)) calls.add(n.callee), calls.add(n.callee.object);
+        break;
       case 'MemberExpression':
-        if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : looked.add(n.object);
+        // the document (this, event.target) only to call a field method on:
+        // anything else on it can be a global, a function among them
+        if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : calls.has(n) ? looked.add(n.object) : no('this.name other than a field method call');
+        else if (isTarget(n) && !calls.has(n)) no('event.target other than a field method call');
         break;
       case 'ThisExpression':
         // `this` as a value can be the global object under another name
@@ -259,6 +267,8 @@ function outsideSubset(ast) {
         break;
       case 'Identifier':
         if (n.name === 'eval' || n.name === 'Function') no(n.name);
+        // (f\u005f2 is f_2: an escape can hide a name from a scan of the text)
+        if (src.slice(n.start, n.end).includes('\\')) no('an escaped identifier');
         break;
       case 'WithStatement':
         no('with');
@@ -309,7 +319,7 @@ export function jsAnalyze(src) {
     children(n).forEach(targets);
   };
   targets(ast);
-  const unsafe = outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
+  const unsafe = outsideSubset(ast, src) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
   // `x.name` can reach a global under its own name when x may be a document
   // (this, event.target, a field's doc, a parameter...): every x except a
   // variable only ever set to a literal, object or function (`plain`; the
@@ -333,7 +343,7 @@ export function jsAnalyze(src) {
     children(n).forEach(vars);
   };
   vars(ast);
-  const props = new Set(info.words), via = [], dynVia = [];
+  const props = new Set(), via = [], dynVia = [];
   for (const [x, name] of info.members) x.type === 'Identifier' ? via.push([x.name, name]) : plainValue(x) || props.add(name);
   // x[key] with a computed key can reach any name, the same way
   let dynKey = false;
@@ -346,7 +356,7 @@ export function jsAnalyze(src) {
     if (typeof r === 'string') badCall ||= r;
     else for (const [k, v] of r) needs[k].add(v);
   }
-  return { declared, props, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  return { declared, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -420,14 +430,18 @@ function fieldCall(e) {
 export function jsDocUnsafe(all, clash) {
   const plain = new Set(all.flatMap((x) => [...x.plain]));
   for (const x of all) for (const n of x.opaque) plain.delete(n);
-  // names a global could be reached by without naming it as an identifier
-  const reach = all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
-  if (reach.some((f) => clash.includes(f))) return 'a property or string with a clashing name';
-  // x[key] with a computed key on anything but a plain variable can reach any name
-  if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v)))) return 'x[...] with a computed key';
   // what each name is ever set to, over all the scripts
   const kinds = new Map();
   for (const x of all) for (const [k, v] of x.assigns) kinds.set(k, new Set([...(kinds.get(k) || []), ...v]));
+  const holdsFn = (k) => kinds.get(k)?.has('fn');
+  // x.name can reach a global, or a function of the document (its source
+  // shows the renamed names), unless x is a plain variable; a string can name one
+  const reach = all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
+  const member = reach.find((f) => clash.includes(f) || holdsFn(f));
+  if (member) return `a property named ${member}`;
+  if (all.some((x) => clash.some((f) => x.words.has(f)))) return 'a string with a clashing name';
+  // x[key] with a computed key on anything but a plain variable can reach any name
+  if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v)))) return 'x[...] with a computed key';
   // the allow-list trusts these names to be the viewer's own
   const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
   if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
@@ -437,7 +451,6 @@ export function jsDocUnsafe(all, clash) {
   // functions (functions are only ever bound straight to a name, see
   // outsideSubset) may only be declared and called; and a caught error's
   // message or stack can name a function
-  const holdsFn = (k) => kinds.get(k)?.has('fn');
   const shown = [...kinds.keys()].find((f) => holdsFn(f) && all.some((x) => x.values.has(f)));
   if (shown) return `${shown} used as a value, not only called`;
   if (all.some((x) => x.caught)) return 'a caught error is read';
@@ -473,9 +486,22 @@ const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval'
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 
-// Every word a script contains (also inside strings and comments): names a
-// new identifier must keep clear of.
-export const jsIdentifiers = (src) => new Set(src.match(/[A-Za-z_$][\w$]*/g) || []);
+// Every word a script contains (also inside strings and comments), and every
+// identifier and string as the parser decodes them (f\u005f2 is f_2): names
+// a new identifier must keep clear of.
+const wordsOf = (t) => new Set(t.match(/[A-Za-z_$][\w$]*/g) || []);
+export function jsIdentifiers(src) {
+  const out = wordsOf(src);
+  const visit = (n) => {
+    if (n.type === 'Identifier' || n.type === 'PrivateIdentifier') out.add(n.name);
+    else if (n.type === 'Literal' && typeof n.value === 'string') wordsOf(n.value).forEach((w) => out.add(w));
+    else if (n.type === 'TemplateElement') wordsOf(n.value.cooked ?? n.value.raw).forEach((w) => out.add(w));
+    children(n).forEach(visit);
+  };
+  const ast = jsParse(src);
+  if (ast) visit(ast);
+  return out;
+}
 
 // Rewrite a script for a renamed document: identifiers that resolve to the
 // global scope and are in `names` (old -> new; a {shorthand} property becomes

@@ -100,6 +100,16 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   if (two.fields.total_2 !== 'AFSimple_Calculate("SUM", new Array ("output_2", "SUM_2"));') throw new Error('operation name renamed or field list not: ' + two.fields.total_2);
   await t.close();
 
+  // a new name is clear of names a script spells with escapes too
+  t = await launch('test/fixtures/struct_esc_a.pdf');
+  await addSource(t, fx('struct_docjs_b.pdf'));
+  out = '/tmp/ls_s58esc.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const esc = docjs(out);
+  if (esc.js['helpers (2)'] !== 'function doubleInput_3() { return this.getField("input").value * 2; }' || esc.fields.output !== 'event.value = doubleInput_3();') throw new Error('renamed to a name a script spells with an escape: ' + JSON.stringify(esc));
+  await t.close();
+
   // colliding top-level names: renamed as identifiers, not as properties or keys
   t = await launch('test/fixtures/struct_js_a.pdf');
   await addSource(t, fx('struct_js_b.pdf'));
@@ -193,7 +203,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;
