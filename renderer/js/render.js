@@ -24,9 +24,26 @@ const inQuad = (q, x, y) => {
   }
   return true;
 };
+// How opaque image `im` paints at a point (units): its fill opacity, times
+// its own alpha (a small map in image space), times the soft mask of the
+// graphics state it was painted in (a map over the page, 1 cell per unit).
+function alphaAt(im, x, y) {
+  let a = im.ca ?? 1;
+  if (im.amap) {
+    const [u, v] = [im.inv[0] * x + im.inv[2] * y + im.inv[4], im.inv[1] * x + im.inv[3] * y + im.inv[5]];
+    const px = Math.min(im.amap.w - 1, Math.max(0, Math.floor(u * im.amap.w))), py = Math.min(im.amap.h - 1, Math.max(0, Math.floor((1 - v) * im.amap.h)));
+    a *= im.amap.a[py * im.amap.w + px] / 255;
+  }
+  if (im.smask) {
+    const m = im.smask, cx = Math.min(m.w - 1, Math.max(0, Math.floor(x))), cy = Math.min(m.h - 1, Math.max(0, Math.floor(y)));
+    a *= m.a[cy * m.w + cx] / 255;
+  }
+  return a;
+}
 // Does image `im` paint the point? Its own (possibly rotated) quad, inside
-// every clip rectangle; under any other clip shape it counts as not painting.
-const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h);
+// every clip rectangle (under any other clip shape it counts as not
+// painting), and at least 10% opaque there.
+const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
 // sample points spread over a rect
 const samples = (r, n) => {
   const pts = [];
@@ -120,26 +137,81 @@ async function pdfRaster(pp) {
   let inked = false;
   // draw on the mask with transform `t` inside the active clip (every clip
   // path, rectangle or not, rasterized exactly)
-  const onMask = (t, draw, out = false) => {
-    mx.save();
+  const clipped = (ctx, t, draw) => {
+    ctx.save();
     for (const c of st.clipPaths) {
-      mx.setTransform(...c.t);
-      mx.clip(c.path, c.rule);
+      ctx.setTransform(...c.t);
+      ctx.clip(c.path, c.rule);
     }
+    ctx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
+    draw(ctx, Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
+    ctx.restore();
+  };
+  const onMask = (t, draw, out = false) => {
+    // under a soft mask: drawn apart, attenuated by the mask, then merged
+    const tmp = st.smask ? makeCanvas(mask.width, mask.height) : null, ctx = tmp ? tmp.getContext('2d') : mx;
+    clipped(ctx, t, (c, s) => {
+      c.fillStyle = c.strokeStyle = '#000';
+      if (out && !tmp) c.globalCompositeOperation = 'destination-out';
+      draw(c, s);
+    });
+    if (!tmp) return;
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(st.smask.canvas, 0, 0);
+    mx.save();
     if (out) mx.globalCompositeOperation = 'destination-out';
-    mx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
-    draw(Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
+    mx.drawImage(tmp, 0, 0);
     mx.restore();
   };
-  // decoded images (their alpha says where they hide what's under them);
-  // pdf.js may hand them over a moment after the operator list
+  // decoded images (their alpha says where they hide what's under them).
+  // pdf.js sends them after the operator list; objs.get with a callback is
+  // what its own renderer waits on, and a failed decode resolves with null.
   const imageData = new Map();
   await Promise.all(fnArray.map((f, i) => {
-    if (f !== OPS.paintImageXObject) return null;
+    if (f !== OPS.paintImageXObject || imageData.has(argsArray[i][0])) return null;
     const id = argsArray[i][0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
-    return Promise.race([new Promise((r) => objs.get(id, r)), new Promise((r) => setTimeout(r, 2000))]).then((o) => imageData.set(id, o || null), () => {});
+    imageData.set(id, null);
+    return new Promise((r) => objs.get(id, r)).then((o) => imageData.set(id, o || null), () => {});
   }));
   const imageObject = (id) => imageData.get(id) || null;
+  // an image's pixels as something drawImage takes, or null if pdf.js gave none
+  const drawable = (data) => {
+    if (data?.bitmap) return data.bitmap;
+    if (!data?.data || !(data.width > 0)) return null;
+    const c = makeCanvas(data.width, data.height), n = data.width * data.height, d = new Uint8ClampedArray(n * 4);
+    const k = data.kind === 3 ? 4 : data.kind === 2 ? 3 : 0;
+    if (k) for (let i = 0; i < n; i++) (d[i * 4] = data.data[i * k]), (d[i * 4 + 1] = data.data[i * k + 1]), (d[i * 4 + 2] = data.data[i * k + 2]), (d[i * 4 + 3] = k === 4 ? data.data[i * 4 + 3] : 255);
+    else return null; // 1-bit gray: opaque, handled as such
+    c.getContext('2d').putImageData(new ImageData(d, data.width, data.height), 0, 0);
+    return c;
+  };
+  // an image's own alpha, coarse (32x32 at most), or null when it is opaque
+  const alphaMap = (src, data) => {
+    const sw = src?.width || data?.width, sh = src?.height || data?.height;
+    if (!src || !(sw > 0 && sh > 0)) return null;
+    const w = Math.max(1, Math.min(32, Math.round(sw))), h = Math.max(1, Math.min(32, Math.round(sh)));
+    const c = makeCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true });
+    try {
+      x.drawImage(src, 0, 0, w, h);
+    } catch {
+      return null; // a frame pdf.js already closed: JPEG pixels, opaque
+    }
+    const d = x.getImageData(0, 0, w, h).data, a = new Uint8Array(w * h);
+    let opaque = true;
+    for (let i = 0; i < a.length; i++) if ((a[i] = d[i * 4 + 3]) < 250) opaque = false;
+    return opaque ? null : { w, h, a };
+  };
+  // soft masks (gs /SMask): their form is rendered into a page grid, as
+  // luminosity over the backdrop or as alpha, while `maskMode` is on
+  let maskMode = null, lastMask = null;
+  const maskOf = (m) => {
+    const d = m.ctx.getImageData(0, 0, m.canvas.width, m.canvas.height).data, a = new Uint8Array(m.canvas.width * m.canvas.height);
+    for (let i = 0; i < a.length; i++) a[i] = m.luminosity ? Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) : d[i * 4 + 3];
+    const c = makeCanvas(m.canvas.width, m.canvas.height), cx = c.getContext('2d'), im = cx.createImageData(c.width, c.height);
+    for (let i = 0; i < a.length; i++) im.data[i * 4 + 3] = a[i];
+    cx.putImageData(im, 0, 0);
+    return { w: c.width, h: c.height, a, canvas: c };
+  };
   const pathOf = (d) => {
     const p = new Path2D();
     for (let i = 0; d && i < d.length; ) {
@@ -159,34 +231,38 @@ async function pdfRaster(pp) {
   };
   // graphics state: ctm, rectangular clips (quads in units), a clip of any
   // other shape, text state, what vector paint looks like
-  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], clipPaths: [], smask: false, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
+  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], clipPaths: [], smask: null, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
   let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
   const normal = () => st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
   const image = (w, h, stencil, data) => {
-    // fully transparent or soft-masked images: no telling what they paint
-    if (!(w > 1 && h > 1) || st.ca < 0.1 || st.smask) return;
+    if (!(w > 1 && h > 1)) return;
     const t = Util.transform(vp, st.ctm);
     const ax = Math.hypot(t[0], t[1]), ay = Math.hypot(t[2], t[3]);
-    const q = quad(st.ctm, 0, 0, 1, 1);
     if (!(ax > 0 && ay > 0)) return;
-    const box = bounds(q);
-    const im = { ...box, quad: q, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box) };
+    const src = stencil ? null : drawable(data);
+    const paint = (ctx) => {
+      ctx.globalAlpha = Math.min(1, st.ca);
+      const sw = src?.width || data?.width, sh = src?.height || data?.height;
+      if (src && sw > 0 && sh > 0) {
+        ctx.transform(1 / sw, 0, 0, -1 / sh, 0, 1);
+        try {
+          ctx.drawImage(src, 0, 0, sw, sh);
+        } catch {
+          ctx.fillRect(0, 0, sw, sh); // closed frame: opaque
+        }
+      } else ctx.fillRect(0, 0, 1, 1);
+    };
+    if (maskMode) return clipped(maskMode.ctx, t, (c) => ((c.fillStyle = stencil ? st.fill : '#ffffff'), paint(c)));
+    const q = quad(st.ctm, 0, 0, 1, 1), box = bounds(q);
+    const det = t[0] * t[3] - t[1] * t[2];
+    const inv = [t[3] / det, -t[1] / det, -t[2] / det, t[0] / det, (t[2] * t[5] - t[3] * t[4]) / det, (t[1] * t[4] - t[0] * t[5]) / det];
+    const im = { ...box, quad: q, inv, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
     if (stencil) im.bilevel = true;
     images.push(im);
     // an image hides the vector ink under it as much as it is opaque there:
-    // its own alpha (soft mask) times the fill opacity, inside its clip
-    if (inked && !stencil && normal()) {
-      const src = data?.bitmap || (data?.data && data.kind === 3 ? makeCanvas(data.width, data.height) : null);
-      if (src && !data.bitmap) src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.data.buffer, data.data.byteOffset, data.width * data.height * 4), data.width, data.height), 0, 0);
-      onMask(t, () => {
-        mx.globalAlpha = Math.min(1, st.ca);
-        if (src) {
-          mx.transform(1 / src.width, 0, 0, -1 / src.height, 0, 1);
-          mx.drawImage(src, 0, 0);
-        } else mx.fillRect(0, 0, 1, 1);
-      }, true);
-    }
+    // its own alpha times the fill opacity (times a soft mask), inside its clip
+    if (inked && !stencil && normal()) onMask(t, (c) => paint(c), true);
   };
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
   const clipPath = (path, rule = 'nonzero') => {
@@ -220,7 +296,17 @@ async function pdfRaster(pp) {
       }
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
-    else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
+    else if (f === OPS.beginGroup) {
+      if (maskMode) maskMode.depth++;
+      else if (a[0]?.smask) {
+        const canvas = makeCanvas(mask.width, mask.height), ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const luminosity = a[0].smask.subtype !== 'Alpha';
+        if (luminosity) (ctx.fillStyle = a[0].smask.backdrop || '#000000'), ctx.fillRect(0, 0, canvas.width, canvas.height);
+        maskMode = { canvas, ctx, luminosity, depth: 0 };
+      }
+    } else if (f === OPS.endGroup) {
+      if (maskMode && maskMode.depth-- === 0) (lastMask = maskOf(maskMode)), (maskMode = null);
+    } else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
     else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0] };
     else if (f === OPS.setStrokeRGBColor) st = { ...st, stroke: a[0] };
     else if (f === OPS.setFillColorN || f === OPS.setFillTransparent) st = { ...st, fill: f === OPS.setFillTransparent ? '#ffffff' : '#000000' };
@@ -232,7 +318,7 @@ async function pdfRaster(pp) {
         else if (k === 'ca') g.ca = v;
         else if (k === 'CA') g.CA = v;
         else if (k === 'BM') g.bm = v;
-        else if (k === 'SMask') g.smask = !!v;
+        else if (k === 'SMask') g.smask = v ? lastMask : null;
         else if (k === 'Font' && Array.isArray(v)) (g.fs = v[1]), (g.fm = fontOf(v[0])?.fontMatrix?.[0] || 0.001);
       }
       st = { ...st, ...g };
@@ -249,17 +335,26 @@ async function pdfRaster(pp) {
         clipPath(path, pendingClip);
         pendingClip = false;
       }
+      const rule = op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero';
+      if (maskMode) {
+        // inside a soft mask's form: painted as it is, to evaluate the mask
+        clipped(maskMode.ctx, Util.transform(vp, st.ctm), (c) => {
+          if (FILLS.has(op)) (c.globalAlpha = Math.min(1, st.ca)), (c.fillStyle = st.fill), c.fill(path, rule);
+          if (STROKES.has(op)) (c.globalAlpha = Math.min(1, st.CA)), (c.strokeStyle = st.stroke), (c.lineWidth = Math.max(0, st.lw)), c.stroke(path);
+        });
+        continue;
+      }
       // vector ink: a stroke's band, an opaque fill's area, where the clip
-      // shows them; not highlights (translucent or blended), white or
-      // paper-colored fills, or anything under a soft mask
-      const fill = FILLS.has(op) && st.ca >= 0.9 && normal() && !st.smask && !light(st.fill);
-      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal() && !st.smask && !light(st.stroke);
+      // and a soft mask show them; not highlights (translucent or blended),
+      // or white/paper-colored fills
+      const fill = FILLS.has(op) && st.ca >= 0.9 && normal() && !light(st.fill);
+      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal() && !light(st.stroke);
       if ((fill || stroke) && mm) {
-        onMask(Util.transform(vp, st.ctm), (s) => {
-          if (fill) mx.fill(path, op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero');
+        onMask(Util.transform(vp, st.ctm), (c, s) => {
+          if (fill) c.fill(path, rule);
           if (stroke) {
-            mx.lineWidth = Math.max(0, st.lw) + 2 / s;
-            mx.stroke(path);
+            c.lineWidth = Math.max(0, st.lw) + 2 / s;
+            c.stroke(path);
           }
         });
         inked = true;
@@ -288,15 +383,21 @@ async function pdfRaster(pp) {
       const x1 = tx + adv * st.th, s = Math.abs(st.fs);
       // painted glyphs only: not invisible or clip-only modes (3, 7), not
       // (nearly) transparent, white, blended or soft-masked, and inside the clip
+      const q = s && quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s);
+      const glyphs = (c) => {
+        c.beginPath();
+        q.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
+        c.fill();
+      };
+      if (maskMode) {
+        if (q && st.tr !== 3 && st.tr !== 7) clipped(maskMode.ctx, [1, 0, 0, 1, 0, 0], (c) => ((c.globalAlpha = Math.min(1, st.ca)), (c.fillStyle = st.fill), glyphs(c)));
+        tx = x1;
+        continue;
+      }
       const filled = [0, 2, 4, 6].includes(st.tr) && st.ca >= 0.1 && !light(st.fill), stroked = [1, 2, 5, 6].includes(st.tr) && st.CA >= 0.1 && !light(st.stroke);
-      if ((filled || stroked) && normal() && !st.smask && s) {
-        const q = quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s);
+      if ((filled || stroked) && normal() && q) {
         vectorText.push(bounds(q));
-        onMask([1, 0, 0, 1, 0, 0], () => {
-          mx.beginPath();
-          q.forEach(([x, y], k) => (k ? mx.lineTo(x, y) : mx.moveTo(x, y)));
-          mx.fill();
-        });
+        onMask([1, 0, 0, 1, 0, 0], glyphs);
         inked = true;
       }
       tx = x1;

@@ -237,32 +237,45 @@ export function fillHole(img, fill, { ring = 6, grain = true, asPatch = false } 
       }
       sigma = Math.min(12, 1.4826 * median(devs, ringCount) * 0.8);
     } else {
-      // not one flat color but still paper (paper next to shading, rules or
-      // another line's ink): nothing darker than the paper by the ink
-      // threshold feeds the fill, so it never brings in ink, shading or a
-      // neighbor's period; `avoid` keeps texture fills from copying it either
-      const lum = (i) => 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
-      const ls = [];
-      for (let i = 0; i < N; i++) if (!hole[i] && near[i] > 4) ls.push(lum(i));
-      ls.sort((a, b) => a - b);
-      const paper = ls[Math.floor(ls.length * 0.75)];
-      const onPaper = ls.filter((v) => Math.abs(v - paper) <= 25);
-      // paper: bright, neutral and a good part of the ring (photos rarely are)
-      const neutral = Math.max(mr, mg, mb) - Math.min(mr, mg, mb) <= 25;
-      if (paper >= 200 && neutral && onPaper.length >= 0.3 * ls.length) {
-        const dev = onPaper.map((v) => Math.abs(v - paper)).sort((a, b) => a - b);
-        const sp = 1.4826 * dev[dev.length >> 1], cut = paper - Math.max(25, 4 * sp);
-        avoid = new Uint8Array(N);
-        const pr = [], pg = [], pb = [];
-        for (let i = 0; i < N; i++) {
-          if (hole[i]) continue;
-          const l = lum(i);
-          if (l < cut) (known[i] = 0), (avoid[i] = 1);
-          else if (near[i] > 4 && Math.abs(l - paper) <= 25) pr.push(data[i * 4]), pg.push(data[i * 4 + 1]), pb.push(data[i * 4 + 2]);
+      // not one flat color but still a background (paper of any color or
+      // texture next to shading, rules or other lines' ink): its dominant
+      // color, and nothing farther from it than the ink threshold (max(25,
+      // 4 sigma of the background)) feeds the fill, so it never brings in
+      // ink, shading or a neighbor's period; `avoid` keeps texture fills from
+      // copying it. Photos (no dominant color) keep the plain fill.
+      const bins = new Map();
+      for (let i = 0; i < N; i++) {
+        if (hole[i] || near[i] <= 4) continue;
+        const k = ((data[i * 4] >> 4) << 8) | ((data[i * 4 + 1] >> 4) << 4) | (data[i * 4 + 2] >> 4);
+        bins.set(k, (bins.get(k) || 0) + 1);
+      }
+      // the densest 3x3x3 neighborhood of 16-level bins
+      let best = -1, bestN = 0;
+      for (const k of bins.keys()) {
+        let n = 0;
+        for (let dr = -1; dr <= 1; dr++) for (let dg = -1; dg <= 1; dg++) for (let db = -1; db <= 1; db++) {
+          const r = (k >> 8) + dr, g = ((k >> 4) & 15) + dg, b = (k & 15) + db;
+          if (r >= 0 && g >= 0 && b >= 0 && r < 16 && g < 16 && b < 16) n += bins.get((r << 8) | (g << 4) | b) || 0;
         }
-        const med = (v) => v.sort((a, b) => a - b)[v.length >> 1];
-        if (pr.length) (mr = med(pr)), (mg = med(pg)), (mb = med(pb));
-        sigma = Math.min(12, sp * 0.8);
+        if (n > bestN) (bestN = n), (best = k);
+      }
+      const dist = (i, c) => Math.max(Math.abs(data[i * 4] - c[0]), Math.abs(data[i * 4 + 1] - c[1]), Math.abs(data[i * 4 + 2] - c[2]));
+      const seed = [((best >> 8) << 4) + 8, (((best >> 4) & 15) << 4) + 8, ((best & 15) << 4) + 8];
+      const med = (v) => v.sort((x, y) => x - y)[v.length >> 1];
+      const ring = [];
+      for (let i = 0; i < N; i++) if (!hole[i] && near[i] > 4) ring.push(i);
+      const core = ring.filter((i) => dist(i, seed) <= 16);
+      if (core.length) {
+        const bg = [0, 1, 2].map((k) => med(core.map((i) => data[i * 4 + k])));
+        const sb = 1.4826 * med(ring.map((i) => dist(i, bg)).filter((d) => d <= 24)), cut = Math.min(50, Math.max(25, 4 * sb));
+        // a background holds a good part of the ring within the ink
+        // threshold; a photo's colors spread out instead
+        if (ring.filter((i) => dist(i, bg) <= cut).length >= 0.4 * ring.length) {
+          avoid = new Uint8Array(N);
+          for (let i = 0; i < N; i++) if (!hole[i] && dist(i, bg) > cut) (known[i] = 0), (avoid[i] = 1);
+          [mr, mg, mb] = bg;
+          sigma = Math.min(12, sb * 0.8);
+        }
       }
     }
   }

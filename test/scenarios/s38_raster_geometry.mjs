@@ -175,5 +175,51 @@ p.save('${INV}'); print(json.dumps(1))`);
   inv.slice(0, 5).forEach((r, i) => assert(r.lift === 150 && r.png === 1275 && r.newText === 150 && r.soft > 0, `invisible vector ink on page ${i} still protects: ${JSON.stringify(r)}`));
   inv.slice(5, 8).forEach((r, i) => assert(r.lift === 576 && r.newText === 0, `visible vector text under a ${['0%', '10%', 'soft-masked'][i]} image lost its protection: ${JSON.stringify(r)}`));
   assert(inv[8].lift === 150, 'text under an opaque image still protected');
+  await v.close();
+
+  // --- soft masks and transparent layers act by what they show ---
+  const SM = '/tmp/ls_s38_smask.pdf';
+  py(`import json
+from pikepdf import Pdf,Name,Dictionary,Stream,Array
+src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
+clear=Stream(p,bytes([0])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
+hi=Stream(p,bytes([245])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8,SMask=clear)
+font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
+def gs(level):
+  form=Stream(p,b'%d g 0 0 612 792 re f' % level,Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=Dictionary(),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
+  return Dictionary(SMask=Dictionary(S=Name.Luminosity,G=form))
+scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
+text=b'BT /F 24 Tf 70 600 Td (VECTOR FORM LABEL) Tj ET '
+pages=[b'q /White gs 612 0 0 792 0 0 cm /Im Do Q',  # 0 scan under an all-white luminosity mask
+ b'q /Black gs 612 0 0 792 0 0 cm /Im Do Q',       # 1 scan under an all-black one: nothing shows
+ scan+b'q 612 0 0 792 0 0 cm /Hi Do Q',            # 2 a 300 dpi layer with alpha 0 over the 150 dpi scan
+ b'q 612 0 0 792 0 0 cm /Hi Do Q',                 # 3 only that invisible layer
+ scan+b'q /White gs '+text+b'Q',                   # 4 vector text under a white mask: visible
+ scan+b'q /Black gs '+text+b'Q']                   # 5 under a black one: not
+for c in pages:
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im,Hi=hi),Font=Dictionary(F=font),ExtGState=Dictionary(White=gs(1),Black=gs(0))); pg.Contents=Stream(p,c)
+p.save('${SM}'); print(json.dumps(1))`);
+  const w = await launch(SM);
+  const sm = await w.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), { maskFromRect } = await import('./js/raster.js');
+    const out = [];
+    for (const p of a.doc.pages) {
+      await R.rasterInfo(p);
+      const s = p.workScale;
+      a.current = p;
+      a.setSelection(p, maskFromRect(Math.round(70 * s), Math.round(170 * s), Math.round(250 * s), Math.round(28 * s)));
+      const o = await a.liftSelection(true);
+      p.objects = [];
+      out.push({ scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), local: Math.round((R.rasterScaleAt(p, { x: 70, y: 170, w: 250, h: 28 }) || 0) * 72) });
+    }
+    return out;
+  });
+  console.log('soft masks', JSON.stringify(sm));
+  assert(sm[0].scan && sm[0].scanDpi === 150 && sm[0].lift === 150, 'a scan under an all-white soft mask is no longer a scan: ' + JSON.stringify(sm[0]));
+  assert(!sm[1].scan, 'a scan under an all-black soft mask (invisible) still counts');
+  assert(sm[2].scanDpi === 150 && sm[2].lift === 150 && sm[2].local === 150, 'a transparent 300 dpi layer raised the scan resolution: ' + JSON.stringify(sm[2]));
+  assert(!sm[3].scan && sm[3].local === 0, 'an invisible image counts as raster');
+  assert(sm[4].lift === 576 && sm[4].local === 0, 'vector text under a white soft mask lost its protection');
+  assert(sm[5].lift === 150 && sm[5].local === 150, 'vector text under a black soft mask (invisible) still protects');
   console.log('s38 ok');
 };
