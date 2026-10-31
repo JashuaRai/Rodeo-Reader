@@ -65,12 +65,17 @@ function lexical(stmts, out = new Set()) {
 
 // Walk a parsed script: `visit(identifierNode, isGlobal, isWrite)` for every
 // identifier that names a variable (not property names, keys, labels), with
-// whether it resolves to the global scope. Also reports what makes renaming
-// unsafe: eval / Function / with (`dynamic`), and `this.name` (`thisProps`).
+// whether it resolves to the global scope and whether it is `held`. Also reports what makes renaming
+// unsafe: eval / Function / with (`dynamic`), and what a renamed global could
+// be reached by without being named: `x.name` and `x["name"]` lookups
+// (`members`: [x, name]), and every word in strings (`words`) with `code`
+// when the script hands the viewer code as a string. Held identifiers are
+// only an object to look into or a function to call.
 function walkScopes(ast, visit) {
-  const info = { dynamic: false, thisProps: new Set() };
+  const info = { dynamic: false, members: [], words: new Set(), code: false, held: new Set() };
+  const words = (t) => t && jsIdentifiers(t).forEach((w) => info.words.add(w));
   const resolves = (scopes, name) => scopes.some((s) => s.has(name));
-  const ident = (n, scopes, write = false) => visit(n, !resolves(scopes, n.name), write);
+  const ident = (n, scopes, write = false) => visit(n, !resolves(scopes, n.name), write, info.held.has(n));
   const walk = (n, scopes) => {
     if (!n) return;
     switch (n.type) {
@@ -133,10 +138,16 @@ function walkScopes(ast, visit) {
         return walk(n.body, inner);
       }
       case 'MemberExpression':
+        info.held.add(n.object);
         walk(n.object, scopes);
         if (n.computed) walk(n.property, scopes);
-        else if (n.object.type === 'ThisExpression') info.thisProps.add(n.property.name);
+        if (!n.computed || typeof n.property.value === 'string') info.members.push([n.object, n.computed ? n.property.value : n.property.name]);
         return;
+      case 'Literal':
+        if (typeof n.value === 'string') words(n.value);
+        return;
+      case 'TemplateElement':
+        return words(n.value.cooked ?? n.value.raw);
       case 'Property':
       case 'PropertyDefinition':
       case 'MethodDefinition':
@@ -151,6 +162,12 @@ function walkScopes(ast, visit) {
       case 'WithStatement':
         info.dynamic = true;
         break;
+      case 'VariableDeclarator':
+        if (n.id.type === 'Identifier') {
+          ident(n.id, scopes, true);
+          return walk(n.init, scopes);
+        }
+        break;
       case 'AssignmentExpression':
         if (n.left.type === 'Identifier') {
           ident(n.left, scopes, true);
@@ -159,6 +176,8 @@ function walkScopes(ast, visit) {
         break;
       case 'CallExpression':
       case 'NewExpression':
+        info.held.add(n.callee);
+        if (CODE_APIS.has(n.callee.type === 'MemberExpression' && !n.callee.computed ? n.callee.property.name : n.callee.name)) info.code = true;
         if (n.callee.type === 'Identifier' && (n.callee.name === 'eval' || n.callee.name === 'Function') && !resolves(scopes, n.callee.name)) info.dynamic = true;
         break;
     }
@@ -175,6 +194,7 @@ function outsideSubset(ast) {
   let why = '';
   const no = (r) => (why ||= r);
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
+  const looked = new Set(); // `this` nodes of this.name
   const visit = (n) => {
     if (why) return;
     switch (n.type) {
@@ -197,7 +217,14 @@ function outsideSubset(ast) {
         if (n.left.type !== 'VariableDeclaration') no('a for-in/of loop without a declaration');
         break;
       case 'MemberExpression':
-        if (n.object.type === 'ThisExpression' && n.computed) no('this[...]');
+        if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : looked.add(n.object);
+        break;
+      case 'ThisExpression':
+        // `this` as a value can be the global object under another name
+        if (!looked.has(n)) no('this as a value');
+        break;
+      case 'CatchClause':
+        if (n.param && n.param.type !== 'Identifier') no('destructuring');
         break;
       case 'Identifier':
         if (n.name === 'eval' || n.name === 'Function') no(n.name);
@@ -222,7 +249,10 @@ function outsideSubset(ast) {
 // What a script means for combining documents: the names it declares in the
 // global scope (var anywhere outside functions, function declarations at the
 // top level or in its blocks, top-level let/const, and assignments to names
-// nothing declares), `this.name`s it reads, and `unsafe`: why renaming in it
+// nothing declares), `props`: names a global could be reached by without an
+// identifier (x.name, strings of a script that passes code as strings; `via`:
+// [x, name] for a variable x, see below),
+// and `unsafe`: why renaming in it
 // isn't attempted (outside the plain subset), or ''. null if the script
 // doesn't parse.
 export function jsAnalyze(src) {
@@ -230,8 +260,12 @@ export function jsAnalyze(src) {
   if (!ast) return null;
   const declared = hoisted(ast.body);
   lexical(ast.body, declared);
-  const info = walkScopes(ast, (n, global, write) => {
+  let alias = '';
+  const info = walkScopes(ast, (n, global, write, held) => {
     if (global && write) declared.add(n.name);
+    // the global object by another name, or a viewer object passed around
+    // as a value (a document's own properties are reachable from those)
+    if (global && !alias && (GLOBAL_ALIASES.has(n.name) || (VIEWER_OBJECTS.has(n.name) && !held && !write))) alias = n.name;
   });
   // names a destructuring assignment or a bare for-in/of target may create
   // (counted even where they might be locals: a false clash only means no renames)
@@ -241,8 +275,40 @@ export function jsAnalyze(src) {
     children(n).forEach(targets);
   };
   targets(ast);
-  return { declared, thisProps: info.thisProps, unsafe: outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') };
+  const unsafe = outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`);
+  // `x.name` can reach a global under its own name when x may be a document
+  // (this, event.target, a field's doc, a parameter...): every x except a
+  // variable only ever set to a literal, object or function (`plain`; the
+  // caller checks that against all of a document's scripts, `via`)
+  const set = new Set(), opaque = new Set();
+  const vars = (n) => {
+    if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque);
+    else if (n.type === 'AssignmentExpression' && (n.operator !== '=' || !plainValue(n.right))) patternNames(n.left, opaque);
+    else if (n.type === 'FunctionDeclaration' && n.id) set.add(n.id.name);
+    else if (n.type === 'CatchClause') patternNames(n.param, opaque);
+    else if ((n.type === 'ForInStatement' || n.type === 'ForOfStatement') && n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => patternNames(d.id, opaque));
+    if (isFn(n)) n.params.forEach((q) => patternNames(q, opaque));
+    children(n).forEach(vars);
+  };
+  vars(ast);
+  const props = new Set(info.code ? info.words : []), via = [];
+  for (const [x, name] of info.members) x.type === 'Identifier' ? via.push([x.name, name]) : plainValue(x) || props.add(name);
+  return { declared, props, via, plain: set, opaque, unsafe };
 }
+// An expression that can only be a literal, an object or array it builds, a
+// function, or a primitive: never a document or the global object.
+const PLAIN = new Set(['ObjectExpression', 'ArrayExpression', 'FunctionExpression', 'ArrowFunctionExpression', 'Literal', 'TemplateLiteral', 'BinaryExpression', 'UnaryExpression', 'UpdateExpression']);
+function plainValue(e) {
+  if (e.type === 'LogicalExpression') return plainValue(e.left) && plainValue(e.right);
+  if (e.type === 'ConditionalExpression') return plainValue(e.consequent) && plainValue(e.alternate);
+  if (e.type === 'SequenceExpression') return plainValue(e.expressions.at(-1));
+  return PLAIN.has(e.type);
+}
+
+// viewer calls that take code as a string (app.setTimeOut("f()", 100), ...)
+const CODE_APIS = new Set(['setTimeOut', 'setInterval', 'setAction', 'setPageAction', 'addScript', 'addMenuItem', 'addToolButton', 'addSubMenu']);
+const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
+const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 
 // Every word a script contains (also inside strings and comments): names a
 // new identifier must keep clear of.

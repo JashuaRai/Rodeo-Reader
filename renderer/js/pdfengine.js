@@ -132,7 +132,7 @@ export async function textOpBoxes(page) {
     // in printed PDFs as a slightly heavier weight), in page units.
     // ctm / th (horizontal scale) / rise / leading: graphics state; T: where
     // the text is (matrix and pen, text space), as pdf.js keeps it
-    let st = { tr: 0, lw: 1, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0 };
+    let st = { tr: 0, lw: 1, lj: 0, ml: 10, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0 };
     let T = { m: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lx: 0, ly: 0 };
     const stack = [];
     const ts = newTextState(), tstack = [];
@@ -165,19 +165,30 @@ export async function textOpBoxes(page) {
           T = { ...T, x: lx, y: ly, lx, ly };
         }
         else if (fn === OPS.setLineWidth) st = { ...st, lw: args[0] };
+        else if (fn === OPS.setLineJoin) st = { ...st, lj: args[0] };
+        else if (fn === OPS.setMiterLimit) st = { ...st, ml: args[0] };
         else if (fn === OPS.setGState) {
           for (const [k, v] of args[0] || []) if (k === 'LW') st = { ...st, lw: v };
+          else if (k === 'LJ') st = { ...st, lj: v };
+          else if (k === 'ML') st = { ...st, ml: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
         const ord = !annots && st.depth <= 1 ? shows[st.form + 1]++ : -1;
         const f = fontObject(p2, ts.font);
         const fs = ts.fs * ts.dir;
         // text space -> page units at the start of this op, and the pen advance
-        // (bbox: the font's FontBBox in text space units, through its FontMatrix, for the
-        // ink a glyph can reach; null when the font doesn't say)
+        // (bbox: the font's FontBBox in text space units, its corners through the whole
+        // FontMatrix, for the ink a glyph can reach; null when the font doesn't say.
+        // reach: how far a stroked outline paints past it, in page units: half the
+        // line width, times the miter limit at mitered joins)
         const fm = f?.fontMatrix || [0.001, 0, 0, 0.001, 0, 0], fb = f?.bbox;
-        const bbox = fb?.length === 4 && fb.some((v) => v) ? [fb[0] * fm[0], fb[1] * fm[3], fb[2] * fm[0], fb[3] * fm[3]] : null;
-        const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2, bbox };
+        let bbox = null;
+        if (fb?.length === 4 && fb.some((v) => v)) {
+          const cs = [[fb[0], fb[1]], [fb[2], fb[1]], [fb[0], fb[3]], [fb[2], fb[3]]].map(([u, v]) => [u * fm[0] + v * fm[2] + fm[4], u * fm[1] + v * fm[3] + fm[5]]);
+          bbox = [Math.min(...cs.map((q) => q[0])), Math.min(...cs.map((q) => q[1])), Math.max(...cs.map((q) => q[0])), Math.max(...cs.map((q) => q[1]))];
+        }
+        const reach = [1, 2, 5, 6].includes(st.tr) ? (Math.abs(st.lw * st.s) / 2) * (st.lj === 0 ? Math.max(1, st.ml) : 1) : 0;
+        const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2, bbox, reach };
         const all = Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts) : null;
         if (all) T = { ...T, x: T.x - (all.reduce((a, b) => a + b, 0) / 1000) * fs * st.th };
         if (i >= bb.length || bb.isEmpty(i)) continue;

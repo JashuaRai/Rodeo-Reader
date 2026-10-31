@@ -29,8 +29,11 @@ export default async ({ launch }) => {
   for (const w of ['Visible', 'beta', 'Hidden', 'delta', 'Plain']) if (!text.includes(w)) throw new Error(`"${w}" lost`);
 
   // visible glyphs: one goes only when all it could paint is under the erase,
-  // so an accent above the erase and a Type3 glyph's ink past its advance stay
-  for (const [file, patch] of [['struct_accent.pdf', { x: 38, y: 171, w: 40, h: 40 }], ['struct_type3.pdf', { x: 29, y: 85, w: 14, h: 17 }]]) {
+  // so an accent above the erase, a Type3 glyph's ink past its advance (also
+  // sheared there by its FontMatrix) and an outline's stroke stay; removing one
+  // from a TJ with a comment inside leaves the next glyph where it was
+  const AB = { x: 43, y: 77, w: 29, h: 32 };
+  for (const [file, patch] of [['struct_accent.pdf', { x: 38, y: 171, w: 40, h: 40 }], ['struct_type3.pdf', { x: 29, y: 85, w: 14, h: 17 }], ['struct_tjcomment.pdf', AB], ['struct_type3_shear.pdf', { x: 29, y: 83, w: 38, h: 18 }], ['struct_type3_skew.pdf', { x: 29, y: 83, w: 38, h: 19 }], ['struct_stroke.pdf', AB]]) {
     const src = new URL('../fixtures/' + file, import.meta.url).pathname, o = '/tmp/ls_s56_' + file;
     const t2 = await launch('test/fixtures/' + file);
     await addPatches(t2, 0, [patch]);
@@ -39,6 +42,7 @@ export default async ({ launch }) => {
     qpdfCheck(o);
     const [moved] = diffShare(gsRender(src, 1, 144, '/tmp/ls_s56_a.png'), gsRender(o, 1, 144, '/tmp/ls_s56_b.png'), 0, [[patch.x * 2 - 2, patch.y * 2 - 2, patch.w * 2 + 4, patch.h * 2 + 4]]);
     if (moved > 0) throw new Error(`${file}: ink outside the erase lost (${(moved * 100).toFixed(3)}%)`);
+    if (file === 'struct_tjcomment.pdf' && !/^B$/m.test(pdftext(o).trim())) throw new Error('struct_tjcomment.pdf: expected only B left, got ' + JSON.stringify(pdftext(o)));
   }
   console.log('ok hidden text under erases removed');
 };

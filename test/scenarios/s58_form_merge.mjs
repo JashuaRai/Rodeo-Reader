@@ -2,9 +2,10 @@
 // gets a suffix (both fields keep their own values) and that source's scripts
 // follow the new names; document JavaScript is kept and merged (a function a
 // later source declares again is renamed there, as an identifier on the
-// script's syntax tree and only where it resolves to the global; a document
-// whose scripts don't parse or leave the plain subset the renamer handles is
-// left byte for byte, and Save shows a warning) and
+// script's syntax tree and only where it resolves to the global; in a
+// document whose scripts don't parse or leave the plain subset the renamer
+// handles no global is renamed, only field names follow, and Save shows a
+// warning) and
 // every other name tree and /AF is merged too; /CO merges in source order
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
@@ -188,9 +189,10 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   if (!t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('no warning about the unrenamed clash');
   await t.close();
 
-  // scripts outside the subset the renamer handles stay byte for byte, with a
-  // warning; through Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass']) {
+  // in scripts outside the subset the renamer handles no identifier changes,
+  // only getField("output") follows the renamed field, with a warning; through
+  // Save (commands.save) it's a message that stays up
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;
@@ -206,7 +208,8 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, fx(`struct_bail
     const after = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
 print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out)[1];
-    if (after !== before) throw new Error(`${name}: script outside the subset changed: ${after}`);
+    if (after !== before.replace('getField("output")', 'getField("output_2")')) throw new Error(`${name}: script outside the subset changed: ${after}`);
+    if (name === 'fields' && after === before) throw new Error('fields: getField("output") did not follow the renamed field');
     if (!t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error(`${name}: no warning`);
     if (shown && (!/Combined form scripts may conflict/.test(shown.modal) || !/^Saved /.test(shown.toast))) throw new Error('Save did not show the warning: ' + JSON.stringify(shown));
     await t.close();

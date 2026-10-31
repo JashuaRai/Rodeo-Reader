@@ -477,8 +477,29 @@ for (const [file, js, calc] of [
   writeFileSync(out('struct_type3.pdf'), await d.save());
 }
 
+// More glyphs an erase must not cut short: a TJ with a comment between its
+// elements, Type3 fonts whose FontMatrix shears their ink up and right, and
+// outlined text whose stroke reaches past the font's box.
+for (const [file, fm, content] of [
+  ['struct_tjcomment.pdf', null, 'BT /F 20 Tf 1 0 0 1 50 100 Tm [(A) % 1000\n -5000 (B)] TJ ET'],
+  ['struct_type3_shear.pdf', [0.001, 0.003, 0, 0.001, 0, 0], 'BT /F 20 Tf 1 0 0 1 30 100 Tm [(A) -5000 (B)] TJ ET'],
+  ['struct_type3_skew.pdf', [0.001, 0.001, 0, 0.001, 0, 0], 'BT /F 20 Tf 1 0 0 1 30 100 Tm [(A) -5000 (B)] TJ ET'],
+  ['struct_stroke.pdf', null, '30 w BT /F 20 Tf 1 Tr 1 0 0 1 50 100 Tm [(A) -5000 (B)] TJ ET'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 200]);
+  const ctx = d.context;
+  const font = fm
+    ? ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 1800, 800], FontMatrix: fm, CharProcs: { A: ctx.register(ctx.flateStream('600 0 0 0 1800 800 d1 0 0 500 700 re f 1500 0 300 700 re f')), B: ctx.register(ctx.flateStream('600 0 0 0 600 800 d1 0 0 500 700 re f')) }, Encoding: { Type: 'Encoding', Differences: [65, 'A', 'B'] }, FirstChar: 65, LastChar: 66, Widths: [600, 600], Resources: {} }))
+    : ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+  p.node.set(N('Resources'), ctx.obj({ Font: { F: font } }));
+  p.node.set(N('Contents'), ctx.register(ctx.flateStream(content)));
+  writeFileSync(out(file), await d.save());
+}
+
 // Scripts outside the subset the renamer handles: combined with a clashing
-// document they must stay byte for byte as they are (and Save warns).
+// document their identifiers must stay as they are (and Save warns); only the
+// field name in getField("output") follows the renamed field.
 for (const [name, js] of [
   ['defaults', 'var f=20; function run(x=f){var f=7;return x;} var result=run();'],
   ['strict', 'var f=20; function run(){"use strict"; if(true){function f(){return 7;}} return f;} var result=run();'],
@@ -488,6 +509,11 @@ for (const [name, js] of [
   ['forof', 'var f; for(f of [20]) {} var result=f;'],
   ['getter', 'var f=20; var o={get x(){return f;}}; var result=o.x;'],
   ['klass', 'var f=20; class K { v(){ return f; } } var result=new K().v();'],
+  ['alias', 'function f(){return 20;} var g=this; var result=g.f();'],
+  ['globalthis', 'function f(){return 20;} var result=globalThis.f();'],
+  ['catchpattern', 'function f(){return 20;} try {throw {f:7};} catch({f}) {var result=f;}'],
+  ['viewer', 'function f(){return 20;} var app={}; var result=f();'],
+  ['fields', 'var f=20; var o=this; var result=f; function show(){ getField("output").value = result; }'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -541,4 +567,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_bail_*.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

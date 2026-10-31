@@ -219,6 +219,33 @@ function contentOps(s) {
 }
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
+// Operator source `src` with its comments (% to end of line, outside strings)
+// turned into spaces, so operands can be read with simple patterns.
+function uncomment(src) {
+  let out = '';
+  for (let i = 0; i < src.length;) {
+    const c = src[i];
+    let j = i + 1;
+    if (c === '(') {
+      for (let d = 1; j < src.length && d; j++) {
+        if (src[j] === '\\') j++;
+        else if (src[j] === '(') d++;
+        else if (src[j] === ')') d--;
+      }
+    } else if (src.startsWith('<<', i) || src.startsWith('>>', i)) j = i + 2;
+    else if (c === '<') j = src.indexOf('>', i) + 1 || src.length;
+    else if (c === '%') {
+      while (j < src.length && src[j] !== '\n' && src[j] !== '\r') j++;
+      out += ' ';
+      i = j;
+      continue;
+    }
+    out += src.slice(i, j);
+    i = j;
+  }
+  return out;
+}
+
 // Is text op `b` invisible in the app, i.e. do the page's patches hide every
 // pixel it paints? Render its area with and without it, patches on top, and
 // compare: true, false, or (when only some of its glyphs are hidden) which
@@ -226,7 +253,10 @@ const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 // judged by the page's own ink instead (see hiddenGlyphs).
 async function hiddenByLayers(page, b) {
   const s = Math.max(2, page.workScale);
-  const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
+  // compared over everything it could paint, not just the box pdf.js recorded
+  const ink = b.parts ? glyphBoxes(b, 'ink') : [];
+  const x0 = Math.min(b.x0, ...ink.map((g) => g.x0)), y0 = Math.min(b.y0, ...ink.map((g) => g.y0));
+  const rect = { x: x0, y: y0, w: Math.max(b.x1, ...ink.map((g) => g.x1)) - x0, h: Math.max(b.y1, ...ink.map((g) => g.y1)) - y0 };
   if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
   const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
   const px = [];
@@ -336,9 +366,10 @@ async function hiddenGlyphs(page, b, s) {
 // Page-unit boxes of the glyphs of text op `b`, through the op's text space:
 // 'core', each glyph's advance from the baseline to the font's ascent (where
 // OCR text lies; descender space is mostly empty), or 'ink', everything the
-// glyph could paint (its FontBBox, joined with its advance).
+// glyph could paint (its FontBBox, joined with its advance, plus how far a
+// stroked outline reaches past it).
 function glyphBoxes(b, kind = 'core') {
-  const { m, x, y, fs, th, asc, bbox } = b.geo;
+  const { m, x, y, fs, th, asc, bbox, reach = 0 } = b.geo;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
   let pen = 0;
@@ -357,7 +388,8 @@ function glyphBoxes(b, kind = 'core') {
       pts = [at(ix0, iy0), at(ix1, iy0), at(ix0, iy1), at(ix1, iy1)];
     }
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-    out.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) });
+    const r = kind === 'ink' ? reach : 0;
+    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r });
   });
   return out;
 }
@@ -373,11 +405,12 @@ function blankShows(s, ops, remove, expect) {
     if (!SHOWS.has(o.op)) continue;
     const adv = remove.get(k++);
     if (adv === undefined) continue;
-    let rep = typeof adv === 'number' ? `[${num(adv)}] TJ` : keepGlyphs(s.slice(o.start, o.end), o.op, adv);
+    const src = uncomment(s.slice(o.start, o.end));
+    let rep = typeof adv === 'number' ? `[${num(adv)}] TJ` : keepGlyphs(src, o.op, adv);
     if (!rep) continue; // couldn't match the glyphs to the string's codes: leave it
     if (o.op === "'") rep = 'T* ' + rep;
     else if (o.op === '"') {
-      const [aw, ac] = s.slice(o.start, o.end).match(/[+\-]?(\d+\.?\d*|\.\d+)/g);
+      const [aw, ac] = src.match(/[+\-]?(\d+\.?\d*|\.\d+)/g);
       rep = `${aw} Tw ${ac} Tc T* ${rep}`;
     }
     parts.push(s.slice(last, o.start), rep);
@@ -512,7 +545,7 @@ async function rewriteContent(out, pg, page) {
   const xo = res?.lookupMaybe(N('XObject'), PDFDict);
   const forms = ops
     .filter((o) => o.op === 'Do')
-    .map((o) => s.slice(o.start, o.end).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1])
+    .map((o) => uncomment(s.slice(o.start, o.end)).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1])
     .filter((name) => name && ctx.lookup(xo?.get(N(name))) instanceof PDFStream && xo.lookup(N(name)).dict.get(N('Subtype')) === N('Form'));
   if (forms.length !== boxes.forms) return;
   const xo2 = xo.clone(ctx);
@@ -943,9 +976,11 @@ async function finishCatalog(st, doc, flatten) {
   // later source declares again gets a suffix in that source's scripts (only
   // where it resolves to the global, see scripts.js), one no script of any
   // source uses yet. A source whose scripts can't be renamed safely (one that
-  // doesn't parse or leaves the plain subset scripts.js handles, this.name of
-  // a clashing name, or declaring a name the viewer itself provides) keeps its
-  // names byte for byte, with a warning rather than a guess.
+  // doesn't parse or leaves the plain subset scripts.js handles, a property or
+  // string with a clashing name, or declaring a name the viewer itself
+  // provides anywhere) keeps its global names as they are, with a warning
+  // rather than a guess; field names in its scripts still follow its renamed
+  // fields (renameInScripts below).
   const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
   const reserved = new Set();
   for (const s of sources) for (const js of scriptsOf(s)) for (const id of jsIdentifiers(js)) reserved.add(id);
@@ -961,8 +996,8 @@ async function finishCatalog(st, doc, flatten) {
       const all = scriptsOf(s).map(jsAnalyze);
       const why = all.some((x) => !x) ? 'a script that does not parse'
         : all.find((x) => x.unsafe)?.unsafe
-        || (clash.some((f) => VIEWER_NAMES.has(f)) ? 'it redefines a name the viewer provides'
-        : all.some((x) => clash.some((f) => x.thisProps.has(f))) ? 'this.name lookups'
+        || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
+        : reachable(all).some((f) => clash.includes(f)) ? 'a property or string with a clashing name'
         : null);
       if (why) {
         conflicts.push(`${clash.join(', ')} (${why})`);
@@ -1172,6 +1207,14 @@ function retarget(ctx, ref, renamed) {
 
 // Globals an Acrobat-style viewer provides (and `arguments`, `eval`): a
 // document that declares one of these can't have it renamed.
+// Names a source's scripts (jsAnalyze results) may reach a global by without
+// naming it as an identifier: strings, and x.name where x isn't a variable
+// its scripts only set to literals, objects and functions.
+function reachable(all) {
+  const plain = new Set(all.flatMap((x) => [...x.plain]));
+  for (const x of all) for (const n of x.opaque) plain.delete(n);
+  return all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
+}
 const VIEWER_NAMES = new Set(['arguments', 'eval', 'event', 'app', 'console', 'global', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style', 'this', 'undefined', 'NaN', 'Infinity']);
 
 // Script text of every JavaScript action of a source: document scripts,
