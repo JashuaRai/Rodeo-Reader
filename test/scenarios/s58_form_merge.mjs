@@ -242,7 +242,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
 
   // a standard name one document binds (var Math;) isn't renamed in either:
   // Save warns
-  for (const [first, second, name] of [['struct_stdmath_a.pdf', 'struct_stdmath_b.pdf', 'Math'], ['struct_stdmath_b.pdf', 'struct_stdmath_a.pdf', 'Math'], ['struct_stdparse_a.pdf', 'struct_stdparse_b.pdf', 'parseInt']]) {
+  for (const [first, second, name] of [['struct_stdmath_a.pdf', 'struct_stdmath_b.pdf', 'Math'], ['struct_stdmath_b.pdf', 'struct_stdmath_a.pdf', 'Math'], ['struct_stdparse_a.pdf', 'struct_stdparse_b.pdf', 'parseInt'], ...['Intl', 'Uint8Array', 'WeakRef'].flatMap((g) => [[`struct_std${g}_a.pdf`, `struct_std${g}_b.pdf`, g], [`struct_std${g}_b.pdf`, `struct_std${g}_a.pdf`, g]])]) {
     t = await launch('test/fixtures/' + first);
     await addSource(t, fx(second));
     out = '/tmp/ls_s58std.pdf';

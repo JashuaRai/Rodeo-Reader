@@ -599,9 +599,20 @@ const RESERVED_NAMES = new Set([
   'modDate', 'numFields', 'numPages', 'pageNum', 'path', 'producer', 'subject', 'title', 'URL', 'zoom', 'zoomType',
 ]);
 const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval']);
-// Names the language or the viewer provides (or the allow-list trusts).
-const STANDARD_GLOBALS = new Set(['Math', 'Array', 'Object', 'Date', 'RegExp', 'JSON', 'Boolean', 'Number', 'String', 'Symbol', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Proxy', 'Reflect', 'Function', 'eval', 'undefined', 'NaN', 'Infinity', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURI', 'decodeURI', 'encodeURIComponent', 'decodeURIComponent', 'escape', 'unescape', 'arguments']);
-export const jsIsStandard = (name) => STANDARD_GLOBALS.has(name) || /^AF/.test(name) || PURE_CALLS.test(name) || DOC_METHODS.has(name) || VIEWER_OBJECTS.has(name) || GLOBAL_ALIASES.has(name) || BANNED_GLOBALS.has(name);
+// Names the language or the viewer provides (or the allow-list trusts): the
+// ECMAScript global object's properties (ES2024 and a little after), the
+// capitalized ones the running engine has (over-including only costs a
+// warning), Object.prototype's, and the viewer's.
+const ECMA_GLOBALS = [
+  'globalThis', 'Infinity', 'NaN', 'undefined', 'eval', 'isFinite', 'isNaN', 'parseFloat', 'parseInt', 'decodeURI', 'decodeURIComponent', 'encodeURI', 'encodeURIComponent', 'escape', 'unescape',
+  'AggregateError', 'Array', 'ArrayBuffer', 'AsyncDisposableStack', 'Atomics', 'BigInt', 'BigInt64Array', 'BigUint64Array', 'Boolean', 'DataView', 'Date', 'DisposableStack', 'Error', 'EvalError',
+  'FinalizationRegistry', 'Float16Array', 'Float32Array', 'Float64Array', 'Function', 'Int8Array', 'Int16Array', 'Int32Array', 'Intl', 'Iterator', 'JSON', 'Map', 'Math', 'Number', 'Object', 'Promise',
+  'Proxy', 'RangeError', 'ReferenceError', 'Reflect', 'RegExp', 'Set', 'SharedArrayBuffer', 'String', 'SuppressedError', 'Symbol', 'SyntaxError', 'TypeError', 'Uint8Array', 'Uint8ClampedArray',
+  'Uint16Array', 'Uint32Array', 'URIError', 'WeakMap', 'WeakRef', 'WeakSet', 'WebAssembly', 'arguments', 'console', 'structuredClone', 'queueMicrotask', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
+];
+const STANDARD_GLOBALS = new Set(ECMA_GLOBALS);
+for (let o = globalThis; o; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (/^[A-Z]/.test(k) || o === Object.prototype) STANDARD_GLOBALS.add(k);
+export const jsIsStandard = (name) => STANDARD_GLOBALS.has(name) || /^AF/.test(name) || PURE_CALLS.test(name) || DOC_METHODS.has(name) || VIEWER_OBJECTS.has(name) || GLOBAL_ALIASES.has(name) || BANNED_GLOBALS.has(name) || RESERVED_NAMES.has(name);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 
