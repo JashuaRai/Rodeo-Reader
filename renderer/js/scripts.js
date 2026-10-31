@@ -334,11 +334,12 @@ export function jsAnalyze(src) {
   lexical(ast.body, declared);
   let alias = '';
   const values = new Set(); // names read (in any scope) other than as a direct callee
-  const reads = [];
+  const reads = [], globalReads = new Set(); // (globals read: the caller finds those nothing in the document declares)
   const info = walkScopes(ast, (n, global, write, held, callee) => {
     if (global && write) declared.add(n.name);
     if (!write && !callee) values.add(n.name);
     if (!write) reads.push(n);
+    if (global && !write) globalReads.add(n.name);
     // the global object by another name, or a viewer object passed around
     // as a value (a document's own properties are reachable from those)
     if (global && !alias && (GLOBAL_ALIASES.has(n.name) || (VIEWER_OBJECTS.has(n.name) && !held && !write))) alias = n.name;
@@ -402,7 +403,7 @@ export function jsAnalyze(src) {
     children(n).forEach(elems);
   };
   elems(ast);
-  return { declared, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  return { declared, globalReads, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to

@@ -974,7 +974,9 @@ async function finishCatalog(st, doc, flatten) {
 
   // document JavaScript shares one namespace in a viewer: a global name a
   // later source declares again, in any script it brings (see scriptsOf),
-  // gets a suffix in that source's scripts (only
+  // or that an earlier source reads without declaring it, gets a suffix in
+  // that source's scripts, as does a name it reads without declaring that an
+  // earlier source declares (so it keeps resolving to nothing) (only
   // where it resolves to the global, see scripts.js), one no script of any
   // source uses yet. A source whose scripts can't be renamed safely (one that
   // doesn't parse or leaves the plain subset scripts.js handles, a property or
@@ -985,23 +987,29 @@ async function finishCatalog(st, doc, flatten) {
   const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
   const reserved = new Set();
   for (const s of sources) for (const js of scriptsOf(s, s === main)) for (const id of jsIdentifiers(js)) reserved.add(id);
-  const declared = new Set();
+  // names earlier sources declare, and read without declaring them
+  const declared = new Set(), freeRead = new Set();
   const conflicts = [];
   for (const s of sources) {
     // the globals it declares, in any script it brings (a field's calculation
-    // or an open action shares the document's namespace too)
-    const mine = new Set();
-    for (const js of scriptsOf(s, s === main)) for (const f of jsAnalyze(js)?.declared ?? []) mine.add(f);
+    // or an open action shares the document's namespace too), and the ones it
+    // reads that none of its scripts declare
+    const all = scriptsOf(s, s === main).map(jsAnalyze);
+    const mine = new Set(all.flatMap((x) => [...(x?.declared ?? [])]));
+    const free = new Set(all.flatMap((x) => [...(x?.globalReads ?? [])]).filter((f) => !mine.has(f)));
     s.fnRenamed = new Map();
     s.scriptWhy = '';
     s.warned = false;
-    const clash = [...mine].filter((f) => declared.has(f));
+    // a name it declares that an earlier source declares or reads (that one
+    // would start seeing it), or reads that an earlier source declares (it
+    // would start seeing that one): its own gets a new name either way
+    const shadowed = [...free].filter((f) => declared.has(f));
+    const clash = [...[...mine].filter((f) => declared.has(f) || freeRead.has(f)), ...shadowed];
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can
     // observe of a renamed name is the same either way; the first source's
     // too when another brings a form (its scripts then act on a combined form)
     if (s !== main || used.some((x) => x !== s && x.af)) {
-      const all = scriptsOf(s, s === main).map(jsAnalyze);
       s.scriptWhy = all.some((x) => !x) ? 'a script that does not parse'
         : all.find((x) => x.unsafe)?.unsafe
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
@@ -1010,14 +1018,24 @@ async function finishCatalog(st, doc, flatten) {
         s.warned = true;
         conflicts.push(`${clash.join(', ')} (${s.scriptWhy})`);
         for (const f of mine) declared.add(f);
+        for (const f of free) freeRead.add(f);
         continue;
       }
     }
     for (const f of mine) {
       let name = f;
-      for (let n = 2; declared.has(name) || (name !== f && reserved.has(name)); n++) name = `${f}_${n}`;
+      for (let n = 2; declared.has(name) || freeRead.has(name) || (name !== f && reserved.has(name)); n++) name = `${f}_${n}`;
       if (name !== f) s.fnRenamed.set(f, name), reserved.add(name);
       declared.add(name);
+    }
+    // a name read but not declared keeps resolving to nothing under a new one
+    for (const f of free) {
+      let name = f;
+      if (shadowed.includes(f)) {
+        for (let n = 2; declared.has(name) || freeRead.has(name) || reserved.has(name); n++) name = `${f}_${n}`;
+        s.fnRenamed.set(f, name), reserved.add(name);
+      }
+      freeRead.add(name);
     }
   }
   if (conflicts.length) {

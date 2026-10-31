@@ -147,3 +147,4 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_oaname_a/b.pdf | 1 (400x400) | `function f` in both; a's open action reads `f_2` |
 | struct_bookmark_a.pdf | 1 (400x400) | A field `input` and a bookmark running `this.resetForm()` |
 | struct_declopen_a.pdf / struct_declnext_b.pdf | 1 (400x400) | `function f` declared in the open action; in a named script's `/Next` action (with a calculation calling it) |
+| struct_free_a/b.pdf | 1 (400x400) | `var total = 5` with a calculation reading it; a calculation reading `total` without declaring it (`typeof total === "undefined" ? 7 : total`) |

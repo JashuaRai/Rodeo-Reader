@@ -219,6 +219,27 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   if (dn.join('|') !== 'function f_2(){return 7;}|event.value = f_2();') throw new Error('global from a /Next action not seen: ' + JSON.stringify(dn));
   await t.close();
 
+  // a global one source declares and another reads without declaring it:
+  // each keeps seeing what it saw alone, whichever comes first
+  for (const [first, second, want] of [
+    ['struct_free_a.pdf', 'struct_free_b.pdf', { js: ['var total = 5;'], result: 'event.value = total;', result_2: 'event.value = typeof total_2 === "undefined" ? 7 : total_2;' }],
+    ['struct_free_b.pdf', 'struct_free_a.pdf', { js: ['var total_2 = 5;'], result: 'event.value = typeof total === "undefined" ? 7 : total;', result_2: 'event.value = total_2;' }],
+  ]) {
+    t = await launch('test/fixtures/' + first);
+    await addSource(t, fx(second));
+    out = '/tmp/ls_s58free.pdf';
+    await t.save(out);
+    const fr = docjs(out);
+    const got = { js: Object.values(fr.js), result: fr.fields.result, result_2: fr.fields.result_2 };
+    if (JSON.stringify(got) !== JSON.stringify(want) || t.logs.some((l) => /Combined form/.test(l))) throw new Error(`${first} + ${second}: ${JSON.stringify(got)}`);
+    const vm = await import('node:vm');
+    const c = vm.createContext({ event: {} });
+    for (const js of got.js) vm.runInContext(js, c);
+    const vals = ['result', 'result_2'].map((k) => (vm.runInContext(got[k], c), c.event.value));
+    if (vals.join() !== (first === 'struct_free_a.pdf' ? '5,7' : '7,5')) throw new Error(`${first} + ${second} runs ${vals}`);
+    await t.close();
+  }
+
   // the first document's scripts are checked too once another brings a form
   // (alone, nothing is said)
   for (const merge of [false, true]) {
