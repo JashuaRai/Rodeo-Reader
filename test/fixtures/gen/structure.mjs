@@ -514,6 +514,8 @@ for (const [name, js] of [
   ['catchpattern', 'function f(){return 20;} try {throw {f:7};} catch({f}) {var result=f;}'],
   ['viewer', 'function f(){return 20;} var app={}; var result=f();'],
   ['fields', 'var f=20; var o=this; var result=f; function show(){ getField("output").value = result; }'],
+  ['dynkey', 'function f(){return 20;} var d=this.getField("output").doc; var result=d[""+"f"]();'],
+  ['dynname', 'function f(){return 20;} var d=event.target; var k="f"; var result=d[k]();'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);

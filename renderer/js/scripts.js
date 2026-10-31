@@ -68,11 +68,12 @@ function lexical(stmts, out = new Set()) {
 // whether it resolves to the global scope and whether it is `held`. Also reports what makes renaming
 // unsafe: eval / Function / with (`dynamic`), and what a renamed global could
 // be reached by without being named: `x.name` and `x["name"]` lookups
-// (`members`: [x, name]), and every word in strings (`words`) with `code`
-// when the script hands the viewer code as a string. Held identifiers are
-// only an object to look into or a function to call.
+// (`members`: [x, name]), `x[key]` lookups whose key isn't a string or number
+// literal (`dynKeys`: x, any name), and every word in strings (`words`) with
+// `code` when the script hands the viewer code as a string. Held identifiers
+// are only an object to look into or a function to call.
 function walkScopes(ast, visit) {
-  const info = { dynamic: false, members: [], words: new Set(), code: false, held: new Set() };
+  const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), code: false, held: new Set() };
   const words = (t) => t && jsIdentifiers(t).forEach((w) => info.words.add(w));
   const resolves = (scopes, name) => scopes.some((s) => s.has(name));
   const ident = (n, scopes, write = false) => visit(n, !resolves(scopes, n.name), write, info.held.has(n));
@@ -142,6 +143,7 @@ function walkScopes(ast, visit) {
         walk(n.object, scopes);
         if (n.computed) walk(n.property, scopes);
         if (!n.computed || typeof n.property.value === 'string') info.members.push([n.object, n.computed ? n.property.value : n.property.name]);
+        else if (typeof n.property.value !== 'number') info.dynKeys.push(n.object);
         return;
       case 'Literal':
         if (typeof n.value === 'string') words(n.value);
@@ -251,7 +253,8 @@ function outsideSubset(ast) {
 // top level or in its blocks, top-level let/const, and assignments to names
 // nothing declares), `props`: names a global could be reached by without an
 // identifier (x.name, strings of a script that passes code as strings; `via`:
-// [x, name] for a variable x, see below),
+// [x, name] for a variable x, see below), `dynKey`: an x[key] with a computed
+// key on something other than a variable (`dynVia`: those variables),
 // and `unsafe`: why renaming in it
 // isn't attempted (outside the plain subset), or ''. null if the script
 // doesn't parse.
@@ -291,9 +294,12 @@ export function jsAnalyze(src) {
     children(n).forEach(vars);
   };
   vars(ast);
-  const props = new Set(info.code ? info.words : []), via = [];
+  const props = new Set(info.code ? info.words : []), via = [], dynVia = [];
   for (const [x, name] of info.members) x.type === 'Identifier' ? via.push([x.name, name]) : plainValue(x) || props.add(name);
-  return { declared, props, via, plain: set, opaque, unsafe };
+  // x[key] with a computed key can reach any name, the same way
+  let dynKey = false;
+  for (const x of info.dynKeys) x.type === 'Identifier' ? dynVia.push(x.name) : plainValue(x) || (dynKey = true);
+  return { declared, props, via, dynKey, dynVia, plain: set, opaque, unsafe };
 }
 // An expression that can only be a literal, an object or array it builds, a
 // function, or a primitive: never a document or the global object.
