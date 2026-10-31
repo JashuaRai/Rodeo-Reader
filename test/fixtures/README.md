@@ -139,3 +139,4 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_esc_a.pdf | 1 (400x400) | Document script referring to a global `doubleInput_2` spelled `doubleInput_\u0032` |
 | struct_arr_b.pdf | 1 (400x400) | `function f` summing `fl.getArray()` values in a loop (renamed when combined with struct_scope_a) |
 | struct_dynfield_b.pdf / struct_tplfield_b.pdf | 1 (400x400) | A field `output` and scripts that don't clash with struct_scope_a: `getField(k)`; `` getField(`output`) `` and `resetForm(["output"])` |
+| struct_obs_*.pdf | 1 (400x400) | A field `output` whose calculation, with no clashing script names, reads `event.targetName`, `.name`, an alias, `.doc`, `getArray()[0].name`, `this["getField"]`; and one only setting `hidden` / `readonly` |

@@ -133,6 +133,20 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
     await t.close();
   }
 
+  // with no clashing script names, a renamed field's scripts get the same
+  // checks: what observes its name warns, setting its look doesn't
+  for (const tag of ['targetname', 'name', 'alias', 'doc', 'arrname', 'computed', 'toggle']) {
+    t = await launch('test/fixtures/struct_scope_a.pdf');
+    await addSource(t, fx(`struct_obs_${tag}.pdf`));
+    out = `/tmp/ls_s58obs_${tag}.pdf`;
+    await t.save(out);
+    const got = docjs(out);
+    const warned = t.logs.some((l) => /Combined form fields were renamed \(output\), but a script may not follow/.test(l));
+    if (warned !== (tag !== 'toggle') || !('output_2' in got.fields)) throw new Error(`obs ${tag}: warned ${warned} ${JSON.stringify(got.fields)}`);
+    if (tag === 'toggle' && got.fields.output_2 !== 'this.getField("output_2").hidden = true; this.getField("output_2").readonly = true;') throw new Error('field look not renamed: ' + got.fields.output_2);
+    await t.close();
+  }
+
   // a clashing toString (a name objects look up themselves) is not renamed
   t = await launch('test/fixtures/struct_bail_reserved.pdf');
   await addSource(t, fx('struct_bail_reserved.pdf'));

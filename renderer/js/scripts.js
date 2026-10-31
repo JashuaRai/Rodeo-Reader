@@ -246,6 +246,8 @@ function outsideSubset(ast, src, okField = new Set(), okArray = new Set()) {
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
         else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : fieldCall(n.right) ? okField.add(n.right) : arrayCall(n.right) && okArray.add(n.right);
+        // a field's look and state may be set (field.hidden = true): writing reads nothing
+        if (n.left.type === 'MemberExpression' && !n.left.computed && n.operator === '=' && FIELD_WRITES.has(n.left.property.name)) okField.add(n.left.object);
         break;
       case 'ForInStatement':
         no('for-in'); // (it lists the document's names)
@@ -488,19 +490,6 @@ function fieldNamesIssue(n) {
   if (fn === 'AFSimple_Calculate' && !(a.length === 2 && fieldName(a[0]) && fieldNames(a[1]))) return 'AFSimple_Calculate(...) with computed names';
   return '';
 }
-// Why field names in script `src` may not follow renamed fields, or ''.
-export function jsFieldNamesIssue(src) {
-  const ast = jsParse(src);
-  if (!ast) return 'a script that does not parse';
-  let why = '';
-  const visit = (n) => {
-    if (n.type === 'CallExpression') why ||= fieldNamesIssue(n);
-    children(n).forEach(visit);
-  };
-  visit(ast);
-  return why;
-}
-
 // Why a later document's scripts (jsAnalyze results, all of them) can't be
 // renamed for its clashing global names `clash`, or ''.
 export function jsDocUnsafe(all, clash) {
@@ -581,6 +570,7 @@ const PURE_CALLS = /^(AFSimple_Calculate|AFNumber_(Format|Keystroke)|AF(Percent|
 const DOC_METHODS = new Set(['getField', 'getArray', 'setFocus', 'setItems', 'buttonGetCaption', 'buttonSetCaption', 'clearItems', 'getItemAt', 'insertItemAt', 'deleteItemAt', 'isBoxChecked', 'checkThisBox', 'resetForm', 'calculateNow']);
 const VALUE_METHODS = new Set(['toFixed', 'toString', 'toUpperCase', 'toLowerCase', 'indexOf', 'substring', 'substr', 'slice', 'split', 'join', 'replace', 'trim', 'charAt', 'push', 'pop']);
 const APP_CALLS = new Set(['alert', 'beep']);
+const FIELD_WRITES = new Set(['display', 'hidden', 'readonly', 'required', 'textColor', 'fillColor', 'borderColor', 'strokeColor', 'textSize', 'textFont', 'userName', 'defaultValue', 'charLimit', 'multiline', 'alignment', 'editable', 'doNotScroll', 'doNotSpellCheck', 'print', 'lineWidth', 'borderStyle', 'rotation', 'comb']);
 const EVENT_PROPS = new Set(['value', 'change', 'changeEx', 'willCommit', 'rc', 'selStart', 'selEnd', 'keyDown', 'modifier', 'shift', 'commitKey', 'fieldFull', 'richChange', 'richChangeEx', 'richValue', 'name', 'type']);
 const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__', 'stack', 'callee', 'caller']);
 // Object.prototype's names and the Acrobat document's (it is the global object)

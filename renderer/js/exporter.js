@@ -7,7 +7,7 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsAnalyze, jsDocUnsafe, jsFieldNamesIssue, jsIdentifiers, jsRewrite } from './scripts.js';
+import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -991,15 +991,21 @@ async function finishCatalog(st, doc, flatten) {
     const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
     for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsAnalyze(jsText(s.pdf.context, v))?.declared ?? []) mine.add(f);
     s.fnRenamed = new Map();
+    s.scriptWhy = '';
+    s.warned = false;
     const clash = [...mine].filter((f) => declared.has(f));
-    if (s !== main && clash.length) {
+    // a later source's scripts are checked whether its names clash or not:
+    // its fields may be renamed too (forms below), and what a script can
+    // observe of a renamed name is the same either way
+    if (s !== main) {
       const all = scriptsOf(s).map(jsAnalyze);
-      const why = all.some((x) => !x) ? 'a script that does not parse'
+      s.scriptWhy = all.some((x) => !x) ? 'a script that does not parse'
         : all.find((x) => x.unsafe)?.unsafe
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
-        : jsDocUnsafe(all, clash) || null);
-      if (why) {
-        conflicts.push(`${clash.join(', ')} (${why})`);
+        : jsDocUnsafe(all, clash) || '');
+      if (clash.length && s.scriptWhy) {
+        s.warned = true;
+        conflicts.push(`${clash.join(', ')} (${s.scriptWhy})`);
         for (const f of mine) declared.add(f);
         continue;
       }
@@ -1057,10 +1063,10 @@ async function finishCatalog(st, doc, flatten) {
     s.renamed = renamed;
     s.own = own;
     if (renamed.size || s.fnRenamed?.size) renameInScripts(ctx, fields, renamed, own, s.fnRenamed);
-    // a script that builds field names at run time keeps reaching the old ones
-    const dyn = renamed.size && scriptsOf(s).map(jsFieldNamesIssue).find(Boolean);
-    if (dyn) {
-      const msg = `Combined form fields were renamed (${[...renamed.keys()].join(', ')}), but a script may not follow: ${dyn}`;
+    // scripts outside the subset (one that builds a field name at run time,
+    // reads event.targetName, ...) may still see the old field names
+    if (renamed.size && s.scriptWhy && !s.warned) {
+      const msg = `Combined form fields were renamed (${[...renamed.keys()].join(', ')}), but a script may not follow: ${s.scriptWhy}`;
       console.warn(msg);
       st.warnings.push(msg);
     }
