@@ -497,6 +497,17 @@ for (const [file, fm, content] of [
   writeFileSync(out(file), await d.save());
 }
 
+// A later document summing the values of a getArray() in a loop: renamed.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const o = d.getForm().createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of('event.value = f();') } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of('function f(){ var fl = this.getField("output"); var a = fl.getArray(); var total = 0; for (var i = 0; i < a.length; i++) total += a[i].value; return total; }') }))] } }));
+  writeFileSync(out('struct_arr_b.pdf'), await d.save());
+}
+
 // A first document whose script refers to a global doubleInput_2, spelled
 // with an escape: a later doubleInput must not be renamed to that.
 {
@@ -583,6 +594,11 @@ for (const [name, js] of [
   ['inevent', 'function f(){return 20;} var result=(("f_"+2) in event["target"])?20:10;'],
   ['inop', 'function f(){return 20;} var o={a:1}; var result=("f_"+2) in o;'],
   ['deleteop', 'function f(){return 20;} var o={a:1}; delete o.a; var result=1;'],
+  // an element of getArray() on a field variable or a field: only a field
+  ['arrname', 'function f(){return 20;} var fld=getField("output"); var result=fld.getArray()[0].name.length;'],
+  ['arrdoc', 'function f(){return 20;} var fld=getField("output"); var result=fld.getArray()[0].doc;'],
+  ['arridx', 'function f(){return 20;} var i=0; var result=getField("output").getArray()[i].name;'],
+  ['arralias', 'function f(){return 20;} var fld=getField("output"); var a=fld.getArray(); var b=a; var result=b[0].name;'],
   // a document declaring a name objects look up themselves (combined with itself)
   ['reserved', 'function toString(){return "x";} var result=1;'],
 ]) {
@@ -638,4 +654,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

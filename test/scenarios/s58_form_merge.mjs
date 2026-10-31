@@ -110,6 +110,15 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   if (esc.js['helpers (2)'] !== 'function doubleInput_3() { return this.getField("input").value * 2; }' || esc.fields.output !== 'event.value = doubleInput_3();') throw new Error('renamed to a name a script spells with an escape: ' + JSON.stringify(esc));
   await t.close();
 
+  // a loop over getArray() values is renamed
+  t = await launch('test/fixtures/struct_scope_a.pdf');
+  await addSource(t, fx('struct_arr_b.pdf'));
+  out = '/tmp/ls_s58arr.pdf';
+  await t.save(out);
+  const arr = docjs(out);
+  if (arr.js['helpers (2)'] !== 'function f_2(){ var fl = this.getField("output_2"); var a = fl.getArray(); var total = 0; for (var i = 0; i < a.length; i++) total += a[i].value; return total; }' || arr.fields.output_2 !== 'event.value = f_2();' || t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('getArray() loop not renamed: ' + JSON.stringify(arr));
+  await t.close();
+
   // a clashing toString (a name objects look up themselves) is not renamed
   t = await launch('test/fixtures/struct_bail_reserved.pdf');
   await addSource(t, fx('struct_bail_reserved.pdf'));
@@ -212,7 +221,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;

@@ -212,7 +212,7 @@ function walkScopes(ast, visit) {
 // Renaming is only attempted in scripts written in a plain subset, where the
 // scope resolver below is known to be right. Returns why `ast` is outside it
 // (the first reason found), or ''.
-function outsideSubset(ast, src, okField = new Set()) {
+function outsideSubset(ast, src, okField = new Set(), okArray = new Set()) {
   let why = '';
   const no = (r) => (why ||= r);
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
@@ -241,10 +241,11 @@ function outsideSubset(ast, src, okField = new Set()) {
         if (n.id.type !== 'Identifier') no('destructuring');
         else if (n.init && isFn(n.init)) bound.add(n.init);
         else if (n.init && fieldCall(n.init)) okField.add(n.init); // (a field only straight from getField: var y = x is an alias)
+        else if (n.init && arrayCall(n.init)) okArray.add(n.init);
         break;
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
-        else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : fieldCall(n.right) && okField.add(n.right);
+        else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : fieldCall(n.right) ? okField.add(n.right) : arrayCall(n.right) && okArray.add(n.right);
         break;
       case 'ForInStatement':
         no('for-in'); // (it lists the document's names)
@@ -268,9 +269,13 @@ function outsideSubset(ast, src, okField = new Set()) {
         // method, or bound whole to a name: its .doc and the rest can reach
         // the document
         if (fieldCall(n) && !okField.has(n)) no('a field used other than for its value or a field method');
+        // an array of fields only to take an element or its length
+        if (arrayCall(n) && !okArray.has(n)) no('a field array used other than for an element or its length');
         break;
       case 'MemberExpression':
         if (!n.computed && (n.property.name === 'value' || n.property.name === 'valueAsString')) okField.add(n.object);
+        if (n.computed || n.property.name === 'length') okArray.add(n.object);
+        if (n.computed && arrayCall(n.object) && !okField.has(n)) no('a field used other than for its value or a field method');
         if (n.computed && n.object.type === 'Identifier' && n.object.name === 'event') no('event[...]');
         // the document (this, event.target) only to call a field method on:
         // anything else on it can be a global, a function among them
@@ -340,8 +345,8 @@ export function jsAnalyze(src) {
     children(n).forEach(targets);
   };
   targets(ast);
-  const okField = new Set(); // where a field may be: see outsideSubset
-  const unsafe = outsideSubset(ast, src, okField) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
+  const okField = new Set(), okArray = new Set(); // where a field / field array may be: see outsideSubset
+  const unsafe = outsideSubset(ast, src, okField, okArray) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
   // `x.name` can reach a global under its own name when x may be a document
   // (this, event.target, a field's doc, a parameter...): every x except a
   // variable only ever set to a literal, object or function (`plain`; the
@@ -351,7 +356,7 @@ export function jsAnalyze(src) {
   // getField(...) result) or 'other' (also parameters)
   const assigns = new Map();
   const put = (name, kind) => assigns.set(name, (assigns.get(name) || new Set()).add(kind));
-  const kindOf = (e) => (isFn(e) ? 'fn' : fieldCall(e) ? 'field' : 'other');
+  const kindOf = (e) => (isFn(e) ? 'fn' : fieldCall(e) ? 'field' : arrayCall(e) ? 'array' : 'other');
   const aliases = []; // [name, name it is set from]
   const aliasOf = (to, e) => e?.type === 'Identifier' && aliases.push([to, e.name]);
   const vars = (n) => {
@@ -373,9 +378,9 @@ export function jsAnalyze(src) {
   for (const [x, name] of info.members) x.type === 'Identifier' ? via.push([x.name, name]) : plainValue(x) || props.add(name);
   // x[key] with a computed key can reach any name, the same way
   let dynKey = false;
-  for (const x of info.dynKeys) x.type === 'Identifier' ? dynVia.push(x.name) : plainValue(x) || (dynKey = true);
+  for (const x of info.dynKeys) x.type === 'Identifier' ? dynVia.push(x.name) : plainValue(x) || arrayCall(x) || (dynKey = true);
   // calls: only to callees on the allow-list (see callNeeds)
-  const needs = { fn: new Set(), field: new Set(), value: new Set() };
+  const needs = { fn: new Set(), field: new Set(), array: new Set(), value: new Set() };
   let badCall = '';
   for (const [c, global] of info.calls) {
     const r = callNeeds(c, global);
@@ -384,7 +389,14 @@ export function jsAnalyze(src) {
   }
   // names read where a field may not be (a name that ever holds one is checked)
   const fieldUses = new Set(reads.filter((n) => !okField.has(n)).map((n) => n.name));
-  return { declared, fieldUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  // ... and where a field array may not be, or an element of one is misused
+  const arrayUses = new Set(reads.filter((n) => !okArray.has(n)).map((n) => n.name));
+  const elems = (n) => {
+    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && !okField.has(n)) arrayUses.add(n.object.name);
+    children(n).forEach(elems);
+  };
+  elems(ast);
+  return { declared, fieldUses, arrayUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -422,12 +434,14 @@ function callNeeds(c, global) {
   }
   return `.${m}(...)`;
 }
-// this, event.target / event.source, a getField(...) result: [] (or ['field', name] for a
-// variable), null for anything else
+// this, event.target / event.source, a getField(...) result or an element of
+// a getArray(...) result: [] (or ['field', name] for a variable, ['array',
+// name] for an element of a variable), null for anything else
 function docReceiver(o) {
   if (o.type === 'ThisExpression' || (o.type === 'MemberExpression' && !o.computed && o.object.type === 'Identifier' && o.object.name === 'event' && (o.property.name === 'target' || o.property.name === 'source'))) return [];
   if (fieldCall(o)) return [];
   if (o.type === 'Identifier') return [['field', o.name]];
+  if (o.type === 'MemberExpression' && o.computed) return arrayCall(o.object) ? [] : o.object.type === 'Identifier' ? [['array', o.object.name]] : null;
   return null;
 }
 function valueReceiver(o) {
@@ -445,12 +459,15 @@ function valueReceiver(o) {
   }
   return null;
 }
-// getField(...) / getArray(...), or on this / event.target / a field
-function fieldCall(e) {
+// getField(...) (bare, or on this / event.target / a field): a field;
+// getArray(...) on any of those: an array of fields, whose elements are fields
+const fieldCall = (e) => docCall(e, 'getField');
+const arrayCall = (e) => docCall(e, 'getArray');
+function docCall(e, m) {
   if (e.type !== 'CallExpression') return false;
   const f = e.callee;
-  if (f.type === 'Identifier') return f.name === 'getField' || f.name === 'getArray';
-  return f.type === 'MemberExpression' && !f.computed && (f.property.name === 'getField' || f.property.name === 'getArray') && docReceiver(f.object)?.length === 0;
+  if (f.type === 'Identifier') return f.name === m;
+  return f.type === 'MemberExpression' && !f.computed && f.property.name === m && docReceiver(f.object) !== null;
 }
 
 // Why a later document's scripts (jsAnalyze results, all of them) can't be
@@ -468,13 +485,21 @@ export function jsDocUnsafe(all, clash) {
   if (reserved) return `${reserved} is a name objects or the document use`;
   // a name that ever holds a field (set from getField(...), or from another
   // such name): only for its value or a field method
-  const fields = new Set([...kinds].filter(([, v]) => v.has('field')).map(([k]) => k));
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const x of all) for (const [to, from] of x.aliases) if (fields.has(from) && !fields.has(to)) fields.add(to), (grew = true);
-  }
+  const holding = (kind) => {
+    const out = new Set([...kinds].filter(([, v]) => v.has(kind)).map(([k]) => k));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const x of all) for (const [to, from] of x.aliases) if (out.has(from) && !out.has(to)) out.add(to), (grew = true);
+    }
+    return out;
+  };
+  const fields = holding('field'), arrays = holding('array');
   const field = all.flatMap((x) => [...x.fieldUses]).find((k) => fields.has(k));
   if (field) return `the field in ${field} used other than for its value or a field method`;
+  // a name that ever holds an array of fields: only for an element (a field,
+  // as above) or its length
+  const array = all.flatMap((x) => [...x.arrayUses]).find((k) => arrays.has(k));
+  if (array) return `the field array in ${array}, or an element of it, used other than for a field's value or method or its length`;
   // x.name can reach a global, or a function of the document (its source
   // shows the renamed names), unless x is a plain variable; a string can name one
   const reach = all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
@@ -482,7 +507,7 @@ export function jsDocUnsafe(all, clash) {
   if (member) return `a property named ${member}`;
   if (all.some((x) => clash.some((f) => x.words.has(f)))) return 'a string with a clashing name';
   // x[key] with a computed key on anything but a plain variable can reach any name
-  if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v)))) return 'x[...] with a computed key';
+  if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v) && !arrays.has(v)))) return 'x[...] with a computed key';
   // the allow-list trusts these names to be the viewer's own
   const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
   if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
@@ -501,6 +526,8 @@ export function jsDocUnsafe(all, clash) {
     if (bad) return `a call to ${bad}(...), not a function of its own`;
     const notField = [...x.needs.field].find((n) => ![...(kinds.get(n) || ['other'])].every((t) => t === 'field'));
     if (notField) return `a method call on ${notField}, not only a field`;
+    const notArray = [...x.needs.array].find((n) => ![...(kinds.get(n) || ['other'])].every((t) => t === 'array'));
+    if (notArray) return `a method call on an element of ${notArray}, not only a field array`;
     const notPlain = [...x.needs.value].find((n) => !plain.has(n));
     if (notPlain) return `a method call on ${notPlain}, not only a plain value`;
   }
