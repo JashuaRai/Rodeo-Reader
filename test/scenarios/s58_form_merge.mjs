@@ -200,6 +200,25 @@ p=pikepdf.open(sys.argv[1]);print(json.dumps(str(p.Root.Outlines.First.A.JS)))`,
   if (on.js['helpers (2)'] !== 'function f_3(){return 20;}' || on.fields.output_2 !== 'event.value = f_3();') throw new Error('renamed to a name the open action uses: ' + JSON.stringify(on));
   await t.close();
 
+  // globals declared outside a named script's own text clash too: the first
+  // document's open action, a later named script's /Next action
+  t = await launch('test/fixtures/struct_declopen_a.pdf');
+  await addSource(t, fx('struct_oaname_b.pdf'));
+  out = '/tmp/ls_s58declopen.pdf';
+  await t.save(out);
+  const dop = docjs(out);
+  if (dop.js.helpers !== 'function f_2(){return 20;}' || dop.fields.output_2 !== 'event.value = f_2();') throw new Error('global from the open action not seen: ' + JSON.stringify(dop));
+  await t.close();
+  t = await launch('test/fixtures/struct_jsx_a.pdf');
+  await addSource(t, fx('struct_declnext_b.pdf'));
+  out = '/tmp/ls_s58declnext.pdf';
+  await t.save(out);
+  const dn = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
+print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fields if str(f.T)=='output_2'][0]]))`, out);
+  if (dn.join('|') !== 'function f_2(){return 7;}|event.value = f_2();') throw new Error('global from a /Next action not seen: ' + JSON.stringify(dn));
+  await t.close();
+
   // the first document's scripts are checked too once another brings a form
   // (alone, nothing is said)
   for (const merge of [false, true]) {

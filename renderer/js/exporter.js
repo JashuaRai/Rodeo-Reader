@@ -973,7 +973,8 @@ async function finishCatalog(st, doc, flatten) {
   }
 
   // document JavaScript shares one namespace in a viewer: a global name a
-  // later source declares again gets a suffix in that source's scripts (only
+  // later source declares again, in any script it brings (see scriptsOf),
+  // gets a suffix in that source's scripts (only
   // where it resolves to the global, see scripts.js), one no script of any
   // source uses yet. A source whose scripts can't be renamed safely (one that
   // doesn't parse or leaves the plain subset scripts.js handles, a property or
@@ -987,9 +988,10 @@ async function finishCatalog(st, doc, flatten) {
   const declared = new Set();
   const conflicts = [];
   for (const s of sources) {
+    // the globals it declares, in any script it brings (a field's calculation
+    // or an open action shares the document's namespace too)
     const mine = new Set();
-    const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsAnalyze(jsText(s.pdf.context, v))?.declared ?? []) mine.add(f);
+    for (const js of scriptsOf(s, s === main)) for (const f of jsAnalyze(js)?.declared ?? []) mine.add(f);
     s.fnRenamed = new Map();
     s.scriptWhy = '';
     s.warned = false;

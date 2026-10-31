@@ -146,3 +146,4 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_resetoa_a.pdf / struct_evalreset_a.pdf | 1 (400x400) | A field `input`; `this.resetForm()` in the open action, the page's open action and a link; `eval("this.resetForm()")` in its calculation |
 | struct_oaname_a/b.pdf | 1 (400x400) | `function f` in both; a's open action reads `f_2` |
 | struct_bookmark_a.pdf | 1 (400x400) | A field `input` and a bookmark running `this.resetForm()` |
+| struct_declopen_a.pdf / struct_declnext_b.pdf | 1 (400x400) | `function f` declared in the open action; in a named script's `/Next` action (with a calculation calling it) |
