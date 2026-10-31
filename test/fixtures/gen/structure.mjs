@@ -591,6 +591,34 @@ for (const [file, eval_] of [['struct_resetoa_a.pdf', false], ['struct_evalreset
   writeFileSync(out(file), await d.save());
 }
 
+// A first document whose open action reads f_2 (a later f must not become
+// that), and its pair; a first document resetting its form from a bookmark.
+for (const [file, doc, open, calc] of [
+  ['struct_oaname_a.pdf', 'function f(){return 10;}', 'var seen = typeof f_2 === "undefined" ? 5 : 123;'],
+  ['struct_oaname_b.pdf', 'function f(){return 20;}', null, 'event.value = f();'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const o = d.getForm().createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  if (calc) o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(calc) } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(doc) }))] } }));
+  if (open) d.catalog.set(N('OpenAction'), d.context.obj({ S: 'JavaScript', JS: PDFString.of(open) }));
+  writeFileSync(out(file), await d.save());
+}
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const f = d.getForm().createTextField('input');
+  f.setText('A');
+  f.addToPage(p, { x: 50, y: 300, width: 100, height: 30 });
+  const ctx = d.context, root = ctx.nextRef(), item = ctx.nextRef();
+  ctx.assign(item, ctx.obj({ Title: PDFString.of('Clear'), Parent: root, A: { S: 'JavaScript', JS: PDFString.of('this.resetForm();') } }));
+  ctx.assign(root, ctx.obj({ Type: 'Outlines', First: item, Last: item, Count: 1 }));
+  d.catalog.set(N('Outlines'), root);
+  writeFileSync(out('struct_bookmark_a.pdf'), await d.save());
+}
+
 // A first document whose script refers to a global doubleInput_2, spelled
 // with an escape: a later doubleInput must not be renamed to that.
 {
@@ -747,4 +775,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_oaname_a/b.pdf struct_bookmark_a.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

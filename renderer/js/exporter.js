@@ -983,7 +983,7 @@ async function finishCatalog(st, doc, flatten) {
   // fields (renameInScripts below).
   const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
   const reserved = new Set();
-  for (const s of sources) for (const js of scriptsOf(s)) for (const id of jsIdentifiers(js)) reserved.add(id);
+  for (const s of sources) for (const js of scriptsOf(s, s === main)) for (const id of jsIdentifiers(js)) reserved.add(id);
   const declared = new Set();
   const conflicts = [];
   for (const s of sources) {
@@ -1119,7 +1119,7 @@ async function finishCatalog(st, doc, flatten) {
 
   // every source's scripts, wherever they are (fields and widgets, page
   // actions, annotations and links, the first source's open and document
-  // actions; named scripts below): renamed fields and globals followed, and
+  // actions and bookmarks; named scripts below; see eachJsAction): renamed fields and globals followed, and
   // resetForm() kept to the source's own fields (those left after pruning);
   // Save says what can't follow
   const pagesOf = new Map();
@@ -1130,8 +1130,8 @@ async function finishCatalog(st, doc, flatten) {
   for (const s of used) {
     s.seen = new Set();
     s.resetAll = combined ? s.fields.filter((r) => kept.has(String(r))).map((r) => ctx.lookup(r).lookup(N('T')).decodeText()) : null;
-    const refs = [...s.fields, ...(pagesOf.get(s) || []).flatMap((node) => [node, ...items(node.Annots())])];
-    if (s === main) refs.push(cat, ...(cat.lookup(N('OpenAction')) instanceof PDFDict ? [cat.get(N('OpenAction'))] : []));
+    const refs = [...s.fields, ...(pagesOf.get(s) || [])];
+    if (s === main) refs.push(cat);
     if (s.renamed?.size || s.fnRenamed?.size || combined) warnScripts(s, renameInScripts(ctx, refs, s.renamed || new Map(), s.own || new Set(), s.fnRenamed, s.resetAll, s.seen));
     // scripts outside the subset (one that builds a field name at run time,
     // reads event.targetName, resets through eval, ...)
@@ -1254,13 +1254,17 @@ const VIEWER_NAMES = new Set(['arguments', 'eval', 'event', 'app', 'console', 'g
 
 // Script text of every JavaScript action of a source: document scripts,
 // field and widget actions, other annotation actions.
-function scriptsOf(s, withCatalog = false) {
-  const ctx = s.pdf.context, out = [], seen = new Set();
+// Every JavaScript action under `roots`, each once, to `visit` (one traversal
+// for reserving names, checking scripts and rewriting them, on a source or on
+// its copy in the output): fields and their kids, pages' /AA and annotations,
+// annotations' /A and /AA, a catalog's /OpenAction, /AA and outline items
+// (their /A, children and siblings), named scripts, and every action's /Next.
+function eachJsAction(ctx, roots, visit, seen = new Set()) {
   const action = (r) => {
     const a = ctx.lookup(r);
     if (!(a instanceof PDFDict) || seen.has(a)) return;
     seen.add(a);
-    if (a.get(N('S')) === N('JavaScript')) out.push(jsText(ctx, r));
+    if (a.get(N('S')) === N('JavaScript')) visit(a);
     const next = ctx.lookup(a.get(N('Next')));
     if (next instanceof PDFArray) next.asArray().forEach(action);
     else if (next) action(next);
@@ -1268,19 +1272,24 @@ function scriptsOf(s, withCatalog = false) {
   const holder = (r) => {
     const f = ctx.lookup(r);
     if (!(f instanceof PDFDict) || seen.has(f)) return;
+    if (f.get(N('S'))) return action(r);
     seen.add(f);
     for (const [, v] of f.lookupMaybe(N('AA'), PDFDict)?.entries() ?? []) action(v);
-    if (f.get(N('A'))) action(f.get(N('A')));
-    items(f.lookup(N('Kids'))).forEach(holder);
+    for (const k of ['A', 'OpenAction']) if (f.lookup(N(k)) instanceof PDFDict) action(f.get(N(k)));
+    for (const k of ['Kids', 'Annots']) items(f.lookup(N(k))).forEach(holder);
+    for (const k of ['Outlines', 'First']) if (f.get(N(k))) holder(f.get(N(k)));
+    if (f.get(N('Title')) && f.get(N('Next'))) holder(f.get(N('Next'))); // an outline item's sibling
   };
-  for (const [, v] of nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript')))) action(v);
-  items(s.af?.lookup(N('Fields'))).forEach(holder);
-  for (const p of s.pages) holder(p.ref), items(p.node.Annots()).forEach(holder); // (page /AA, annotations)
-  // the first source's open and document actions are kept too
-  if (withCatalog) {
-    if (s.pdf.catalog.lookup(N('OpenAction')) instanceof PDFDict) action(s.pdf.catalog.get(N('OpenAction')));
-    holder(s.pdf.catalog);
-  }
+  roots.forEach(holder);
+}
+
+// The scripts a source brings into the output: its named scripts, fields,
+// copied pages and (the first source's) catalog.
+function scriptsOf(s, withCatalog = false) {
+  const ctx = s.pdf.context, out = [];
+  const roots = [...nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'))).map(([, v]) => v), ...items(s.af?.lookup(N('Fields'))), ...[...s.copied].map((i) => s.pages[i].ref)];
+  if (withCatalog) roots.push(s.pdf.catalog);
+  eachJsAction(ctx, roots, (a) => out.push(jsText(ctx, a)));
   return out;
 }
 
@@ -1358,33 +1367,14 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
     }).join(',');
   };
   const fix = (js) => jsRewrite(js, fns, swap);
-  const action = (ref) => {
-    const a = ctx.lookup(ref);
-    if (!(a instanceof PDFDict) || seen.has(a)) return;
-    seen.add(a);
-    if (a.get(N('S')) === N('JavaScript')) {
-      const js = ctx.lookup(a.get(N('JS')));
-      if (js instanceof PDFStream) {
-        try {
-          a.set(N('JS'), ctx.register(ctx.flateStream(bytesOf(fix(latin1(decodePDFRawStream(js).decode()))))));
-        } catch {}
-      } else if (js?.decodeText) a.set(N('JS'), PDFHexString.fromText(fix(js.decodeText())));
-    }
-    const next = a.get(N('Next'));
-    if (ctx.lookup(next) instanceof PDFArray) ctx.lookup(next).asArray().forEach(action);
-    else if (next) action(next);
-  };
-  const field = (ref) => {
-    const f = ctx.lookup(ref);
-    if (f instanceof PDFDict && f.get(N('S'))) return action(ref);
-    if (!(f instanceof PDFDict) || seen.has(f)) return;
-    seen.add(f);
-    const aa = f.lookupMaybe(N('AA'), PDFDict);
-    if (aa) for (const [, v] of aa.entries()) action(v);
-    if (f.get(N('A'))) action(f.get(N('A')));
-    items(f.lookup(N('Kids'))).forEach(field);
-  };
-  refs.forEach(field);
+  eachJsAction(ctx, refs, (a) => {
+    const js = ctx.lookup(a.get(N('JS')));
+    if (js instanceof PDFStream) {
+      try {
+        a.set(N('JS'), ctx.register(ctx.flateStream(bytesOf(fix(latin1(decodePDFRawStream(js).decode()))))));
+      } catch {}
+    } else if (js?.decodeText) a.set(N('JS'), PDFHexString.fromText(fix(js.decodeText())));
+  }, seen);
   return issues;
 }
 

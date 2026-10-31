@@ -181,6 +181,25 @@ print(json.dumps([str(p.Root.OpenAction.JS),str(pg.AA.O.JS),[str(a.A.JS) for a i
   if (oa.join('|') !== Array(3).fill('this.resetForm(["input"]);').join('|')) throw new Error('first document actions not kept to its fields: ' + JSON.stringify(oa));
   await t.close();
 
+  // ... and in its bookmarks
+  t = await launch('test/fixtures/struct_bookmark_a.pdf');
+  await addSource(t, fx('struct_reset_b.pdf'));
+  out = '/tmp/ls_s58bookmark.pdf';
+  await t.save(out);
+  const bm = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);print(json.dumps(str(p.Root.Outlines.First.A.JS)))`, out);
+  if (bm !== 'this.resetForm(["input"]);') throw new Error('bookmark reset not kept to its document: ' + bm);
+  await t.close();
+
+  // a new name is clear of names the first document's open action uses
+  t = await launch('test/fixtures/struct_oaname_a.pdf');
+  await addSource(t, fx('struct_oaname_b.pdf'));
+  out = '/tmp/ls_s58oaname.pdf';
+  await t.save(out);
+  const on = docjs(out);
+  if (on.js['helpers (2)'] !== 'function f_3(){return 20;}' || on.fields.output_2 !== 'event.value = f_3();') throw new Error('renamed to a name the open action uses: ' + JSON.stringify(on));
+  await t.close();
+
   // the first document's scripts are checked too once another brings a form
   // (alone, nothing is said)
   for (const merge of [false, true]) {

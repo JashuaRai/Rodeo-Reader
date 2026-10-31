@@ -144,3 +144,5 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_comma_a/b/c.pdf | 1 (400x400) | A field `input,other`; b reads it with `getField("input,other")`, c lists it in `AFSimple_Calculate("SUM", "input,other")` |
 | struct_tplsum_b.pdf | 1 (400x400) | `output`, `other`, and `total` summing them with ``AFSimple_Calculate("SUM", `output,other`)`` |
 | struct_resetoa_a.pdf / struct_evalreset_a.pdf | 1 (400x400) | A field `input`; `this.resetForm()` in the open action, the page's open action and a link; `eval("this.resetForm()")` in its calculation |
+| struct_oaname_a/b.pdf | 1 (400x400) | `function f` in both; a's open action reads `f_2` |
+| struct_bookmark_a.pdf | 1 (400x400) | A field `input` and a bookmark running `this.resetForm()` |
