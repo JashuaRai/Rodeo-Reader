@@ -612,7 +612,17 @@ const ECMA_GLOBALS = [
 ];
 const STANDARD_GLOBALS = new Set(ECMA_GLOBALS);
 for (let o = globalThis; o; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (/^[A-Z]/.test(k) || o === Object.prototype) STANDARD_GLOBALS.add(k);
-export const jsIsStandard = (name) => STANDARD_GLOBALS.has(name) || /^AF/.test(name) || PURE_CALLS.test(name) || DOC_METHODS.has(name) || VIEWER_OBJECTS.has(name) || GLOBAL_ALIASES.has(name) || BANNED_GLOBALS.has(name) || RESERVED_NAMES.has(name);
+// Acrobat's global and constant objects, and its object types
+const ACROBAT_GLOBALS = new Set([
+  'ADBC', 'app', 'border', 'catalog', 'collab', 'color', 'console', 'cursor', 'dbg', 'display', 'event', 'font', 'global', 'highlight', 'identity', 'Net', 'persistentData', 'position',
+  'scaleHow', 'scaleWhen', 'search', 'security', 'SOAP', 'spell', 'style', 'trans', 'TTS', 'util', 'zoomtype', 'this',
+  'Alerter', 'AlternatePresentation', 'Annotation', 'Annot3D', 'Bookmark', 'Certificate', 'CertificateDescriptor', 'Collection', 'Column', 'ColumnInfo', 'Connection', 'Data', 'DataSourceInfo',
+  'Dialog', 'DirConnection', 'Directory', 'Doc', 'Embedded', 'EmbeddedPDF', 'Engine', 'Error', 'Event', 'Events', 'EventListener', 'Field', 'FDF', 'FullScreen', 'Icon', 'IconStream', 'Index',
+  'Link', 'Marker', 'Markers', 'MediaOffset', 'MediaPlayer', 'MediaReject', 'MediaSelection', 'MediaSettings', 'MediaSource', 'Monitor', 'Monitors', 'OCG', 'Places', 'PlayerInfo', 'PlayerInfoList',
+  'PrintParams', 'RDN', 'ReadStream', 'Rendition', 'Report', 'Row', 'Screen', 'SecurityHandler', 'SignatureInfo', 'Sound', 'Span', 'Statement', 'Template', 'Thermometer', 'TableInfo',
+  'XFA', 'XMLData', 'ColorConvertAction', 'ADBC', 'Net', 'SOAP', 'Collab',
+]);
+export const jsIsStandard = (name) => STANDARD_GLOBALS.has(name) || ACROBAT_GLOBALS.has(name) || /^AF/.test(name) || PURE_CALLS.test(name) || DOC_METHODS.has(name) || VIEWER_OBJECTS.has(name) || GLOBAL_ALIASES.has(name) || BANNED_GLOBALS.has(name) || RESERVED_NAMES.has(name);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 

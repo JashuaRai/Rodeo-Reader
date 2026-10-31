@@ -149,4 +149,4 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_declopen_a.pdf / struct_declnext_b.pdf | 1 (400x400) | `function f` declared in the open action; in a named script's `/Next` action (with a calculation calling it) |
 | struct_free_a/b.pdf | 1 (400x400) | `var total = 5` with a calculation reading it; a calculation reading `total` without declaring it (`typeof total === "undefined" ? 7 : total`) |
 | struct_stdmath_a/b.pdf / struct_stdparse_a/b.pdf | 1 (400x400) | `var Math;` (a: reading `Math.PI`; b: `typeof Math === "undefined" ? 7 : Math.PI`); `var parseInt;` and `parseInt("7")` |
-| struct_std{Intl,Uint8Array,WeakRef}_a/b.pdf | 1 (400x400) | `var Intl;` (and so on) with a calculation; a calculation `typeof Intl === "undefined" ? 7 : 1` |
+| struct_std{Intl,Uint8Array,WeakRef,border,position,cursor}_a/b.pdf | 1 (400x400) | `var Intl;` (and so on, Acrobat's `border`, `position`, `cursor` too) with a calculation; a calculation `typeof Intl === "undefined" ? 7 : 1` |

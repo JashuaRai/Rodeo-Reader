@@ -975,8 +975,8 @@ async function finishCatalog(st, doc, flatten) {
   // document JavaScript shares one namespace in a viewer: a global name a
   // later source declares again, in any script it brings (see scriptsOf),
   // or that an earlier source reads without declaring it, gets a suffix in
-  // that source's scripts, as does a name it reads without declaring that an
-  // earlier source declares (so it keeps resolving to nothing) (only
+  // that source's scripts (one reading a name an earlier source declares
+  // keeps its names, with a warning) (only
   // where it resolves to the global, see scripts.js), one no script of any
   // source uses yet. A source whose scripts can't be renamed safely (one that
   // doesn't parse or leaves the plain subset scripts.js handles, a property or
@@ -1001,13 +1001,11 @@ async function finishCatalog(st, doc, flatten) {
     s.scriptWhy = '';
     s.warned = false;
     // a name it declares that an earlier source declares or reads (that one
-    // would start seeing it), or reads that an earlier source declares (it
-    // would start seeing that one): its own gets a new name either way
-    // (a standard name an earlier source binds isn't renamed: that source
-    // can't be renamed safely, and this one's reads are of the standard one)
-    const shadowed = [...free].filter((f) => declared.has(f) && !jsIsStandard(f));
-    const lost = [...free].filter((f) => declared.has(f) && jsIsStandard(f));
-    if (lost.length) conflicts.push(`${lost.join(', ')} (another document binds this standard name)`), (s.warned = true);
+    // would start seeing it) gets a new name; a name it reads without
+    // declaring that an earlier source declares can't be helped (renaming
+    // the read could hide a global the viewer provides): no renames, and Save
+    // warns
+    const shadowed = [...free].filter((f) => declared.has(f));
     const clash = [...[...mine].filter((f) => declared.has(f) || freeRead.has(f)), ...shadowed];
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can
@@ -1018,6 +1016,7 @@ async function finishCatalog(st, doc, flatten) {
         : all.find((x) => x.unsafe)?.unsafe
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
         : jsDocUnsafe(all, clash) || '');
+      if (shadowed.length && !s.scriptWhy) s.scriptWhy = 'it reads a name another document declares';
       if (clash.length && s.scriptWhy) {
         s.warned = true;
         conflicts.push(`${clash.join(', ')} (${s.scriptWhy})`);
@@ -1032,15 +1031,7 @@ async function finishCatalog(st, doc, flatten) {
       if (name !== f) s.fnRenamed.set(f, name), reserved.add(name);
       declared.add(name);
     }
-    // a name read but not declared keeps resolving to nothing under a new one
-    for (const f of free) {
-      let name = f;
-      if (shadowed.includes(f)) {
-        for (let n = 2; declared.has(name) || freeRead.has(name) || reserved.has(name); n++) name = `${f}_${n}`;
-        s.fnRenamed.set(f, name), reserved.add(name);
-      }
-      freeRead.add(name);
-    }
+    for (const f of free) freeRead.add(f);
   }
   if (conflicts.length) {
     const msg = `Combined form scripts may conflict: ${conflicts.join('; ')}`;
