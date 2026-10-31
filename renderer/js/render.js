@@ -179,13 +179,18 @@ async function pdfRasterOf(pp, gone) {
   // decoded images (their alpha says where they hide what's under them).
   // pdf.js sends them after the operator list; objs.get with a callback is
   // what its own renderer waits on, and a failed decode resolves with null.
-  const imageData = new Map();
-  await Promise.all(fnArray.map((f, i) => {
-    if (f !== OPS.paintImageXObject || imageData.has(argsArray[i][0])) return null;
-    const id = argsArray[i][0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
+  // (tiling patterns carry operator lists of their own, with images too)
+  const imageData = new Map(), waits = [];
+  const want = (fns, args, depth) => fns.forEach((f, i) => {
+    const a = args[i];
+    if (f === OPS.setFillColorN && a?.[0] === 'TilingPattern' && a[2]?.fnArray && depth < 3) want(a[2].fnArray, a[2].argsArray, depth + 1);
+    if (f !== OPS.paintImageXObject || imageData.has(a[0])) return;
+    const id = a[0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
     imageData.set(id, null);
-    return Promise.race([new Promise((r) => objs.get(id, r)), gone]).then((o) => imageData.set(id, o || null), () => {});
-  }));
+    waits.push(Promise.race([new Promise((r) => objs.get(id, r)), gone]).then((o) => imageData.set(id, o || null), () => {}));
+  });
+  want(fnArray, argsArray, 0);
+  await Promise.all(waits);
   const imageObject = (id) => imageData.get(id) || null;
   // an image's pixels as something drawImage takes, or null if pdf.js gave none
   const drawable = (data) => {
@@ -244,7 +249,8 @@ async function pdfRasterOf(pp, gone) {
   };
   // graphics state: ctm, rectangular clips (quads in units), a clip of any
   // other shape, text state, what vector paint looks like
-  let st = { ctm: [1, 0, 0, 1, 0, 0], clips: [], clipPaths: [], smask: null, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
+  // base: the space patterns are placed in (the page's, or the form's that sets them)
+  let st = { ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], pattern: null, clips: [], clipPaths: [], smask: null, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
   let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
   const normal = () => st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
@@ -301,6 +307,41 @@ async function pdfRasterOf(pp, gone) {
   };
   const FILLS = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  // A fill with a tiling pattern paints the pattern's own content in every
+  // tile it covers: that content is walked per tile (its images are raster
+  // coverage, its vector paint is ink, both inside the fill and the tile's
+  // bbox). Too many tiles, or patterns nested too deep: unknown, neither.
+  const paintPattern = (data, path, rule, mm, depth) => {
+    const [, , ops, pm, bb, xs, ys] = st.pattern;
+    if (depth >= 3 || !ops?.fnArray || !isList(bb, 4) || !xs || !ys) return;
+    const saved = { st, tm, tx, ty, lx, ly, pendingClip };
+    const r = rectOf(data?.[0]);
+    if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
+    else st = { ...st, complex: true };
+    clipPath(path, rule);
+    const M = Util.transform(st.base, isList(pm, 6) ? pm : [1, 0, 0, 1, 0, 0]);
+    const inv = (m, [x, y]) => {
+      const d = m[0] * m[3] - m[1] * m[2];
+      return [(m[3] * (x - m[4]) - m[2] * (y - m[5])) / d, (m[0] * (y - m[5]) - m[1] * (x - m[4])) / d];
+    };
+    const user = [[mm[0], mm[1]], [mm[2], mm[1]], [mm[0], mm[3]], [mm[2], mm[3]]].map(([x, y]) => [st.ctm[0] * x + st.ctm[2] * y + st.ctm[4], st.ctm[1] * x + st.ctm[3] * y + st.ctm[5]]);
+    const pts = user.map((p) => inv(M, p)), sx = Math.abs(xs), sy = Math.abs(ys);
+    // tiles [bb + k*step] that overlap the fill
+    const i0 = Math.floor((Math.min(...pts.map((p) => p[0])) - bb[2]) / sx) + 1, i1 = Math.ceil((Math.max(...pts.map((p) => p[0])) - bb[0]) / sx) - 1;
+    const j0 = Math.floor((Math.min(...pts.map((p) => p[1])) - bb[3]) / sy) + 1, j1 = Math.ceil((Math.max(...pts.map((p) => p[1])) - bb[1]) / sy) - 1;
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) <= 400) {
+      const fillSt = st;
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const ctm = Util.transform(M, [1, 0, 0, 1, i * sx, j * sy]);
+        st = { ...fillSt, ctm, base: ctm, pattern: null };
+        clipBox(bb);
+        (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0), (pendingClip = false);
+        run(ops.fnArray, ops.argsArray, depth + 1);
+      }
+    }
+    ({ st, tm, tx, ty, lx, ly, pendingClip } = saved);
+  };
+  const run = (fnArray, argsArray, depth) => {
   for (let i = 0; i < fnArray.length; i++) {
     const f = fnArray[i], a = argsArray[i];
     if (f === OPS.beginAnnotation) annot++, stack.push(st);
@@ -312,6 +353,7 @@ async function pdfRasterOf(pp, gone) {
       stack.push(st);
       // the form's matrix, applied here only (a group repeats it, see beginGroup)
       if (isList(a[0], 6)) st = { ...st, ctm: Util.transform(st.ctm, a[0]) };
+      st = { ...st, base: st.ctm };
       clipBox(a[1]);
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
@@ -334,9 +376,10 @@ async function pdfRasterOf(pp, gone) {
       // outside its bbox the mask stays the backdrop (luminosity) or clear (alpha)
       if (maskMode && maskMode.depth-- === 0) (lastMask = maskOf(maskMode)), (maskMode = null);
     } else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
-    else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0] };
+    else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0], pattern: null };
     else if (f === OPS.setStrokeRGBColor) st = { ...st, stroke: a[0] };
-    else if (f === OPS.setFillColorN || f === OPS.setFillTransparent) st = { ...st, fill: f === OPS.setFillTransparent ? '#ffffff' : '#000000' };
+    // a tiling pattern is painted by its content; shadings (and the rest) are vector paint
+    else if (f === OPS.setFillColorN || f === OPS.setFillTransparent) st = { ...st, fill: f === OPS.setFillTransparent ? '#ffffff' : '#000000', pattern: f === OPS.setFillColorN && a?.[0] === 'TilingPattern' ? a : null };
     else if (f === OPS.setStrokeColorN || f === OPS.setStrokeTransparent) st = { ...st, stroke: f === OPS.setStrokeTransparent ? '#ffffff' : '#000000' };
     else if (f === OPS.setGState) {
       const g = {};
@@ -371,10 +414,11 @@ async function pdfRasterOf(pp, gone) {
         });
         continue;
       }
+      if (FILLS.has(op) && st.pattern && mm) paintPattern(data, path, rule, mm, depth);
       // vector ink: a stroke's band, an opaque fill's area, where the clip
       // and a soft mask show them; not highlights (translucent or blended),
       // or white/paper-colored fills
-      const fill = FILLS.has(op) && st.ca >= 0.9 && normal() && !light(st.fill);
+      const fill = FILLS.has(op) && !st.pattern && st.ca >= 0.9 && normal() && !light(st.fill);
       const stroke = STROKES.has(op) && st.CA >= 0.9 && normal() && !light(st.stroke);
       if ((fill || stroke) && mm) {
         onMask(Util.transform(vp, st.ctm), (c, s) => {
@@ -430,6 +474,8 @@ async function pdfRasterOf(pp, gone) {
       tx = x1;
     }
   }
+  };
+  run(fnArray, argsArray, 0);
   let vectorInk = null;
   if (inked) {
     const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);

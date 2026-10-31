@@ -293,6 +293,56 @@ p.save('${GM}'); print(json.dumps(1))`);
   assert(gm[7].at70 === 0 && gm[7].at35 === 150, `scaled vector text protected at the wrong place: ${JSON.stringify(gm[7])}`);
   await g.close();
 
+  // --- tiling patterns are painted by their content: a scan wrapped in a
+  // pattern is still the scan; a vector pattern is vector ink where it paints ---
+  const PT = '/tmp/ls_s38_patterns.pdf';
+  py(`import json
+from pikepdf import Pdf,Name,Dictionary,Stream,Array
+src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
+font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
+wrap=Stream(p,b'q 612 0 0 792 0 0 cm /Im Do Q',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,612,792]),XStep=612,YStep=792,Resources=Dictionary(XObject=Dictionary(Im=im)))
+hatch=Stream(p,b'0 g 0.5 w 0 0 m 10 10 l S',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,10,10]),XStep=10,YStep=10,Resources=Dictionary())
+shade=Dictionary(Type=Name.Pattern,PatternType=2,Shading=Dictionary(ShadingType=2,ColorSpace=Name.DeviceGray,Coords=Array([0,0,200,0]),Function=Dictionary(FunctionType=2,Domain=Array([0,1]),C0=Array([0]),C1=Array([0.5]),N=1)))
+scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
+text=b'BT /F 24 Tf 70 600 Td (VECTOR LABEL) Tj ET '
+pages=[scan,                                                            # A direct scan
+ b'/Pattern cs /Wrap scn 0 0 612 792 re f',                             # B the same scan through a page-sized tiling pattern
+ text+b'/Pattern cs /Hatch scn 300 300 200 200 re f',                   # C vector page with a decorative hatch box
+ scan+b'/Pattern cs /Hatch scn 300 300 200 200 re f',                   # D hatch box over a scan
+ scan+b'/Pattern cs /Shade scn 300 300 200 200 re f']                   # E shading-pattern box over a scan
+for c in pages:
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade)); pg.Contents=Stream(p,c)
+p.save('${PT}'); print(json.dumps(1))`);
+  const q = await launch(PT);
+  const pt = await q.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), T = await import('./js/textmodel.js'), { maskFromRect } = await import('./js/raster.js');
+    const dpi = (p, r) => Math.round((R.rasterScaleAt(p, r) || 0) * 72);
+    const out = [];
+    for (const [k, p] of a.doc.pages.entries()) {
+      await R.rasterInfo(p);
+      const s = p.workScale;
+      a.current = p;
+      a.setSelection(p, maskFromRect(Math.round(80 * s), Math.round(150 * s), Math.round(200 * s), Math.round(30 * s)));
+      const o = await a.liftSelection(true);
+      p.objects = [];
+      const r = { scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), box: dpi(p, { x: 350, y: 340, w: 60, h: 60 }), outside: dpi(p, { x: 80, y: 600, w: 60, h: 40 }) };
+      if (k < 2) {
+        const m = await T.getTextModel(a, p, { ocr: true }), ln = m.lines.find((l) => l.text.length > 15);
+        r.retype = Math.round(R.objectScale((await T.buildTextEdit(p, [ln])).obj, p) * 72);
+        r.newText = Math.round(((await T.scanLook(p, { x: 80, y: 650 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' })).rasterScale || 0) * 72);
+      }
+      out.push(r);
+    }
+    return out;
+  });
+  console.log('patterns', JSON.stringify(pt));
+  const [direct, wrapped, vecPage, hatched, shaded] = pt;
+  assert(wrapped.scan && ['scanDpi', 'lift', 'retype', 'newText'].every((k) => wrapped[k] === direct[k] && direct[k] === 150), `a scan through a tiling pattern edits differently from the direct scan: ${JSON.stringify(wrapped)} vs ${JSON.stringify(direct)}`);
+  assert(!vecPage.scan && vecPage.lift === 576 && vecPage.box === 0, 'a vector page with a decorative pattern is not vector: ' + JSON.stringify(vecPage));
+  assert(hatched.scan && hatched.box === 0 && hatched.outside === 150, 'a hatch pattern over a scan does not protect (only) its box: ' + JSON.stringify(hatched));
+  assert(shaded.scan && shaded.box === 0 && shaded.outside === 150, 'a shading pattern over a scan is not vector paint there: ' + JSON.stringify(shaded));
+  await q.close();
+
   // closing a tab destroys its document (its decoded images close), and an
   // analysis of a page of a destroyed document settles instead of hanging
   const z = await launch(SM);
