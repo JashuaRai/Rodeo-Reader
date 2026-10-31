@@ -66,21 +66,23 @@ export default async ({ launch }) => {
     assert(ml, 'mixed line found');
     // the top of the line below (ascenders, under tight leading) keeps its ink
     const below = [72, 792 - mixed.y + mixed.size * 0.5, 280, mixed.size * 0.45];
-    const ink = () => t.eval(async (r) => {
+    const ownBand = [70, 792 - mixed.y - mixed.size * 0.8, 290, mixed.size * 0.95];
+    const ink = (box = below) => t.eval(async (r) => {
       const { areaRegion } = await import('./js/render.js');
       const c = await areaRegion(window.__ls.doc.pages[0], { x: r[0], y: r[1], w: r[2], h: r[3] }, 4, { objects: false });
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
       let n = 0;
       for (let i = 0; i < d.length; i += 4) if (d[i] < 150) n++;
       return n;
-    }, below);
-    const inkBefore = await ink();
+    }, box);
+    const inkBefore = await ink(), ownBefore = await ink(ownBand);
     await t.click(0, ml.x + 10, ml.mid, ['Alt']);
     const runs = await t.eval(() => window.__ls.editor.active.obj.lines[0].runs.map((r) => ({ text: r.text, italic: !!r.style.italic, weight: r.style.weight })));
     await t.eval(() => (window.__ls.editor.active.dirtyProps = true));
     await t.key('Escape');
-    const inkAfter = await ink();
-    console.log('below the line: ink', inkBefore, '->', inkAfter);
+    const inkAfter = await ink(), ownAfter = await ink(ownBand);
+    console.log('below the line: ink', inkBefore, '->', inkAfter, '; its own ink', ownBefore, '->', ownAfter);
+    assert(ownBefore > 500 && ownAfter <= 0.01 * ownBefore, `the line's own ink left after erasing: ${ownBefore} -> ${ownAfter}`);
     assert(inkAfter >= 0.9 * inkBefore, `the line below lost ink: ${inkBefore} -> ${inkAfter}`);
     console.log('mixed', JSON.stringify(runs));
     const want = mixed.runs.map(([font, text]) => ({ text, italic: /Oblique/.test(font) }));

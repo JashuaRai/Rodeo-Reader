@@ -779,7 +779,7 @@ async function rasterEdit(page, lines) {
     let pageInk;
     if (ln.angle) pageInk = inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: seedTop, by1: Math.max(ty1, seedEnd), thr, darkInk });
     else {
-      pageInk = lineInk(ink, r.w, r.h, seedTop, seedEnd);
+      pageInk = lineInk(ink, r.w, r.h, seedTop, baseline, Math.max(ty1, seedEnd + 1), seedEnd);
       const zone = baseline + Math.round(0.45 * (baseline - capTop));
       for (let y = baseline; y < Math.min(by1, zone); y++) for (let x = bx0; x < bx1; x++) if (rule[y * r.w + x]) pageInk[y * r.w + x] = 255;
     }
@@ -850,17 +850,49 @@ async function refineAngle(page, lines) {
   });
 }
 
-// The ink connected (8-way) to rows [y0, y1) of a 0/255 mask.
-function lineInk(ink, w, h, y0, y1) {
-  const out = new Uint8ClampedArray(w * h), stack = [];
-  for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) (out[y * w + x] = 255), stack.push(y * w + x);
-  while (stack.length) {
-    const i = stack.pop(), x = i % w, y = (i - x) / w;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const xx = x + dx, yy = y + dy, j = yy * w + xx;
-      if (xx >= 0 && yy >= 0 && xx < w && yy < h && ink[j] && !out[j]) (out[j] = 255), stack.push(j);
+// The ink connected (8-way) to rows [y0, y1) of a 0/255 mask, staying above
+// row yMax (the valley before the next line: tight leading makes descenders
+// touch the next line's ascenders). Pieces that start in rows [y1, y2) (dots
+// of ? and ;, commas, just under the baseline) belong too if they end above
+// yMax; the next line's ascender tips there go on down, so they don't.
+function lineInk(ink, w, h, y0, y1, yMax = h, y2 = y1) {
+  const out = new Uint8ClampedArray(w * h);
+  const grow = (seeds, mark, lo, hi) => {
+    const stack = [...seeds];
+    for (const i of seeds) mark[i] = 255;
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i - x) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy, j = yy * w + xx;
+        if (xx >= 0 && yy >= lo && xx < w && yy < hi && ink[j] && !mark[j]) (mark[j] = 255), stack.push(j);
+      }
     }
+  };
+  const band = [];
+  for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) band.push(y * w + x);
+  grow(band, out, y0, yMax);
+  for (let y = y1; y < y2; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!ink[i] || out[i]) continue;
+    const piece = new Uint8ClampedArray(w * h);
+    grow([i], piece, y0, h);
+    let low = 0;
+    for (let j = 0; j < piece.length; j++) if (piece[j]) low = Math.max(low, (j - (j % w)) / w);
+    for (let j = 0; j < piece.length; j++) if (piece[j]) out[j] = low < yMax ? 255 : out[j] || 1; // 1: seen, not ours
   }
+  // a stroke of ours that runs on past yMax (a descender's tail) and ends
+  // soon is ours too; one that goes on (the next line's ascender) isn't
+  const tail = Math.max(2, Math.round(0.2 * (y1 - y0)));
+  for (let x = 0; x < w && yMax < h; x++) {
+    const i = yMax * w + x;
+    if (!ink[i] || out[i] || ![-1, 0, 1].some((dx) => out[(yMax - 1) * w + x + dx] === 255)) continue;
+    const piece = new Uint8ClampedArray(w * h);
+    grow([i], piece, yMax, h);
+    let low = 0;
+    for (let j = 0; j < piece.length; j++) if (piece[j]) low = Math.max(low, (j - (j % w)) / w);
+    for (let j = 0; j < piece.length; j++) if (piece[j]) out[j] = low < yMax + tail ? 255 : out[j] || 1;
+  }
+  for (let j = 0; j < out.length; j++) if (out[j] === 1) out[j] = 0;
   return out;
 }
 
