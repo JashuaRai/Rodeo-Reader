@@ -212,7 +212,7 @@ function walkScopes(ast, visit) {
 // Renaming is only attempted in scripts written in a plain subset, where the
 // scope resolver below is known to be right. Returns why `ast` is outside it
 // (the first reason found), or ''.
-function outsideSubset(ast, src) {
+function outsideSubset(ast, src, okField = new Set()) {
   let why = '';
   const no = (r) => (why ||= r);
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
@@ -220,7 +220,7 @@ function outsideSubset(ast, src) {
   const bound = new Set(); // function expressions bound straight to a name
   const statements = new Set(); // assignments that are a whole statement
   const calls = new Set(); // this.m / event.target.m of a field method call
-  const isTarget = (n) => n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.object.name === 'event' && n.property.name === 'target';
+  const isTarget = (n) => n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.object.name === 'event' && (n.property.name === 'target' || n.property.name === 'source');
   const visit = (n) => {
     if (why) return;
     switch (n.type) {
@@ -240,23 +240,35 @@ function outsideSubset(ast, src) {
       case 'VariableDeclarator':
         if (n.id.type !== 'Identifier') no('destructuring');
         else if (n.init && isFn(n.init)) bound.add(n.init);
+        else if (n.init) okField.add(n.init);
         break;
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
-        else if (n.left.type === 'Identifier' && n.operator === '=' && isFn(n.right) && statements.has(n)) bound.add(n.right);
+        else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : okField.add(n.right);
         break;
       case 'ForInStatement':
+        no('for-in'); // (it lists the document's names)
+        break;
       case 'ForOfStatement':
         if (n.left.type !== 'VariableDeclaration') no('a for-in/of loop without a declaration');
         break;
+      case 'SpreadElement':
+      case 'RestElement':
+        no('spread or rest'); // (...doc copies the document's properties)
+        break;
       case 'CallExpression':
-        if (n.callee.type === 'MemberExpression' && !n.callee.computed && DOC_METHODS.has(n.callee.property.name)) calls.add(n.callee), calls.add(n.callee.object);
+        if (n.callee.type === 'MemberExpression' && !n.callee.computed && DOC_METHODS.has(n.callee.property.name)) calls.add(n.callee), calls.add(n.callee.object), okField.add(n.callee.object);
+        // a field (getField(...), getArray(...)) only for its value, a field
+        // method, or bound whole to a name: its .doc and the rest can reach
+        // the document
+        if (fieldCall(n) && !okField.has(n)) no('a field used other than for its value or a field method');
         break;
       case 'MemberExpression':
+        if (!n.computed && (n.property.name === 'value' || n.property.name === 'valueAsString')) okField.add(n.object);
         // the document (this, event.target) only to call a field method on:
         // anything else on it can be a global, a function among them
         if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : calls.has(n) ? looked.add(n.object) : no('this.name other than a field method call');
-        else if (isTarget(n) && !calls.has(n)) no('event.target other than a field method call');
+        else if (isTarget(n) && !calls.has(n)) no(`event.${n.property.name} other than a field method call`);
         break;
       case 'ThisExpression':
         // `this` as a value can be the global object under another name
@@ -304,9 +316,11 @@ export function jsAnalyze(src) {
   lexical(ast.body, declared);
   let alias = '';
   const values = new Set(); // names read (in any scope) other than as a direct callee
+  const reads = [];
   const info = walkScopes(ast, (n, global, write, held, callee) => {
     if (global && write) declared.add(n.name);
     if (!write && !callee) values.add(n.name);
+    if (!write) reads.push(n);
     // the global object by another name, or a viewer object passed around
     // as a value (a document's own properties are reachable from those)
     if (global && !alias && (GLOBAL_ALIASES.has(n.name) || (VIEWER_OBJECTS.has(n.name) && !held && !write))) alias = n.name;
@@ -319,7 +333,8 @@ export function jsAnalyze(src) {
     children(n).forEach(targets);
   };
   targets(ast);
-  const unsafe = outsideSubset(ast, src) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
+  const okField = new Set(); // where a field may be: see outsideSubset
+  const unsafe = outsideSubset(ast, src, okField) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
   // `x.name` can reach a global under its own name when x may be a document
   // (this, event.target, a field's doc, a parameter...): every x except a
   // variable only ever set to a literal, object or function (`plain`; the
@@ -356,7 +371,9 @@ export function jsAnalyze(src) {
     if (typeof r === 'string') badCall ||= r;
     else for (const [k, v] of r) needs[k].add(v);
   }
-  return { declared, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  // names read where a field may not be (a name that ever holds one is checked)
+  const fieldUses = new Set(reads.filter((n) => !okField.has(n)).map((n) => n.name));
+  return { declared, fieldUses, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -394,10 +411,10 @@ function callNeeds(c, global) {
   }
   return `.${m}(...)`;
 }
-// this, event.target, a getField(...) result: [] (or ['field', name] for a
+// this, event.target / event.source, a getField(...) result: [] (or ['field', name] for a
 // variable), null for anything else
 function docReceiver(o) {
-  if (o.type === 'ThisExpression' || (o.type === 'MemberExpression' && !o.computed && o.object.type === 'Identifier' && o.object.name === 'event' && o.property.name === 'target')) return [];
+  if (o.type === 'ThisExpression' || (o.type === 'MemberExpression' && !o.computed && o.object.type === 'Identifier' && o.object.name === 'event' && (o.property.name === 'target' || o.property.name === 'source'))) return [];
   if (fieldCall(o)) return [];
   if (o.type === 'Identifier') return [['field', o.name]];
   return null;
@@ -417,12 +434,12 @@ function valueReceiver(o) {
   }
   return null;
 }
-// getField(...) or this / event.target / a field .getField(...)
+// getField(...) / getArray(...), or on this / event.target / a field
 function fieldCall(e) {
   if (e.type !== 'CallExpression') return false;
   const f = e.callee;
-  if (f.type === 'Identifier') return f.name === 'getField';
-  return f.type === 'MemberExpression' && !f.computed && f.property.name === 'getField' && docReceiver(f.object)?.length === 0;
+  if (f.type === 'Identifier') return f.name === 'getField' || f.name === 'getArray';
+  return f.type === 'MemberExpression' && !f.computed && (f.property.name === 'getField' || f.property.name === 'getArray') && docReceiver(f.object)?.length === 0;
 }
 
 // Why a later document's scripts (jsAnalyze results, all of them) can't be
@@ -434,6 +451,13 @@ export function jsDocUnsafe(all, clash) {
   const kinds = new Map();
   for (const x of all) for (const [k, v] of x.assigns) kinds.set(k, new Set([...(kinds.get(k) || []), ...v]));
   const holdsFn = (k) => kinds.get(k)?.has('fn');
+  // a name objects and the document look up themselves (toString when
+  // coerced, ...): renaming one changes which function runs
+  const reserved = clash.find((f) => RESERVED_NAMES.has(f));
+  if (reserved) return `${reserved} is a name objects or the document use`;
+  // a name that ever holds a field: only for its value or a field method
+  const field = all.flatMap((x) => [...x.fieldUses]).find((k) => kinds.get(k)?.has('field'));
+  if (field) return `the field in ${field} used other than for its value or a field method`;
   // x.name can reach a global, or a function of the document (its source
   // shows the renamed names), unless x is a plain variable; a string can name one
   const reach = all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
@@ -470,6 +494,7 @@ export function jsDocUnsafe(all, clash) {
 // function, or a primitive: never a document or the global object.
 const PLAIN = new Set(['ObjectExpression', 'ArrayExpression', 'FunctionExpression', 'ArrowFunctionExpression', 'Literal', 'TemplateLiteral', 'BinaryExpression', 'UnaryExpression', 'UpdateExpression']);
 function plainValue(e) {
+  if (e.type === 'ObjectExpression') return e.properties.every((p) => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method);
   if (e.type === 'LogicalExpression') return plainValue(e.left) && plainValue(e.right);
   if (e.type === 'ConditionalExpression') return plainValue(e.consequent) && plainValue(e.alternate);
   if (e.type === 'SequenceExpression') return plainValue(e.expressions.at(-1));
@@ -482,6 +507,22 @@ const DOC_METHODS = new Set(['getField', 'getArray', 'setFocus', 'setItems', 'bu
 const VALUE_METHODS = new Set(['toFixed', 'toString', 'toUpperCase', 'toLowerCase', 'indexOf', 'substring', 'substr', 'slice', 'split', 'join', 'replace', 'trim', 'charAt', 'push', 'pop']);
 const APP_CALLS = new Set(['alert', 'beep']);
 const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__', 'stack', 'callee', 'caller']);
+// Object.prototype's names and the Acrobat document's (it is the global object)
+const RESERVED_NAMES = new Set([
+  'toString', 'valueOf', 'toLocaleString', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'constructor', 'toSource', 'watch', 'unwatch',
+  '__proto__', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__', '__noSuchMethod__',
+  'addAnnot', 'addField', 'addIcon', 'addLink', 'addScript', 'addThumbnails', 'addWatermarkFromFile', 'addWatermarkFromText', 'addWeblinks',
+  'bringToFront', 'calculateNow', 'closeDoc', 'createDataObject', 'createTemplate', 'deletePages', 'exportAsFDF', 'exportAsText', 'exportAsXFDF',
+  'exportDataObject', 'exportXFAData', 'extractPages', 'flattenPages', 'getAnnot', 'getAnnots', 'getDataObject', 'getField', 'getIcon', 'getLinks',
+  'getNthFieldName', 'getNthTemplate', 'getOCGs', 'getPageBox', 'getPageLabel', 'getPageNthWord', 'getPageNumWords', 'getPageRotation',
+  'getPageTransition', 'getPrintParams', 'getSound', 'getTemplate', 'getURL', 'gotoNamedDest', 'importAnFDF', 'importAnXFDF', 'importDataObject',
+  'importIcon', 'importSound', 'importTextData', 'importXFAData', 'insertPages', 'mailDoc', 'mailForm', 'movePage', 'newPage', 'print',
+  'removeDataObject', 'removeField', 'removeIcon', 'removeLinks', 'removeScript', 'removeTemplate', 'removeThumbnails', 'removeWeblinks',
+  'replacePages', 'resetForm', 'saveAs', 'scroll', 'selectPageNthWord', 'setAction', 'setDataObjectContents', 'setOCGOrder', 'setPageAction',
+  'setPageBoxes', 'setPageLabels', 'setPageRotations', 'setPageTabOrder', 'setPageTransitions', 'spawnPageFromTemplate', 'submitForm', 'syncAnnotScan',
+  'author', 'baseURL', 'calculate', 'creator', 'dirty', 'disclosed', 'documentFileName', 'external', 'filesize', 'info', 'keywords', 'layout',
+  'modDate', 'numFields', 'numPages', 'pageNum', 'path', 'producer', 'subject', 'title', 'URL', 'zoom', 'zoomType',
+]);
 const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval']);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);

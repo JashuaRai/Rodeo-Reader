@@ -566,6 +566,15 @@ for (const [name, js] of [
   ['thisprop', 'function f(){return 20;} function helper(){return f();} var result=String(this.helper).length;'],
   ['escaped', 'function f(){return 20;} function helper(){function f_\\u0032(){return 9;} return f();} var result=helper();'],
   ['strescape', 'function f(){return 20;} var s="\\x66"; var result=f();'],
+  // the document through a field: coerced (its toString), enumerated, spread;
+  // a field coerced; event.source other than for a method call
+  ['coerce', 'function f(){return 20;} function toString(){return 20;} var result=Number(getField("output").doc);'],
+  ['forin', 'function f(){return 20;} var n=0; for (var key in getField("output").doc) n++; var result=n;'],
+  ['spread', 'function f(){return 20;} function helper(){return f();} var x = {...getField("output").doc}; var result=String(x.helper).length;'],
+  ['fieldvalue', 'function f(){return 20;} var fl=getField("output"); var result=Number(fl);'],
+  ['source', 'function f(){return 20;} var result=event.source.name;'],
+  // a document declaring a name objects look up themselves (combined with itself)
+  ['reserved', 'function toString(){return "x";} var result=1;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
