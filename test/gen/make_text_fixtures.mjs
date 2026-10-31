@@ -147,10 +147,30 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
     }
   }
   p.drawText('If unable to remember a word, give cue (something to wear).', { x: 72, y: 251.5, size: 10, font: await vec.embedFont(StandardFonts.Helvetica) });
+  // p2: erase bands (an underlined line with a tight line below, accents,
+  // accents on a rotated line) and phrase styles
+  const q = vec.addPage([612, 792]);
+  const hv = await vec.embedFont(StandardFonts.Helvetica), hvo = await vec.embedFont(StandardFonts.HelveticaOblique), tr = await vec.embedFont(StandardFonts.TimesRoman);
+  q.drawText('Separate underlined words', { x: 72, y: 700, size: 20, font: hv });
+  q.drawLine({ start: { x: 72, y: 696 }, end: { x: 72 + hv.widthOfTextAtSize('Separate underlined words', 20), y: 696 }, thickness: 1.2 });
+  q.drawText('Neighbor ascenders ABCDE', { x: 72, y: 676, size: 20, font: hv });
+  q.drawText('gyp caf\u00e9 na\u00efve jiji;!?.,', { x: 72, y: 620, size: 20, font: hv });
+  q.drawText('gyp caf\u00e9 jiji \u00c0\u00c9\u00da', { x: 72, y: 520, size: 20, font: tr, rotate: degrees(12) });
+  const PHRASES = [
+    { y: 440, runs: [[false, 'Label:'], [true, '\u201cYes\u201d'], [false, 'more upright words here']] },
+    { y: 400, runs: [[false, 'Label:'], [true, '\u201cFirst quoted phrase here\u201d'], [false, 'then normal words'], [true, '\u201cSecond quoted phrase here\u201d']] },
+  ];
+  for (const { y, runs } of PHRASES) {
+    let mx = 72;
+    for (const [it, text] of runs) {
+      q.drawText(text, { x: mx, y, size: 14, font: it ? hvo : hv });
+      mx += (it ? hvo : hv).widthOfTextAtSize(text + ' ', 14);
+    }
+  }
   const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
   writeFileSync(tmp + '/v.pdf', await vec.save());
   // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)
-  execFileSync('gs', ['-q', '-sDEVICE=pnggray', '-r300', '-dTextAlphaBits=4', '-o', tmp + '/v.png', tmp + '/v.pdf']);
+  execFileSync('gs', ['-q', '-sDEVICE=pnggray', '-r300', '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4', '-o', tmp + '/v%d.png', tmp + '/v.pdf']);
   execFileSync(new URL('../.venv/bin/python', import.meta.url).pathname, ['-c', `
 import sys, numpy as np
 from PIL import Image, ImageFilter
@@ -158,9 +178,13 @@ im = Image.open(sys.argv[1]).convert('L')
 im = im.resize((im.width // 2, im.height // 2), Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.55))
 a = np.asarray(im, float) / 255
 a = 70 + a * (238 - 70) + np.random.default_rng(3).normal(0, 7, a.shape)
-Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(sys.argv[2], quality=80)`, tmp + '/v.png', tmp + '/v.jpg']);
+Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(sys.argv[2], quality=80)`, tmp + '/v1.png', tmp + '/v1.jpg']);
   const d = await PDFDocument.create();
-  d.addPage([612, 792]).drawImage(await d.embedJpg(readFileSync(tmp + '/v.jpg')), { x: 0, y: 0, width: 612, height: 792 });
+  d.addPage([612, 792]).drawImage(await d.embedJpg(readFileSync(tmp + '/v1.jpg')), { x: 0, y: 0, width: 612, height: 792 });
+  // p2 clean (200 dpi gray), so leftovers of an erase are easy to count
+  execFileSync('gs', ['-q', '-sDEVICE=pnggray', '-r200', '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4', '-dFirstPage=2', '-dLastPage=2', '-o', tmp + '/p2.png', tmp + '/v.pdf']);
+  d.addPage([612, 792]).drawImage(await d.embedPng(readFileSync(tmp + '/p2.png')), { x: 0, y: 0, width: 612, height: 792 });
+  d.setKeywords([JSON.stringify(PHRASES)]);
   d.setSubject(JSON.stringify(LINES));
   d.setTitle(JSON.stringify(MIXED));
   writeFileSync(OUT + 'text_scan_fonts.pdf', await d.save());

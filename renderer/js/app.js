@@ -973,6 +973,9 @@ app.setTool = setTool;
 
 // ---------- pointer handling ----------
 viewport.addEventListener('pointerdown', guard(onPointerDown));
+// Text tool: the click's own focus change (to the page) would come after the
+// editor opened when the text was ready at once; the handlers focus instead
+viewport.addEventListener('mousedown', (e) => app.tool === 'text' && !e.target.closest('.text-editor') && e.preventDefault());
 window.addEventListener('pointermove', (e) => onPointerMove(e));
 window.addEventListener('pointerup', guard(onPointerUp));
 viewport.addEventListener('dblclick', guard(onDblClick));
@@ -1730,21 +1733,12 @@ function startTypeAhead() {
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
     const ops = [];
-    const NAV = { ArrowLeft: ['backward', 'character'], ArrowRight: ['forward', 'character'], ArrowUp: ['backward', 'line'], ArrowDown: ['forward', 'line'], Home: ['backward', 'lineboundary'], End: ['forward', 'lineboundary'] };
     ta.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
-      if (NAV[e.key]) {
-        // caret moves (⌥ word, ⌘ line/document, ⇧ extends) replay like typing
-        let [dir, unit] = NAV[e.key];
-        if (e.altKey && unit === 'character') unit = 'word';
-        if (e.metaKey) unit = unit === 'line' ? 'documentboundary' : 'lineboundary';
-        e.preventDefault();
-        ops.push({ nav: e.shiftKey ? 'extend' : 'move', dir, unit });
-        return;
-      }
-      if (e.key !== 'Backspace' && e.key !== 'Delete') return;
+      const op = typeAheadOp(e);
+      if (!op) return;
       e.preventDefault();
-      ops.push({ back: e.key === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' });
+      ops.push(op);
     });
     ta.addEventListener('beforeinput', (e) => {
       const t = e.inputType;
@@ -1774,6 +1768,30 @@ function startTypeAhead() {
   // again once the click that started it has moved focus to the page
   setTimeout(() => typeAhead?.ta === ta && !editor.isOpen && ta.focus({ preventScroll: true }));
 }
+// What a key does to a contentEditable (Chromium on macOS, measured): caret
+// moves and selections for Selection.modify, deletes, select all.
+const ARROWS = { ArrowLeft: ['backward', 'character'], ArrowRight: ['forward', 'character'], ArrowUp: ['backward', 'line'], ArrowDown: ['forward', 'line'] };
+const EMACS = { a: ['backward', 'paragraphboundary'], e: ['forward', 'paragraphboundary'], b: ['backward', 'character'], f: ['forward', 'character'], p: ['backward', 'line'], n: ['forward', 'line'] };
+function typeAheadOp(e) {
+  const nav = e.shiftKey ? 'extend' : 'move', k = e.key, low = k.toLowerCase();
+  if (e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (EMACS[low]) return { nav, dir: EMACS[low][0], unit: EMACS[low][1] };
+    if (low === 'h' || low === 'd') return { back: low === 'h', unit: 'character' };
+    if (low === 'k') return { back: false, unit: 'paragraphboundary' };
+    return null;
+  }
+  if (e.metaKey && low === 'a') return { selectAll: true };
+  // Home/End go to the line's ends; with ⇧ they select to the document's
+  if (k === 'Home' || k === 'End') return { nav, dir: k === 'Home' ? 'backward' : 'forward', unit: e.shiftKey ? 'documentboundary' : 'lineboundary' };
+  if (ARROWS[k]) {
+    let [dir, unit] = ARROWS[k];
+    if (e.metaKey) unit = unit === 'line' ? 'documentboundary' : 'lineboundary';
+    else if (e.altKey) unit = unit === 'line' ? (e.shiftKey ? 'paragraph' : 'paragraphboundary') : 'word';
+    return { nav, dir, unit };
+  }
+  if (k === 'Backspace' || k === 'Delete') return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
+  return null;
+}
 function flushTypeAhead() {
   if (!typeAhead || !editor.isOpen) return;
   const { ta, ops } = typeAhead;
@@ -1787,6 +1805,10 @@ function flushTypeAhead() {
     }
     if (op.nav) {
       sel.modify(op.nav, op.dir, op.unit);
+      continue;
+    }
+    if (op.selectAll) {
+      document.execCommand('selectAll');
       continue;
     }
     // nothing to delete (forward at the end) is nothing
@@ -2462,7 +2484,9 @@ function runCommand(cmd) {
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
   lastCmd = { cmd, at: now };
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
-    if (cmd === 'selectAll') document.execCommand('selectAll');
+    // ⌘A while text loads (the menu takes the key): select all once it opens
+    if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
+    else if (cmd === 'selectAll') document.execCommand('selectAll');
     return;
   }
   if (cmd.startsWith('tool:')) return setTool(cmd.slice(5));
@@ -2496,7 +2520,7 @@ window.addEventListener('keydown', (e) => {
   // them back to it instead of switching tools.
   if (editor.isOpen && !e.metaKey && !e.ctrlKey) {
     if (e.key === 'Escape') return commitText();
-    editor.active.el.focus();
+    editor.refocus();
     return;
   }
   if (typeAhead && !e.metaKey && !e.ctrlKey) return typeAhead.ta.focus({ preventScroll: true });

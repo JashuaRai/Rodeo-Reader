@@ -701,23 +701,34 @@ async function rasterEdit(page, lines) {
       const l = lumaOf(d, (y * r.w + x) * 4);
       if (darkInk ? l <= thr : l > thr) ink[y * r.w + x] = 255;
     }
+    // long thin horizontal runs (a rule, the underline of the line above) are
+    // not glyphs: they stay out of the metrics, and only this line's own
+    // underline (in its descender zone) is erased with it
+    const rule = new Uint8Array(r.w * r.h), longRun = Math.round(1.5 * lh * ws);
+    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; ) {
+      let e = x;
+      while (e < bx1 && ink[y * r.w + e]) e++;
+      if (e - x >= longRun) for (let k = x; k < e; k++) (rule[y * r.w + k] = 1), (ink[y * r.w + k] = 0);
+      x = Math.max(e, x + 1);
+    }
     // metrics from the ink
     const rows = new Float32Array(r.h), cols = new Float32Array(r.w);
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (ink[y * r.w + x]) { rows[y]++; cols[x]++; }
-    const maxRow = Math.max(...rows);
     let left = bx0, right = bx1 - 1;
     while (left < right && !cols[left]) left++;
     while (right > left && !cols[right]) right--;
-    let capTop = by0;
-    while (capTop < by1 && rows[capTop] < maxRow * 0.08) capTop++;
-    // baseline = lowest dense row of the ink hanging down from the top
-    // (descenders are sparse; digits and capitals have no x-height band),
-    // no lower than just under OCR's baseline: tight leading puts the next
-    // line's capitals right below
+    // The line's band, anchored on its own OCR baseline: the baseline is the
+    // lowest dense row at or above just under it (tight leading puts the next
+    // line's capitals right below), the cap top where the text body hanging
+    // together above it ends. Marks above a gap (accents, i-dots, quotes) and
+    // the line above stay out of the band.
     const lowest = Math.min(by1 - 1, Math.round((ln.baseline + 0.15 * lh) * ws - r.y));
-    let baseline = capTop;
-    while (baseline < lowest && rows[baseline + 1] > maxRow * 0.05) baseline++;
-    while (baseline > capTop && rows[baseline] < maxRow * 0.4) baseline--;
+    let maxRow = 0;
+    for (let y = by0; y <= lowest; y++) maxRow = Math.max(maxRow, rows[y]);
+    let baseline = lowest;
+    while (baseline > by0 && rows[baseline] < maxRow * 0.4) baseline--;
+    let capTop = baseline;
+    while (capTop > by0 && rows[capTop - 1] > maxRow * 0.05) capTop--;
     baseline += 1;
     // the matcher sees this line only, not the neighbors' ascenders: its band
     // ends at the thinnest row between its descenders and the next line
@@ -758,8 +769,20 @@ async function rasterEdit(page, lines) {
     // only this line's ink: what's connected to its cap-to-baseline band (its
     // descenders are; the next line's ascenders, inside the OCR box when the
     // leading is tight, aren't)
-    const [, , ty0, ty1] = textBox;
-    const pageInk = ln.angle ? inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: ty0, by1: ty1, thr, darkInk }) : lineInk(ink, r.w, r.h, Math.max(by0, capTop - Math.round(0.35 * (baseline - capTop))), baseline); // (i-dots and quote marks sit above the cap row)
+    const ty1 = textBox[3];
+    // (seeded from a third of the cap height above the cap row, where i-dots,
+    // accents and quote marks sit, to just under the baseline, where the dots
+    // of ? ; and commas that dip below it start (descenders are connected);
+    // rotated lines the same, in their frame)
+    const seedTop = Math.max(by0, capTop - Math.round(0.35 * (baseline - capTop)));
+    const seedEnd = Math.max(baseline, Math.min(ty1 - 1, baseline + Math.round(0.12 * (baseline - capTop))));
+    let pageInk;
+    if (ln.angle) pageInk = inkOnPage(regImg, reg, r, ln.angle, { bx0, bx1, by0: seedTop, by1: Math.max(ty1, seedEnd), thr, darkInk });
+    else {
+      pageInk = lineInk(ink, r.w, r.h, seedTop, seedEnd);
+      const zone = baseline + Math.round(0.45 * (baseline - capTop));
+      for (let y = baseline; y < Math.min(by1, zone); y++) for (let x = bx0; x < bx1; x++) if (rule[y * r.w + x]) pageInk[y * r.w + x] = 255;
+    }
     const fill = dilate(pageInk, reg.w, reg.h, Math.max(2, Math.round(ws * 0.6)));
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);

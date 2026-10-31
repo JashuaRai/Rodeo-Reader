@@ -199,7 +199,9 @@ export function preloadFonts() {
 // Returns the face, its size (px) and the text with the scan's spacing.
 const MONO = new Set(['Courier New', 'Courier', 'Menlo']);
 export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box }) {
-  const t = text.trim();
+  // OCR reads a double quote as two singles ('') and drops the space after a
+  // closing quote ("Yes"more): undo both
+  const t = text.trim().replace(/''/g, '"').replace(/(?<=[\p{L}\d.,!?])(["”])(?=\p{L})/gu, '$1 ');
   const inkWidth = right - left, asc = baseline - inkTop;
   if (!t || inkWidth < 4 || asc < 3) return null;
   const [x0, x1, y0, y1] = box || [0, w, 0, h];
@@ -263,14 +265,16 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   let words = t.split(/\s+/);
   const blobs = [];
   const minGap = Math.max(2, 0.1 * asc);
-  const shear = slant >= 0.06 ? slant : 0;
+  // (stood up at the line's slant, or at a typical italic one when the line is
+  // upright: an italic word inside it still overhangs its gaps)
+  const shear = slant >= 0.06 ? slant : 0, gapShear = shear || 0.2;
   const filled = new Uint8Array(w + 2), plain = new Uint8Array(w + 2);
   // (cap top to baseline: with tight leading the neighbors' ascenders and
   // descenders reach into the gaps)
   for (let y = Math.max(y0, inkTop); y < Math.min(y1, baseline); y++) for (let x = left; x <= right; x++) {
     if (!ink[y * w + x]) continue;
     plain[x] = 1;
-    const sx = Math.round(x - shear * (baseline - y));
+    const sx = Math.round(x - gapShear * (baseline - y));
     if (sx >= left && sx <= right) filled[sx] = 1;
   }
   for (let x = left; x <= right; x++) filled[x] &= plain[x];
@@ -294,6 +298,17 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       if (o >= 0) (ext[o][0] = Math.min(ext[o][0], x)), (ext[o][1] = Math.max(ext[o][1], x + 1));
     }
     ext.forEach((e, i) => e[0] < e[1] && (blobs[i] = e));
+  } else {
+    // upright line: a blob grows over its own adjacent ink by at most an
+    // italic overhang
+    const lim = Math.ceil(gapShear * (baseline - inkTop));
+    for (const bl of blobs) {
+      let a = bl[0], b = bl[1];
+      while (a > left && plain[a - 1] && bl[0] - a < lim) a--;
+      while (b <= right && plain[b] && b - bl[1] < lim) b++;
+      bl[0] = a;
+      bl[1] = b;
+    }
   }
   const styles = slant >= 0.12 ? [true] : slant <= 0.06 ? [false] : [false, true];
   const c = makeCanvas(w, h);
@@ -346,19 +361,25 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   words = textFor(best.family).split(/\s+/);
   // how well `words[i]` drawn in the best face, upright or italic, matches
   // the scan where that word's ink is
+  // (at the best of a few small shifts, so neither slant wins by alignment,
+  // and at ~20 px cap height: slant is a fine detail)
+  const kw = Math.max(1, Math.round(asc / 20)), phw = Math.ceil(bh / kw);
   const wordCorr = (i, italic) => {
-    const [a, b] = best.spans[i], cx0 = Math.max(x0, a - 2), cx1 = Math.min(x1, b + 2), cw = cx1 - cx0;
-    ctx.clearRect(0, 0, w, h);
+    const [a, b] = best.spans[i], pad = Math.ceil(0.2 * best.sizePx), cx0 = Math.max(x0, a - pad), cx1 = Math.min(x1, b + pad), cw = cx1 - cx0;
     ctx.font = cssFont(familyStyle(best.family, best.bold, italic), best.sizePx);
-    ctx.fillText(words[i], a + ctx.measureText(words[i]).actualBoundingBoxLeft, baseline);
-    const px = ctx.getImageData(cx0, y0, cw, bh).data;
-    const pa = new Float32Array(Math.ceil(cw / k) * ph), pt = new Float32Array(pa.length);
-    for (let y = 0; y < bh; y++) for (let x = 0; x < cw; x++) {
-      const j = Math.floor(y / k) * Math.ceil(cw / k) + Math.floor(x / k);
-      pa[j] += px[(y * cw + x) * 4 + 3] / 255;
-      pt[j] += dark[y * bw + x + cx0 - x0];
+    const pt = new Float32Array(Math.ceil(cw / kw) * phw);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < cw; x++) pt[Math.floor(y / kw) * Math.ceil(cw / kw) + Math.floor(x / kw)] += dark[y * bw + x + cx0 - x0];
+    let top = -1;
+    const reach = Math.ceil(0.15 * best.sizePx), step = Math.max(1, Math.round(reach / 4));
+    for (let dx = -reach; dx <= reach; dx += step) {
+      ctx.clearRect(cx0, y0, cw, bh);
+      ctx.fillText(words[i], a + ctx.measureText(words[i]).actualBoundingBoxLeft + dx, baseline);
+      const px = ctx.getImageData(cx0, y0, cw, bh).data;
+      const pa = new Float32Array(pt.length);
+      for (let y = 0; y < bh; y++) for (let x = 0; x < cw; x++) pa[Math.floor(y / kw) * Math.ceil(cw / kw) + Math.floor(x / kw)] += px[(y * cw + x) * 4 + 3] / 255;
+      top = Math.max(top, corr(pa, pt));
     }
-    return corr(pa, pt);
+    return top;
   };
   // the scan's spacing: runs of spaces back where the gaps are that wide, and
   // what's left over as word spacing so the line ends where the scan's does
@@ -382,35 +403,45 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       rest += extra - more * sp;
     }
     best.text = words.map((wd, i) => seps[i] + wd).join('');
-    // an upright label before an italic prompt: each word drawn both ways
-    // where its ink is, and its shear. Words too close to call, with too
-    // little ink, or opening a quote follow their neighbor, and so does a
-    // lone short word that disagrees
+    // an upright label before an italic prompt. Each word is measured (drawn
+    // both ways where its ink is, and its shear), but phrases decide: an
+    // opening quote or bracket starts one, a closing one or a label's colon
+    // ends one. A phrase takes its measured words' majority, else its mean
+    // slant; inside it only two or more words in a row measured the other
+    // way keep their own style.
     const ink1 = spans.map(([a, b]) => slantIn(a, b));
-    const lean = ink1.map((r, i) => {
-      if (r.n < 6 * asc || (i + 1 < words.length && /^[“"‘(\[«]/.test(words[i]))) return null;
-      // both must agree: the rendering alone mistakes bold for italic, the
-      // shear alone N, M, / for slant
-      const d = wordCorr(i, true) - wordCorr(i, false);
-      if (d >= 0.06 && r.slant >= 0.125) return true;
+    const ds = ink1.map((r, i) => (r.n < 6 * asc ? null : wordCorr(i, true) - wordCorr(i, false)));
+    const measured = ink1.map((r, i) => {
+      const d = ds[i];
+      if (d === null) return null;
+      // the rendering decides when it's clear; when it's close, the shear
+      // must agree (alone it mistakes N, M, / for slant)
+      if (d >= 0.12 || (d >= 0.06 && r.slant >= 0.125)) return true;
       if (d <= -0.15 || (d <= -0.06 && r.slant <= 0.06)) return false;
       return null;
     });
-    // undecided words go with their phrase (an opening quote or bracket
-    // starts a new one, a label's colon or a closing quote ends one): its
-    // decided words' majority, else its mean slant
+    // a line whose words fall in two clear groups (a short italic word among
+    // upright ones scores low in itself, but well above its neighbors): the
+    // undecided words go with their group
+    const sorted = ds.filter((d) => d !== null).sort((a, b) => a - b);
+    let cut = -1;
+    for (let i = 1; i < sorted.length; i++) if (sorted[i] - sorted[i - 1] >= 0.1 && (cut < 0 || sorted[i] - sorted[i - 1] > sorted[cut] - sorted[cut - 1])) cut = i;
+    if (cut > 0) {
+      const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length;
+      if (mean(sorted.slice(cut)) >= 0 && mean(sorted.slice(0, cut)) <= -0.05) ds.forEach((d, i) => d !== null && measured[i] === null && (measured[i] = d >= sorted[cut]));
+    }
     const phrase = [];
     words.forEach((wd, i) => phrase.push(!i ? 0 : /^[“"‘(\[«]/.test(wd) || /[:;”"’)\]»]$/.test(words[i - 1]) ? phrase[i - 1] + 1 : phrase[i - 1]));
-    const lean0 = [...lean];
-    for (let i = 0; i < lean.length; i++) {
-      if (lean0[i] !== null) continue;
+    const lean = words.map((_, i) => {
       const mates = words.map((_, j) => j).filter((j) => phrase[j] === phrase[i]);
-      const votes = mates.filter((j) => lean0[j] !== null).reduce((v, j) => v + (lean0[j] ? 1 : -1), 0);
-      lean[i] = votes ? votes > 0 : mates.reduce((a, j) => a + ink1[j].slant, 0) / mates.length >= 0.1;
-    }
-    for (let i = 0; i < lean.length; i++) {
-      const lone = lean[i] !== lean[i - 1] && lean[i] !== lean[i + 1] && (i > 0 || i + 1 < lean.length);
-      if (lone && ink1[i].n < 30 * asc) lean[i] = lean[i - 1] ?? lean[i + 1];
+      const votes = mates.reduce((v, j) => v + (measured[j] === null ? 0 : measured[j] ? 1 : -1), 0);
+      return votes ? votes > 0 : mates.reduce((a, j) => a + ink1[j].slant, 0) / mates.length >= 0.1;
+    });
+    for (let i = 0; i < words.length; i++) {
+      let j = i;
+      while (j < words.length && phrase[j] === phrase[i] && measured[j] !== null && measured[j] !== lean[i]) j++;
+      if (j - i >= 2) for (let k = i; k < j; k++) lean[k] = measured[k];
+      i = Math.max(i, j - 1);
     }
     if (lean.some((v) => v !== lean[0])) {
       best.runs = [];
@@ -426,13 +457,24 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   return best;
 }
 
-// "a 'b' c's" -> “a ‘b’ c’s”: opening at the start or after a space or
-// bracket, closing (and apostrophes) otherwise.
+// "a 'b' c's" -> “a ‘b’ c’s”: opening at the start, after a space, bracket,
+// dash or another opening quote; closing (and apostrophes) otherwise. Elisions
+// ('twas, 'em, '90s) are apostrophes; after a digit (5'6") they're feet and
+// inches and stay straight.
+const ELIDED = /^'(?:(?:tis|twas|twere|em|cause|til|round|bout|\d0s)\b|n'(?![\p{L}\d]))/iu;
 export function curlyQuotes(s) {
-  return s.replace(/["']/g, (q, i) => {
-    const open = i === 0 || /[\s(\[{\u2014\u2013-]/.test(s[i - 1]);
-    return q === '"' ? (open ? '“' : '”') : open ? '‘' : '’';
-  });
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const q = s[i], prev = out[out.length - 1] ?? '';
+    if (q !== '"' && q !== "'") out += q;
+    else if (/\d/.test(prev)) out += q;
+    else if (q === "'" && !/[\p{L}\d]/u.test(prev) && ELIDED.test(s.slice(i))) out += '’';
+    else {
+      const open = !prev || /[\s(\[{\u2014\u2013\-“‘]/.test(prev);
+      out += q === '"' ? (open ? '“' : '”') : open ? '‘' : '’';
+    }
+  }
+  return out;
 }
 
 // Split blobs [[l, r], ...] into one consecutive group per word so the group

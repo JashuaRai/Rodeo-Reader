@@ -1,7 +1,8 @@
 // Scanned text (150 dpi, grainy) is retyped in a matching font: the right
 // family (serif / sans / monospaced), weight and slant (per word: an upright
 // label before an italic prompt, also on the real audit scan), curly quotes
-// where typeset and straight ones where typed, the right size, the same
+// where typeset and straight ones where typed (and the edge cases: elisions,
+// nested, feet and inches), the right size, the same
 // width and position, with typewriter runs of spaces kept.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
@@ -86,6 +87,66 @@ export default async ({ launch }) => {
     assert(runs.length === 2 && runs.every((r, i) => r.italic === want[i].italic && r.text.trim() === want[i].text && r.weight < 600), 'mixed slant runs: ' + JSON.stringify(runs));
   }
   assert(!bad.length, bad.join('; '));
+  // quotes back from OCR, edge cases
+  const quotes = await t.eval(async () => {
+    const { curlyQuotes } = await import('./js/fonts.js');
+    return ["'twas a quiet evening", `"'Hello' she said"`, `Height 5'6" today`, "rock 'n' roll in the '90s", `He said\u2014"Hello" ("again")`].map(curlyQuotes);
+  });
+  const wantQ = ['\u2019twas a quiet evening', '\u201c\u2018Hello\u2019 she said\u201d', `Height 5'6" today`, 'rock \u2019n\u2019 roll in the \u201990s', 'He said\u2014\u201cHello\u201d (\u201cagain\u201d)'];
+  assert(JSON.stringify(quotes) === JSON.stringify(wantQ), 'quotes: ' + JSON.stringify(quotes));
+
+  // page 2: an edit erases all of its line's ink and nothing of its neighbors'
+  await t.eval(() => { const c = window.__ls.toClient(1, 0, 60); document.getElementById('viewport').scrollBy(0, c.y - 100); });
+  await t.idle(200);
+  const lines2 = await t.eval(async () => {
+    const a = window.__ls, m = await (await import('./js/textmodel.js')).getTextModel(a, a.doc.pages[1], { ocr: true });
+    return m.lines.map((l) => { const cx = l.x + Math.min(l.w / 2, 30), cy = (l.top + l.bottom) / 2, A = l.angle; return { text: l.text, angle: A, base: l.baseline, x: cx * Math.cos(A) - cy * Math.sin(A), y: cx * Math.sin(A) + cy * Math.cos(A) }; });
+  });
+  const dark = (r) => t.eval(async (r) => {
+    const { areaRegion } = await import('./js/render.js');
+    const c = await areaRegion(window.__ls.doc.pages[1], { x: r[0], y: r[1], w: r[2], h: r[3] }, 3, { objects: false });
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 160) n++;
+    return n;
+  }, r);
+  // [text start, line band (its own ink), neighbor band that must stay]: the
+  // line under an underlined one keeps that underline; the underlined line
+  // takes its own underline; accents, dots of ; ! ? and tails below the
+  // baseline go too, rotated or not
+  const cases = [
+    ['Neighbor', [72, 116 - 15, 270, 20], [72, 95, 270, 2.5]],
+    ['Separate', [72, 92 - 16, 270, 22], null],
+    ['gyp caf', [72, 172 - 17, 240, 23], null],
+    ['rotated', [66, 272 - 48, 180, 56], null],
+  ];
+  for (const [start, own, keep] of cases) {
+    const l = start === 'rotated' ? lines2.find((l) => l.angle) : lines2.find((l) => !l.angle && l.text.startsWith(start));
+    assert(l, 'page 2 line ' + start);
+    const before = await dark(own), keptBefore = keep && (await dark(keep));
+    await t.click(1, l.x, l.y, ['Alt']);
+    assert(await t.eval(() => window.__ls.editor.isOpen), 'opened ' + start);
+    await t.eval(() => (window.__ls.editor.active.dirtyProps = true));
+    await t.key('Escape');
+    const after = await dark(own), keptAfter = keep && (await dark(keep));
+    console.log(`erase ${start}: own ink ${before} -> ${after}` + (keep ? `, neighbor ${keptBefore} -> ${keptAfter}` : ''));
+    assert(before > 300 && after <= 0.01 * before, `${start}: the line's own ink left after erasing: ${before} -> ${after}`);
+    if (keep) assert(keptAfter >= 0.95 * keptBefore, `${start}: the neighbor lost ink: ${keptBefore} -> ${keptAfter}`);
+  }
+  // phrases decide slant: quoted words italic, labels and the text between upright
+  for (const { y, runs: want } of JSON.parse(src.getKeywords())) {
+    const l = lines2.find((l) => !l.angle && Math.abs(l.base - (792 - y)) < 6);
+    assert(l, 'phrase line at ' + y);
+    const own = [70, 792 - y - 12, 530, 16], before = await dark(own);
+    await t.click(1, l.x, l.y, ['Alt']);
+    const got = await t.eval(() => window.__ls.editor.active.obj.lines[0].runs.map((r) => [!!r.style.italic, r.text.trim()]));
+    await t.eval(() => (window.__ls.editor.active.dirtyProps = true));
+    await t.key('Escape');
+    const after = await dark(own);
+    console.log('phrases', JSON.stringify(got), `own ink ${before} -> ${after}`);
+    assert(before > 300 && after <= 0.01 * before, `phrase line at ${y}: the line's own ink left after erasing: ${before} -> ${after}`);
+    assert(JSON.stringify(got) === JSON.stringify(want), 'phrase runs: ' + JSON.stringify(got));
+  }
   console.log(t.errors().join('\n'));
   await t.close();
 };

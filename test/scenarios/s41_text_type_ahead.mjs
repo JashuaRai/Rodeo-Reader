@@ -80,6 +80,14 @@ export default async ({ launch }) => {
     [['Home', 'X', 'End', 'Y'], ''],
     [['ArrowUp', 'X'], ''],
     [['Shift+Alt+ArrowLeft', 'Backspace', 'Z'], 'second Z'],
+    // keys whose native effect isn't the obvious one (macOS): ⇧Home selects
+    // to the document start, ⌥↑ / ⌃A go to the paragraph start, ⌘A
+    [['A', 'B', 'C', 'Shift+Home', 'X'], ''],
+    [['Meta+a', 'X'], ''],
+    [['A', 'B', 'C', 'Alt+ArrowUp', 'X'], ''],
+    [['Shift+Alt+ArrowUp', 'X'], ''],
+    [['A', 'B', 'C', 'Control+a', 'X'], ''],
+    [['A', 'B', 'C', 'Control+h', 'Control+b', 'X'], 'lineAXB'],
     // IME, paste and deletes in order (the editor's own composition too)
     [['ime', 'paste', 'Alt+Backspace', 'Z'], 'line仮名PASTE\nZ'],
     [['A', 'ime', 'Backspace', 'paste', 'Meta+Backspace', 'Z'], 'lineA仮PASTE\nZ'],

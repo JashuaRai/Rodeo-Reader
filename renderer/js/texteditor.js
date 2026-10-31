@@ -169,16 +169,28 @@ export class TextEditor {
     // put the caret at the end
     const sel = getSelection();
     sel.selectAllChildren(el);
-    if (!fresh) {
-      // inside the last text node, not after the last line's block: an IME
-      // composition started between blocks loses track of its own text
-      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let last = null;
-      while (w.nextNode()) last = w.currentNode;
-      if (last) sel.collapse(last, last.length);
-      else sel.collapseToEnd();
-    }
+    if (!fresh) this.caretToEnd();
     this.app.renderPanel();
+  }
+
+  // At the end of the last line, inside it (an empty trailing line too): an
+  // IME composition started between blocks loses track of its own text.
+  caretToEnd() {
+    const line = this.active.el.lastElementChild || this.active.el;
+    const w = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let last = null;
+    while (w.nextNode()) last = w.currentNode;
+    if (last) getSelection().collapse(last, last.length);
+    else getSelection().collapse(line, 0);
+  }
+
+  // Back into the box (focus drifted away): the caret where it was, or at the
+  // end if the selection went elsewhere.
+  refocus() {
+    const { el } = this.active;
+    const inside = el.contains(getSelection().anchorNode);
+    el.focus();
+    if (!inside) this.caretToEnd();
   }
 
   render(obj) {

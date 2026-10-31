@@ -1,5 +1,6 @@
 // A pasted blank line stays one blank line after commit + reopen; real
-// consecutive breaks are kept.
+// consecutive breaks are kept; reopened, the caret is after trailing blank
+// lines.
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/text_columns.pdf');
@@ -36,6 +37,15 @@ export default async ({ launch }) => {
   await t.click(0, 80, 158);
   const reopened = await t.editorText();
   assert(JSON.stringify(reopened) === JSON.stringify(['one', '', 'two']), 'reopened: ' + JSON.stringify(reopened));
+  await t.key('Escape');
+  // reopened with trailing blank lines, the caret is at the very end
+  await t.click(0, 80, 158);
+  await t.eval(() => { const ed = window.__ls.editor.active.el; ed.focus(); getSelection().selectAllChildren(ed); document.execCommand('insertText', false, 'alpha\n\n'); });
+  await t.key('Escape');
+  await t.click(0, 80, 158);
+  await t.type('X');
+  const tail = await t.editorText();
+  assert(JSON.stringify(tail) === JSON.stringify(['alpha', '', 'X']), 'typing after reopen: ' + JSON.stringify(tail));
   await t.key('Escape');
   console.log(t.errors().join('\n'));
   await t.close();
