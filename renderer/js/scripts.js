@@ -414,15 +414,27 @@ export function jsAnalyze(src) {
   // (a var keeps a host property of that name until it is assigned): unsafe
   // to rename unless every declaration of it is a top-level function, a
   // top-level let/const, or a top-level var whose value nothing could have
-  // read around: no mention of the name before it (or in its value) and no
-  // call to one of the document's own functions before it. `varDecl`: names
+  // read around: no mention of the name before it (or in its value) and
+  // nothing but pure computation before it (see pureCall). `varDecl`: names
   // that rest on such a var (whether other scripts may read it, the caller
   // decides).
   const unsafeDecl = new Set([...declared].filter((f) => !declaredBy.has(f))), varDecl = new Set();
   const nodesOf = (n, out = []) => (out.push(n), children(n).forEach((c) => nodesOf(c, out)), out);
   const all = nodesOf(ast);
   const mentions = (name, end) => all.some((n) => n.type === 'Identifier' && n.name === name && n.start < end);
-  const ownCall = (end) => all.some((n) => (n.type === 'CallExpression' || n.type === 'NewExpression') && n.start < end && n.callee.type === 'Identifier' && !PURE_CALLS.test(n.callee.name) && !DOC_METHODS.has(n.callee.name) && n.callee.name !== 'Array');
+  // anything but a pure computation (calculateNow, a field write, one of the
+  // document's own functions...) can run scripts that read the name first
+  const pureCall = (n) => {
+    const f = n.callee;
+    if (n.type === 'NewExpression') return f.type === 'Identifier' && f.name === 'Array';
+    if (f.type === 'Identifier') return ['Number', 'String', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'AFMakeNumber', 'getField', 'getArray'].includes(f.name);
+    if (f.type !== 'MemberExpression' || f.computed) return false;
+    const o = f.object, m = f.property.name;
+    if (o.type === 'Identifier' && o.name === 'Math') return true;
+    if (o.type === 'Identifier' && o.name === 'util') return ['printf', 'printd', 'printx', 'scand'].includes(m);
+    return m === 'getField' || m === 'getArray' || VALUE_METHODS.has(m);
+  };
+  const ownCall = (end) => all.some((n) => n.start < end && (((n.type === 'CallExpression' || n.type === 'NewExpression') && !pureCall(n)) || ((n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression') || (n.type === 'UpdateExpression' && n.argument.type === 'MemberExpression'))));
   const nested = (n) => {
     if (n.type === 'FunctionDeclaration') return unsafeDecl.add(n.id.name); // (in a block: Annex B, a var until the block runs)
     if (isFn(n)) return;

@@ -1010,9 +1010,11 @@ async function finishCatalog(st, doc, flatten) {
     const clash = [...renaming, ...shadowed];
     // a declaration renamed must give the name its value before anything
     // reads it, as the viewer's own (a host property a var would keep) can't
-    // follow: see unsafeDecl in scripts.js; a var in a field's or page's
-    // script, read by another script, may be read first
-    const risky = renaming.filter((f) => all.some((x) => x?.unsafeDecl.has(f)) || all.some((x, i) => x?.varDecl.has(f) && i >= texts.doc && all.some((y, k) => k !== i && y?.globalReads.has(f))));
+    // follow: see unsafeDecl in scripts.js; a var's script must also be the
+    // first to run of those that mention the name (in a function too), and
+    // a field's or page's script runs in no known order
+    const mentions = (x, f) => !!x && (x.globalReads.has(f) || x.declared.has(f));
+    const risky = renaming.filter((f) => all.some((x) => x?.unsafeDecl.has(f)) || all.some((x, i) => x?.varDecl.has(f) && (i >= texts.doc ? all.some((y, k) => k !== i && mentions(y, f)) : all.slice(0, i).some((y) => mentions(y, f)))));
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can
     // observe of a renamed name is the same either way; the first source's
@@ -1307,11 +1309,12 @@ function eachJsAction(ctx, roots, visit, seen = new Set()) {
 
 // The scripts a source brings into the output: its named scripts, fields,
 // copied pages and (the first source's) catalog.
-// `doc`: which of them are document-level (named scripts, the first
-// source's open action), the ones that run before any field's.
+// In the order they run: document-level ones first (named scripts by name,
+// as the viewer runs them, then the first source's open action; `doc`: how
+// many), then the fields' and pages' (as their events come).
 function scriptsOf(s, withCatalog = false) {
   const ctx = s.pdf.context, out = [], seen = new Set();
-  const docRoots = nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'))).map(([, v]) => v);
+  const docRoots = nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'))).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v);
   if (withCatalog && s.pdf.catalog.lookup(N('OpenAction')) instanceof PDFDict) docRoots.push(s.pdf.catalog.get(N('OpenAction')));
   eachJsAction(ctx, docRoots, (a) => out.push(jsText(ctx, a)), seen);
   out.doc = out.length;
