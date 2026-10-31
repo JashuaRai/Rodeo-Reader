@@ -201,6 +201,7 @@ async function pdfRasterOf(pp, gone) {
     ctx.restore();
   };
   const onMask = (t, draw, out = false) => {
+    flushStrokes();
     // under a soft mask or a stroke clip: drawn apart, attenuated, then merged
     const apart = st.smask || strokeClips().length;
     const tmp = apart ? makeCanvas(mask.width, mask.height) : null, ctx = tmp ? tmp.getContext('2d') : mx;
@@ -219,6 +220,54 @@ async function pdfRasterOf(pp, gone) {
     if (out) mx.globalCompositeOperation = 'destination-out';
     mx.drawImage(tmp, 0, 0);
     mx.restore();
+  };
+  // Strokes: every cell a stroke touches is ink, however little of it (the
+  // 0.5 pt dashes of a dotted rule cover a quarter of a cell or less, while
+  // its gaps stay clear): drawn on a scratch canvas, made opaque wherever
+  // drawn, then put through the soft mask and merged. Hairlines are at least
+  // one cell across, whichever way the transform squeezes them. Strokes in a
+  // row under the same soft mask are drawn together and merged at once,
+  // before anything else goes on the mask.
+  let scratch = null, pending = null;
+  const flushStrokes = () => {
+    if (!pending) return;
+    const { x0, y0, smask } = pending, w = pending.x1 - x0, h = pending.y1 - y0, sc = scratch.getContext('2d');
+    pending = null;
+    sc.save();
+    sc.setTransform(1, 0, 0, 1, 0, 0);
+    // alpha doubled 6 times: anything drawn (alpha >= 4) is opaque
+    sc.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 6; k++) sc.drawImage(scratch, x0, y0, w, h, x0, y0, w, h);
+    if (smask) (sc.globalCompositeOperation = 'destination-in'), sc.drawImage(smask.canvas, x0, y0, w, h, x0, y0, w, h);
+    sc.restore();
+    mx.drawImage(scratch, x0, y0, w, h, x0, y0, w, h);
+    sc.clearRect(0, 0, mask.width, mask.height);
+  };
+  const strokeOnMask = (t, path, mm) => {
+    const s = Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1;
+    const a = t[0] * t[0] + t[1] * t[1], b = t[0] * t[2] + t[1] * t[3], d = t[2] * t[2] + t[3] * t[3], root = Math.hypot((a - d) / 2, b);
+    const smin = Math.sqrt(Math.max(0, (a + d) / 2 - root)), smax = Math.sqrt((a + d) / 2 + root);
+    const lw = Math.max(Math.max(st.lw, 0) + 2 / s, 1 / Math.max(smin, s * 1e-3));
+    // the device box it can reach (miter tips, square caps)
+    const ext = (lw / 2) * smax * Math.max(1.5, st.join === 'miter' || !st.join ? st.ml ?? 10 : 1) + 2;
+    const pts = [[mm[0], mm[1]], [mm[2], mm[1]], [mm[0], mm[3]], [mm[2], mm[3]]].map(([x, y]) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]);
+    const x0 = Math.max(0, Math.floor(Math.min(...pts.map((q) => q[0])) - ext)), x1 = Math.min(mask.width, Math.ceil(Math.max(...pts.map((q) => q[0])) + ext));
+    const y0 = Math.max(0, Math.floor(Math.min(...pts.map((q) => q[1])) - ext)), y1 = Math.min(mask.height, Math.ceil(Math.max(...pts.map((q) => q[1])) + ext));
+    if (x1 <= x0 || y1 <= y0) return;
+    // a stroke clip is applied to everything on the scratch: drawn alone
+    const alone = strokeClips().length > 0;
+    if (pending && (alone || pending.smask !== st.smask)) flushStrokes();
+    scratch ||= makeCanvas(mask.width, mask.height);
+    const sc = scratch.getContext('2d');
+    drawClipped(sc, t, (c) => {
+      c.strokeStyle = '#000';
+      applyStroke(c, st);
+      c.lineWidth = lw;
+      c.stroke(path);
+    });
+    if (alone) keepStrokes(sc);
+    pending = pending ? { ...pending, x0: Math.min(pending.x0, x0), y0: Math.min(pending.y0, y0), x1: Math.max(pending.x1, x1), y1: Math.max(pending.y1, y1) } : { x0, y0, x1, y1, smask: st.smask };
+    if (alone) flushStrokes();
   };
   // decoded images (their alpha says where they hide what's under them).
   // pdf.js sends them after the operator list; objs.get with a callback is
@@ -484,13 +533,8 @@ async function pdfRasterOf(pp, gone) {
       const fill = FILLS.has(op) && !st.pattern && st.ca >= 0.9 && normal() && !light(st.fill);
       const stroke = STROKES.has(op) && !st.strokePattern && st.CA >= 0.9 && normal() && !light(st.stroke);
       if ((fill || stroke) && mm) {
-        onMask(Util.transform(vp, st.ctm), (c, s) => {
-          if (fill) c.fill(path, rule);
-          if (stroke) {
-            applyStroke(c, st, 2 / s);
-            c.stroke(path);
-          }
-        });
+        if (fill) onMask(Util.transform(vp, st.ctm), (c) => c.fill(path, rule));
+        if (stroke) strokeOnMask(Util.transform(vp, st.ctm), path, mm);
         inked = true;
       }
     } else if (f === OPS.paintImageXObject) image(a[1], a[2], false, imageObject(a[0]));
@@ -540,6 +584,7 @@ async function pdfRasterOf(pp, gone) {
   };
   run(fnArray, argsArray, 0);
   let vectorInk = null;
+  flushStrokes();
   if (inked) {
     const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);
     let n = 0;

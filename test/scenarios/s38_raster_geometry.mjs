@@ -329,7 +329,9 @@ pages=[scan,                                                            # A dire
  scan+b'/Pattern CS /Blk SCN 30 w 100 400 m 500 400 l S',               # O control: opaque
  scan+b'0 G 30 w [40 40] 0 d 100 400 m 500 400 l S',                    # P plain strokes take the same state: dashed
  scan+b'0 G 20 w 1 M 100 300 m 300 330 l 100 360 l S',                  # Q ... miter limit 1
- scan+b'q /CA0 gs 0 G 30 w 100 400 m 500 400 l S Q']                     # R ... CA 0
+ scan+b'q /CA0 gs 0 G 30 w 100 400 m 500 400 l S Q',                     # R ... CA 0
+ scan+b'q 1 0 0 1 0.75 0 cm 0 G 0.5 w [0.5 1.5] 0 d 100 400 m 500 400 l S Q', # S a dotted rule: dashes under a cell, astride cells
+ scan+b'q 1 0 0 0.005 0 399.5 cm 0 G 0 w 100 100 m 500 100 l S Q']      # T a hairline squeezed flat by its transform
 for c in pages:
   pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol,Blk=blk),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'),CA0=Dictionary(CA=0),CA2=Dictionary(CA=0.2))); pg.Contents=Stream(p,c)
 p.save('${PT}'); print(json.dumps(1))`);
@@ -359,7 +361,8 @@ p.save('${PT}'); print(json.dumps(1))`);
     return out;
   });
   console.log('patterns', JSON.stringify(pt));
-  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch, dashed, mitered, clear, faint, opaque, plainDash, plainMiter, plainClear] = pt;
+  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch, dashed, mitered, clear, faint, opaque, plainDash, plainMiter, plainClear, dotted, squeezed] = pt;
+  assert(dotted.dash === 0 && squeezed.dash === 0, 'a dotted rule (dashes smaller than a cell) / a hairline under a flattening transform is not ink: ' + JSON.stringify([dotted, squeezed]));
   assert(plainDash.dash === 0 && plainDash.gap === 150 && plainMiter.tip === 150 && plainClear.dash === 150, 'plain strokes ignore dash / miter limit / CA: ' + JSON.stringify([plainDash, plainMiter, plainClear]));
   assert(dashed.dash === 0 && dashed.gap === 150, 'a dashed pattern stroke protects its gaps (or not its dashes): ' + JSON.stringify(dashed));
   assert(mitered.tip === 150, 'a pattern stroke with miter limit 1 protects a miter tip it does not paint: ' + JSON.stringify(mitered));
