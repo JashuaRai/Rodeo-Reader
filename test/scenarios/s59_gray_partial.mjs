@@ -88,6 +88,9 @@ export default async ({ launch }) => {
     ['struct_ocrskew.pdf', { x: 38, y: 85, w: 240, h: 23 }, 'UPPERLINE', 'LOWERLINE'], // pale, skewed OCR above
     ['struct_ocrlight.pdf', { x: 36, y: 92, w: 230, h: 16 }, 'KEEPWORD', null],
     ['struct_ocrband.pdf', { x: 38, y: 78, w: 240, h: 23 }, null, 'REMOVEWORD'],
+    // (a reviewer's test: scanned pale line just above an erased black one)
+    ['struct_ocrnear_8.pdf', { x: 38, y: 97, w: 100, h: 16 }, 'KEEPWORD', 'REMOVEWORD'],
+    ['struct_ocrnear_11.pdf', { x: 38, y: 97, w: 100, h: 16 }, 'KEEPWORD', 'REMOVEWORD'],
   ]) {
     const t6 = await launch(`test/fixtures/${file}`);
     await addPatches(t6, 0, [patch]);

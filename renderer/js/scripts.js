@@ -1,6 +1,7 @@
 // Renaming in PDF JavaScript (document scripts, field actions) when documents
 // are combined: acorn's syntax tree plus a small scope resolver, so only
-// names that resolve to the script's global scope are renamed. A script that
+// names that resolve to the script's global scope are renamed, and only in
+// scripts written in a plain subset (see outsideSubset). A script that
 // doesn't parse is never changed.
 import { parse } from '../vendor/acorn.mjs';
 
@@ -167,11 +168,63 @@ function walkScopes(ast, visit) {
   return info;
 }
 
+// Renaming is only attempted in scripts written in a plain subset, where the
+// scope resolver below is known to be right. Returns why `ast` is outside it
+// (the first reason found), or ''.
+function outsideSubset(ast) {
+  let why = '';
+  const no = (r) => (why ||= r);
+  const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
+  const visit = (n) => {
+    if (why) return;
+    switch (n.type) {
+      case 'ExpressionStatement':
+        if (n.directive === 'use strict') no('strict mode');
+        break;
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        if (!plainParams(n)) no('default, destructured or rest parameters');
+        break;
+      case 'VariableDeclarator':
+        if (n.id.type !== 'Identifier') no('destructuring');
+        break;
+      case 'AssignmentExpression':
+        if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
+        break;
+      case 'ForInStatement':
+      case 'ForOfStatement':
+        if (n.left.type !== 'VariableDeclaration') no('a for-in/of loop without a declaration');
+        break;
+      case 'MemberExpression':
+        if (n.object.type === 'ThisExpression' && n.computed) no('this[...]');
+        break;
+      case 'Identifier':
+        if (n.name === 'eval' || n.name === 'Function') no(n.name);
+        break;
+      case 'WithStatement':
+        no('with');
+        break;
+      case 'Property':
+        if (n.kind !== 'init') no('getters or setters');
+        break;
+      case 'ClassDeclaration':
+      case 'ClassExpression':
+        no('classes');
+        break;
+    }
+    children(n).forEach(visit);
+  };
+  visit(ast);
+  return why;
+}
+
 // What a script means for combining documents: the names it declares in the
 // global scope (var anywhere outside functions, function declarations at the
-// top level or in its blocks, top-level let/const/class, and assignments to
-// names nothing declares), and what makes renaming in it unsafe. null if the
-// script doesn't parse.
+// top level or in its blocks, top-level let/const, and assignments to names
+// nothing declares), `this.name`s it reads, and `unsafe`: why renaming in it
+// isn't attempted (outside the plain subset), or ''. null if the script
+// doesn't parse.
 export function jsAnalyze(src) {
   const ast = jsParse(src);
   if (!ast) return null;
@@ -180,7 +233,15 @@ export function jsAnalyze(src) {
   const info = walkScopes(ast, (n, global, write) => {
     if (global && write) declared.add(n.name);
   });
-  return { declared, dynamic: info.dynamic, thisProps: info.thisProps };
+  // names a destructuring assignment or a bare for-in/of target may create
+  // (counted even where they might be locals: a false clash only means no renames)
+  const targets = (n) => {
+    if (n.type === 'AssignmentExpression' && n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') patternNames(n.left, declared);
+    if ((n.type === 'ForInStatement' || n.type === 'ForOfStatement') && n.left.type !== 'VariableDeclaration') patternNames(n.left, declared);
+    children(n).forEach(targets);
+  };
+  targets(ast);
+  return { declared, thisProps: info.thisProps, unsafe: outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') };
 }
 
 // Every word a script contains (also inside strings and comments): names a

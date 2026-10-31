@@ -173,7 +173,11 @@ export async function textOpBoxes(page) {
         const f = fontObject(p2, ts.font);
         const fs = ts.fs * ts.dir;
         // text space -> page units at the start of this op, and the pen advance
-        const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2 };
+        // (bbox: the font's FontBBox in text space units, through its FontMatrix, for the
+        // ink a glyph can reach; null when the font doesn't say)
+        const fm = f?.fontMatrix || [0.001, 0, 0, 0.001, 0, 0], fb = f?.bbox;
+        const bbox = fb?.length === 4 && fb.some((v) => v) ? [fb[0] * fm[0], fb[1] * fm[3], fb[2] * fm[0], fb[3] * fm[3]] : null;
+        const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2, bbox };
         const all = Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts) : null;
         if (all) T = { ...T, x: T.x - (all.reduce((a, b) => a + b, 0) / 1000) * fs * st.th };
         if (i >= bb.length || bb.isEmpty(i)) continue;

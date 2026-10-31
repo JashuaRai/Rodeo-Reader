@@ -2276,8 +2276,9 @@ async function saveNow(as = false) {
       continue;
     }
     app.savingTop = top;
+    let warnings;
     try {
-      await writeDoc(path, { doc: frozen, page: frozen.pages[snap.pages.indexOf(app.current)] || frozen.pages[0] });
+      warnings = await writeDoc(path, { doc: frozen, page: frozen.pages[snap.pages.indexOf(app.current)] || frozen.pages[0] });
     } catch (e) {
       console.warn(e);
       toast(`Couldn't save ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
@@ -2293,6 +2294,7 @@ async function saveNow(as = false) {
     }
     markClean(top, snap);
     toast('Saved ' + d.name);
+    if (warnings?.length) note(`Saved ${d.name}. ${warnings.join(' ')}`);
     return true;
   }
 }
@@ -2339,8 +2341,16 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
     return exportPdf(doc, { flatten });
   });
   await host.writeFile(path, bytes);
+  return bytes.warnings || [];
 }
 app.writeDoc = writeDoc;
+// A message that stays until dismissed.
+function note(message) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:460px"><h2>${escapeHtml(message)}</h2>
+    <div class="modal-actions"><button class="btn primary" data-ok>OK</button></div></div></div>`;
+  root.querySelector('[data-ok]').onclick = () => (root.innerHTML = '');
+}
 async function exportFlatNow() {
   if (editor.isOpen) commitText();
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });

@@ -1,7 +1,10 @@
 // Fixtures for document-structure export tests (layers, annotations, forms,
 // catalog entries, ICC-tagged images). node test/fixtures/gen/structure.mjs
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, degrees } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, PDFHexString, StandardFonts, rgb, degrees } from 'pdf-lib';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateSync, crc32 } from 'node:zlib';
 const out = (f) => new URL('../' + f, import.meta.url);
 const N = PDFName.of;
@@ -287,11 +290,11 @@ for (const [file, js, calc, input] of [
 }
 
 // Scripts that a naive renamer breaks: a regex right after if(...), template
-// substitutions, a method and getter named like the function, a shorthand
-// property, class members; the b field script already uses f_2.
+// substitutions, methods named like the function, a shorthand property; the
+// b field script already uses f_2.
 for (const [file, js, calc] of [
   ['struct_jsx_a.pdf', 'function f(){return 10;} var g = 1;', 'event.value = f();'],
-  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.test("f") && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, get h(){return f();}, k: f}; var sh={g}; class K { f(){ return g; } static g(){ return 3; } } var r3=[o.f(), o.h, o.k(), sh.g, new K().f(), K.g()].join();', 'var f_2 = 99; event.value = f() + f_2;'],
+  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.test("f") && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}, k: f}; var sh={g}; var r3=[o.f(), o.h(), o.k(), sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -350,7 +353,7 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
 // ${...}, comments before keys and methods, shorthand after &&, destructuring),
 // and one document whose script doesn't parse at all.
 for (const [file, js] of [
-  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.test("f") && (r1=true); var r2=`${/f/.test("f")}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var {f: h} = {f: 5}; var r3=[r1, r2, o.f(), o.g(), o2.f(), h].join();'],
+  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.test("f") && (r1=true); var r2=`${/f/.test("f")}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var h = ({f: 5}).f; var r3=[r1, r2, o.f(), o.g(), o2.f(), h].join();'],
   ['struct_jsz.pdf', 'function f(){return 30;} var = ;'],
 ]) {
   const d = await PDFDocument.create();
@@ -413,6 +416,27 @@ for (const [file, js] of [
   writeFileSync(out('struct_ocrrot.pdf'), await d.save());
 }
 
+// Two close OCR lines on a scan (after a reviewer's test): pale KEEPWORD with
+// black REMOVEWORD `gap` pt below, rendered by Ghostscript into the image,
+// and the invisible text of both lines on top.
+for (const gap of [8, 11]) {
+  const base = await PDFDocument.create();
+  const bp = base.addPage([300, 200]);
+  const ctx = base.context;
+  bp.node.set(N('Resources'), ctx.obj({ Font: { F: ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' })) } }));
+  bp.node.set(N('Contents'), ctx.register(ctx.flateStream(`BT /F 10 Tf .862745 g 40 100 Td (KEEPWORD) Tj 0 g 0 ${-gap} Td (REMOVEWORD) Tj ET`)));
+  const tmp = join(tmpdir(), `ls-ocrnear-${gap}`);
+  writeFileSync(tmp + '.pdf', await base.save());
+  execFileSync('gs', ['-q', '-sDEVICE=png16m', '-r144', '-o', tmp + '.png', tmp + '.pdf']);
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 200]);
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  p.drawImage(await d.embedPng(readFileSync(tmp + '.png')), { x: 0, y: 0, width: 300, height: 200 });
+  p.node.set(N('Resources'), d.context.obj({ ...Object.fromEntries(p.node.Resources().entries().map(([k, v]) => [k.asString().slice(1), v])), Font: { F1: f.ref } }));
+  p.node.addContentStream(d.context.register(d.context.flateStream(`BT 3 Tr /F1 10 Tf 40 100 Td (KEEPWORD) Tj 0 ${-gap} Td (REMOVEWORD) Tj ET`)));
+  writeFileSync(out(`struct_ocrnear_${gap}.pdf`), await d.save());
+}
+
 // Scope: a later document's globals clash (one declared in a block), its
 // locals with the same names must stay; one using eval is left alone.
 for (const [file, js, calc] of [
@@ -428,6 +452,50 @@ for (const [file, js, calc] of [
   o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(calc) } }));
   d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(js) }))] } }));
   writeFileSync(out(file), await d.save());
+}
+
+// Visible glyphs whose ink reaches past their advance and cap height: an
+// accent above an erase, a Type3 glyph drawn beyond its advance.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 300]);
+  const ctx = d.context;
+  const helv = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding' }));
+  p.node.set(N('Resources'), ctx.obj({ Font: { F: helv } }));
+  p.node.set(N('Contents'), ctx.register(ctx.flateStream('BT /F 40 Tf 40 100 Td (\\301  B) Tj ET')));
+  writeFileSync(out('struct_accent.pdf'), await d.save());
+}
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([300, 200]);
+  const ctx = d.context;
+  const A = ctx.register(ctx.flateStream('600 0 0 0 1800 800 d1 0 0 500 700 re f 1500 0 300 700 re f'));
+  const B = ctx.register(ctx.flateStream('600 0 0 0 600 800 d1 0 0 500 700 re f'));
+  const font = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 1800, 800], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], CharProcs: { A, B }, Encoding: { Type: 'Encoding', Differences: [65, 'A', 'B'] }, FirstChar: 65, LastChar: 66, Widths: [600, 600], Resources: {} }));
+  p.node.set(N('Resources'), ctx.obj({ Font: { F: font } }));
+  p.node.set(N('Contents'), ctx.register(ctx.flateStream('BT /F 20 Tf 1 0 0 1 30 100 Tm [(A) -5000 (B)] TJ ET')));
+  writeFileSync(out('struct_type3.pdf'), await d.save());
+}
+
+// Scripts outside the subset the renamer handles: combined with a clashing
+// document they must stay byte for byte as they are (and Save warns).
+for (const [name, js] of [
+  ['defaults', 'var f=20; function run(x=f){var f=7;return x;} var result=run();'],
+  ['strict', 'var f=20; function run(){"use strict"; if(true){function f(){return 7;}} return f;} var result=run();'],
+  ['computedthis', 'function f(){return 20;} var result=this["f"]();'],
+  ['indirecteval', 'function f(){return 20;} var result=(0,eval)("f()");'],
+  ['destructuring', '({f}={f:20}); var result=f;'],
+  ['forof', 'var f; for(f of [20]) {} var result=f;'],
+  ['getter', 'var f=20; var o={get x(){return f;}}; var result=o.x;'],
+  ['klass', 'var f=20; class K { v(){ return f; } } var result=new K().v();'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const o = d.getForm().createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of('event.value = result;') } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFHexString.fromText(js) }))] } }));
+  writeFileSync(out(`struct_bail_${name}.pdf`), await d.save());
 }
 
 // Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
@@ -473,4 +541,4 @@ for (const [file, js, calc] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_bail_*.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

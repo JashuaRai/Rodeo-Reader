@@ -238,35 +238,31 @@ async function hiddenByLayers(page, b) {
     drawLayers(ctx, page, s);
     px.push(ctx.getImageData(0, 0, c.width, c.height).data);
   }
-  if (!same(px[0], px[2])) return same(px[1], px[3]) || visibleGlyphs(page, b, s, rect, px);
+  if (!same(px[0], px[2])) return same(px[1], px[3]) || visibleGlyphs(page, b, s);
   return hiddenGlyphs(page, b, s);
 }
 
 // Visible text the patches hide only in part, glyph by glyph: a glyph goes
-// when (nearly) none of the op's ink (rendered with and without it) is left
-// showing in its box, widened along the line for overhangs; a glyph without
-// ink (a space) when its box is covered.
-function visibleGlyphs(page, b, s, rect, px) {
-  const W = Math.max(1, Math.round(rect.w * s)), H = Math.max(1, Math.round(rect.h * s));
+// only when everything it could paint is under fully opaque patch pixels, i.e.
+// its ink box (the font's FontBBox at the glyph's place, joined with its
+// advance) is covered. Keeping a glyph is always safe: the patch is on top.
+function visibleGlyphs(page, b, s) {
+  const boxes = glyphBoxes(b, 'ink');
+  if (!boxes.length) return false;
+  const U = { x: Math.min(...boxes.map((g) => g.x0)), y: Math.min(...boxes.map((g) => g.y0)) };
+  U.w = Math.max(...boxes.map((g) => g.x1)) - U.x;
+  U.h = Math.max(...boxes.map((g) => g.y1)) - U.y;
+  const W = Math.max(1, Math.ceil(U.w * s)), H = Math.max(1, Math.ceil(U.h * s));
   const lc = makeCanvas(W, H);
   const lctx = lc.getContext('2d');
-  lctx.translate(-rect.x * s, -rect.y * s);
+  lctx.translate(-U.x * s, -U.y * s);
   drawLayers(lctx, page, s);
   const alpha = lctx.getImageData(0, 0, W, H).data;
-  const hide = glyphBoxes(b, true).map((g) => {
-    // widened by 30% of its advance each way: glyphs overhang their advance (italics, kerning)
-    const across = Math.abs(b.geo.m[0]) + Math.abs(b.geo.m[1]) >= Math.abs(b.geo.m[2]) + Math.abs(b.geo.m[3]);
-    const dx = across ? (g.x1 - g.x0) * 0.3 : 0, dy = across ? 0 : (g.y1 - g.y0) * 0.3;
-    const x0 = Math.max(0, Math.floor((g.x0 - dx - rect.x) * s)), x1 = Math.min(W, Math.ceil((g.x1 + dx - rect.x) * s));
-    const y0 = Math.max(0, Math.floor((g.y0 - dy - rect.y) * s)), y1 = Math.min(H, Math.ceil((g.y1 + dy - rect.y) * s));
-    let all = 0, covered = 0, ink = 0, shown = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
-      all++;
-      if (under) covered++;
-      if (Math.max(Math.abs(px[0][i] - px[2][i]), Math.abs(px[0][i + 1] - px[2][i + 1]), Math.abs(px[0][i + 2] - px[2][i + 2])) > 8) ink++, under || shown++;
-    }
-    return ink ? shown <= 0.01 * ink : all > 0 && covered >= 0.9 * all;
+  const hide = boxes.map((g) => {
+    const x0 = Math.max(0, Math.floor((g.x0 - U.x) * s)), x1 = Math.min(W, Math.ceil((g.x1 - U.x) * s));
+    const y0 = Math.max(0, Math.floor((g.y0 - U.y) * s)), y1 = Math.min(H, Math.ceil((g.y1 - U.y) * s));
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (alpha[(y * W + x) * 4 + 3] !== 255) return false;
+    return x1 > x0 && y1 > y0;
   });
   if (!hide.some(Boolean)) return false;
   return hide.every(Boolean) ? true : { keep: hide.map((h) => !h) };
@@ -337,13 +333,12 @@ async function hiddenGlyphs(page, b, s) {
   return { keep: hide.map((h) => !h) };
 }
 
-// Page-unit boxes of the glyphs of text op `b`: each glyph's advance along
-// the line, from the baseline (or with `descenders`, the font's descent) to
-// its ascent, through the op's text space. (Descender space is mostly empty:
-// an erase over invisible letters needn't cover it.)
-function glyphBoxes(b, descenders = false) {
-  const { m, x, y, fs, th, asc, desc } = b.geo;
-  const y0 = descenders ? y + desc * fs : y;
+// Page-unit boxes of the glyphs of text op `b`, through the op's text space:
+// 'core', each glyph's advance from the baseline to the font's ascent (where
+// OCR text lies; descender space is mostly empty), or 'ink', everything the
+// glyph could paint (its FontBBox, joined with its advance).
+function glyphBoxes(b, kind = 'core') {
+  const { m, x, y, fs, th, asc, bbox } = b.geo;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
   let pen = 0;
@@ -352,7 +347,15 @@ function glyphBoxes(b, descenders = false) {
     pen -= p;
     if (!b.glyph[k]) return;
     const u1 = x + (pen / 1000) * fs * th;
-    const pts = [at(u0, y0), at(u1, y0), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    let pts = [at(u0, y), at(u1, y), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    if (kind === 'ink') {
+      // the FontBBox from the glyph's origin (or, when the font has none, a generous
+      // em box), joined with its advance
+      const [bx0, by0, bx1, by1] = bbox || [-0.3, -0.35, (u1 - u0) / (fs * th || 1) + 0.3, 1.05];
+      const ix0 = Math.min(u0 + bx0 * fs * th, u0, u1), ix1 = Math.max(u0 + bx1 * fs * th, u0, u1);
+      const iy0 = Math.min(y + by0 * fs, y), iy1 = Math.max(y + by1 * fs, y + asc * fs);
+      pts = [at(ix0, iy0), at(ix1, iy0), at(ix0, iy1), at(ix1, iy1)];
+    }
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     out.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) });
   });
@@ -940,9 +943,9 @@ async function finishCatalog(st, doc, flatten) {
   // later source declares again gets a suffix in that source's scripts (only
   // where it resolves to the global, see scripts.js), one no script of any
   // source uses yet. A source whose scripts can't be renamed safely (one that
-  // doesn't parse, eval / Function / with, this.name of a clashing name, or
-  // declaring a name the viewer itself provides) keeps its names, with a
-  // warning rather than a guess.
+  // doesn't parse or leaves the plain subset scripts.js handles, this.name of
+  // a clashing name, or declaring a name the viewer itself provides) keeps its
+  // names byte for byte, with a warning rather than a guess.
   const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
   const reserved = new Set();
   for (const s of sources) for (const js of scriptsOf(s)) for (const id of jsIdentifiers(js)) reserved.add(id);
@@ -957,10 +960,10 @@ async function finishCatalog(st, doc, flatten) {
     if (s !== main && clash.length) {
       const all = scriptsOf(s).map(jsAnalyze);
       const why = all.some((x) => !x) ? 'a script that does not parse'
-        : all.some((x) => x.dynamic) ? 'eval, Function or with'
-        : clash.some((f) => VIEWER_NAMES.has(f)) ? 'it redefines a name the viewer provides'
+        : all.find((x) => x.unsafe)?.unsafe
+        || (clash.some((f) => VIEWER_NAMES.has(f)) ? 'it redefines a name the viewer provides'
         : all.some((x) => clash.some((f) => x.thisProps.has(f))) ? 'this.name lookups'
-        : null;
+        : null);
       if (why) {
         conflicts.push(`${clash.join(', ')} (${why})`);
         for (const f of mine) declared.add(f);
@@ -977,7 +980,7 @@ async function finishCatalog(st, doc, flatten) {
   if (conflicts.length) {
     const msg = `Combined form scripts may conflict: ${conflicts.join('; ')}`;
     console.warn(msg);
-    globalThis.__ls?.toast?.(msg, 8000);
+    st.warnings.push(msg);
   }
 
   // forms: fields with a widget on an output page, minus flattened widgets
@@ -1286,7 +1289,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [] };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1390,7 +1393,10 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
   await finishCatalog(st, doc, flatten);
-  return out.save();
+  // the file, plus what the user should know about it (bytes.warnings)
+  const bytes = await out.save();
+  bytes.warnings = st.warnings;
+  return bytes;
 }
 
 // One page as PNG/JPEG: image pages and scans at their native resolution,

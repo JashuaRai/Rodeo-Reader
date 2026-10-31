@@ -3,7 +3,8 @@
 // follow the new names; document JavaScript is kept and merged (a function a
 // later source declares again is renamed there, as an identifier on the
 // script's syntax tree and only where it resolves to the global; a document
-// whose script doesn't parse or uses eval is left alone, with a warning) and
+// whose scripts don't parse or leave the plain subset the renamer handles is
+// left byte for byte, and Save shows a warning) and
 // every other name tree and /AF is merged too; /CO merges in source order
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
@@ -137,7 +138,7 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   for (const js of x.js) vm.runInContext(js, cx);
   const calcs = ['output', 'output_2'].map((k) => (vm.runInContext(x.calc[k], cx), cx.event.value));
   const got2 = [calcs.join(), cx.g, cx.r1, cx.r2, cx.r3].join(' | ');
-  if (got2 !== '10,119 | 1 | 20 | <20[20]> | 7,20,20,20,20,3') throw new Error('combined scripts run wrong: ' + got2);
+  if (got2 !== '10,119 | 1 | 20 | <20[20]> | 7,20,20,20') throw new Error('combined scripts run wrong: ' + got2);
   if (!/\bf_3\(/.test(x.calc.output_2)) throw new Error('new name not clear of names in use: ' + x.calc.output_2);
   await t.close();
 
@@ -185,5 +186,30 @@ p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
 print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   if (ev[1] !== 'var f = 30; var r2 = eval("f");') throw new Error('script using eval renamed: ' + ev[1]);
   if (!t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('no warning about the unrenamed clash');
+  await t.close();
+
+  // scripts outside the subset the renamer handles stay byte for byte, with a
+  // warning; through Save (commands.save) it's a message that stays up
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass']) {
+    t = await launch('test/fixtures/struct_scope_a.pdf');
+    await addSource(t, fx(`struct_bail_${name}.pdf`));
+    out = `/tmp/ls_s58_bail_${name}.pdf`;
+    let shown = null;
+    if (name === 'defaults') {
+      await t.eval((p) => { window.__ls.doc.savePath = p; }, out);
+      if (!(await t.eval(() => window.__ls.commands.save()))) throw new Error('save failed');
+      shown = await t.eval(() => ({ modal: document.querySelector('#modal-root .modal h2')?.textContent || '', toast: document.getElementById('toast').textContent }));
+    } else await t.save(out);
+    const before = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
+print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, fx(`struct_bail_${name}.pdf`))[0];
+    const after = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
+print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out)[1];
+    if (after !== before) throw new Error(`${name}: script outside the subset changed: ${after}`);
+    if (!t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error(`${name}: no warning`);
+    if (shown && (!/Combined form scripts may conflict/.test(shown.modal) || !/^Saved /.test(shown.toast))) throw new Error('Save did not show the warning: ' + JSON.stringify(shown));
+    await t.close();
+  }
   console.log('ok merged forms');
 };

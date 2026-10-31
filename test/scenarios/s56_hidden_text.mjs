@@ -1,9 +1,10 @@
 // Invisible text (an OCR layer, in a form XObject or the page itself) under an
 // erase is dropped from the saved file like visible text, also when the OCR
 // text sits a little off the scanned ink that was erased; invisible words the
-// erase only grazes stay searchable.
+// erase only grazes stay searchable. A visible glyph goes only when all it
+// could paint is under the erase.
 import { execFileSync } from 'node:child_process';
-import { qpdfCheck, cleanNames, pdftext, addPatches } from '../pdfcheck.mjs';
+import { qpdfCheck, cleanNames, pdftext, addPatches, gsRender, diffShare } from '../pdfcheck.mjs';
 const SRC = new URL('../fixtures/struct_ocrform.pdf', import.meta.url).pathname;
 // word boxes (points from the top) from pdftotext
 const boxes = () => {
@@ -26,5 +27,18 @@ export default async ({ launch }) => {
   const text = pdftext(out);
   for (const w of ['alpha', 'gamma', 'epsilon', 'zeta']) if (text.includes(w)) throw new Error(`erased "${w}" still extractable`);
   for (const w of ['Visible', 'beta', 'Hidden', 'delta', 'Plain']) if (!text.includes(w)) throw new Error(`"${w}" lost`);
+
+  // visible glyphs: one goes only when all it could paint is under the erase,
+  // so an accent above the erase and a Type3 glyph's ink past its advance stay
+  for (const [file, patch] of [['struct_accent.pdf', { x: 38, y: 171, w: 40, h: 40 }], ['struct_type3.pdf', { x: 29, y: 85, w: 14, h: 17 }]]) {
+    const src = new URL('../fixtures/' + file, import.meta.url).pathname, o = '/tmp/ls_s56_' + file;
+    const t2 = await launch('test/fixtures/' + file);
+    await addPatches(t2, 0, [patch]);
+    await t2.save(o);
+    await t2.close();
+    qpdfCheck(o);
+    const [moved] = diffShare(gsRender(src, 1, 144, '/tmp/ls_s56_a.png'), gsRender(o, 1, 144, '/tmp/ls_s56_b.png'), 0, [[patch.x * 2 - 2, patch.y * 2 - 2, patch.w * 2 + 4, patch.h * 2 + 4]]);
+    if (moved > 0) throw new Error(`${file}: ink outside the erase lost (${(moved * 100).toFixed(3)}%)`);
+  }
   console.log('ok hidden text under erases removed');
 };

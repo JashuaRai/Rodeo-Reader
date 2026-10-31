@@ -132,3 +132,6 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_ocrband.pdf | 1 (400x200) | Invisible REMOVEWORD 2 pt above its print on a gray band |
 | struct_ocrrot.pdf | 1 | Page 1 of scanned_ocr.pdf (tesseract GlyphLessFont layer) with /Rotate 270 |
 | struct_scope_a/b/c.pdf | 1 (400x400) | Global clashes (one declared in a block), same-named params/catch bindings, and a script using eval |
+| struct_ocrnear_8.pdf / struct_ocrnear_11.pdf | 1 (300x200) | Scan (Ghostscript-rendered) of pale KEEPWORD with black REMOVEWORD 8 / 11 pt below, invisible text of both on top |
+| struct_accent.pdf / struct_type3.pdf | 1 | `Á` at 40 pt (accent above an erase); a Type3 glyph drawn past its advance |
+| struct_bail_*.pdf | 1 (400x400) | Scripts outside the renamer's subset (default params, strict mode, `this["f"]`, `(0,eval)`, destructuring, `for (f of …)`, getter, class) |
