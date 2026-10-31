@@ -72,14 +72,19 @@ function lexical(stmts, out = new Set()) {
 // literal (`dynKeys`: x, any name), every word in strings (`words`), and the
 // calls it makes (`calls`: [node, whether a plain-name callee is global]),
 // with `banned`: the first name it uses that can make or reach code or
-// prototypes (see BANNED). Held identifiers are only an object to look into
-// or a function to call.
+// prototypes (see BANNED), and `caught`: a caught error is read. Held
+// identifiers are only an object to look into or a function to call;
+// `visit` also gets whether one is the callee of a direct call.
 function walkScopes(ast, visit) {
-  const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), calls: [], banned: '', held: new Set() };
+  const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), calls: [], banned: '', caught: false, held: new Set(), callees: new Set() };
   const ban = (what) => (info.banned ||= what);
   const words = (t) => t && jsIdentifiers(t).forEach((w) => info.words.add(w));
   const resolves = (scopes, name) => scopes.some((s) => s.has(name));
-  const ident = (n, scopes, write = false) => visit(n, !resolves(scopes, n.name), write, info.held.has(n));
+  const ident = (n, scopes, write = false) => {
+    const s = scopes.find((x) => x.has(n.name));
+    if (s?.caught && !write) info.caught = true;
+    visit(n, !s, write, info.held.has(n), info.callees.has(n));
+  };
   const walk = (n, scopes) => {
     if (!n) return;
     switch (n.type) {
@@ -138,8 +143,9 @@ function walkScopes(ast, visit) {
         return;
       }
       case 'CatchClause': {
-        const inner = [patternNames(n.param, new Set()), ...scopes];
-        walk(n.param, inner);
+        const inner = [Object.assign(patternNames(n.param, new Set()), { caught: true }), ...scopes];
+        if (n.param?.type === 'Identifier') ident(n.param, inner, true);
+        else walk(n.param, inner);
         return walk(n.body, inner);
       }
       case 'MemberExpression': {
@@ -182,7 +188,7 @@ function walkScopes(ast, visit) {
         break;
       case 'AssignmentExpression':
         if (n.left.type === 'Identifier') {
-          ident(n.left, scopes, true);
+          ident(n.left, scopes, n.operator === '='); // (f += x reads f too)
           return walk(n.right, scopes);
         }
         break;
@@ -192,6 +198,7 @@ function walkScopes(ast, visit) {
       case 'CallExpression':
       case 'NewExpression':
         info.held.add(n.callee);
+        if (n.type === 'CallExpression') info.callees.add(n.callee);
         info.calls.push([n, n.callee.type === 'Identifier' && !resolves(scopes, n.callee.name)]);
         if (n.callee.type === 'Identifier' && (n.callee.name === 'eval' || n.callee.name === 'Function') && !resolves(scopes, n.callee.name)) info.dynamic = true;
         break;
@@ -277,8 +284,10 @@ export function jsAnalyze(src) {
   const declared = hoisted(ast.body);
   lexical(ast.body, declared);
   let alias = '';
-  const info = walkScopes(ast, (n, global, write, held) => {
+  const values = new Set(); // globals read other than as a direct callee
+  const info = walkScopes(ast, (n, global, write, held, callee) => {
     if (global && write) declared.add(n.name);
+    if (global && !write && !callee) values.add(n.name);
     // the global object by another name, or a viewer object passed around
     // as a value (a document's own properties are reachable from those)
     if (global && !alias && (GLOBAL_ALIASES.has(n.name) || (VIEWER_OBJECTS.has(n.name) && !held && !write))) alias = n.name;
@@ -297,11 +306,11 @@ export function jsAnalyze(src) {
   // variable only ever set to a literal, object or function (`plain`; the
   // caller checks that against all of a document's scripts, `via`)
   const set = new Set(), opaque = new Set();
-  // what each name is ever set to: 'fn' (a function), 'id:x' (another
-  // variable), 'field' (a getField(...) result) or 'other' (also parameters)
+  // what each name is ever set to: 'fn' (a function), 'field' (a
+  // getField(...) result) or 'other' (also parameters)
   const assigns = new Map();
   const put = (name, kind) => assigns.set(name, (assigns.get(name) || new Set()).add(kind));
-  const kindOf = (e) => (isFn(e) ? 'fn' : e.type === 'Identifier' ? 'id:' + e.name : fieldCall(e) ? 'field' : 'other');
+  const kindOf = (e) => (isFn(e) ? 'fn' : fieldCall(e) ? 'field' : 'other');
   const vars = (n) => {
     if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque), n.init && n.id.type === 'Identifier' && put(n.id.name, kindOf(n.init));
     else if (n.type === 'AssignmentExpression' && (n.operator !== '=' || !plainValue(n.right))) patternNames(n.left, opaque);
@@ -327,15 +336,15 @@ export function jsAnalyze(src) {
     if (typeof r === 'string') badCall ||= r;
     else for (const [k, v] of r) needs[k].add(v);
   }
-  return { declared, props, via, dynKey, dynVia, plain: set, opaque, assigns, needs, unsafe: unsafe || badCall };
+  return { declared, props, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
 // be allowed ([kind, variable] pairs checked against the whole document, see
 // jsDocUnsafe), or why it isn't. `global`: a plain-name callee resolves to the
 // global scope.
-//  - a function the document declares (a plain name, or a variable only ever
-//    set to such functions): ['fn', name]
+//  - a function the document declares (a plain name only ever set to
+//    functions): ['fn', name]
 //  - pure helpers by name (PURE_CALLS), util.printf/printd/printx/scand,
 //    Math.*, app.alert / app.beep, new Array(...)
 //  - field and document methods (DOC_METHODS) on this, event.target, a
@@ -412,11 +421,15 @@ export function jsDocUnsafe(all, clash) {
   // the allow-list trusts these names to be the viewer's own
   const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
   if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
-  const fns = new Set();
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const [k, v] of kinds) if (!fns.has(k) && [...v].every((t) => t === 'fn' || (t.startsWith('id:') && fns.has(t.slice(3))))) fns.add(k), (grew = true);
-  }
+  // a renamed function shows its new name to anything that reads it as a
+  // value (f.name, String(f), "" + f, var g = f, ...): one that holds a
+  // function may only be declared and called; and a caught error's message or
+  // stack can name a function
+  const holdsFn = (k) => kinds.get(k)?.has('fn');
+  const shown = clash.find((f) => holdsFn(f) && all.some((x) => x.values.has(f)));
+  if (shown) return `${shown} used as a value, not only called`;
+  if (all.some((x) => x.caught)) return 'a caught error is read';
+  const fns = new Set([...kinds].filter(([, v]) => [...v].every((t) => t === 'fn')).map(([k]) => k));
   for (const x of all) {
     const bad = [...x.needs.fn].find((n) => !fns.has(n));
     if (bad) return `a call to ${bad}(...), not a function of its own`;
@@ -443,7 +456,7 @@ const PURE_CALLS = /^(AFSimple_Calculate|AFNumber_(Format|Keystroke)|AF(Percent|
 const DOC_METHODS = new Set(['getField', 'getArray', 'setFocus', 'setItems', 'buttonGetCaption', 'buttonSetCaption', 'clearItems', 'getItemAt', 'insertItemAt', 'deleteItemAt', 'isBoxChecked', 'checkThisBox', 'resetForm', 'calculateNow']);
 const VALUE_METHODS = new Set(['toFixed', 'toString', 'toUpperCase', 'toLowerCase', 'indexOf', 'substring', 'substr', 'slice', 'split', 'join', 'replace', 'trim', 'charAt', 'push', 'pop']);
 const APP_CALLS = new Set(['alert', 'beep']);
-const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__']);
+const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__', 'stack', 'callee', 'caller']);
 const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval']);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);

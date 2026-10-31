@@ -119,20 +119,20 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_buttons.pdf | 1 (400x400) | No /AP: check box on-state /Approved (checked), radio group with option 0 selected, empty signature field; /NeedAppearances |
 | struct_mixedap.pdf | 2 (400x400) | Field `shared` on both pages: page 1 Courier-Bold appearance, page 2 none |
 | struct_docjs_a.pdf / struct_docjs_b.pdf | 1 (400x400) | Document JavaScript `doubleInput()` used by `output`, /OpenAction, catalog /AA, a field named `SUM`; b has an empty /CO |
-| struct_js_a.pdf / struct_js_b.pdf | 1 (400x400) | Colliding document scripts (`var twice = function` vs `function twice`, `obj.twice` of `{twice: 7}`, `var alias = twice`), same-key attachments, /AP name tree and /AF in b |
+| struct_js_a.pdf / struct_js_b.pdf | 1 (400x400) | Colliding document scripts (`var twice = function` vs `function twice`, `obj.twice` of `{twice: 7}`), same-key attachments, /AP name tree and /AF in b |
 | struct_ocrink.pdf | 1 (400x200) | Invisible "SEARCHABLE" over black bars standing in for its scanned ink |
 | struct_jsx_a.pdf / struct_jsx_b.pdf | 1 (400x400) | Scripts a regex renamer breaks: regex after `if(...)`, nested template `${...}`, methods (not called), shorthand; b's field script already uses `f_2` |
 | struct_dest_a.pdf / struct_dest_b.pdf | 2 (400x400) | Named destinations to page 2 (string in /Names /Dests, name in /Dests), page-1 links to both, open action by name |
 | struct_ocrgray.pdf | 1 (400x200) | Invisible KEEPWORD over gray glyph-shaped ink and a black underline |
 | struct_quote.pdf | 1 (400x200) | Invisible text shown by `'` and `"`, then a visible line that must not move |
-| struct_jsy_b.pdf / struct_jsz.pdf | 1 (400x400) | Parser cases (regex after a block and in `${}`, comments before keys/methods, `true && {f}`, destructuring); a script that doesn't parse |
+| struct_jsy_b.pdf / struct_jsz.pdf | 1 (400x400) | Parser cases (regex after a block and in `${}`, comments before keys/methods, `true && {g}`, destructuring); a script that doesn't parse |
 | struct_remote.pdf | 1 (300x300) | GoToR, URI and Launch links |
 | struct_ocrlines.pdf / struct_ocrskew.pdf | 1 (400x200) | Two close OCR lines over black bars; in skew the upper line is pale and its OCR text skewed 3° |
 | struct_ocrlight.pdf | 1 (400x200) | Invisible KEEPWORD over pale (0.86) print with a black underline |
 | struct_ocrband.pdf | 1 (400x200) | Invisible REMOVEWORD 2 pt above its print on a gray band |
 | struct_ocrrot.pdf | 1 | Page 1 of scanned_ocr.pdf (tesseract GlyphLessFont layer) with /Rotate 270 |
-| struct_scope_a/b/c.pdf | 1 (400x400) | Global clashes (one declared in a block), same-named params/catch bindings, and a script using eval |
+| struct_scope_a/b/c.pdf | 1 (400x400) | Global clashes (one declared in a block), same-named params/catch bindings (the catch binding only written), and a script using eval |
 | struct_ocrnear_8.pdf / struct_ocrnear_11.pdf | 1 (300x200) | Scan (Ghostscript-rendered) of pale KEEPWORD with black REMOVEWORD 8 / 11 pt below, invisible text of both on top |
 | struct_accent.pdf / struct_type3.pdf | 1 | `Á` at 40 pt (accent above an erase); a Type3 glyph drawn past its advance |
 | struct_tjcomment.pdf / struct_type3_shear.pdf / struct_type3_skew.pdf / struct_stroke.pdf | 1 (300x200) | `A` then `B` 100 pt on: a comment inside the TJ; Type3 FontMatrix with shear 3 / 1; outlined (1 Tr, 30 w) Helvetica |
-| struct_bail_*.pdf | 1 (400x400) | Scripts outside the renamer's subset (default params, strict mode, `this["f"]`, `(0,eval)`, destructuring, `for (f of …)`, getter, class, `var g=this`, `globalThis.f()`, `catch({f})`, `var app`, `d[""+"f"]()` and `d[k]()` on a document, one with `getField("output")`, and calls off the allow-list: `o.m()`, the old jsx/jsy scripts with `/f/.test("f")` and method calls, `__proto__` set to `event.target` two ways, `app["setTimeOut"]`, a `setTimeOut` alias, a `String.fromCharCode` code string, `[].filter.constructor`) |
+| struct_bail_*.pdf | 1 (400x400) | Scripts outside the renamer's subset (default params, strict mode, `this["f"]`, `(0,eval)`, destructuring, `for (f of …)`, getter, class, `var g=this`, `globalThis.f()`, `catch({f})`, `var app`, `d[""+"f"]()` and `d[k]()` on a document, one with `getField("output")`, and calls off the allow-list: `o.m()`, the old jsx/jsy scripts with `/f/.test("f")` and method calls, `__proto__` set to `event.target` two ways, `app["setTimeOut"]`, a `setTimeOut` alias, a `String.fromCharCode` code string, `[].filter.constructor`, and a function read as a value: `f.name`, `String(f)`, `f.toString()`, `[f].join("")`, `""+f`, `var g=f`, `typeof f`) |

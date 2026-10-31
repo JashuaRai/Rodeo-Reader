@@ -242,11 +242,11 @@ for (const [file, n, co] of [['struct_docjs_a.pdf', 10, true], ['struct_docjs_b.
 }
 
 // Document scripts that collide when combined: a function expression and a
-// declaration of the same name, an object key with that name, an alias;
+// declaration of the same name, an object key with that name;
 // attachments with the same key, an /AP name tree, /AF.
 for (const [file, js, calc, input] of [
   ['struct_js_a.pdf', 'var twice = function() { return this.getField("input").value * 2; };', 'event.value = twice();', '5'],
-  ['struct_js_b.pdf', 'function twice() { return 20; } var obj = { twice: 7 }; var alias = twice; // twice()', 'event.value = obj.twice + alias();', '9'],
+  ['struct_js_b.pdf', 'function twice() { return 20; } var obj = { twice: 7 }; // twice()', 'event.value = obj.twice + twice();', '9'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -294,7 +294,7 @@ for (const [file, js, calc, input] of [
 // b field script already uses f_2.
 for (const [file, js, calc] of [
   ['struct_jsx_a.pdf', 'function f(){return 10;} var g = 1;', 'event.value = f();'],
-  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.source && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}, k: f}; var sh={g}; var r3=[typeof o.f, typeof o.h, o.k === f, sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
+  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.source && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}}; var sh={g}; var r3=[typeof o.f, typeof o.h, sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -353,7 +353,7 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
 // ${...}, comments before keys and methods, shorthand after &&, destructuring),
 // and one document whose script doesn't parse at all.
 for (const [file, js] of [
-  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.source && (r1=true); var r2=`${/f/.source}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var h = ({f: 5}).f; var r3=[r1, r2, typeof o.f, o.g === f, o2.f === f, h].join();'],
+  ['struct_jsy_b.pdf', 'function f(){return 20;} var g=6; var r1=false; if(true){} /f/.source && (r1=true); var r2=`${/f/.source}`; var o={f /*c*/(){return 3;}, g /*c*/: 4}; var o2=true && {g}; var h = ({f: 5}).f; var r3=[r1, r2, typeof o.f, o.g, o2.g, h].join();'],
   ['struct_jsz.pdf', 'function f(){return 30;} var = ;'],
 ]) {
   const d = await PDFDocument.create();
@@ -441,7 +441,7 @@ for (const gap of [8, 11]) {
 // locals with the same names must stay; one using eval is left alone.
 for (const [file, js, calc] of [
   ['struct_scope_a.pdf', 'var f = 10; var g = 1;', 'event.value = f + g;'],
-  ['struct_scope_b.pdf', 'var f = 20; if (true) { var g = 2; } function loc(f) { return f; } function cat() { try { throw 5; } catch (f) { return f; } } var r = [loc(7), cat(), f, g].join();', 'event.value = f + g;'],
+  ['struct_scope_b.pdf', 'var f = 20; if (true) { var g = 2; } function loc(f) { return f; } function cat() { try { throw 5; } catch (f) { f = 6; } return 5; } var r = [loc(7), cat(), f, g].join();', 'event.value = f + g;'],
   ['struct_scope_c.pdf', 'var f = 30; var r2 = eval("f");', 'event.value = f;'],
 ]) {
   const d = await PDFDocument.create();
@@ -528,6 +528,14 @@ for (const [name, js] of [
   ['apptimer', 'function f(){return 20;} var timer=app.setTimeOut; timer("result=f()",1);'],
   ['constructed', 'function f(){return 20;} app.setTimeOut("result="+String.fromCharCode(102)+"()",1);'],
   ['ctor', 'function f(){return 20;} var result=[].filter.constructor("return f()")();'],
+  // a renamed function's new name shows to whatever reads it as a value
+  ['fname', 'function f(){return 20;} var result=f.name.length;'],
+  ['fstring', 'function f(){return 20;} var result=String(f).length;'],
+  ['ftostring', 'function f(){return 20;} var result=f.toString().length;'],
+  ['fjoin', 'function f(){return 20;} var result=[f].join("").length;'],
+  ['fconcat', 'function f(){return 20;} var result=(""+f).length;'],
+  ['falias', 'function f(){return 20;} var g=f; var result=g();'],
+  ['ftypeof', 'function f(){return 20;} var result=typeof f;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
