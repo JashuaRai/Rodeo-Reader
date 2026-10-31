@@ -542,6 +542,16 @@ for (const [name, js] of [
   ['fhelper', 'function f(){return 20;} function helper(){return f();} var result=String(helper).length;'],
   ['fhelpernum', 'var f=20; function helper(){return f;} var result=String(helper).length;'],
   ['fnarg', 'function f(){return 20;} var result=String(function(){ return f(); }).length;'],
+  // an assignment's result is the function it assigns: only a whole statement
+  // `g = function…;` binds one
+  ['asgstring', 'function f(){return 20;} var g; var result=String(g = function(){return f();}).length;'],
+  ['asgarg', 'function f(){return 20;} var g; function h(x){ return 1; } var result=h(g = function(){return f();});'],
+  ['asgarray', 'function f(){return 20;} var g; var a=[g = function(){return f();}]; var result=1;'],
+  ['asgobject', 'function f(){return 20;} var g; var o=({k: g = function(){return f();}}); var result=1;'],
+  ['asgreturn', 'function f(){return 20;} var g; function h(){ return g = function(){return f();}; } var result=1;'],
+  ['asgchain', 'function f(){return 20;} var a, b; a = b = function(){return f();}; var result=1;'],
+  ['asgseq', 'function f(){return 20;} var g; (0, g = function(){return f();}); var result=1;'],
+  ['asgarrow', 'function f(){return 20;} var g; var result=String(g = () => f()).length;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);

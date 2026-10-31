@@ -218,18 +218,21 @@ function outsideSubset(ast) {
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
   const looked = new Set(); // `this` nodes of this.name
   const bound = new Set(); // function expressions bound straight to a name
+  const statements = new Set(); // assignments that are a whole statement
   const visit = (n) => {
     if (why) return;
     switch (n.type) {
       case 'ExpressionStatement':
         if (n.directive === 'use strict') no('strict mode');
+        if (n.expression.type === 'AssignmentExpression') statements.add(n.expression);
         break;
       case 'FunctionDeclaration':
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
         if (!plainParams(n)) no('default, destructured or rest parameters');
         // anywhere else a function is a value something can read (its source
-        // shows the renamed names): only `var g = function`, `g = function`
+        // shows the renamed names): only `var g = function` and the statement
+        // `g = function…;` (an assignment's result is the function too)
         if (n.type !== 'FunctionDeclaration' && !bound.has(n)) no('a function that is not bound to a name');
         break;
       case 'VariableDeclarator':
@@ -238,7 +241,7 @@ function outsideSubset(ast) {
         break;
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
-        else if (n.left.type === 'Identifier' && n.operator === '=' && isFn(n.right)) bound.add(n.right);
+        else if (n.left.type === 'Identifier' && n.operator === '=' && isFn(n.right) && statements.has(n)) bound.add(n.right);
         break;
       case 'ForInStatement':
       case 'ForOfStatement':
