@@ -69,11 +69,14 @@ function lexical(stmts, out = new Set()) {
 // unsafe: eval / Function / with (`dynamic`), and what a renamed global could
 // be reached by without being named: `x.name` and `x["name"]` lookups
 // (`members`: [x, name]), `x[key]` lookups whose key isn't a string or number
-// literal (`dynKeys`: x, any name), and every word in strings (`words`) with
-// `code` when the script hands the viewer code as a string. Held identifiers
-// are only an object to look into or a function to call.
+// literal (`dynKeys`: x, any name), every word in strings (`words`), and the
+// calls it makes (`calls`: [node, whether a plain-name callee is global]),
+// with `banned`: the first name it uses that can make or reach code or
+// prototypes (see BANNED). Held identifiers are only an object to look into
+// or a function to call.
 function walkScopes(ast, visit) {
-  const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), code: false, held: new Set() };
+  const info = { dynamic: false, members: [], dynKeys: [], words: new Set(), calls: [], banned: '', held: new Set() };
+  const ban = (what) => (info.banned ||= what);
   const words = (t) => t && jsIdentifiers(t).forEach((w) => info.words.add(w));
   const resolves = (scopes, name) => scopes.some((s) => s.has(name));
   const ident = (n, scopes, write = false) => visit(n, !resolves(scopes, n.name), write, info.held.has(n));
@@ -81,6 +84,7 @@ function walkScopes(ast, visit) {
     if (!n) return;
     switch (n.type) {
       case 'Identifier':
+        if (BANNED_GLOBALS.has(n.name) && !resolves(scopes, n.name)) ban(n.name);
         return ident(n, scopes);
       case 'FunctionDeclaration':
       case 'FunctionExpression':
@@ -138,13 +142,18 @@ function walkScopes(ast, visit) {
         walk(n.param, inner);
         return walk(n.body, inner);
       }
-      case 'MemberExpression':
+      case 'MemberExpression': {
         info.held.add(n.object);
         walk(n.object, scopes);
         if (n.computed) walk(n.property, scopes);
-        if (!n.computed || typeof n.property.value === 'string') info.members.push([n.object, n.computed ? n.property.value : n.property.name]);
+        const name = !n.computed ? n.property.name : typeof n.property.value === 'string' ? n.property.value : null;
+        if (name != null) info.members.push([n.object, name]);
         else if (typeof n.property.value !== 'number') info.dynKeys.push(n.object);
+        if (BANNED_PROPS.has(name)) ban(`.${name}`);
+        // app only for app.alert and app.beep
+        if (n.object.type === 'Identifier' && n.object.name === 'app' && !resolves(scopes, 'app') && !APP_CALLS.has(name)) ban(`app.${name ?? '[...]'}`);
         return;
+      }
       case 'Literal':
         if (typeof n.value === 'string') words(n.value);
         return;
@@ -154,6 +163,7 @@ function walkScopes(ast, visit) {
       case 'PropertyDefinition':
       case 'MethodDefinition':
         if (n.computed) walk(n.key, scopes);
+        else if (BANNED_PROPS.has(n.key.name ?? n.key.value)) ban(`${n.key.name ?? n.key.value}:`);
         return walk(n.value, scopes);
       case 'LabeledStatement':
         return walk(n.body, scopes);
@@ -176,10 +186,13 @@ function walkScopes(ast, visit) {
           return walk(n.right, scopes);
         }
         break;
+      case 'TaggedTemplateExpression':
+        ban('a tagged template');
+        break;
       case 'CallExpression':
       case 'NewExpression':
         info.held.add(n.callee);
-        if (CODE_APIS.has(n.callee.type === 'MemberExpression' && !n.callee.computed ? n.callee.property.name : n.callee.name)) info.code = true;
+        info.calls.push([n, n.callee.type === 'Identifier' && !resolves(scopes, n.callee.name)]);
         if (n.callee.type === 'Identifier' && (n.callee.name === 'eval' || n.callee.name === 'Function') && !resolves(scopes, n.callee.name)) info.dynamic = true;
         break;
     }
@@ -278,29 +291,143 @@ export function jsAnalyze(src) {
     children(n).forEach(targets);
   };
   targets(ast);
-  const unsafe = outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`);
+  const unsafe = outsideSubset(ast) || (info.dynamic ? 'eval, Function or with' : '') || (alias && `${alias} as a value`) || info.banned;
   // `x.name` can reach a global under its own name when x may be a document
   // (this, event.target, a field's doc, a parameter...): every x except a
   // variable only ever set to a literal, object or function (`plain`; the
   // caller checks that against all of a document's scripts, `via`)
   const set = new Set(), opaque = new Set();
+  // what each name is ever set to: 'fn' (a function), 'id:x' (another
+  // variable), 'field' (a getField(...) result) or 'other' (also parameters)
+  const assigns = new Map();
+  const put = (name, kind) => assigns.set(name, (assigns.get(name) || new Set()).add(kind));
+  const kindOf = (e) => (isFn(e) ? 'fn' : e.type === 'Identifier' ? 'id:' + e.name : fieldCall(e) ? 'field' : 'other');
   const vars = (n) => {
-    if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque);
+    if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque), n.init && n.id.type === 'Identifier' && put(n.id.name, kindOf(n.init));
     else if (n.type === 'AssignmentExpression' && (n.operator !== '=' || !plainValue(n.right))) patternNames(n.left, opaque);
-    else if (n.type === 'FunctionDeclaration' && n.id) set.add(n.id.name);
-    else if (n.type === 'CatchClause') patternNames(n.param, opaque);
-    else if ((n.type === 'ForInStatement' || n.type === 'ForOfStatement') && n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => patternNames(d.id, opaque));
-    if (isFn(n)) n.params.forEach((q) => patternNames(q, opaque));
+    else if (n.type === 'FunctionDeclaration' && n.id) set.add(n.id.name), put(n.id.name, 'fn');
+    else if (n.type === 'CatchClause') patternNames(n.param, opaque), patternNames(n.param, new Set()).forEach((v) => put(v, 'other'));
+    else if ((n.type === 'ForInStatement' || n.type === 'ForOfStatement') && n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => (patternNames(d.id, opaque), patternNames(d.id, new Set()).forEach((v) => put(v, 'other'))));
+    if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') put(n.left.name, n.operator === '=' ? kindOf(n.right) : 'other');
+    if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier') put(n.argument.name, 'other');
+    if (isFn(n)) n.params.forEach((q) => (patternNames(q, opaque), patternNames(q, new Set()).forEach((v) => put(v, 'other'))));
     children(n).forEach(vars);
   };
   vars(ast);
-  const props = new Set(info.code ? info.words : []), via = [], dynVia = [];
+  const props = new Set(info.words), via = [], dynVia = [];
   for (const [x, name] of info.members) x.type === 'Identifier' ? via.push([x.name, name]) : plainValue(x) || props.add(name);
   // x[key] with a computed key can reach any name, the same way
   let dynKey = false;
   for (const x of info.dynKeys) x.type === 'Identifier' ? dynVia.push(x.name) : plainValue(x) || (dynKey = true);
-  return { declared, props, via, dynKey, dynVia, plain: set, opaque, unsafe };
+  // calls: only to callees on the allow-list (see callNeeds)
+  const needs = { fn: new Set(), field: new Set(), value: new Set() };
+  let badCall = '';
+  for (const [c, global] of info.calls) {
+    const r = callNeeds(c, global);
+    if (typeof r === 'string') badCall ||= r;
+    else for (const [k, v] of r) needs[k].add(v);
+  }
+  return { declared, props, via, dynKey, dynVia, plain: set, opaque, assigns, needs, unsafe: unsafe || badCall };
 }
+
+// Calls a renamed script may make, deny by default: what call `c` needs to
+// be allowed ([kind, variable] pairs checked against the whole document, see
+// jsDocUnsafe), or why it isn't. `global`: a plain-name callee resolves to the
+// global scope.
+//  - a function the document declares (a plain name, or a variable only ever
+//    set to such functions): ['fn', name]
+//  - pure helpers by name (PURE_CALLS), util.printf/printd/printx/scand,
+//    Math.*, app.alert / app.beep, new Array(...)
+//  - field and document methods (DOC_METHODS) on this, event.target, a
+//    getField(...) result or a variable only set to one (['field', name]),
+//    or by plain name
+//  - string, number and array methods (VALUE_METHODS) on a value: a literal,
+//    arithmetic, a template, an allowed call's result, a field's .value or
+//    event.value, or a plain variable (['value', name]); replace only with a
+//    string or regex literal pattern
+function callNeeds(c, global) {
+  const f = c.callee;
+  if (c.type === 'NewExpression') return f.type === 'Identifier' && global && f.name === 'Array' ? [] : 'new ' + (f.name || '(...)');
+  if (f.type === 'Identifier') return global && (PURE_CALLS.test(f.name) || DOC_METHODS.has(f.name)) ? [] : [['fn', f.name]];
+  if (f.type !== 'MemberExpression' || f.computed) return 'a call through x[...] or an expression';
+  const o = f.object, m = f.property.name;
+  const viewer = (name) => o.type === 'Identifier' && o.name === name;
+  if (viewer('util') && ['printf', 'printd', 'printx', 'scand'].includes(m)) return [];
+  if (viewer('Math') || (viewer('app') && APP_CALLS.has(m))) return [];
+  if (DOC_METHODS.has(m)) {
+    const r = docReceiver(o);
+    return r ?? `${m}(...) on something other than this, event.target or a field`;
+  }
+  if (VALUE_METHODS.has(m)) {
+    if (m === 'replace' && !(c.arguments[0]?.type === 'Literal' && (typeof c.arguments[0].value === 'string' || c.arguments[0].regex))) return 'replace(...) with a computed pattern';
+    const r = valueReceiver(o);
+    return r ?? `.${m}(...) on something that may not be a plain value`;
+  }
+  return `.${m}(...)`;
+}
+// this, event.target, a getField(...) result: [] (or ['field', name] for a
+// variable), null for anything else
+function docReceiver(o) {
+  if (o.type === 'ThisExpression' || (o.type === 'MemberExpression' && !o.computed && o.object.type === 'Identifier' && o.object.name === 'event' && o.property.name === 'target')) return [];
+  if (fieldCall(o)) return [];
+  if (o.type === 'Identifier') return [['field', o.name]];
+  return null;
+}
+function valueReceiver(o) {
+  if (plainValue(o)) return [];
+  if (o.type === 'Identifier') return [['value', o.name]];
+  if (o.type === 'CallExpression') {
+    const f = o.callee;
+    if (f.type === 'Identifier' && PURE_CALLS.test(f.name)) return [];
+    if (f.type === 'MemberExpression' && !f.computed && (VALUE_METHODS.has(f.property.name) || (f.object.type === 'Identifier' && (f.object.name === 'util' || f.object.name === 'Math')))) return [];
+    return null;
+  }
+  if (o.type === 'MemberExpression' && !o.computed && (o.property.name === 'value' || o.property.name === 'valueAsString')) {
+    if (o.object.type === 'Identifier' && o.object.name === 'event') return [];
+    return docReceiver(o.object);
+  }
+  return null;
+}
+// getField(...) or this / event.target / a field .getField(...)
+function fieldCall(e) {
+  if (e.type !== 'CallExpression') return false;
+  const f = e.callee;
+  if (f.type === 'Identifier') return f.name === 'getField';
+  return f.type === 'MemberExpression' && !f.computed && f.property.name === 'getField' && docReceiver(f.object)?.length === 0;
+}
+
+// Why a later document's scripts (jsAnalyze results, all of them) can't be
+// renamed for its clashing global names `clash`, or ''.
+export function jsDocUnsafe(all, clash) {
+  const plain = new Set(all.flatMap((x) => [...x.plain]));
+  for (const x of all) for (const n of x.opaque) plain.delete(n);
+  // names a global could be reached by without naming it as an identifier
+  const reach = all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
+  if (reach.some((f) => clash.includes(f))) return 'a property or string with a clashing name';
+  // x[key] with a computed key on anything but a plain variable can reach any name
+  if (all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v)))) return 'x[...] with a computed key';
+  // what each name is ever set to, over all the scripts
+  const kinds = new Map();
+  for (const x of all) for (const [k, v] of x.assigns) kinds.set(k, new Set([...(kinds.get(k) || []), ...v]));
+  // the allow-list trusts these names to be the viewer's own
+  const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
+  if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
+  const fns = new Set();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [k, v] of kinds) if (!fns.has(k) && [...v].every((t) => t === 'fn' || (t.startsWith('id:') && fns.has(t.slice(3))))) fns.add(k), (grew = true);
+  }
+  for (const x of all) {
+    const bad = [...x.needs.fn].find((n) => !fns.has(n));
+    if (bad) return `a call to ${bad}(...), not a function of its own`;
+    const notField = [...x.needs.field].find((n) => ![...(kinds.get(n) || ['other'])].every((t) => t === 'field'));
+    if (notField) return `a method call on ${notField}, not only a field`;
+    const notPlain = [...x.needs.value].find((n) => !plain.has(n));
+    if (notPlain) return `a method call on ${notPlain}, not only a plain value`;
+  }
+  return '';
+}
+
 // An expression that can only be a literal, an object or array it builds, a
 // function, or a primitive: never a document or the global object.
 const PLAIN = new Set(['ObjectExpression', 'ArrayExpression', 'FunctionExpression', 'ArrowFunctionExpression', 'Literal', 'TemplateLiteral', 'BinaryExpression', 'UnaryExpression', 'UpdateExpression']);
@@ -311,8 +438,13 @@ function plainValue(e) {
   return PLAIN.has(e.type);
 }
 
-// viewer calls that take code as a string (app.setTimeOut("f()", 100), ...)
-const CODE_APIS = new Set(['setTimeOut', 'setInterval', 'setAction', 'setPageAction', 'addScript', 'addMenuItem', 'addToolButton', 'addSubMenu']);
+// The allow-list (callNeeds) and what is never allowed.
+const PURE_CALLS = /^(AFSimple_Calculate|AFNumber_(Format|Keystroke)|AF(Percent|Date|Time|Special)_\w+|AFRange_Validate|AFMergeChange|AFMakeNumber|Number|String|parseInt|parseFloat|isNaN|isFinite)$/;
+const DOC_METHODS = new Set(['getField', 'getArray', 'setFocus', 'setItems', 'buttonGetCaption', 'buttonSetCaption', 'clearItems', 'getItemAt', 'insertItemAt', 'deleteItemAt', 'isBoxChecked', 'checkThisBox', 'resetForm', 'calculateNow']);
+const VALUE_METHODS = new Set(['toFixed', 'toString', 'toUpperCase', 'toLowerCase', 'indexOf', 'substring', 'substr', 'slice', 'split', 'join', 'replace', 'trim', 'charAt', 'push', 'pop']);
+const APP_CALLS = new Set(['alert', 'beep']);
+const BANNED_PROPS = new Set(['constructor', '__proto__', 'prototype', 'setPrototypeOf', '__defineGetter__', '__defineSetter__']);
+const BANNED_GLOBALS = new Set(['Object', 'Reflect', 'Proxy', 'Function', 'eval']);
 const GLOBAL_ALIASES = new Set(['globalThis', 'global', 'self', 'window', 'top', 'parent', 'frames']);
 const VIEWER_OBJECTS = new Set(['app', 'event', 'console', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style']);
 

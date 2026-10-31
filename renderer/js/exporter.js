@@ -7,7 +7,7 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsAnalyze, jsIdentifiers, jsRewrite } from './scripts.js';
+import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -997,9 +997,7 @@ async function finishCatalog(st, doc, flatten) {
       const why = all.some((x) => !x) ? 'a script that does not parse'
         : all.find((x) => x.unsafe)?.unsafe
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
-        : reachable(all).some((f) => clash.includes(f)) ? 'a property or string with a clashing name'
-        : lookupByKey(all) ? 'x[...] with a computed key'
-        : null);
+        : jsDocUnsafe(all, clash) || null);
       if (why) {
         conflicts.push(`${clash.join(', ')} (${why})`);
         for (const f of mine) declared.add(f);
@@ -1208,24 +1206,6 @@ function retarget(ctx, ref, renamed) {
 
 // Globals an Acrobat-style viewer provides (and `arguments`, `eval`): a
 // document that declares one of these can't have it renamed.
-// Names a source's scripts (jsAnalyze results) may reach a global by without
-// naming it as an identifier: strings, and x.name where x isn't a variable
-// its scripts only set to literals, objects and functions.
-function plainVars(all) {
-  const plain = new Set(all.flatMap((x) => [...x.plain]));
-  for (const x of all) for (const n of x.opaque) plain.delete(n);
-  return plain;
-}
-function reachable(all) {
-  const plain = plainVars(all);
-  return all.flatMap((x) => [...x.props, ...x.via.filter(([v]) => !plain.has(v)).map(([, p]) => p)]);
-}
-// ... and x[key] with a computed key (not a string or number literal) on
-// anything but such a plain variable: it can reach any name.
-function lookupByKey(all) {
-  const plain = plainVars(all);
-  return all.some((x) => x.dynKey || x.dynVia.some((v) => !plain.has(v)));
-}
 const VIEWER_NAMES = new Set(['arguments', 'eval', 'event', 'app', 'console', 'global', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style', 'this', 'undefined', 'NaN', 'Infinity']);
 
 // Script text of every JavaScript action of a source: document scripts,

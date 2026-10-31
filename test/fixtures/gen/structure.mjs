@@ -242,11 +242,11 @@ for (const [file, n, co] of [['struct_docjs_a.pdf', 10, true], ['struct_docjs_b.
 }
 
 // Document scripts that collide when combined: a function expression and a
-// declaration of the same name, a method and an object key with that name,
-// an alias; attachments with the same key, an /AP name tree, /AF.
+// declaration of the same name, an object key with that name, an alias;
+// attachments with the same key, an /AP name tree, /AF.
 for (const [file, js, calc, input] of [
   ['struct_js_a.pdf', 'var twice = function() { return this.getField("input").value * 2; };', 'event.value = twice();', '5'],
-  ['struct_js_b.pdf', 'function twice() { return 20; } var obj = { twice: function() { return 7; } }; var alias = twice; // twice()', 'event.value = obj.twice() + alias();', '9'],
+  ['struct_js_b.pdf', 'function twice() { return 20; } var obj = { twice: 7 }; var alias = twice; // twice()', 'event.value = obj.twice + alias();', '9'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -294,7 +294,7 @@ for (const [file, js, calc, input] of [
 // b field script already uses f_2.
 for (const [file, js, calc] of [
   ['struct_jsx_a.pdf', 'function f(){return 10;} var g = 1;', 'event.value = f();'],
-  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.test("f") && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}, k: f}; var sh={g}; var r3=[o.f(), o.h(), o.k(), sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
+  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.source && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}, k: f}; var sh={g}; var r3=[typeof o.f, typeof o.h, o.k === f, sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -353,7 +353,7 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
 // ${...}, comments before keys and methods, shorthand after &&, destructuring),
 // and one document whose script doesn't parse at all.
 for (const [file, js] of [
-  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.test("f") && (r1=true); var r2=`${/f/.test("f")}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var h = ({f: 5}).f; var r3=[r1, r2, o.f(), o.g(), o2.f(), h].join();'],
+  ['struct_jsy_b.pdf', 'function f(){return 20;} var r1=false; if(true){} /f/.source && (r1=true); var r2=`${/f/.source}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var h = ({f: 5}).f; var r3=[r1, r2, typeof o.f, o.g === f, o2.f === f, h].join();'],
   ['struct_jsz.pdf', 'function f(){return 30;} var = ;'],
 ]) {
   const d = await PDFDocument.create();
@@ -516,6 +516,18 @@ for (const [name, js] of [
   ['fields', 'var f=20; var o=this; var result=f; function show(){ getField("output").value = result; }'],
   ['dynkey', 'function f(){return 20;} var d=this.getField("output").doc; var result=d[""+"f"]();'],
   ['dynname', 'function f(){return 20;} var d=event.target; var k="f"; var result=d[k]();'],
+  // calls outside the allow-list: a method of an object, regex test(), what
+  // reaches a document's functions through prototypes or timers, the Function
+  // constructor
+  ['method', 'function f(){return 20;} var o={m: function(){return 7;}}; var result=o.m()+f();'],
+  ['jsx', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.test("f") && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}, k: f}; var sh={g}; var r3=[o.f(), o.h(), o.k(), sh.g].join();'],
+  ['jsy', 'function f(){return 20;} var r1=false; if(true){} /f/.test("f") && (r1=true); var r2=`${/f/.test("f")}`; var o={f /*c*/(){return 3;}, g /*c*/: f}; var o2=true && {f}; var h = ({f: 5}).f; var r3=[r1, r2, o.f(), o.g(), o2.f(), h].join();'],
+  ['proto', 'function f(){return 20;} var g={__proto__:event.target}; var result=g.f();'],
+  ['protoset', 'function f(){return 20;} var g={}; g.__proto__=event.target; var result=g.f();'],
+  ['appkey', 'function f(){return 20;} app["setTimeOut"]("result=f()",1);'],
+  ['apptimer', 'function f(){return 20;} var timer=app.setTimeOut; timer("result=f()",1);'],
+  ['constructed', 'function f(){return 20;} app.setTimeOut("result="+String.fromCharCode(102)+"()",1);'],
+  ['ctor', 'function f(){return 20;} var result=[].filter.constructor("return f()")();'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
