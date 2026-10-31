@@ -124,8 +124,8 @@ print(json.dumps(dict(js=[str(n.JavaScript.Names[i+1].JS) for i in range(0,len(n
   if (j.files.join() !== 'notes.txt,notes.txt (2)' || j.ap.join() !== 'stampB' || j.af !== 1) throw new Error('name trees / associated files not merged: ' + JSON.stringify(j));
   await t.close();
 
-  // what a regex renamer breaks: regex after if(...), ${...}, methods,
-  // shorthand {g}; and a new name must not be one a script uses
+  // what a regex renamer breaks: regex after if(...), ${...}, a call in
+  // another function, shorthand {g}; and a new name must not be one a script uses
   t = await launch('test/fixtures/struct_jsx_a.pdf');
   await addSource(t, fx('struct_jsx_b.pdf'));
   out = '/tmp/ls_s58h.pdf';
@@ -139,8 +139,8 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   for (const js of x.js) vm.runInContext(js, cx);
   const calcs = ['output', 'output_2'].map((k) => (vm.runInContext(x.calc[k], cx), cx.event.value));
   const got2 = [calcs.join(), cx.g, cx.r1, cx.r2, cx.r3].join(' | ');
-  if (got2 !== '10,119 | 1 | 20 | <20[20]> | function,function,20') throw new Error('combined scripts run wrong: ' + got2);
-  if (!x.js[1].includes('h(){return f_3();}')) throw new Error('call inside a method not renamed: ' + x.js[1]);
+  if (got2 !== '10,119 | 1 | 20 | <20[20]> | 7,20,20') throw new Error('combined scripts run wrong: ' + got2);
+  if (!x.js[1].includes('function h(){return f_3();}')) throw new Error('call inside another function not renamed: ' + x.js[1]);
   if (!/\bf_3\(/.test(x.calc.output_2)) throw new Error('new name not clear of names in use: ' + x.calc.output_2);
   await t.close();
 
@@ -160,7 +160,7 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   const cy = vm.createContext({ event: {} });
   for (const js of y.js.slice(0, 2)) vm.runInContext(js, cy);
   const ys = ['output', 'output_2'].map((k) => (vm.runInContext(y.calc[k], cy), cy.event.value));
-  if ([ys.join(), cy.r3].join(' | ') !== '10,20 | true,f,function,4,6,5') throw new Error('parsed renames run wrong: ' + [ys.join(), cy.r3].join(' | '));
+  if ([ys.join(), cy.r3].join(' | ') !== '10,20 | true,f,3,4,6,5') throw new Error('parsed renames run wrong: ' + [ys.join(), cy.r3].join(' | '));
   await t.close();
 
   // scope: only what resolves to the global is renamed (a var in a block is a
@@ -193,7 +193,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;

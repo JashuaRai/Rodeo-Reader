@@ -217,6 +217,7 @@ function outsideSubset(ast) {
   const no = (r) => (why ||= r);
   const plainParams = (fn) => fn.params.every((p) => p.type === 'Identifier');
   const looked = new Set(); // `this` nodes of this.name
+  const bound = new Set(); // function expressions bound straight to a name
   const visit = (n) => {
     if (why) return;
     switch (n.type) {
@@ -227,12 +228,17 @@ function outsideSubset(ast) {
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
         if (!plainParams(n)) no('default, destructured or rest parameters');
+        // anywhere else a function is a value something can read (its source
+        // shows the renamed names): only `var g = function`, `g = function`
+        if (n.type !== 'FunctionDeclaration' && !bound.has(n)) no('a function that is not bound to a name');
         break;
       case 'VariableDeclarator':
         if (n.id.type !== 'Identifier') no('destructuring');
+        else if (n.init && isFn(n.init)) bound.add(n.init);
         break;
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
+        else if (n.left.type === 'Identifier' && n.operator === '=' && isFn(n.right)) bound.add(n.right);
         break;
       case 'ForInStatement':
       case 'ForOfStatement':
@@ -284,10 +290,10 @@ export function jsAnalyze(src) {
   const declared = hoisted(ast.body);
   lexical(ast.body, declared);
   let alias = '';
-  const values = new Set(); // globals read other than as a direct callee
+  const values = new Set(); // names read (in any scope) other than as a direct callee
   const info = walkScopes(ast, (n, global, write, held, callee) => {
     if (global && write) declared.add(n.name);
-    if (global && !write && !callee) values.add(n.name);
+    if (!write && !callee) values.add(n.name);
     // the global object by another name, or a viewer object passed around
     // as a value (a document's own properties are reachable from those)
     if (global && !alias && (GLOBAL_ALIASES.has(n.name) || (VIEWER_OBJECTS.has(n.name) && !held && !write))) alias = n.name;
@@ -320,6 +326,7 @@ export function jsAnalyze(src) {
     if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') put(n.left.name, n.operator === '=' ? kindOf(n.right) : 'other');
     if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier') put(n.argument.name, 'other');
     if (isFn(n)) n.params.forEach((q) => (patternNames(q, opaque), patternNames(q, new Set()).forEach((v) => put(v, 'other'))));
+    if (n.type === 'FunctionExpression' && n.id) put(n.id.name, 'fn');
     children(n).forEach(vars);
   };
   vars(ast);
@@ -421,12 +428,14 @@ export function jsDocUnsafe(all, clash) {
   // the allow-list trusts these names to be the viewer's own
   const trusted = [...kinds.keys()].find((k) => PURE_CALLS.test(k) || DOC_METHODS.has(k) || ['Math', 'util', 'app', 'event', 'Array'].includes(k));
   if (trusted) return `it binds ${trusted}, a name the allow-list trusts`;
-  // a renamed function shows its new name to anything that reads it as a
-  // value (f.name, String(f), "" + f, var g = f, ...): one that holds a
-  // function may only be declared and called; and a caught error's message or
-  // stack can name a function
+  // a function's source shows the renamed names, and a renamed function its
+  // new name, to anything that reads it as a value (f.name, String(f),
+  // "" + f, var g = f, ...): a name that holds one of the document's
+  // functions (functions are only ever bound straight to a name, see
+  // outsideSubset) may only be declared and called; and a caught error's
+  // message or stack can name a function
   const holdsFn = (k) => kinds.get(k)?.has('fn');
-  const shown = clash.find((f) => holdsFn(f) && all.some((x) => x.values.has(f)));
+  const shown = [...kinds.keys()].find((f) => holdsFn(f) && all.some((x) => x.values.has(f)));
   if (shown) return `${shown} used as a value, not only called`;
   if (all.some((x) => x.caught)) return 'a caught error is read';
   const fns = new Set([...kinds].filter(([, v]) => [...v].every((t) => t === 'fn')).map(([k]) => k));

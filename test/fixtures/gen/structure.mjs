@@ -294,7 +294,7 @@ for (const [file, js, calc, input] of [
 // b field script already uses f_2.
 for (const [file, js, calc] of [
   ['struct_jsx_a.pdf', 'function f(){return 10;} var g = 1;', 'event.value = f();'],
-  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.source && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f(){return 7;}, h(){return f();}}; var sh={g}; var r3=[typeof o.f, typeof o.h, sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
+  ['struct_jsx_b.pdf', 'function f(){return 20;} var g = 20; var r1; if(true) /f/.source && (r1=f()); var r2=`<${f()}${`[${g}]`}>`; var o={f: 7}; function h(){return f();} var sh={g}; var r3=[o.f, h(), sh.g].join();', 'var f_2 = 99; event.value = f() + f_2;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
@@ -353,7 +353,7 @@ for (const file of ['struct_dest_a.pdf', 'struct_dest_b.pdf']) {
 // ${...}, comments before keys and methods, shorthand after &&, destructuring),
 // and one document whose script doesn't parse at all.
 for (const [file, js] of [
-  ['struct_jsy_b.pdf', 'function f(){return 20;} var g=6; var r1=false; if(true){} /f/.source && (r1=true); var r2=`${/f/.source}`; var o={f /*c*/(){return 3;}, g /*c*/: 4}; var o2=true && {g}; var h = ({f: 5}).f; var r3=[r1, r2, typeof o.f, o.g, o2.g, h].join();'],
+  ['struct_jsy_b.pdf', 'function f(){return 20;} var g=6; var r1=false; if(true){} /f/.source && (r1=true); var r2=`${/f/.source}`; var o={f /*c*/: 3, g /*c*/: 4}; var o2=true && {g}; var h = ({f: 5}).f; var r3=[r1, r2, o.f, o.g, o2.g, h].join();'],
   ['struct_jsz.pdf', 'function f(){return 30;} var = ;'],
 ]) {
   const d = await PDFDocument.create();
@@ -536,6 +536,12 @@ for (const [name, js] of [
   ['fconcat', 'function f(){return 20;} var result=(""+f).length;'],
   ['falias', 'function f(){return 20;} var g=f; var result=g();'],
   ['ftypeof', 'function f(){return 20;} var result=typeof f;'],
+  // ... and so does any function's source: a function not bound straight to a
+  // name, and one whose body uses a renamed name
+  ['fcond', 'var f = true ? function(){return f;} : function(){}; var result = String(f).length;'],
+  ['fhelper', 'function f(){return 20;} function helper(){return f();} var result=String(helper).length;'],
+  ['fhelpernum', 'var f=20; function helper(){return f;} var result=String(helper).length;'],
+  ['fnarg', 'function f(){return 20;} var result=String(function(){ return f(); }).length;'],
 ]) {
   const d = await PDFDocument.create();
   const p = d.addPage([400, 400]);
