@@ -147,6 +147,31 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
     await t.close();
   }
 
+  // resetForm() with no list resets only its own document's fields once
+  // forms are combined (a document without fields can't: Save warns)
+  t = await launch('test/fixtures/struct_reset_a.pdf');
+  await addSource(t, fx('struct_reset_b.pdf'));
+  await addSource(t, fx('struct_reset_c.pdf'));
+  out = '/tmp/ls_s58reset.pdf';
+  await t.save(out);
+  const rs = docjs(out);
+  const rsWarned = t.logs.some((l) => /may not follow the combined form: resetForm\(\) with no list would reset the other forms/.test(l));
+  if (rs.js.helpers !== 'function clearA(){ this.resetForm(["input"]); }' || rs.js['helpers (2)'] !== 'function clearB(){ this.resetForm(["input_2", "other"]); }' || rs.js['helpers (3)'] !== 'function clearC(){ this.resetForm(); }' || !rsWarned) throw new Error('resetForm() not limited to its document: ' + JSON.stringify(rs.js) + ' warned ' + rsWarned);
+  await t.close();
+
+  // a field name with a comma is one name to getField; in an AFSimple_Calculate
+  // string list it can't be told apart: Save warns
+  for (const [file, want, warn] of [['struct_comma_b.pdf', 'event.value = this.getField("input,other_2").value;', false], ['struct_comma_c.pdf', 'AFSimple_Calculate("SUM", "input,other");', true]]) {
+    t = await launch('test/fixtures/struct_comma_a.pdf');
+    await addSource(t, fx(file));
+    out = '/tmp/ls_s58' + file;
+    await t.save(out);
+    const cm = docjs(out);
+    const warned = t.logs.some((l) => /a field whose name has a comma/.test(l));
+    if (cm.fields.result !== want || !('input,other_2' in cm.fields) || warned !== warn) throw new Error(`${file}: ${JSON.stringify(cm.fields)} warned ${warned}`);
+    await t.close();
+  }
+
   // a clashing toString (a name objects look up themselves) is not renamed
   t = await launch('test/fixtures/struct_bail_reserved.pdf');
   await addSource(t, fx('struct_bail_reserved.pdf'));

@@ -1028,7 +1028,19 @@ async function finishCatalog(st, doc, flatten) {
   const names = new Set();
   const co = [];
   let hadCO = false;
+  // several sources, a form among them: resetForm() with no list would reset
+  // every source's fields, so each gets its own list (see renameInScripts)
+  const combined = used.length > 1 && used.some((s) => s.af);
+  const warnScripts = (s, issues) => {
+    if (!issues.length || s.formWarned) return;
+    s.formWarned = true;
+    const msg = `Combined form scripts may not follow the combined form: ${[...new Set(issues)].join('; ')}`;
+    console.warn(msg);
+    st.warnings.push(msg);
+  };
   for (const s of used) {
+    s.resetAll = combined ? [] : null;
+    s.formWarned = false;
     if (!s.af) continue;
     const onPages = new Set();
     for (const i of s.copied) for (const r of items(s.pages[i].node.Annots())) onPages.add(String(r));
@@ -1062,7 +1074,8 @@ async function finishCatalog(st, doc, flatten) {
     }
     s.renamed = renamed;
     s.own = own;
-    if (renamed.size || s.fnRenamed?.size) renameInScripts(ctx, fields, renamed, own, s.fnRenamed);
+    if (combined) s.resetAll = [...own].map((t) => renamed.get(t) ?? t);
+    if (renamed.size || s.fnRenamed?.size || combined) warnScripts(s, renameInScripts(ctx, fields, renamed, own, s.fnRenamed, s.resetAll));
     // scripts outside the subset (one that builds a field name at run time,
     // reads event.targetName, ...) may still see the old field names
     if (renamed.size && s.scriptWhy && !s.warned) {
@@ -1140,7 +1153,7 @@ async function finishCatalog(st, doc, flatten) {
         if (!trees.has(kind)) trees.set(kind, new Map());
         for (const [k, v] of nameTree(s.pdf.context, tree)) {
           const val = s.copier.copy(v);
-          if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size)) renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed);
+          if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size || s.resetAll)) warnScripts(s, renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed, s.resetAll));
           add(trees.get(kind), k, val, kind === 'Dests' ? s.destRenamed.str : null);
         }
       }
@@ -1293,8 +1306,25 @@ function nameTree(ctx, node, out = [], seen = new Set()) {
 // a field of the source (`own`, by original name, or a dotted path below one)
 // get the new names, and top-level names in `fns` (old -> new) are renamed as
 // identifier references.
-function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
-  const swap = (body) => {
+// Rewrite the scripts of fields / actions `refs` of a source for its renamed
+// fields (`renamed`, its own field names `own`) and globals (`fns`). In a
+// combined form `resetAll` lists the source's own fields (renamed) for its
+// resetForm() with no list. Returns what scripts may not follow.
+function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = null) {
+  const issues = [];
+  const swap = (body, kind) => {
+    if (kind === 'all') {
+      if (!resetAll) return null;
+      if (!resetAll.length) return issues.push('resetForm() with no list would reset the other forms'), null;
+      return '[' + resetAll.map((n) => JSON.stringify(n)).join(', ') + ']';
+    }
+    if (kind === 'one') {
+      // one name, commas and all (a.b: a renamed parent)
+      const top = body.split('.')[0];
+      return own.has(top) && renamed.has(top) ? renamed.get(top) + body.slice(top.length) : null;
+    }
+    // a comma-separated list can't name a renamed field whose name has a comma
+    if (renamed.size && [...own].some((n) => n.includes(','))) return issues.push('AFSimple_Calculate with a field list string and a field whose name has a comma'), null;
     const parts = body.split(',');
     const tops = parts.map((p) => p.trim().split('.')[0]);
     if (!tops.every((t) => own.has(t)) || !tops.some((t) => renamed.has(t))) return null;
@@ -1332,6 +1362,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map()) {
     items(f.lookup(N('Kids'))).forEach(field);
   };
   refs.forEach(field);
+  return issues;
 }
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {

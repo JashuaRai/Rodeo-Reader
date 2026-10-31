@@ -140,3 +140,5 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_arr_b.pdf | 1 (400x400) | `function f` summing `fl.getArray()` values in a loop (renamed when combined with struct_scope_a) |
 | struct_dynfield_b.pdf / struct_tplfield_b.pdf | 1 (400x400) | A field `output` and scripts that don't clash with struct_scope_a: `getField(k)`; `` getField(`output`) `` and `resetForm(["output"])` |
 | struct_obs_*.pdf | 1 (400x400) | A field `output` whose calculation, with no clashing script names, reads `event.targetName`, `.name`, an alias, `.doc`, `getArray()[0].name`, `this["getField"]`; and one only setting `hidden` / `readonly` |
+| struct_reset_a/b/c.pdf | 1 (400x400) | `this.resetForm()` with no list; a has `input`, b `input` and `other`, c no fields |
+| struct_comma_a/b/c.pdf | 1 (400x400) | A field `input,other`; b reads it with `getField("input,other")`, c lists it in `AFSimple_Calculate("SUM", "input,other")` |

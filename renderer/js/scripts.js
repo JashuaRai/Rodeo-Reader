@@ -614,7 +614,9 @@ export function jsIdentifiers(src) {
 // global scope and are in `names` (old -> new; a {shorthand} property becomes
 // {name: newName} so its key stays), and field names in the string arguments
 // of getField(...) and the field lists of resetForm(...) and AFSimple_Calculate(...) by `fields`
-// (a function returning the new text of a string, or null to leave it).
+// (a function of the string and its kind, see `literal`, returning its new
+// text or null to leave it; for resetForm() with no list, of null and 'all',
+// returning the list to pass or null).
 // Unparseable scripts come back unchanged.
 export function jsRewrite(src, names, fields) {
   const ast = jsParse(src);
@@ -631,23 +633,31 @@ export function jsRewrite(src, names, fields) {
     if (global && names.has(n.name)) edits.set(n.start, { end: n.end, text: short.has(n) ? `${n.name}: ${names.get(n.name)}` : names.get(n.name) });
   });
   if (fields) {
-    const literal = (n) => {
+    // kind: 'one' (a field name), 'list' (AFSimple_Calculate's comma-separated
+    // string); array elements are one name each
+    const literal = (n, kind) => {
       if (n?.type === 'Literal' && typeof n.value === 'string') {
-        const r = fields(n.value);
+        const r = fields(n.value, kind);
         if (r != null) {
           const q = n.raw[0];
           edits.set(n.start, { end: n.end, text: q + r.replace(/\\/g, '\\\\').replaceAll(q, '\\' + q) + q });
         }
       } else if (n?.type === 'TemplateLiteral' && !n.expressions.length) {
-        const r = fields(n.quasis[0].value.cooked);
+        const r = fields(n.quasis[0].value.cooked, 'one');
         if (r != null) edits.set(n.start, { end: n.end, text: '`' + r.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`' });
-      } else if (n?.type === 'ArrayExpression' || (n?.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === 'Array')) (n.elements || n.arguments).forEach(literal);
+      } else if (n?.type === 'ArrayExpression' || (n?.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === 'Array')) (n.elements || n.arguments).forEach((e) => literal(e, 'one'));
     };
     const calls = (n) => {
       if (n.type === 'CallExpression') {
         const c = n.callee, fn = c.type === 'Identifier' ? c.name : c.type === 'MemberExpression' && !c.computed ? c.property.name : null;
-        if (fn === 'getField' || fn === 'resetForm') literal(n.arguments[0]);
-        else if (fn === 'AFSimple_Calculate') n.arguments.slice(1).forEach(literal); // the first is the operation ("SUM")
+        if (fn === 'getField') literal(n.arguments[0], 'one');
+        else if (fn === 'resetForm' && n.arguments.length) literal(n.arguments[0], 'one');
+        else if (fn === 'resetForm') {
+          // resetForm() resets the whole form: in a combined form, `fields(null,
+          // 'all')` gives the list of this document's own fields instead
+          const r = fields(null, 'all');
+          if (r != null) edits.set(n.end - 1, { end: n.end - 1, text: r });
+        } else if (fn === 'AFSimple_Calculate') n.arguments.slice(1).forEach((a) => literal(a, 'list')); // the first is the operation ("SUM")
       }
       children(n).forEach(calls);
     };
