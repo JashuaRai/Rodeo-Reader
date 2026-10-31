@@ -43,7 +43,6 @@ export default async ({ launch }) => {
   t = await launch('test/fixtures/photo_sign.jpg', { userData: '/tmp/ls-tut4-' + Date.now() });
   await t.tool('heal');
   await t.eval(() => (window.__ls.opts.brush = 30));
-  await t.win.screenshot({ path: D + '08-heal-before.png' });
   await t.tool('marquee');
   await t.drag(0, [[1520, 455], [2390, 548]]);
   await t.win.screenshot({ path: D + '08-erase-select.png' });

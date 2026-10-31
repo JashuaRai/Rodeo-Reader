@@ -17,6 +17,7 @@ export async function launch(file, { userData = '/tmp/ls-test-profile', timeout 
   const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Lasso Studio.app/Contents/MacOS/Lasso Studio' : process.env.PACKAGED);
   if (packaged) args.shift();
   const app = await electron.launch({ args, cwd: root, env, ...(packaged ? { executablePath: packaged } : {}) });
+  const proc = app.process(); // taken now: asking after the app has gone crashes Playwright
   const win = await app.firstWindow();
   const logs = [];
   win.on('console', (m) => { if (m.type() !== 'debug') logs.push(`[${m.type()}] ${m.text()}`); });
@@ -24,11 +25,11 @@ export async function launch(file, { userData = '/tmp/ls-test-profile', timeout 
   await win.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
   if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10, null, { timeout });
   await win.waitForTimeout(800);
-  const t = makeHelpers(app, win, logs);
+  const t = makeHelpers(app, win, logs, proc);
   return t;
 }
 
-function makeHelpers(app, win, logs) {
+function makeHelpers(app, win, logs, proc) {
   const t = {
     app, win, logs,
     async idle(ms = 300) {
@@ -107,7 +108,12 @@ function makeHelpers(app, win, logs) {
     },
     editorText: () => win.evaluate(() => [...document.querySelector('.text-editor').children].map((d) => d.textContent)),
     errors: () => logs.filter((l) => /error|warn/i.test(l)),
-    close: async () => { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy())).catch(() => {}); await app.close().catch(() => {}); },
+    close: async () => {
+      const shut = (async () => { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy())).catch(() => {}); await app.close().catch(() => {}); })();
+      // a main process stuck on a native dialog never answers: kill it rather than hang the run
+      await Promise.race([shut, new Promise((r) => setTimeout(r, 15000))]);
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    },
   };
   return t;
 }

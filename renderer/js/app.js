@@ -2386,6 +2386,18 @@ async function exportPageImageNow() {
 }
 
 // ---------- commands ----------
+async function saveAllForClose() {
+  for (const t of [...tabs]) {
+    if (!tabDirty(t)) continue;
+    if (t !== activeTab) await activate(t);
+    if (t !== activeTab || !(await save(false))) return false;
+  }
+  await whenTabFree();
+  await queue;
+  // only close if nothing changed while the files were being written
+  if (tabs.some(tabDirty) || editor.isOpen) return toast('Changes were made while saving. Save again before closing.'), false;
+  return true;
+}
 const commands = {
   open: async () => {
     const paths = await host.openDialog({ multi: true });
@@ -2394,16 +2406,14 @@ const commands = {
   save: () => save(false),
   saveAs: () => save(true),
   'save-and-close': async () => {
-    for (const t of [...tabs]) {
-      if (!tabDirty(t)) continue;
-      if (t !== activeTab) await activate(t);
-      if (t !== activeTab || !(await save(false))) return;
+    let ok = false;
+    try {
+      ok = await saveAllForClose();
+    } finally {
+      // if the window stays open, a ⌘Q waiting on this close is over: a later close must not quit the app
+      if (ok) host.forceClose();
+      else host.saveCloseFailed();
     }
-    await whenTabFree();
-    await queue;
-    // only close if nothing changed while the files were being written
-    if (tabs.some(tabDirty) || editor.isOpen) return toast('Changes were made while saving. Save again before closing.');
-    host.forceClose();
   },
   closeTab: () => closeTab(),
   // the Paste button: the mouse is on the button, so paste mid-view, not at an old pointer spot
@@ -2519,7 +2529,8 @@ function runCommand(cmd) {
   }
   if (cmd.startsWith('tool:')) return setTool(cmd.slice(5));
   if (cmd === 'nextTab' || cmd === 'prevTab' || cmd === 'closeTab' || cmd === 'newTab') return Promise.resolve(commands[cmd]()).catch(fail);
-  if (!app.doc && !['open', 'tutorial'].includes(cmd)) return;
+  // save-and-close answers a close prompt, so it must run even from an empty New Tab
+  if (!app.doc && !['open', 'tutorial', 'save-and-close'].includes(cmd)) return;
   const fn = commands[cmd];
   if (fn) guard(fn)();
 }

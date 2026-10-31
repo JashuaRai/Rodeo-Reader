@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('host', {
   onSignatures: (fn) => ipcRenderer.on('signatures-changed', () => fn()),
   setState: (s) => ipcRenderer.send('set-state', s),
   forceClose: () => ipcRenderer.send('force-close'),
+  saveCloseFailed: () => ipcRenderer.send('save-close-failed'),
   paste: () => ipcRenderer.send('paste'),
   confirmClose: (name) => ipcRenderer.invoke('confirm-close', name),
   openTutorial: () => ipcRenderer.send('open-tutorial'),

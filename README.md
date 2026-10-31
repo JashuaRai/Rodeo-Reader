@@ -7,6 +7,7 @@ A Mac app for lassoing, moving and erasing anything on a page, retyping PDF text
 npm install
 npm start            # runs from source (unsets ELECTRON_RUN_AS_NODE)
 npm test             # runs every scenario in test/scenarios through Playwright
+python3 -m venv test/.venv && test/.venv/bin/pip install -r test/requirements.txt   # once: the PDF checks and fixture generators use it
 ```
 
 Tests run hidden (`LS_HIDDEN=1`: no window, no dock icon, a private in-memory clipboard), so they never touch your cursor, focus, or clipboard. Set `LS_VISIBLE=1` to watch them.

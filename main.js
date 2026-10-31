@@ -84,6 +84,8 @@ function ocrBinary() {
 
 // ---------- windows ----------
 const windows = new Set();
+let quitting = false; // ⌘Q in progress
+let quitPending = false; // a ⌘Q stopped by a save prompt: finish it once the prompted windows close
 // Automated tests run with LS_HIDDEN=1: no visible window, no dock icon, never
 // takes focus, so the real mouse and keyboard can't interfere (or be disturbed).
 const HIDDEN = process.env.LS_HIDDEN === '1';
@@ -117,6 +119,16 @@ function createWindow(paths = []) {
   win.on('close', (e) => {
     if (!win.lasso.dirty || win.lasso.forceClose) return;
     e.preventDefault();
+    // a quit reaching a window that is already saving to close: no second prompt, quit once that save closes it
+    if (win.lasso.saveClosing && quitting) {
+      quitting = false;
+      quitPending = win.lasso.quitAfter = true;
+      return;
+    }
+    // a prompt stops ⌘Q's quit; remember it so a Save or Don't Save here resumes it
+    if (quitting) quitPending = true;
+    quitting = false;
+    win.lasso.quitAfter = quitPending;
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
       buttons: ['Save…', "Don't Save", 'Cancel'],
@@ -125,13 +137,18 @@ function createWindow(paths = []) {
       message: 'Save changes before closing?',
       detail: 'Your edits will be lost if you don\'t save them.',
     });
-    if (choice === 0) win.webContents.send('menu', 'save-and-close');
-    else if (choice === 1) {
+    if (choice === 0) {
+      win.lasso.saveClosing = true;
+      win.webContents.send('menu', 'save-and-close');
+    } else if (choice === 1) {
       win.lasso.forceClose = true;
       win.close();
-    }
+    } else quitPending = false; // Cancel in any window ends the whole quit
   });
-  win.on('closed', () => windows.delete(win));
+  win.on('closed', () => {
+    windows.delete(win);
+    if (win.lasso.quitAfter && quitPending) app.quit();
+  });
   // Links in the tutorial open in the browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http')) shell.openExternal(url);
@@ -375,6 +392,12 @@ ipcMain.on('force-close', (e) => {
     win.close();
   }
 });
+// save-and-close didn't close the window (save failed or was cancelled): the quit it was finishing is over
+ipcMain.on('save-close-failed', (e) => {
+  const win = fromWin(e);
+  if (win) win.lasso.saveClosing = false;
+  quitPending = false;
+});
 ipcMain.on('open-tutorial', openTutorial);
 // the Paste button: same as ⌘V (fires the page's paste event with the clipboard)
 ipcMain.on('paste', (e) => e.sender.paste());
@@ -414,6 +437,9 @@ app.whenReady().then(() => {
 
 app.on('activate', () => {
   if (windows.size === 0) createWindow();
+});
+app.on('before-quit', () => {
+  quitting = true;
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
