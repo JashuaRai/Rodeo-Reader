@@ -2,7 +2,8 @@
 // gets a suffix (both fields keep their own values) and that source's scripts
 // follow the new names; document JavaScript is kept and merged (a function a
 // later source declares again is renamed there, as an identifier on the
-// script's syntax tree; a document whose script doesn't parse is left alone) and
+// script's syntax tree and only where it resolves to the global; a document
+// whose script doesn't parse or uses eval is left alone, with a warning) and
 // every other name tree and /AF is merged too; /CO merges in source order
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
@@ -157,5 +158,32 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   for (const js of y.js.slice(0, 2)) vm.runInContext(js, cy);
   const ys = ['output', 'output_2'].map((k) => (vm.runInContext(y.calc[k], cy), cy.event.value));
   if ([ys.join(), cy.r3].join(' | ') !== '10,20 | true,true,3,20,20,5') throw new Error('parsed renames run wrong: ' + [ys.join(), cy.r3].join(' | '));
+  await t.close();
+
+  // scope: only what resolves to the global is renamed (a var in a block is a
+  // global; parameters and catch bindings of the same name are not)
+  t = await launch('test/fixtures/struct_scope_a.pdf');
+  await addSource(t, fx('struct_scope_b.pdf'));
+  out = '/tmp/ls_s58j.pdf';
+  await t.save(out);
+  const sc = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);r=p.Root;n=r.Names.JavaScript.Names
+print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f.T):str(f.AA.C.JS) for f in r.AcroForm.Fields if '/AA' in f})))`, out);
+  console.log(JSON.stringify(sc));
+  const cs = vm.createContext({ event: {} });
+  for (const js of sc.js) vm.runInContext(js, cs);
+  const sv = ['output', 'output_2'].map((k) => (vm.runInContext(sc.calc[k], cs), cs.event.value));
+  if ([sv.join(), cs.r].join(' | ') !== '11,22 | 7,5,20,2') throw new Error('scoped renames run wrong: ' + [sv.join(), cs.r].join(' | '));
+  await t.close();
+  // eval can see any name: that document isn't renamed, and Save says so
+  t = await launch('test/fixtures/struct_scope_a.pdf');
+  await addSource(t, fx('struct_scope_c.pdf'));
+  out = '/tmp/ls_s58k.pdf';
+  await t.save(out);
+  const ev = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
+print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
+  if (ev[1] !== 'var f = 30; var r2 = eval("f");') throw new Error('script using eval renamed: ' + ev[1]);
+  if (!t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('no warning about the unrenamed clash');
   console.log('ok merged forms');
 };

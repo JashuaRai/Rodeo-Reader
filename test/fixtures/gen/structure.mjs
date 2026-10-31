@@ -1,6 +1,6 @@
 // Fixtures for document-structure export tests (layers, annotations, forms,
 // catalog entries, ICC-tagged images). node test/fixtures/gen/structure.mjs
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, degrees } from 'pdf-lib';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
 const out = (f) => new URL('../' + f, import.meta.url);
@@ -374,6 +374,62 @@ for (const [file, js] of [
   writeFileSync(out('struct_remote.pdf'), await d.save());
 }
 
+// OCR lines over scanned ink: two close lines (erase the lower, the upper
+// stays), light-gray print with a black underline (erase the lower part and
+// underline: it stays), and a word on a gray band (erase it: it goes).
+{
+  const ocr = async (file, draw) => {
+    const d = await PDFDocument.create();
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    const p = d.addPage([400, 200]);
+    p.node.set(N('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+    const bars = (word, x, y, size) => {
+      const out = [];
+      for (const ch of word) {
+        const w = font.widthOfTextAtSize(ch, size);
+        out.push(`${x + 0.1 * w} ${y} ${0.8 * w} ${size * 0.7} re`);
+        x += w;
+      }
+      return { re: out.join(' '), end: x };
+    };
+    p.node.set(N('Contents'), d.context.register(d.context.flateStream(draw(bars))));
+    writeFileSync(out(file), await d.save());
+  };
+  await ocr('struct_ocrlines.pdf', (bars) => `0 g ${bars('UPPERLINE', 40, 120, 30).re} ${bars('LOWERLINE', 40, 93, 30).re} f\nBT 3 Tr /F1 30 Tf 40 120 Td (UPPERLINE) Tj 0 -27 Td (LOWERLINE) Tj ET`);
+  // pale upper line whose OCR text is skewed 3 degrees (deskewed scans), lower line black
+  const c = Math.cos((-3 * Math.PI) / 180).toFixed(5), sn = Math.sin((-3 * Math.PI) / 180).toFixed(5);
+  await ocr('struct_ocrskew.pdf', (bars) => `0.86 g ${bars('UPPERLINE', 40, 120, 30).re} f 0 g ${bars('LOWERLINE', 40, 93, 30).re} f\nBT 3 Tr /F1 30 Tf ${c} ${sn} ${-sn} ${c} 40 120 Tm (UPPERLINE) Tj 1 0 0 1 40 93 Tm (LOWERLINE) Tj ET`);
+  await ocr('struct_ocrlight.pdf', (bars) => { const k = bars('KEEPWORD', 40, 100, 30); return `0.86 g ${k.re} f 0 g 40 94 ${k.end - 40} 3 re f\nBT 3 Tr /F1 30 Tf 40 100 Td (KEEPWORD) Tj ET`; });
+  // (its OCR text sits 2 pt above the print, as OCR text does)
+  await ocr('struct_ocrband.pdf', (bars) => `0.47 g 30 88 230 45 re f 0 g ${bars('REMOVEWORD', 40, 100, 30).re} f\nBT 3 Tr /F1 30 Tf 40 102 Td (REMOVEWORD) Tj ET`);
+}
+
+// A tesseract-OCR'd scan (GlyphLessFont layer) shown with /Rotate 270, like
+// the scanned pages of real audit packets.
+{
+  const d = await PDFDocument.load(readFileSync(out('scanned_ocr.pdf')));
+  d.removePage(1);
+  d.getPage(0).setRotation(degrees(270));
+  writeFileSync(out('struct_ocrrot.pdf'), await d.save());
+}
+
+// Scope: a later document's globals clash (one declared in a block), its
+// locals with the same names must stay; one using eval is left alone.
+for (const [file, js, calc] of [
+  ['struct_scope_a.pdf', 'var f = 10; var g = 1;', 'event.value = f + g;'],
+  ['struct_scope_b.pdf', 'var f = 20; if (true) { var g = 2; } function loc(f) { return f; } function cat() { try { throw 5; } catch (f) { return f; } } var r = [loc(7), cat(), f, g].join();', 'event.value = f + g;'],
+  ['struct_scope_c.pdf', 'var f = 30; var r2 = eval("f");', 'event.value = f;'],
+]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const form = d.getForm();
+  const o = form.createTextField('output');
+  o.addToPage(p, { x: 50, y: 250, width: 100, height: 30 });
+  o.acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of(calc) } }));
+  d.catalog.set(N('Names'), d.context.obj({ JavaScript: { Names: [PDFString.of('helpers'), d.context.register(d.context.obj({ S: 'JavaScript', JS: PDFString.of(js) }))] } }));
+  writeFileSync(out(file), await d.save());
+}
+
 // Adobe RGB PNG: Chromium converts (120,180,100) to about (80,181,94) sRGB.
 {
   const W = 300, H = 200;
@@ -417,4 +473,4 @@ for (const [file, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

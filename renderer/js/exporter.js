@@ -5,9 +5,9 @@ import {
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, glyphEnds } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsParse, jsDeclared, jsIdentifiers, jsRewrite } from './scripts.js';
+import { jsAnalyze, jsIdentifiers, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -221,8 +221,9 @@ const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
 // Is text op `b` invisible in the app, i.e. do the page's patches hide every
 // pixel it paints? Render its area with and without it, patches on top, and
-// compare: true or false. Invisible text (an OCR layer) paints nothing, so it
-// is judged per glyph (see hiddenGlyphs): true, false, or which glyphs to keep.
+// compare: true, false, or (when only some of its glyphs are hidden) which
+// glyphs to keep. Invisible text (an OCR layer) paints nothing, so it is
+// judged by the page's own ink instead (see hiddenGlyphs).
 async function hiddenByLayers(page, b) {
   const s = Math.max(2, page.workScale);
   const rect = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
@@ -237,46 +238,55 @@ async function hiddenByLayers(page, b) {
     drawLayers(ctx, page, s);
     px.push(ctx.getImageData(0, 0, c.width, c.height).data);
   }
-  if (!same(px[0], px[2])) return same(px[1], px[3]);
+  if (!same(px[0], px[2])) return same(px[1], px[3]) || visibleGlyphs(page, b, s, rect, px);
   return hiddenGlyphs(page, b, s);
 }
 
-// Invisible text, glyph by glyph, by what is left visible: a glyph stays while
-// ink (anything clearly darker than the paper, gray text too) still shows in
-// its box outside the patches. Otherwise it goes if the edit took the ink
-// around it (OCR text sits a little off that ink) and covers a quarter of its
-// box, or, with no ink around at all, 90% of its box. Glyph boxes come from the op's advances,
-// laid along the line between where its first and last glyph land.
-async function hiddenGlyphs(page, b, s) {
-  const gl = [];
-  let pen = 0;
-  b.parts.forEach((p, k) => {
-    if (b.glyph[k]) gl.push({ t0: pen, t1: pen - p });
-    pen -= p;
+// Visible text the patches hide only in part, glyph by glyph: a glyph goes
+// when (nearly) none of the op's ink (rendered with and without it) is left
+// showing in its box, widened along the line for overhangs; a glyph without
+// ink (a space) when its box is covered.
+function visibleGlyphs(page, b, s, rect, px) {
+  const W = Math.max(1, Math.round(rect.w * s)), H = Math.max(1, Math.round(rect.h * s));
+  const lc = makeCanvas(W, H);
+  const lctx = lc.getContext('2d');
+  lctx.translate(-rect.x * s, -rect.y * s);
+  drawLayers(lctx, page, s);
+  const alpha = lctx.getImageData(0, 0, W, H).data;
+  const hide = glyphBoxes(b, true).map((g) => {
+    // widened by 30% of its advance each way: glyphs overhang their advance (italics, kerning)
+    const across = Math.abs(b.geo.m[0]) + Math.abs(b.geo.m[1]) >= Math.abs(b.geo.m[2]) + Math.abs(b.geo.m[3]);
+    const dx = across ? (g.x1 - g.x0) * 0.3 : 0, dy = across ? 0 : (g.y1 - g.y0) * 0.3;
+    const x0 = Math.max(0, Math.floor((g.x0 - dx - rect.x) * s)), x1 = Math.min(W, Math.ceil((g.x1 + dx - rect.x) * s));
+    const y0 = Math.max(0, Math.floor((g.y0 - dy - rect.y) * s)), y1 = Math.min(H, Math.ceil((g.y1 + dy - rect.y) * s));
+    let all = 0, covered = 0, ink = 0, shown = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
+      all++;
+      if (under) covered++;
+      if (Math.max(Math.abs(px[0][i] - px[2][i]), Math.abs(px[0][i + 1] - px[2][i + 1]), Math.abs(px[0][i + 2] - px[2][i + 2])) > 8) ink++, under || shown++;
+    }
+    return ink ? shown <= 0.01 * ink : all > 0 && covered >= 0.9 * all;
   });
-  if (!gl.length) return false;
-  // where the glyphs are (units)
-  let boxes = [{ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }];
-  if (gl.length > 1) {
-    const [f, l] = await glyphEnds(page, b.op);
-    if (!f || !l) return coverage(page, boxes[0], s) >= 0.99;
-    const across = Math.abs((l.x0 + l.x1) - (f.x0 + f.x1)) >= Math.abs((l.y0 + l.y1) - (f.y0 + f.y1));
-    const [a0, a1] = across ? ['x0', 'x1'] : ['y0', 'y1'];
-    const fwd = l[a0] + l[a1] >= f[a0] + f[a1];
-    const u0 = fwd ? f[a0] : f[a1], u1 = fwd ? l[a1] : l[a0];
-    const t0 = gl[0].t0, t1 = gl[gl.length - 1].t1;
-    const u = (t) => u0 + ((t - t0) / (t1 - t0 || 1)) * (u1 - u0);
-    // across the line: as tall as the end glyphs (the op's box also spans every descender)
-    const [c0, c1] = across ? ['y0', 'y1'] : ['x0', 'x1'];
-    const lo = Math.min(f[c0], l[c0]), hi = Math.max(f[c1], l[c1]);
-    boxes = gl.map((g) => {
-      const p = u(g.t0), q = u(g.t1);
-      return across ? { x0: Math.min(p, q), x1: Math.max(p, q), y0: lo, y1: hi } : { x0: lo, x1: hi, y0: Math.min(p, q), y1: Math.max(p, q) };
-    });
-  }
-  // patches (alpha) and the page's own ink around the op, at `s` px/unit
-  const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.1 + Math.min(b.x1 - b.x0, b.y1 - b.y0) * 0.5;
-  const R = { x: b.x0 - pad, y: b.y0 - pad, w: b.x1 - b.x0 + 2 * pad, h: b.y1 - b.y0 + 2 * pad };
+  if (!hide.some(Boolean)) return false;
+  return hide.every(Boolean) ? true : { keep: hide.map((h) => !h) };
+}
+
+// Invisible text, glyph by glyph, by what of its own ink stays visible. A
+// glyph's box is its advance by the font's ascent above the baseline, where
+// the OCR text actually lies. Its ink is what differs, in the original page, from the
+// background around it (the dominant color there, so a highlight band or
+// tinted paper is background and pale print is ink). It stays while 15% of
+// that ink still shows outside the patches; without ink (OCR text over blank
+// paper) it goes when the patches cover 90% of its box.
+async function hiddenGlyphs(page, b, s) {
+  const boxes = glyphBoxes(b);
+  if (!boxes.length) return false;
+  const span = (r) => Math.min(r.x1 - r.x0, r.y1 - r.y0);
+  const pad = Math.max(2, Math.max(...boxes.map(span)) * 0.6);
+  const R = { x: Math.min(...boxes.map((g) => g.x0)) - pad, y: Math.min(...boxes.map((g) => g.y0)) - pad };
+  R.w = Math.max(...boxes.map((g) => g.x1)) + pad - R.x;
+  R.h = Math.max(...boxes.map((g) => g.y1)) + pad - R.y;
   const W = Math.max(1, Math.round(R.w * s)), H = Math.max(1, Math.round(R.h * s));
   const lc = makeCanvas(W, H);
   const lctx = lc.getContext('2d');
@@ -284,52 +294,69 @@ async function hiddenGlyphs(page, b, s) {
   drawLayers(lctx, page, s);
   const alpha = lctx.getImageData(0, 0, W, H).data;
   const base = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d').getImageData(0, 0, W, H).data;
-  // ink: clearly darker than the paper around it (gray text counts)
-  const lum = (i) => 0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2];
-  const ls = [];
-  for (let i = 0; i < base.length; i += 16) ls.push(lum(i));
-  ls.sort((p, q) => p - q);
-  const paper = ls[Math.floor(ls.length * 0.9)] ?? 255;
-  const stats = (r) => {
-    let px = 0, covered = 0, ink = 0, shown = 0;
-    const x0 = Math.max(0, Math.floor((r.x0 - R.x) * s)), x1 = Math.min(W, Math.ceil((r.x1 - R.x) * s));
-    const y0 = Math.max(0, Math.floor((r.y0 - R.y) * s)), y1 = Math.min(H, Math.ceil((r.y1 - R.y) * s));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const i = (y * W + x) * 4, under = alpha[i + 3] === 255, dark = lum(i) < paper - 40;
-      px++;
-      if (under) covered++;
-      if (dark) ink++;
-      if (dark && !under) shown++;
-    }
-    return { px, area: px ? covered / px : 0, ink, shown };
-  };
+  const px = (r) => [Math.max(0, Math.floor((r.x0 - R.x) * s)), Math.min(W, Math.ceil((r.x1 - R.x) * s)), Math.max(0, Math.floor((r.y0 - R.y) * s)), Math.min(H, Math.ceil((r.y1 - R.y) * s))];
   const hide = boxes.map((g) => {
-    const own = stats(g);
-    // part of what it stands for still shows: keep it
-    if (own.shown >= Math.max(4, 0.02 * own.px)) return false;
-    const wide = b.x1 - b.x0 > b.y1 - b.y0;
-    const wx = (g.x1 - g.x0) * (wide ? 0.1 : 0.35), wy = (g.y1 - g.y0) * (wide ? 0.35 : 0.1);
-    const near = stats({ x0: g.x0 - wx, x1: g.x1 + wx, y0: g.y0 - wy, y1: g.y1 + wy });
-    // its ink (OCR text sits a little off it) is gone under the edit: so is it;
-    // no ink at all: only when the edit covers (nearly) all of it
-    return near.ink >= 4 ? own.area >= 0.25 : own.area >= 0.9;
+    // background: the dominant color around the glyph, and how noisy it is
+    const e = span(g) * 0.5;
+    const [ax0, ax1, ay0, ay1] = px({ x0: g.x0 - e, x1: g.x1 + e, y0: g.y0 - e, y1: g.y1 + e });
+    const bins = new Map();
+    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
+      const i = (y * W + x) * 4, k = ((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4);
+      bins.set(k, (bins.get(k) || 0) + 1);
+    }
+    const mode = [...bins].sort((p, q) => q[1] - p[1])[0]?.[0] ?? 0xfff;
+    const bg = [0, 0, 0];
+    let nb = 0;
+    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
+      const i = (y * W + x) * 4;
+      if ((((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4)) !== mode) continue;
+      bg[0] += base[i], bg[1] += base[i + 1], bg[2] += base[i + 2], nb++;
+    }
+    bg.forEach((v, c) => (bg[c] = v / (nb || 1)));
+    const dist = (i) => Math.max(Math.abs(base[i] - bg[0]), Math.abs(base[i + 1] - bg[1]), Math.abs(base[i + 2] - bg[2]));
+    let sq = 0, nq = 0;
+    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
+      const d = dist((y * W + x) * 4);
+      if (d < 24) sq += d * d, nq++;
+    }
+    const thr = Math.max(12, 3 * Math.sqrt(sq / (nq || 1)));
+    // the glyph's own ink, and how much of it the patches leave visible
+    const [gx0, gx1, gy0, gy1] = px(g);
+    let all = 0, covered = 0, ink = 0, shown = 0;
+    for (let y = gy0; y < gy1; y++) for (let x = gx0; x < gx1; x++) {
+      const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
+      all++;
+      if (under) covered++;
+      if (dist(i) > thr) ink++, under || shown++;
+    }
+    if (ink < Math.max(4, 0.01 * all)) return all > 0 && covered >= 0.9 * all;
+    return shown < Math.max(3, 0.15 * ink);
   });
   if (hide.every(Boolean)) return true;
   if (!hide.some(Boolean)) return false;
   return { keep: hide.map((h) => !h) };
 }
 
-// Share of box `r` (units) under fully opaque patch pixels.
-function coverage(page, r, s) {
-  const W = Math.max(1, Math.round((r.x1 - r.x0) * s)), H = Math.max(1, Math.round((r.y1 - r.y0) * s));
-  const c = makeCanvas(W, H);
-  const ctx = c.getContext('2d');
-  ctx.translate(-r.x0 * s, -r.y0 * s);
-  drawLayers(ctx, page, s);
-  const a = ctx.getImageData(0, 0, W, H).data;
-  let n = 0;
-  for (let i = 3; i < a.length; i += 4) if (a[i] === 255) n++;
-  return n / (W * H);
+// Page-unit boxes of the glyphs of text op `b`: each glyph's advance along
+// the line, from the baseline (or with `descenders`, the font's descent) to
+// its ascent, through the op's text space. (Descender space is mostly empty:
+// an erase over invisible letters needn't cover it.)
+function glyphBoxes(b, descenders = false) {
+  const { m, x, y, fs, th, asc, desc } = b.geo;
+  const y0 = descenders ? y + desc * fs : y;
+  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+  const out = [];
+  let pen = 0;
+  b.parts.forEach((p, k) => {
+    const u0 = x + (pen / 1000) * fs * th;
+    pen -= p;
+    if (!b.glyph[k]) return;
+    const u1 = x + (pen / 1000) * fs * th;
+    const pts = [at(u0, y0), at(u1, y0), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    out.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) });
+  });
+  return out;
 }
 
 // Replace the text-show operators at positions `remove` (ordinal -> TJ
@@ -405,15 +432,29 @@ function keepGlyphs(src, op, { keep, blanks }) {
   const bytes = els.filter(Array.isArray).reduce((n, b) => n + b.length, 0);
   const len = bytes / keep.length;
   if (len !== 1 && len !== 2) return null;
+  // runs of kept codes as hex strings; removed glyphs (and TJ numbers next to
+  // them) merged into one adjustment, as few steps as possible to add up
   const out = [];
-  let cur = '', g = 0;
-  const flush = () => cur && (out.push(`<${cur}>`), (cur = ''));
+  let cur = '', gap = null, g = 0;
+  const flush = () => {
+    if (cur) out.push(`<${cur}>`), (cur = '');
+    if (gap != null) out.push(num(gap)), (gap = null);
+  };
   for (const el of els) {
-    if (!Array.isArray(el)) { flush(); out.push(num(el)); continue; }
+    if (!Array.isArray(el)) {
+      if (cur) flush();
+      gap = (gap ?? 0) + el;
+      continue;
+    }
     if (el.length % len) return null;
     for (let k = 0; k < el.length; k += len, g++) {
-      if (keep[g]) cur += el.slice(k, k + len).map((v) => v.toString(16).padStart(2, '0')).join('');
-      else flush(), out.push(num(blanks[g]));
+      if (keep[g]) {
+        if (gap != null) flush();
+        cur += el.slice(k, k + len).map((v) => v.toString(16).padStart(2, '0')).join('');
+      } else {
+        if (cur) flush();
+        gap = (gap ?? 0) + blanks[g];
+      }
     }
   }
   flush();
@@ -895,22 +936,36 @@ async function finishCatalog(st, doc, flatten) {
     cat.set(N('OCProperties'), ctx.obj({ OCGs: ocgs, D }));
   }
 
-  // document JavaScript shares one namespace in a viewer: a top-level name a
-  // later source declares again gets a suffix throughout that source's
-  // scripts, one no script of any source uses yet
+  // document JavaScript shares one namespace in a viewer: a global name a
+  // later source declares again gets a suffix in that source's scripts (only
+  // where it resolves to the global, see scripts.js), one no script of any
+  // source uses yet. A source whose scripts can't be renamed safely (one that
+  // doesn't parse, eval / Function / with, this.name of a clashing name, or
+  // declaring a name the viewer itself provides) keeps its names, with a
+  // warning rather than a guess.
   const sources = [main, ...used.filter((s) => s !== main)].filter(Boolean);
   const reserved = new Set();
   for (const s of sources) for (const js of scriptsOf(s)) for (const id of jsIdentifiers(js)) reserved.add(id);
   const declared = new Set();
+  const conflicts = [];
   for (const s of sources) {
     const mine = new Set();
     const tree = s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript'));
-    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsDeclared(jsText(s.pdf.context, v)) ?? []) mine.add(f);
+    for (const [, v] of nameTree(s.pdf.context, tree)) for (const f of jsAnalyze(jsText(s.pdf.context, v))?.declared ?? []) mine.add(f);
     s.fnRenamed = new Map();
-    // a script that doesn't parse can't be renamed safely: leave the whole document's names
-    if (s !== main && scriptsOf(s).some((js) => !jsParse(js))) {
-      for (const f of mine) declared.add(f);
-      continue;
+    const clash = [...mine].filter((f) => declared.has(f));
+    if (s !== main && clash.length) {
+      const all = scriptsOf(s).map(jsAnalyze);
+      const why = all.some((x) => !x) ? 'a script that does not parse'
+        : all.some((x) => x.dynamic) ? 'eval, Function or with'
+        : clash.some((f) => VIEWER_NAMES.has(f)) ? 'it redefines a name the viewer provides'
+        : all.some((x) => clash.some((f) => x.thisProps.has(f))) ? 'this.name lookups'
+        : null;
+      if (why) {
+        conflicts.push(`${clash.join(', ')} (${why})`);
+        for (const f of mine) declared.add(f);
+        continue;
+      }
     }
     for (const f of mine) {
       let name = f;
@@ -918,6 +973,11 @@ async function finishCatalog(st, doc, flatten) {
       if (name !== f) s.fnRenamed.set(f, name), reserved.add(name);
       declared.add(name);
     }
+  }
+  if (conflicts.length) {
+    const msg = `Combined form scripts may conflict: ${conflicts.join('; ')}`;
+    console.warn(msg);
+    globalThis.__ls?.toast?.(msg, 8000);
   }
 
   // forms: fields with a widget on an output page, minus flattened widgets
@@ -1106,6 +1166,10 @@ function retarget(ctx, ref, renamed) {
   if (a.get(N('A'))) action(a.get(N('A')));
   for (const [, v] of a.lookupMaybe(N('AA'), PDFDict)?.entries() ?? []) action(v);
 }
+
+// Globals an Acrobat-style viewer provides (and `arguments`, `eval`): a
+// document that declares one of these can't have it renamed.
+const VIEWER_NAMES = new Set(['arguments', 'eval', 'event', 'app', 'console', 'global', 'util', 'color', 'display', 'font', 'identity', 'security', 'search', 'spell', 'style', 'this', 'undefined', 'NaN', 'Infinity']);
 
 // Script text of every JavaScript action of a source: document scripts,
 // field and widget actions, other annotation actions.

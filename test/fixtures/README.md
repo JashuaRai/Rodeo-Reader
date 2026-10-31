@@ -127,3 +127,8 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_quote.pdf | 1 (400x200) | Invisible text shown by `'` and `"`, then a visible line that must not move |
 | struct_jsy_b.pdf / struct_jsz.pdf | 1 (400x400) | Parser cases (regex after a block and in `${}`, comments before keys/methods, `true && {f}`, destructuring); a script that doesn't parse |
 | struct_remote.pdf | 1 (300x300) | GoToR, URI and Launch links |
+| struct_ocrlines.pdf / struct_ocrskew.pdf | 1 (400x200) | Two close OCR lines over black bars; in skew the upper line is pale and its OCR text skewed 3° |
+| struct_ocrlight.pdf | 1 (400x200) | Invisible KEEPWORD over pale (0.86) print with a black underline |
+| struct_ocrband.pdf | 1 (400x200) | Invisible REMOVEWORD 2 pt above its print on a gray band |
+| struct_ocrrot.pdf | 1 | Page 1 of scanned_ocr.pdf (tesseract GlyphLessFont layer) with /Rotate 270 |
+| struct_scope_a/b/c.pdf | 1 (400x400) | Global clashes (one declared in a block), same-named params/catch bindings, and a script using eval |

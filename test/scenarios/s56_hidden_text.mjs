@@ -16,9 +16,9 @@ export default async ({ launch }) => {
   const b = boxes();
   const around = ([x0, y0, x1, y1]) => ({ x: x0 - 3, y: y0 - 4, w: x1 - x0 + 6, h: y1 - y0 + 8 });
   const t = await launch(SRC);
-  const [dx0, dy0, dx1, dy1] = b.delta;
+  const [dx0, dy0, dx1, dy1] = b.delta; // grazed: a strip along its lower 40%
   // 'zeta' is erased where its ink is, 4 pt below its OCR text (as in a scan)
-  await addPatches(t, 0, [around(b.alpha), around(b.gamma), around(b.epsilon), { x: dx0 - 2, y: dy0 - 4, w: (dx1 - dx0) * 0.3, h: dy1 - dy0 + 8 }, around(b.zeta)]);
+  await addPatches(t, 0, [around(b.alpha), around(b.gamma), around(b.epsilon), { x: dx0 - 2, y: dy1 - (dy1 - dy0) * 0.4, w: dx1 - dx0 + 4, h: (dy1 - dy0) * 0.4 + 2 }, around(b.zeta)]);
   const out = '/tmp/ls_s56.pdf';
   await t.save(out);
   qpdfCheck(out);

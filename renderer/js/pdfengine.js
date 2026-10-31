@@ -80,6 +80,9 @@ function trackText(st, stack, fn, args) {
 }
 const newTextState = () => ({ font: null, fs: 1, dir: 1, tc: 0, tw: 0 });
 
+// Matrix product: apply `a`, then `b` (PDF [a b c d e f] convention).
+const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+
 // TJ numbers that advance the pen exactly like `glyphs` without painting.
 function blankGlyphs(pdfPage, glyphs, st) {
   const f = fontObject(pdfPage, st.font);
@@ -92,7 +95,8 @@ function blankGlyphs(pdfPage, glyphs, st) {
 // Bounding boxes (units) of every showText op on the edit copy, invisible
 // (Tr 3) text included. For the exporter each box also gets `adv`, the TJ
 // number that moves the pen the same distance without painting (`parts`: the
-// same per element of the op, `glyph`: which elements are glyphs), and an address
+// same per element of the op, `glyph`: which elements are glyphs, `geo`: where
+// its text space lies on the page, see glyphBoxes in exporter.js), and an address
 // in the content streams: `ord`, its position among the text-show operators of
 // the page content (form = -1) or of the `form`-th form XObject the page
 // content paints (-1 deeper down and in annotations). `boxes.shows[form + 1]`
@@ -126,7 +130,10 @@ export async function textOpBoxes(page) {
     const boxes = [];
     // Outline drawn around glyphs (text render mode 2 = fill + stroke, common
     // in printed PDFs as a slightly heavier weight), in page units.
-    let st = { tr: 0, lw: 1, s: 1, depth: 0, form: -1 };
+    // ctm / th (horizontal scale) / rise / leading: graphics state; T: where
+    // the text is (matrix and pen, text space), as pdf.js keeps it
+    let st = { tr: 0, lw: 1, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0 };
+    let T = { m: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lx: 0, ly: 0 };
     const stack = [];
     const ts = newTextState(), tstack = [];
     const shows = [0];
@@ -143,27 +150,43 @@ export async function textOpBoxes(page) {
           stack.push({ ...st });
           st = { ...st, depth: st.depth + 1 };
           if (st.depth === 1 && !annots) shows.push(0), (st.form = shows.length - 2);
-          if (Array.isArray(args?.[0])) st.s *= scaleOf(args[0]);
+          if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
-        else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args) };
+        else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
+        else if (fn === OPS.setHScale) st = { ...st, th: args[0] / 100 };
+        else if (fn === OPS.setTextRise) st = { ...st, rise: args[0] };
+        else if (fn === OPS.setLeading) st = { ...st, leading: -args[0] };
+        else if (fn === OPS.beginText) T = { m: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lx: 0, ly: 0 };
+        else if (fn === OPS.setTextMatrix) T = { m: [...(args[0]?.length === 6 ? args[0] : args)], x: 0, y: 0, lx: 0, ly: 0 };
+        else if (fn === OPS.moveText || fn === OPS.setLeadingMoveText || fn === OPS.nextLine) {
+          const [dx, dy] = fn === OPS.nextLine ? [0, st.leading] : args;
+          if (fn === OPS.setLeadingMoveText) st = { ...st, leading: dy };
+          const lx = T.lx + dx, ly = T.ly + dy;
+          T = { ...T, x: lx, y: ly, lx, ly };
+        }
         else if (fn === OPS.setLineWidth) st = { ...st, lw: args[0] };
         else if (fn === OPS.setGState) {
           for (const [k, v] of args[0] || []) if (k === 'LW') st = { ...st, lw: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
         const ord = !annots && st.depth <= 1 ? shows[st.form + 1]++ : -1;
+        const f = fontObject(p2, ts.font);
+        const fs = ts.fs * ts.dir;
+        // text space -> page units at the start of this op, and the pen advance
+        const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2 };
+        const all = Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts) : null;
+        if (all) T = { ...T, x: T.x - (all.reduce((a, b) => a + b, 0) / 1000) * fs * st.th };
         if (i >= bb.length || bb.isEmpty(i)) continue;
         const stroke = [1, 2, 5, 6].includes(st.tr) ? st.lw * st.s : 0;
-        const f = fontObject(p2, ts.font);
         // clipping modes (4-7) and vertical fonts can't be swapped for a plain advance
-        const ok = st.tr < 4 && !f?.vertical && Array.isArray(args?.[0]);
+        const ok = st.tr < 4 && !f?.vertical && !!all;
         // per element (glyph or TJ number): the TJ number that moves the pen like it
-        const parts = ok ? blankGlyphs(p2, args[0], ts) : null;
+        const parts = ok ? all : null;
         const adv = ok ? parts.reduce((a, b) => a + b, 0) : null;
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo });
       }
     }
     boxes.shows = shows;
@@ -203,56 +226,6 @@ export async function renderWithout(page, { scale, rect, skip }) {
     } finally {
       if (ol) restore();
     }
-  });
-}
-
-// Boxes (units) of the first and the last glyph of showText op `op`, each
-// drawn alone (the other glyphs blanked, invisible text as if filled): where
-// the op's text starts and which way it runs. null where nothing was drawn.
-export async function glyphEnds(page, op) {
-  const p2 = await editPage(page);
-  return serial(async () => {
-    const vp = baseViewport(p2);
-    const out = [];
-    const kept = p2.recordedBBoxes; // pdf.js records only while this is unset
-    for (const last of [false, true]) {
-      p2.recordedBBoxes = null;
-      const swapped = new Map();
-      let ol = null;
-      const st = newTextState(), stack = [];
-      const restore = () => {
-        for (const [i, a] of swapped) ol.argsArray[i] = a;
-        swapped.clear();
-      };
-      const filter = (i, list) => {
-        ol = list;
-        if (swapped.size) restore();
-        const fn = list.fnArray[i], args = list.argsArray[i];
-        trackText(st, stack, fn, args);
-        if (fn === OPS.setTextRenderingMode && args[0] === 3) swapped.set(i, args), (list.argsArray[i] = [0]);
-        if (i === op && Array.isArray(args?.[0])) {
-          const idx = args[0].map((g, k) => (g && typeof g === 'object' ? k : -1)).filter((k) => k >= 0);
-          const keep = last ? idx[idx.length - 1] : idx[0];
-          const blanks = blankGlyphs(p2, args[0], st);
-          swapped.set(i, args);
-          list.argsArray[i] = [args[0].map((g, k) => (k === keep ? g : blanks[k])), ...args.slice(1)];
-        }
-        return true;
-      };
-      try {
-        await renderRegion(p2, { scale: 1, record: true, filter });
-      } finally {
-        if (ol) restore();
-      }
-      const bb = p2.recordedBBoxes;
-      if (!bb || op >= bb.length || bb.isEmpty(op)) out.push(null);
-      else {
-        const xs = [bb.minX(op) * vp.width, bb.maxX(op) * vp.width], ys = [bb.minY(op) * vp.height, bb.maxY(op) * vp.height];
-        out.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
-      }
-    }
-    p2.recordedBBoxes = kept;
-    return out;
   });
 }
 

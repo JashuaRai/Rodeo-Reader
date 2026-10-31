@@ -1,7 +1,9 @@
 // Gray PNGs with an ICC profile save in the colors the app shows (8 and 16
 // bit), and invisible OCR text is erased glyph by glyph: what an erase covers
 // goes, what it only partly covers (half a word, the end of a line, gray
-// print whose lower part and underline are erased) stays; rewriting ' and "
+// print whose lower part and underline are erased, pale print, a line just
+// above an erased one, also on a rotated tesseract-OCR'd scan) stays, a word
+// erased off a band goes; rewriting ' and "
 // moves nothing that follows.
 import { execFileSync } from 'node:child_process';
 import { qpdfCheck, gsRender, pixels, pdftext, addPatches, diffShare } from '../pdfcheck.mjs';
@@ -77,5 +79,43 @@ export default async ({ launch }) => {
   const [movedQ] = diffShare(gsRender(SRCQ, 1, 72, '/tmp/ls_s59_q0.png'), gsRender('/tmp/ls_s59_quote.pdf', 1, 72, '/tmp/ls_s59_q1.png'), 0, patchQ.map((r) => [r.x - 1, r.y - 1, r.w + 2, r.h + 2]));
   const textQ = pdftext('/tmp/ls_s59_quote.pdf');
   if (movedQ > 0 || !/VISIBLE/.test(textQ)) throw new Error(`text after ' / " moved (${movedQ}): ${JSON.stringify(textQ.trim())}`);
+
+  // OCR lines over ink: the lower line erased, the upper one (close above) stays;
+  // pale print whose lower part and underline are erased stays; a word erased
+  // off a gray band goes (the band is background, not ink)
+  for (const [file, patch, keep, gone] of [
+    ['struct_ocrlines.pdf', { x: 38, y: 85, w: 240, h: 23 }, 'UPPERLINE', 'LOWERLINE'],
+    ['struct_ocrskew.pdf', { x: 38, y: 85, w: 240, h: 23 }, 'UPPERLINE', 'LOWERLINE'], // pale, skewed OCR above
+    ['struct_ocrlight.pdf', { x: 36, y: 92, w: 230, h: 16 }, 'KEEPWORD', null],
+    ['struct_ocrband.pdf', { x: 38, y: 78, w: 240, h: 23 }, null, 'REMOVEWORD'],
+  ]) {
+    const t6 = await launch(`test/fixtures/${file}`);
+    await addPatches(t6, 0, [patch]);
+    const o6 = `/tmp/ls_s59_${file}`;
+    await t6.save(o6);
+    await t6.close();
+    const tx = pdftext(o6);
+    if (keep && !tx.includes(keep)) throw new Error(`${file}: still-visible "${keep}" removed`);
+    if (gone && tx.includes(gone)) throw new Error(`${file}: erased "${gone}" still extractable`);
+  }
+
+  // a tesseract OCR layer on a /Rotate 270 page: erasing one line takes its
+  // words and leaves every word of the line next to it
+  const ROT = new URL('../fixtures/struct_ocrrot.pdf', import.meta.url).pathname;
+  const lines = [...execFileSync('pdftotext', ['-bbox-layout', ROT, '-']).toString().matchAll(/<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">/g)]
+    .map((m) => m.slice(1, 5).map(Number)).filter(([x0, y0, x1, y1]) => y1 - y0 > 2 * (x1 - x0)).sort((a, b) => a[0] - b[0]);
+  const k = lines.findIndex((l, i) => i && l[0] - lines[i - 1][2] < 20 && Math.min(l[3], lines[i - 1][3]) - Math.max(l[1], lines[i - 1][1]) > 20);
+  const [keepL, eraseL] = [lines[k - 1], lines[k]];
+  const wordsOf = (f) => [...execFileSync('pdftotext', ['-bbox', f, '-']).toString().matchAll(/xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)</g)].map((m) => [...m.slice(1, 5).map(Number), m[5]]);
+  const t7 = await launch('test/fixtures/struct_ocrrot.pdf');
+  await addPatches(t7, 0, [{ x: eraseL[0] - 1, y: eraseL[1] - 1, w: eraseL[2] - eraseL[0] + 2, h: eraseL[3] - eraseL[1] + 2 }]);
+  await t7.save('/tmp/ls_s59_rot.pdf');
+  await t7.close();
+  const before = wordsOf(ROT), after = wordsOf('/tmp/ls_s59_rot.pdf');
+  const within = (w, l) => w[0] >= l[0] - 0.5 && w[2] <= l[2] + 0.5 && w[1] >= l[1] - 0.5 && w[3] <= l[3] + 0.5;
+  const there = (w) => after.some((a) => a[4] === w[4] && Math.abs(a[0] - w[0]) < 2 && Math.abs(a[1] - w[1]) < 2);
+  const lost = before.filter((w) => within(w, keepL) && !there(w)).length;
+  const left = before.filter((w) => within(w, eraseL) && there(w)).length;
+  if (lost || left) throw new Error(`rotated OCR: ${lost} word(s) of the line beside the erase lost, ${left} erased word(s) left`);
   console.log('ok gray ICC + partial OCR erase');
 };
