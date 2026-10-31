@@ -573,6 +573,16 @@ for (const [name, js] of [
   ['spread', 'function f(){return 20;} function helper(){return f();} var x = {...getField("output").doc}; var result=String(x.helper).length;'],
   ['fieldvalue', 'function f(){return 20;} var fl=getField("output"); var result=Number(fl);'],
   ['source', 'function f(){return 20;} var result=event.source.name;'],
+  // a field through another name, event[...] for target/source, the in
+  // operator testing for a renamed name, delete
+  ['fieldalias', 'function f(){return 20;} var x=getField("output"); var y=x; var result=String(y.doc).length;'],
+  ['fieldassign', 'function f(){return 20;} var x=getField("output"); var y; y = x; var result=y.doc;'],
+  ['eventkey', 'function f(){return 20;} var result=event["target"];'],
+  ['eventsource', 'function f(){return 20;} var result=event["source"];'],
+  ['inalias', 'function f(){return 20;} var fld=getField("output"); var alias=fld; var result=(("f_"+2) in alias.doc)?20:10;'],
+  ['inevent', 'function f(){return 20;} var result=(("f_"+2) in event["target"])?20:10;'],
+  ['inop', 'function f(){return 20;} var o={a:1}; var result=("f_"+2) in o;'],
+  ['deleteop', 'function f(){return 20;} var o={a:1}; delete o.a; var result=1;'],
   // a document declaring a name objects look up themselves (combined with itself)
   ['reserved', 'function toString(){return "x";} var result=1;'],
 ]) {

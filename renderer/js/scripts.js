@@ -240,17 +240,23 @@ function outsideSubset(ast, src, okField = new Set()) {
       case 'VariableDeclarator':
         if (n.id.type !== 'Identifier') no('destructuring');
         else if (n.init && isFn(n.init)) bound.add(n.init);
-        else if (n.init) okField.add(n.init);
+        else if (n.init && fieldCall(n.init)) okField.add(n.init); // (a field only straight from getField: var y = x is an alias)
         break;
       case 'AssignmentExpression':
         if (n.left.type !== 'Identifier' && n.left.type !== 'MemberExpression') no('destructuring');
-        else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : okField.add(n.right);
+        else if (n.left.type === 'Identifier' && n.operator === '=' && statements.has(n)) isFn(n.right) ? bound.add(n.right) : fieldCall(n.right) && okField.add(n.right);
         break;
       case 'ForInStatement':
         no('for-in'); // (it lists the document's names)
         break;
       case 'ForOfStatement':
         if (n.left.type !== 'VariableDeclaration') no('a for-in/of loop without a declaration');
+        break;
+      case 'BinaryExpression':
+        if (n.operator === 'in') no('the in operator'); // (it tests the document's names)
+        break;
+      case 'UnaryExpression':
+        if (n.operator === 'delete') no('delete');
         break;
       case 'SpreadElement':
       case 'RestElement':
@@ -265,6 +271,7 @@ function outsideSubset(ast, src, okField = new Set()) {
         break;
       case 'MemberExpression':
         if (!n.computed && (n.property.name === 'value' || n.property.name === 'valueAsString')) okField.add(n.object);
+        if (n.computed && n.object.type === 'Identifier' && n.object.name === 'event') no('event[...]');
         // the document (this, event.target) only to call a field method on:
         // anything else on it can be a global, a function among them
         if (n.object.type === 'ThisExpression') n.computed ? no('this[...]') : calls.has(n) ? looked.add(n.object) : no('this.name other than a field method call');
@@ -345,7 +352,11 @@ export function jsAnalyze(src) {
   const assigns = new Map();
   const put = (name, kind) => assigns.set(name, (assigns.get(name) || new Set()).add(kind));
   const kindOf = (e) => (isFn(e) ? 'fn' : fieldCall(e) ? 'field' : 'other');
+  const aliases = []; // [name, name it is set from]
+  const aliasOf = (to, e) => e?.type === 'Identifier' && aliases.push([to, e.name]);
   const vars = (n) => {
+    if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier') aliasOf(n.id.name, n.init);
+    if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') aliasOf(n.left.name, n.right);
     if (n.type === 'VariableDeclarator') patternNames(n.id, set), n.init && !plainValue(n.init) && patternNames(n.id, opaque), n.init && n.id.type === 'Identifier' && put(n.id.name, kindOf(n.init));
     else if (n.type === 'AssignmentExpression' && (n.operator !== '=' || !plainValue(n.right))) patternNames(n.left, opaque);
     else if (n.type === 'FunctionDeclaration' && n.id) set.add(n.id.name), put(n.id.name, 'fn');
@@ -373,7 +384,7 @@ export function jsAnalyze(src) {
   }
   // names read where a field may not be (a name that ever holds one is checked)
   const fieldUses = new Set(reads.filter((n) => !okField.has(n)).map((n) => n.name));
-  return { declared, fieldUses, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
+  return { declared, fieldUses, aliases, props, words: info.words, via, dynKey, dynVia, plain: set, opaque, assigns, needs, values, caught: info.caught, unsafe: unsafe || badCall };
 }
 
 // Calls a renamed script may make, deny by default: what call `c` needs to
@@ -455,8 +466,14 @@ export function jsDocUnsafe(all, clash) {
   // coerced, ...): renaming one changes which function runs
   const reserved = clash.find((f) => RESERVED_NAMES.has(f));
   if (reserved) return `${reserved} is a name objects or the document use`;
-  // a name that ever holds a field: only for its value or a field method
-  const field = all.flatMap((x) => [...x.fieldUses]).find((k) => kinds.get(k)?.has('field'));
+  // a name that ever holds a field (set from getField(...), or from another
+  // such name): only for its value or a field method
+  const fields = new Set([...kinds].filter(([, v]) => v.has('field')).map(([k]) => k));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const x of all) for (const [to, from] of x.aliases) if (fields.has(from) && !fields.has(to)) fields.add(to), (grew = true);
+  }
+  const field = all.flatMap((x) => [...x.fieldUses]).find((k) => fields.has(k));
   if (field) return `the field in ${field} used other than for its value or a field method`;
   // x.name can reach a global, or a function of the document (its source
   // shows the renamed names), unless x is a plain variable; a string can name one
