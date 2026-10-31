@@ -302,6 +302,12 @@ src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.
 font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
 wrap=Stream(p,b'q 612 0 0 792 0 0 cm /Im Do Q',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,612,792]),XStep=612,YStep=792,Resources=Dictionary(XObject=Dictionary(Im=im)))
 hatch=Stream(p,b'0 g 0.5 w 0 0 m 10 10 l S',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,10,10]),XStep=10,YStep=10,Resources=Dictionary())
+white=Stream(p,b'1 g 0 0 612 792 re f',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,612,792]),XStep=612,YStep=792,Resources=Dictionary())
+dots=Stream(p,b'1 g 0 0 51 66 re f',Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,51,66]),XStep=51,YStep=66,Resources=Dictionary())
+uncol=Stream(p,b'1 w 0 0 m 10 10 l S',Type=Name.Pattern,PatternType=1,PaintType=2,TilingType=1,BBox=Array([0,0,10,10]),XStep=10,YStep=10,Resources=Dictionary())  # 400 tiles over the box
+def pmask(name):
+  form=Stream(p,b'/Pattern cs /'+name+b' scn 0 0 612 792 re f',Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=Dictionary(Pattern=Dictionary(W=white,D=dots)),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
+  return Dictionary(SMask=Dictionary(S=Name.Luminosity,G=form))
 shade=Dictionary(Type=Name.Pattern,PatternType=2,Shading=Dictionary(ShadingType=2,ColorSpace=Name.DeviceGray,Coords=Array([0,0,200,0]),Function=Dictionary(FunctionType=2,Domain=Array([0,1]),C0=Array([0]),C1=Array([0.5]),N=1)))
 scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
 text=b'BT /F 24 Tf 70 600 Td (VECTOR LABEL) Tj ET '
@@ -309,9 +315,14 @@ pages=[scan,                                                            # A dire
  b'/Pattern cs /Wrap scn 0 0 612 792 re f',                             # B the same scan through a page-sized tiling pattern
  text+b'/Pattern cs /Hatch scn 300 300 200 200 re f',                   # C vector page with a decorative hatch box
  scan+b'/Pattern cs /Hatch scn 300 300 200 200 re f',                   # D hatch box over a scan
- scan+b'/Pattern cs /Shade scn 300 300 200 200 re f']                   # E shading-pattern box over a scan
+ scan+b'/Pattern cs /Shade scn 300 300 200 200 re f',                   # E shading-pattern box over a scan
+ b'q /MW gs 612 0 0 792 0 0 cm /Im Do Q',                               # F scan under a soft mask filled with a white page-sized tile
+ b'q /MD gs 612 0 0 792 0 0 cm /Im Do Q',                               # G ... with 192 small white tiles
+ b'/Pattern CS /Wrap SCN 612 w 306 0 m 306 792 l S',                    # H the scan painted by a page-wide stroke
+ scan+b'/PC cs 1 /Un scn 300 300 200 200 re f',                         # I a white uncolored hatch over a box of the scan
+ scan+b'/PC cs 0 /Un scn 300 300 200 200 re f']                         # J a black one
 for c in pages:
-  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade)); pg.Contents=Stream(p,c)
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im),Font=Dictionary(F=font),Pattern=Dictionary(Wrap=wrap,Hatch=hatch,Shade=shade,Un=uncol),ColorSpace=Dictionary(PC=Array([Name.Pattern,Name.DeviceGray])),ExtGState=Dictionary(MW=pmask(b'W'),MD=pmask(b'D'))); pg.Contents=Stream(p,c)
 p.save('${PT}'); print(json.dumps(1))`);
   const q = await launch(PT);
   const pt = await q.eval(async () => {
@@ -326,17 +337,22 @@ p.save('${PT}'); print(json.dumps(1))`);
       const o = await a.liftSelection(true);
       p.objects = [];
       const r = { scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), box: dpi(p, { x: 350, y: 340, w: 60, h: 60 }), outside: dpi(p, { x: 80, y: 600, w: 60, h: 40 }) };
-      if (k < 2) {
+      if (k < 2 || k === 7) {
         const m = await T.getTextModel(a, p, { ocr: true }), ln = m.lines.find((l) => l.text.length > 15);
         r.retype = Math.round(R.objectScale((await T.buildTextEdit(p, [ln])).obj, p) * 72);
         r.newText = Math.round(((await T.scanLook(p, { x: 80, y: 650 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' })).rasterScale || 0) * 72);
       }
+      r.boxText = Math.round(((await T.scanLook(p, { x: 350, y: 400 }, { ...(await import('./js/fonts.js')).familyStyle('Arial'), size: 12, color: '#000000' })).rasterScale || 0) * 72);
       out.push(r);
     }
     return out;
   });
   console.log('patterns', JSON.stringify(pt));
-  const [direct, wrapped, vecPage, hatched, shaded] = pt;
+  const [direct, wrapped, vecPage, hatched, shaded, maskWhite, maskTiles, stroked, whiteHatch, blackHatch] = pt;
+  for (const [k, r] of Object.entries({ maskWhite, maskTiles })) assert(r.scan && r.scanDpi === 150 && r.lift === 150 && r.box === 150, `${k}: a scan under a white-pattern soft mask is read differently: ${JSON.stringify(r)}`);
+  assert(stroked.scan && ['scanDpi', 'lift', 'retype', 'newText'].every((k) => stroked[k] === direct[k]), 'a scan painted by a stroke pattern edits differently from the direct scan: ' + JSON.stringify(stroked));
+  assert(whiteHatch.box === 150 && whiteHatch.boxText === 150, 'a white uncolored pattern counts as vector ink: ' + JSON.stringify(whiteHatch));
+  assert(blackHatch.box === 0 && blackHatch.boxText === 0 && blackHatch.outside === 150, 'a black uncolored pattern does not protect its box: ' + JSON.stringify(blackHatch));
   assert(wrapped.scan && ['scanDpi', 'lift', 'retype', 'newText'].every((k) => wrapped[k] === direct[k] && direct[k] === 150), `a scan through a tiling pattern edits differently from the direct scan: ${JSON.stringify(wrapped)} vs ${JSON.stringify(direct)}`);
   assert(!vecPage.scan && vecPage.lift === 576 && vecPage.box === 0, 'a vector page with a decorative pattern is not vector: ' + JSON.stringify(vecPage));
   assert(hatched.scan && hatched.box === 0 && hatched.outside === 150, 'a hatch pattern over a scan does not protect (only) its box: ' + JSON.stringify(hatched));

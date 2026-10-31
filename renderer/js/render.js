@@ -43,7 +43,16 @@ function alphaAt(im, x, y) {
 // Does image `im` paint the point? Its own (possibly rotated) quad, inside
 // every clip rectangle (under any other clip shape it counts as not
 // painting), and at least 10% opaque there.
-const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
+// Path clips (a pattern's fill or stroke shape) are tested exactly.
+let hit = null;
+function inPathClip(c, x, y) {
+  hit ||= makeCanvas(1, 1).getContext('2d');
+  hit.setTransform(...c.t);
+  if (c.lw == null) return hit.isPointInPath(c.path, x, y, c.rule);
+  Object.assign(hit, { lineWidth: c.lw, lineCap: c.cap, lineJoin: c.join });
+  return hit.isPointInStroke(c.path, x, y);
+}
+const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) && (im.pathClips || []).every((c) => inPathClip(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
 // sample points spread over a rect
 const samples = (r, n) => {
   const pts = [];
@@ -150,27 +159,51 @@ async function pdfRasterOf(pp, gone) {
   let inked = false;
   // draw on the mask with transform `t` inside the active clip (every clip
   // path, rectangle or not, rasterized exactly)
-  const clipped = (ctx, t, draw) => {
+  // Clips: paths clip the canvas; a stroke clip (a pattern stroked) can't, so
+  // what's drawn under it is drawn apart and kept where the stroke paints.
+  const strokeClips = () => st.clipPaths.filter((c) => c.lw != null);
+  const drawClipped = (ctx, t, draw) => {
     ctx.save();
-    for (const c of st.clipPaths) {
-      ctx.setTransform(...c.t);
-      ctx.clip(c.path, c.rule);
-    }
+    for (const c of st.clipPaths) if (c.lw == null) (ctx.setTransform(...c.t), ctx.clip(c.path, c.rule));
     ctx.setTransform(t[0], t[1], t[2], t[3], t[4], t[5]);
     draw(ctx, Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1);
     ctx.restore();
   };
+  const keepStrokes = (ctx) => {
+    for (const c of strokeClips()) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.setTransform(...c.t);
+      Object.assign(ctx, { lineWidth: c.lw, lineCap: c.cap, lineJoin: c.join, strokeStyle: '#000' });
+      ctx.stroke(c.path);
+      ctx.restore();
+    }
+  };
+  const clipped = (ctx, t, draw) => {
+    if (!strokeClips().length) return drawClipped(ctx, t, draw);
+    const tmp = makeCanvas(mask.width, mask.height).getContext('2d');
+    drawClipped(tmp, t, draw);
+    keepStrokes(tmp);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(tmp.canvas, 0, 0);
+    ctx.restore();
+  };
   const onMask = (t, draw, out = false) => {
-    // under a soft mask: drawn apart, attenuated by the mask, then merged
-    const tmp = st.smask ? makeCanvas(mask.width, mask.height) : null, ctx = tmp ? tmp.getContext('2d') : mx;
-    clipped(ctx, t, (c, s) => {
+    // under a soft mask or a stroke clip: drawn apart, attenuated, then merged
+    const apart = st.smask || strokeClips().length;
+    const tmp = apart ? makeCanvas(mask.width, mask.height) : null, ctx = tmp ? tmp.getContext('2d') : mx;
+    drawClipped(ctx, t, (c, s) => {
       c.fillStyle = c.strokeStyle = '#000';
       if (out && !tmp) c.globalCompositeOperation = 'destination-out';
       draw(c, s);
     });
     if (!tmp) return;
-    ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(st.smask.canvas, 0, 0);
+    keepStrokes(ctx);
+    if (st.smask) {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(st.smask.canvas, 0, 0);
+    }
     mx.save();
     if (out) mx.globalCompositeOperation = 'destination-out';
     mx.drawImage(tmp, 0, 0);
@@ -183,7 +216,7 @@ async function pdfRasterOf(pp, gone) {
   const imageData = new Map(), waits = [];
   const want = (fns, args, depth) => fns.forEach((f, i) => {
     const a = args[i];
-    if (f === OPS.setFillColorN && a?.[0] === 'TilingPattern' && a[2]?.fnArray && depth < 3) want(a[2].fnArray, a[2].argsArray, depth + 1);
+    if ((f === OPS.setFillColorN || f === OPS.setStrokeColorN) && a?.[0] === 'TilingPattern' && a[2]?.fnArray && depth < 3) want(a[2].fnArray, a[2].argsArray, depth + 1);
     if (f !== OPS.paintImageXObject || imageData.has(a[0])) return;
     const id = a[0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
     imageData.set(id, null);
@@ -276,7 +309,8 @@ async function pdfRasterOf(pp, gone) {
     const q = quad(st.ctm, 0, 0, 1, 1), box = bounds(q);
     const det = t[0] * t[3] - t[1] * t[2];
     const inv = [t[3] / det, -t[1] / det, -t[2] / det, t[0] / det, (t[2] * t[5] - t[3] * t[4]) / det, (t[1] * t[4] - t[0] * t[5]) / det];
-    const im = { ...box, quad: q, inv, clips: st.clips, complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
+    const pathClips = st.clipPaths.filter((c) => c.cover);
+    const im = { ...box, quad: q, inv, clips: st.clips, ...(pathClips.length ? { pathClips } : {}), complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
     if (stencil) im.bilevel = true;
     images.push(im);
     // an image hides the vector ink under it as much as it is opaque there:
@@ -294,9 +328,9 @@ async function pdfRasterOf(pp, gone) {
     r.rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
     clipPath(r, 'nonzero', m);
   };
-  const clipPath = (path, rule = 'nonzero', m = st.ctm) => {
+  const clipPath = (path, rule = 'nonzero', m = st.ctm, extra = {}) => {
     const t = Util.transform(vp, m);
-    st = { ...st, clipPaths: [...st.clipPaths, { path, t, rule }] };
+    st = { ...st, clipPaths: [...st.clipPaths, { path, t, rule, ...extra }] };
   };
   // a rectangle path (moveTo + 3 lineTo, optional close) -> its corners
   const rectOf = (d) => {
@@ -307,18 +341,21 @@ async function pdfRasterOf(pp, gone) {
   };
   const FILLS = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
-  // A fill with a tiling pattern paints the pattern's own content in every
-  // tile it covers: that content is walked per tile (its images are raster
-  // coverage, its vector paint is ink, both inside the fill and the tile's
-  // bbox). Too many tiles, or patterns nested too deep: unknown, neither.
-  const paintPattern = (data, path, rule, mm, depth) => {
-    const [, , ops, pm, bb, xs, ys] = st.pattern;
+  // A fill or stroke with a tiling pattern paints the pattern's own content
+  // in every tile it covers: that content is walked per tile (its images are
+  // raster coverage, its vector paint is ink, both inside the filled or
+  // stroked shape and the tile's bbox; in a soft mask's form it paints the
+  // mask). An uncolored pattern (PaintType 2) paints in the color given with
+  // it. Too many tiles, or patterns nested too deep: unknown, neither.
+  const paintPattern = (pat, data, path, rule, mm, depth, stroke = false) => {
+    const [, color, ops, pm, bb, xs, ys, paintType] = pat;
     if (depth >= 3 || !ops?.fnArray || !isList(bb, 4) || !xs || !ys) return;
     const saved = { st, tm, tx, ty, lx, ly, pendingClip };
-    const r = rectOf(data?.[0]);
-    if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
-    else st = { ...st, complex: true };
-    clipPath(path, rule);
+    const r = !stroke && rectOf(data?.[0]);
+    if (r) (clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0])), clipPath(path, rule));
+    else clipPath(path, rule, st.ctm, stroke ? { lw: Math.max(st.lw, 1e-3), cap: st.cap || 'butt', join: st.join || 'miter', cover: true } : { cover: true });
+    const pad = stroke ? Math.max(st.lw, 0) : 0;
+    mm = [mm[0] - pad, mm[1] - pad, mm[2] + pad, mm[3] + pad];
     const M = Util.transform(st.base, isList(pm, 6) ? pm : [1, 0, 0, 1, 0, 0]);
     const inv = (m, [x, y]) => {
       const d = m[0] * m[3] - m[1] * m[2];
@@ -333,7 +370,7 @@ async function pdfRasterOf(pp, gone) {
       const fillSt = st;
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const ctm = Util.transform(M, [1, 0, 0, 1, i * sx, j * sy]);
-        st = { ...fillSt, ctm, base: ctm, pattern: null };
+        st = { ...fillSt, ctm, base: ctm, pattern: null, strokePattern: null, ...(paintType === 2 ? { fill: color || '#000000', stroke: color || '#000000', uncolored: true } : { uncolored: false }) };
         clipBox(bb);
         (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0), (pendingClip = false);
         run(ops.fnArray, ops.argsArray, depth + 1);
@@ -376,11 +413,14 @@ async function pdfRasterOf(pp, gone) {
       // outside its bbox the mask stays the backdrop (luminosity) or clear (alpha)
       if (maskMode && maskMode.depth-- === 0) (lastMask = maskOf(maskMode)), (maskMode = null);
     } else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
-    else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0], pattern: null };
-    else if (f === OPS.setStrokeRGBColor) st = { ...st, stroke: a[0] };
+    // (an uncolored pattern's content has the pattern's color, not its own)
+    else if (f === OPS.setFillRGBColor) st = st.uncolored ? st : { ...st, fill: a[0], pattern: null };
+    else if (f === OPS.setStrokeRGBColor) st = st.uncolored ? st : { ...st, stroke: a[0], strokePattern: null };
     // a tiling pattern is painted by its content; shadings (and the rest) are vector paint
     else if (f === OPS.setFillColorN || f === OPS.setFillTransparent) st = { ...st, fill: f === OPS.setFillTransparent ? '#ffffff' : '#000000', pattern: f === OPS.setFillColorN && a?.[0] === 'TilingPattern' ? a : null };
-    else if (f === OPS.setStrokeColorN || f === OPS.setStrokeTransparent) st = { ...st, stroke: f === OPS.setStrokeTransparent ? '#ffffff' : '#000000' };
+    else if (f === OPS.setStrokeColorN || f === OPS.setStrokeTransparent) st = { ...st, stroke: f === OPS.setStrokeTransparent ? '#ffffff' : '#000000', strokePattern: f === OPS.setStrokeColorN && a?.[0] === 'TilingPattern' ? a : null };
+    else if (f === OPS.setLineCap) st = { ...st, cap: ['butt', 'round', 'square'][a[0]] || 'butt' };
+    else if (f === OPS.setLineJoin) st = { ...st, join: ['miter', 'round', 'bevel'][a[0]] || 'miter' };
     else if (f === OPS.setGState) {
       const g = {};
       for (const [k, v] of a[0] || []) {
@@ -406,20 +446,22 @@ async function pdfRasterOf(pp, gone) {
         pendingClip = false;
       }
       const rule = op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero';
+      // tiling patterns paint their content (into the soft mask too)
+      if (FILLS.has(op) && st.pattern && mm) paintPattern(st.pattern, data, path, rule, mm, depth);
+      if (STROKES.has(op) && st.strokePattern && mm) paintPattern(st.strokePattern, data, path, rule, mm, depth, true);
       if (maskMode) {
         // inside a soft mask's form: painted as it is, to evaluate the mask
         clipped(maskMode.ctx, Util.transform(vp, st.ctm), (c) => {
-          if (FILLS.has(op)) (c.globalAlpha = Math.min(1, st.ca)), (c.fillStyle = st.fill), c.fill(path, rule);
-          if (STROKES.has(op)) (c.globalAlpha = Math.min(1, st.CA)), (c.strokeStyle = st.stroke), (c.lineWidth = Math.max(0, st.lw)), c.stroke(path);
+          if (FILLS.has(op) && !st.pattern) (c.globalAlpha = Math.min(1, st.ca)), (c.fillStyle = st.fill), c.fill(path, rule);
+          if (STROKES.has(op) && !st.strokePattern) Object.assign(c, { globalAlpha: Math.min(1, st.CA), strokeStyle: st.stroke, lineWidth: Math.max(0, st.lw), lineCap: st.cap || 'butt', lineJoin: st.join || 'miter' }), c.stroke(path);
         });
         continue;
       }
-      if (FILLS.has(op) && st.pattern && mm) paintPattern(data, path, rule, mm, depth);
       // vector ink: a stroke's band, an opaque fill's area, where the clip
       // and a soft mask show them; not highlights (translucent or blended),
       // or white/paper-colored fills
       const fill = FILLS.has(op) && !st.pattern && st.ca >= 0.9 && normal() && !light(st.fill);
-      const stroke = STROKES.has(op) && st.CA >= 0.9 && normal() && !light(st.stroke);
+      const stroke = STROKES.has(op) && !st.strokePattern && st.CA >= 0.9 && normal() && !light(st.stroke);
       if ((fill || stroke) && mm) {
         onMask(Util.transform(vp, st.ctm), (c, s) => {
           if (fill) c.fill(path, rule);
