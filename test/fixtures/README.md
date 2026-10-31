@@ -142,3 +142,5 @@ There's one realistic OCR error. The large `INVOICE` heading on page 2 is recogn
 | struct_obs_*.pdf | 1 (400x400) | A field `output` whose calculation, with no clashing script names, reads `event.targetName`, `.name`, an alias, `.doc`, `getArray()[0].name`, `this["getField"]`; and one only setting `hidden` / `readonly` |
 | struct_reset_a/b/c.pdf | 1 (400x400) | `this.resetForm()` with no list; a has `input`, b `input` and `other`, c no fields |
 | struct_comma_a/b/c.pdf | 1 (400x400) | A field `input,other`; b reads it with `getField("input,other")`, c lists it in `AFSimple_Calculate("SUM", "input,other")` |
+| struct_tplsum_b.pdf | 1 (400x400) | `output`, `other`, and `total` summing them with ``AFSimple_Calculate("SUM", `output,other`)`` |
+| struct_resetoa_a.pdf / struct_evalreset_a.pdf | 1 (400x400) | A field `input`; `this.resetForm()` in the open action, the page's open action and a link; `eval("this.resetForm()")` in its calculation |

@@ -565,6 +565,32 @@ for (const [file, fieldsOf, js, calc] of [
   writeFileSync(out(file), await d.save());
 }
 
+// A template field list for AFSimple_Calculate; a first document resetting
+// its form from its open action, page open action and a link; a first
+// document resetting through eval.
+{
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  ['output', 'other', 'total'].forEach((name, k) => d.getForm().createTextField(name).addToPage(p, { x: 50, y: 300 - 50 * k, width: 100, height: 30 }));
+  d.getForm().getTextField('total').acroField.dict.set(N('AA'), d.context.obj({ C: { S: 'JavaScript', JS: PDFString.of('AFSimple_Calculate("SUM", `output,other`);') } }));
+  writeFileSync(out('struct_tplsum_b.pdf'), await d.save());
+}
+for (const [file, eval_] of [['struct_resetoa_a.pdf', false], ['struct_evalreset_a.pdf', true]]) {
+  const d = await PDFDocument.create();
+  const p = d.addPage([400, 400]);
+  const f = d.getForm().createTextField('input');
+  f.setText('A');
+  f.addToPage(p, { x: 50, y: 300, width: 100, height: 30 });
+  const js = (code) => d.context.obj({ S: 'JavaScript', JS: PDFString.of(code) });
+  if (eval_) f.acroField.dict.set(N('AA'), d.context.obj({ C: js('eval("this.resetForm()");') }));
+  else {
+    d.catalog.set(N('OpenAction'), js('this.resetForm();'));
+    p.node.set(N('AA'), d.context.obj({ O: js('this.resetForm();') }));
+    p.node.addAnnot(d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [50, 50, 150, 80], Border: [0, 0, 0], A: js('this.resetForm();') })));
+  }
+  writeFileSync(out(file), await d.save());
+}
+
 // A first document whose script refers to a global doubleInput_2, spelled
 // with an escape: a later doubleInput must not be renamed to that.
 {
@@ -721,4 +747,4 @@ for (const [name, js] of [
     ]));
   }
 }
-console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');
+console.log('wrote struct_layers.pdf struct_layers_b.pdf struct_forms.pdf struct_paths.pdf struct_ocrform.pdf struct_ocannot.pdf struct_kids.pdf struct_ocrline.pdf struct_noap.pdf struct_calc_a.pdf struct_calc_b.pdf struct_buttons.pdf struct_mixedap.pdf struct_docjs_a.pdf struct_docjs_b.pdf struct_js_a.pdf struct_js_b.pdf struct_ocrink.pdf struct_jsx_a.pdf struct_jsx_b.pdf struct_dest_a.pdf struct_dest_b.pdf struct_ocrgray.pdf struct_quote.pdf struct_jsy_b.pdf struct_jsz.pdf struct_remote.pdf struct_ocrlines.pdf struct_ocrskew.pdf struct_ocrlight.pdf struct_ocrband.pdf struct_ocrrot.pdf struct_ocrnear_8.pdf struct_ocrnear_11.pdf struct_scope_a.pdf struct_scope_b.pdf struct_scope_c.pdf struct_accent.pdf struct_type3.pdf struct_tjcomment.pdf struct_type3_shear.pdf struct_type3_skew.pdf struct_stroke.pdf struct_bail_*.pdf struct_esc_a.pdf struct_arr_b.pdf struct_dynfield_b.pdf struct_tplfield_b.pdf struct_obs_*.pdf struct_reset_a/b/c.pdf struct_comma_a/b/c.pdf struct_tplsum_b.pdf struct_resetoa_a.pdf struct_evalreset_a.pdf struct_adobergb.png struct_gray8.png struct_gray16.png');

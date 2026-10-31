@@ -159,6 +159,49 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   if (rs.js.helpers !== 'function clearA(){ this.resetForm(["input"]); }' || rs.js['helpers (2)'] !== 'function clearB(){ this.resetForm(["input_2", "other"]); }' || rs.js['helpers (3)'] !== 'function clearC(){ this.resetForm(); }' || !rsWarned) throw new Error('resetForm() not limited to its document: ' + JSON.stringify(rs.js) + ' warned ' + rsWarned);
   await t.close();
 
+  // ... and a field baked away by an edit isn't listed
+  t = await launch('test/fixtures/struct_reset_a.pdf');
+  await addSource(t, fx('struct_reset_b.pdf'));
+  const k = (await t.eval(() => window.__ls.doc.pages[1].width)) / 400;
+  await addPatches(t, 1, [{ x: 40 * k, y: 115 * k, w: 120 * k, h: 40 * k }]); // over 'other' (pdf y 250-280)
+  out = '/tmp/ls_s58resetbaked.pdf';
+  await t.save(out);
+  const rb = docjs(out);
+  if (rb.js['helpers (2)'] !== 'function clearB(){ this.resetForm(["input_2"]); }' || 'other' in rb.fields) throw new Error('baked field still reset: ' + JSON.stringify(rb));
+  await t.close();
+
+  // and in every action of the first document: open action, page open action, link
+  t = await launch('test/fixtures/struct_resetoa_a.pdf');
+  await addSource(t, fx('struct_reset_b.pdf'));
+  out = '/tmp/ls_s58resetoa.pdf';
+  await t.save(out);
+  const oa = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);pg=p.pages[0].obj
+print(json.dumps([str(p.Root.OpenAction.JS),str(pg.AA.O.JS),[str(a.A.JS) for a in pg.Annots if a.Subtype=='/Link'][0]]))`, out);
+  if (oa.join('|') !== Array(3).fill('this.resetForm(["input"]);').join('|')) throw new Error('first document actions not kept to its fields: ' + JSON.stringify(oa));
+  await t.close();
+
+  // the first document's scripts are checked too once another brings a form
+  // (alone, nothing is said)
+  for (const merge of [false, true]) {
+    t = await launch('test/fixtures/struct_evalreset_a.pdf');
+    if (merge) await addSource(t, fx('struct_reset_b.pdf'));
+    out = '/tmp/ls_s58evalreset.pdf';
+    await t.save(out);
+    const warned = t.logs.some((l) => /Combined form scripts may affect the other combined forms/.test(l));
+    if (warned !== merge) throw new Error(`eval reset in the first document, merged ${merge}: warned ${warned}`);
+    await t.close();
+  }
+
+  // a template field list is a list too
+  t = await launch('test/fixtures/struct_scope_a.pdf');
+  await addSource(t, fx('struct_tplsum_b.pdf'));
+  out = '/tmp/ls_s58tplsum.pdf';
+  await t.save(out);
+  const ts = docjs(out);
+  if (ts.fields.total !== 'AFSimple_Calculate("SUM", `output_2,other`);') throw new Error('template field list not followed: ' + JSON.stringify(ts.fields));
+  await t.close();
+
   // a field name with a comma is one name to getField; in an AFSimple_Calculate
   // string list it can't be told apart: Save warns
   for (const [file, want, warn] of [['struct_comma_b.pdf', 'event.value = this.getField("input,other_2").value;', false], ['struct_comma_c.pdf', 'AFSimple_Calculate("SUM", "input,other");', true]]) {

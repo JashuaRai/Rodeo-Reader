@@ -996,9 +996,10 @@ async function finishCatalog(st, doc, flatten) {
     const clash = [...mine].filter((f) => declared.has(f));
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can
-    // observe of a renamed name is the same either way
-    if (s !== main) {
-      const all = scriptsOf(s).map(jsAnalyze);
+    // observe of a renamed name is the same either way; the first source's
+    // too when another brings a form (its scripts then act on a combined form)
+    if (s !== main || used.some((x) => x !== s && x.af)) {
+      const all = scriptsOf(s, s === main).map(jsAnalyze);
       s.scriptWhy = all.some((x) => !x) ? 'a script that does not parse'
         : all.find((x) => x.unsafe)?.unsafe
         || (all.some((x) => [...x.declared].some((f) => VIEWER_NAMES.has(f))) ? 'it redefines a name the viewer provides'
@@ -1039,8 +1040,8 @@ async function finishCatalog(st, doc, flatten) {
     st.warnings.push(msg);
   };
   for (const s of used) {
-    s.resetAll = combined ? [] : null;
     s.formWarned = false;
+    s.fields = [];
     if (!s.af) continue;
     const onPages = new Set();
     for (const i of s.copied) for (const r of items(s.pages[i].node.Annots())) onPages.add(String(r));
@@ -1074,15 +1075,7 @@ async function finishCatalog(st, doc, flatten) {
     }
     s.renamed = renamed;
     s.own = own;
-    if (combined) s.resetAll = [...own].map((t) => renamed.get(t) ?? t);
-    if (renamed.size || s.fnRenamed?.size || combined) warnScripts(s, renameInScripts(ctx, fields, renamed, own, s.fnRenamed, s.resetAll));
-    // scripts outside the subset (one that builds a field name at run time,
-    // reads event.targetName, ...) may still see the old field names
-    if (renamed.size && s.scriptWhy && !s.warned) {
-      const msg = `Combined form fields were renamed (${[...renamed.keys()].join(', ')}), but a script may not follow: ${s.scriptWhy}`;
-      console.warn(msg);
-      st.warnings.push(msg);
-    }
+    s.fields = fields;
     if (!form) {
       const af = s.af.clone();
       for (const k of ['Fields', 'CO', 'XFA']) af.delete(N(k)); // an XFA form would replace the edited pages in Acrobat
@@ -1101,10 +1094,10 @@ async function finishCatalog(st, doc, flatten) {
       }
     }
   }
+  const kept = new Set();
   if (form) {
     // widgets must sit on an output page: flattened ones and ones on pages left out go
     const onOut = new Set(out.getPages().flatMap((p) => items(p.node.Annots()).map(String)));
-    const kept = new Set();
     const prune = (r) => {
       const f = ctx.lookup(r);
       const kids = f?.lookup?.(N('Kids'));
@@ -1122,6 +1115,31 @@ async function finishCatalog(st, doc, flatten) {
     const order = co.filter((r) => kept.has(String(r)));
     if (hadCO) form.set(N('CO'), ctx.obj(order));
     cat.set(N('AcroForm'), ctx.register(form));
+  }
+
+  // every source's scripts, wherever they are (fields and widgets, page
+  // actions, annotations and links, the first source's open and document
+  // actions; named scripts below): renamed fields and globals followed, and
+  // resetForm() kept to the source's own fields (those left after pruning);
+  // Save says what can't follow
+  const pagesOf = new Map();
+  for (const p of out.getPages()) {
+    const s = st.pageSrc.get(String(p.ref));
+    if (s) pagesOf.set(s, [...(pagesOf.get(s) || []), p.node]);
+  }
+  for (const s of used) {
+    s.seen = new Set();
+    s.resetAll = combined ? s.fields.filter((r) => kept.has(String(r))).map((r) => ctx.lookup(r).lookup(N('T')).decodeText()) : null;
+    const refs = [...s.fields, ...(pagesOf.get(s) || []).flatMap((node) => [node, ...items(node.Annots())])];
+    if (s === main) refs.push(cat, ...(cat.lookup(N('OpenAction')) instanceof PDFDict ? [cat.get(N('OpenAction'))] : []));
+    if (s.renamed?.size || s.fnRenamed?.size || combined) warnScripts(s, renameInScripts(ctx, refs, s.renamed || new Map(), s.own || new Set(), s.fnRenamed, s.resetAll, s.seen));
+    // scripts outside the subset (one that builds a field name at run time,
+    // reads event.targetName, resets through eval, ...)
+    const msg = !s.scriptWhy || s.warned ? null
+      : s.renamed?.size ? `Combined form fields were renamed (${[...s.renamed.keys()].join(', ')}), but a script may not follow: ${s.scriptWhy}`
+      : combined && used.some((x) => x !== s && x.af) ? `Combined form scripts may affect the other combined forms: ${s.scriptWhy}`
+      : null;
+    if (msg) console.warn(msg), st.warnings.push(msg), (s.warned = true);
   }
 
   // name trees of every source in one (destinations, document JavaScript,
@@ -1153,7 +1171,7 @@ async function finishCatalog(st, doc, flatten) {
         if (!trees.has(kind)) trees.set(kind, new Map());
         for (const [k, v] of nameTree(s.pdf.context, tree)) {
           const val = s.copier.copy(v);
-          if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size || s.resetAll)) warnScripts(s, renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed, s.resetAll));
+          if (kind === 'JavaScript' && (s.renamed?.size || s.fnRenamed?.size || s.resetAll)) warnScripts(s, renameInScripts(ctx, [val], s.renamed || new Map(), s.own || new Set(), s.fnRenamed, s.resetAll, s.seen));
           add(trees.get(kind), k, val, kind === 'Dests' ? s.destRenamed.str : null);
         }
       }
@@ -1236,7 +1254,7 @@ const VIEWER_NAMES = new Set(['arguments', 'eval', 'event', 'app', 'console', 'g
 
 // Script text of every JavaScript action of a source: document scripts,
 // field and widget actions, other annotation actions.
-function scriptsOf(s) {
+function scriptsOf(s, withCatalog = false) {
   const ctx = s.pdf.context, out = [], seen = new Set();
   const action = (r) => {
     const a = ctx.lookup(r);
@@ -1257,7 +1275,12 @@ function scriptsOf(s) {
   };
   for (const [, v] of nameTree(ctx, s.pdf.catalog.lookupMaybe(N('Names'), PDFDict)?.get(N('JavaScript')))) action(v);
   items(s.af?.lookup(N('Fields'))).forEach(holder);
-  for (const p of s.pages) items(p.node.Annots()).forEach(holder);
+  for (const p of s.pages) holder(p.ref), items(p.node.Annots()).forEach(holder); // (page /AA, annotations)
+  // the first source's open and document actions are kept too
+  if (withCatalog) {
+    if (s.pdf.catalog.lookup(N('OpenAction')) instanceof PDFDict) action(s.pdf.catalog.get(N('OpenAction')));
+    holder(s.pdf.catalog);
+  }
   return out;
 }
 
@@ -1309,8 +1332,9 @@ function nameTree(ctx, node, out = [], seen = new Set()) {
 // Rewrite the scripts of fields / actions `refs` of a source for its renamed
 // fields (`renamed`, its own field names `own`) and globals (`fns`). In a
 // combined form `resetAll` lists the source's own fields (renamed) for its
-// resetForm() with no list. Returns what scripts may not follow.
-function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = null) {
+// resetForm() with no list; `seen`, shared by a source's calls, keeps an
+// action from being rewritten twice. Returns what scripts may not follow.
+function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = null, seen = new Set()) {
   const issues = [];
   const swap = (body, kind) => {
     if (kind === 'all') {
@@ -1334,7 +1358,6 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
     }).join(',');
   };
   const fix = (js) => jsRewrite(js, fns, swap);
-  const seen = new Set();
   const action = (ref) => {
     const a = ctx.lookup(ref);
     if (!(a instanceof PDFDict) || seen.has(a)) return;

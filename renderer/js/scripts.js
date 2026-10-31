@@ -643,7 +643,7 @@ export function jsRewrite(src, names, fields) {
           edits.set(n.start, { end: n.end, text: q + r.replace(/\\/g, '\\\\').replaceAll(q, '\\' + q) + q });
         }
       } else if (n?.type === 'TemplateLiteral' && !n.expressions.length) {
-        const r = fields(n.quasis[0].value.cooked, 'one');
+        const r = fields(n.quasis[0].value.cooked, kind);
         if (r != null) edits.set(n.start, { end: n.end, text: '`' + r.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`' });
       } else if (n?.type === 'ArrayExpression' || (n?.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === 'Array')) (n.elements || n.arguments).forEach((e) => literal(e, 'one'));
     };
