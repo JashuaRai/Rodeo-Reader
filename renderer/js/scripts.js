@@ -603,18 +603,23 @@ export function jsDocUnsafe(all, clash) {
   return '';
 }
 
-// An expression that reads, calls and throws nothing: literals and operators,
-// arrays and objects of them.
+// An expression that reads, calls and throws nothing: a primitive (see
+// primitive), or an array or object literal of primitives and such literals
+// as a whole (never an operand: coercing an object runs its toString).
 function constant(e) {
+  if (e.type === 'ArrayExpression') return e.elements.every((x) => x && constant(x));
+  if (e.type === 'ObjectExpression') return e.properties.every((p) => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && !p.shorthand && (p.key.name ?? p.key.value) !== '__proto__' && constant(p.value));
+  return primitive(e);
+}
+// Number, string, boolean and null literals, and operators over them only.
+function primitive(e) {
   switch (e.type) {
-    case 'Literal': return !e.bigint;
+    case 'Literal': return e.value === null || ['number', 'string', 'boolean'].includes(typeof e.value);
     case 'TemplateLiteral': return !e.expressions.length;
-    case 'UnaryExpression': return e.operator !== 'delete' && constant(e.argument);
-    case 'BinaryExpression': return e.operator !== 'in' && e.operator !== 'instanceof' && constant(e.left) && constant(e.right);
-    case 'LogicalExpression': return constant(e.left) && constant(e.right);
-    case 'ConditionalExpression': return constant(e.test) && constant(e.consequent) && constant(e.alternate);
-    case 'ArrayExpression': return e.elements.every((x) => x && constant(x));
-    case 'ObjectExpression': return e.properties.every((p) => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && !p.shorthand && constant(p.value));
+    case 'UnaryExpression': return e.operator !== 'delete' && primitive(e.argument);
+    case 'BinaryExpression': return e.operator !== 'in' && e.operator !== 'instanceof' && primitive(e.left) && primitive(e.right);
+    case 'LogicalExpression': return primitive(e.left) && primitive(e.right);
+    case 'ConditionalExpression': return primitive(e.test) && primitive(e.consequent) && primitive(e.alternate);
     default: return false;
   }
 }

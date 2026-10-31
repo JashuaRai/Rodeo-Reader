@@ -990,11 +990,19 @@ async function finishCatalog(st, doc, flatten) {
   // names earlier sources declare, and read without declaring them
   const declared = new Set(), freeRead = new Set();
   const conflicts = [];
+  const scripts = new Map(sources.map((s) => {
+    const texts = scriptsOf(s, s === main);
+    return [s, { texts, all: texts.map(jsAnalyze) }];
+  }));
+  // any source's document-level script that can start calculations, or any
+  // form with NeedAppearances (formatting may run as it opens), can run a
+  // field's script before any other source's var is set: no var is renamed
+  const unsettled = [...scripts.values()].some(({ texts, all }) => all.some((x, i) => texts.kinds[i] !== 'event' && x?.triggers)) || sources.some((s) => !!s.af?.lookup(N('NeedAppearances'))?.asBoolean?.());
   for (const s of sources) {
     // the globals it declares, in any script it brings (a field's calculation
     // or an open action shares the document's namespace too), and the ones it
     // reads that none of its scripts declare
-    const texts = scriptsOf(s, s === main), all = texts.map(jsAnalyze);
+    const { texts, all } = scripts.get(s);
     const mine = new Set(all.flatMap((x) => [...(x?.declared ?? [])]));
     const free = new Set(all.flatMap((x) => [...(x?.globalReads ?? [])]).filter((f) => !mine.has(f)));
     s.fnRenamed = new Map();
@@ -1012,13 +1020,11 @@ async function finishCatalog(st, doc, flatten) {
     // reads it, as the viewer's own (a host property a var would keep) can't
     // follow, whatever order the viewer runs scripts in: see unsafeDecl in
     // scripts.js; a var only in a document script, which no other document
-    // script or document/page action mentions, in a source whose
-    // document-level scripts start no calculations and with no
-    // NeedAppearances (formatting may run as it opens); fields' scripts may
-    // read it, they run once document scripts are loaded
+    // script or document/page action mentions (and with nothing unsettled,
+    // above); fields' scripts may read it, they run once document scripts
+    // are loaded
     const docLevel = (i) => texts.kinds[i] !== 'event';
     const mentions = (x, f) => !!x && (x.globalReads.has(f) || x.declared.has(f));
-    const unsettled = all.some((x, i) => docLevel(i) && x?.triggers) || !!s.af?.lookup(N('NeedAppearances'))?.asBoolean?.();
     const risky = renaming.filter((f) => all.some((x) => x?.unsafeDecl.has(f)) || all.some((x, i) => x?.varDecl.has(f) && (texts.kinds[i] !== 'named' || unsettled || all.some((y, k) => k !== i && docLevel(k) && mentions(y, f)))));
     // a later source's scripts are checked whether its names clash or not:
     // its fields may be renamed too (forms below), and what a script can

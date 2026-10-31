@@ -288,6 +288,18 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   }
   await t.close();
 
+  // ... unless another source's document script starts calculations or its
+  // form has NeedAppearances: they can run this one's before it is set
+  for (const first of ['struct_taxtrig_a.pdf', 'struct_taxneed_a.pdf']) {
+    t = await launch('test/fixtures/' + first);
+    await addSource(t, fx('struct_tax_b.pdf'));
+    out = '/tmp/ls_s58taxother.pdf';
+    await t.save(out);
+    const to = JSON.stringify(docjs(out));
+    if (to.includes('TAX_2') || !t.logs.some((l) => /Combined form scripts may conflict: TAX/.test(l))) throw new Error(`${first} + struct_tax_b.pdf: ${to}`);
+    await t.close();
+  }
+
   // a standard name one document binds (var Math;) isn't renamed in either:
   // Save warns
   for (const [first, second, name] of [['struct_stdmath_a.pdf', 'struct_stdmath_b.pdf', 'Math'], ['struct_stdmath_b.pdf', 'struct_stdmath_a.pdf', 'Math'], ['struct_stdparse_a.pdf', 'struct_stdparse_b.pdf', 'parseInt'], ...['Intl', 'Uint8Array', 'WeakRef', 'border', 'position', 'cursor'].flatMap((g) => [[`struct_std${g}_a.pdf`, `struct_std${g}_b.pdf`, g], [`struct_std${g}_b.pdf`, `struct_std${g}_a.pdf`, g]])]) {
@@ -437,7 +449,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'calcnow', 'fieldwritefirst', 'purethrow', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'calcnow', 'fieldwritefirst', 'purethrow', 'coerceprefix', 'coerceunary', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;
