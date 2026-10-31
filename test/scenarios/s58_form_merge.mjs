@@ -119,6 +119,20 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   if (arr.js['helpers (2)'] !== 'function f_2(){ var fl = this.getField("output_2"); var a = fl.getArray(); var total = 0; for (var i = 0; i < a.length; i++) total += a[i].value; return total; }' || arr.fields.output_2 !== 'event.value = f_2();' || t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('getArray() loop not renamed: ' + JSON.stringify(arr));
   await t.close();
 
+  // field names a script builds at run time can't follow a renamed field:
+  // Save warns, also when no script name clashes; literal ones follow, also
+  // in a template and a resetForm list
+  for (const [file, want] of [['struct_dynfield_b.pdf', 'var k = "output"; function show(){ return getField(k).value; }'], ['struct_tplfield_b.pdf', 'function show(){ return getField(`output_2`).value; } function clear(){ this.resetForm(["output_2"]); }']]) {
+    t = await launch('test/fixtures/struct_scope_a.pdf');
+    await addSource(t, fx(file));
+    out = '/tmp/ls_s58' + file;
+    await t.save(out);
+    const got = docjs(out);
+    const warned = t.logs.some((l) => /Combined form fields were renamed \(output\), but a script may not follow: getField\(\.\.\.\) with a computed name/.test(l));
+    if (got.js['helpers (2)'] !== want || warned !== file.startsWith('struct_dyn') || t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error(`${file}: ${JSON.stringify(got.js)} warned ${warned}`);
+    await t.close();
+  }
+
   // a clashing toString (a name objects look up themselves) is not renamed
   t = await launch('test/fixtures/struct_bail_reserved.pdf');
   await addSource(t, fx('struct_bail_reserved.pdf'));
@@ -221,7 +235,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   // in scripts outside the subset the renamer handles no identifier changes,
   // only getField("output") follows the renamed field, with a warning; through
   // Save (commands.save) it's a message that stays up
-  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'targetname', 'alerttarget', 'eventunknown']) {
+  for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
     out = `/tmp/ls_s58_bail_${name}.pdf`;

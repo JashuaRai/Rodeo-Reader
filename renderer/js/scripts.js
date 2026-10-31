@@ -271,6 +271,7 @@ function outsideSubset(ast, src, okField = new Set(), okArray = new Set()) {
         if (fieldCall(n) && !okField.has(n)) no('a field used other than for its value or a field method');
         // an array of fields only to take an element or its length
         if (arrayCall(n) && !okArray.has(n)) no('a field array used other than for an element or its length');
+        no(fieldNamesIssue(n));
         break;
       case 'MemberExpression':
         if (!n.computed && (n.property.name === 'value' || n.property.name === 'valueAsString')) okField.add(n.object);
@@ -473,6 +474,33 @@ function docCall(e, m) {
   return f.type === 'MemberExpression' && !f.computed && f.property.name === m && docReceiver(f.object) !== null;
 }
 
+// Field names a call takes must be literal strings, so they can follow a
+// renamed field (see jsRewrite): getField("a"), resetForm(["a", "b"]),
+// AFSimple_Calculate("SUM", new Array("a", "b")). Why call `n` breaks that, or ''.
+const fieldName = (n) => (n?.type === 'Literal' && typeof n.value === 'string') || (n?.type === 'TemplateLiteral' && !n.expressions.length);
+const nameList = (n) => (n?.type === 'ArrayExpression' || (n?.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === 'Array') ? n.elements || n.arguments : null);
+const fieldNames = (n) => fieldName(n) || !!nameList(n)?.every(fieldName);
+function fieldNamesIssue(n) {
+  const c = n.callee, a = n.arguments;
+  const fn = c.type === 'Identifier' ? c.name : c.type === 'MemberExpression' && !c.computed ? c.property.name : null;
+  if (fn === 'getField' && !(a.length === 1 && fieldName(a[0]))) return 'getField(...) with a computed name';
+  if (fn === 'resetForm' && !(a.length === 0 || (a.length === 1 && fieldNames(a[0])))) return 'resetForm(...) with computed names';
+  if (fn === 'AFSimple_Calculate' && !(a.length === 2 && fieldName(a[0]) && fieldNames(a[1]))) return 'AFSimple_Calculate(...) with computed names';
+  return '';
+}
+// Why field names in script `src` may not follow renamed fields, or ''.
+export function jsFieldNamesIssue(src) {
+  const ast = jsParse(src);
+  if (!ast) return 'a script that does not parse';
+  let why = '';
+  const visit = (n) => {
+    if (n.type === 'CallExpression') why ||= fieldNamesIssue(n);
+    children(n).forEach(visit);
+  };
+  visit(ast);
+  return why;
+}
+
 // Why a later document's scripts (jsAnalyze results, all of them) can't be
 // renamed for its clashing global names `clash`, or ''.
 export function jsDocUnsafe(all, clash) {
@@ -595,7 +623,7 @@ export function jsIdentifiers(src) {
 // Rewrite a script for a renamed document: identifiers that resolve to the
 // global scope and are in `names` (old -> new; a {shorthand} property becomes
 // {name: newName} so its key stays), and field names in the string arguments
-// of getField(...) and the field lists of AFSimple_Calculate(...) by `fields`
+// of getField(...) and the field lists of resetForm(...) and AFSimple_Calculate(...) by `fields`
 // (a function returning the new text of a string, or null to leave it).
 // Unparseable scripts come back unchanged.
 export function jsRewrite(src, names, fields) {
@@ -620,12 +648,15 @@ export function jsRewrite(src, names, fields) {
           const q = n.raw[0];
           edits.set(n.start, { end: n.end, text: q + r.replace(/\\/g, '\\\\').replaceAll(q, '\\' + q) + q });
         }
+      } else if (n?.type === 'TemplateLiteral' && !n.expressions.length) {
+        const r = fields(n.quasis[0].value.cooked);
+        if (r != null) edits.set(n.start, { end: n.end, text: '`' + r.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`' });
       } else if (n?.type === 'ArrayExpression' || (n?.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === 'Array')) (n.elements || n.arguments).forEach(literal);
     };
     const calls = (n) => {
       if (n.type === 'CallExpression') {
         const c = n.callee, fn = c.type === 'Identifier' ? c.name : c.type === 'MemberExpression' && !c.computed ? c.property.name : null;
-        if (fn === 'getField') literal(n.arguments[0]);
+        if (fn === 'getField' || fn === 'resetForm') literal(n.arguments[0]);
         else if (fn === 'AFSimple_Calculate') n.arguments.slice(1).forEach(literal); // the first is the operation ("SUM")
       }
       children(n).forEach(calls);

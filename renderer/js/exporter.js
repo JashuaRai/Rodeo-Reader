@@ -7,7 +7,7 @@ import {
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
-import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsRewrite } from './scripts.js';
+import { jsAnalyze, jsDocUnsafe, jsFieldNamesIssue, jsIdentifiers, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
@@ -1057,6 +1057,13 @@ async function finishCatalog(st, doc, flatten) {
     s.renamed = renamed;
     s.own = own;
     if (renamed.size || s.fnRenamed?.size) renameInScripts(ctx, fields, renamed, own, s.fnRenamed);
+    // a script that builds field names at run time keeps reaching the old ones
+    const dyn = renamed.size && scriptsOf(s).map(jsFieldNamesIssue).find(Boolean);
+    if (dyn) {
+      const msg = `Combined form fields were renamed (${[...renamed.keys()].join(', ')}), but a script may not follow: ${dyn}`;
+      console.warn(msg);
+      st.warnings.push(msg);
+    }
     if (!form) {
       const af = s.af.clone();
       for (const k of ['Fields', 'CO', 'XFA']) af.delete(N(k)); // an XFA form would replace the edited pages in Acrobat
