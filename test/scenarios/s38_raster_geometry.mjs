@@ -185,9 +185,12 @@ src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.
 clear=Stream(p,bytes([0])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8)
 hi=Stream(p,bytes([245])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8,SMask=clear)
 font=Dictionary(Type=Name.Font,Subtype=Name.Type1,BaseFont=Name.Helvetica)
-def gs(level):
-  form=Stream(p,b'%d g 0 0 612 792 re f' % level,Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=Dictionary(),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
-  return Dictionary(SMask=Dictionary(S=Name.Luminosity,G=form))
+def gs(level,bbox=(0,0,612,792),matrix=None,bc=None,content=None):
+  form=Stream(p,content if content is not None else b'%d g 0 0 612 792 re f' % level,Type=Name.XObject,Subtype=Name.Form,BBox=Array(list(bbox)),Resources=Dictionary(),Group=Dictionary(S=Name.Transparency,CS=Name.DeviceGray))
+  if matrix: form.Matrix=Array(matrix)
+  sm=Dictionary(S=Name.Luminosity,G=form)
+  if bc is not None: sm.BC=Array([bc])
+  return Dictionary(SMask=sm)
 scan=b'q 612 0 0 792 0 0 cm /Im Do Q '
 text=b'BT /F 24 Tf 70 600 Td (VECTOR FORM LABEL) Tj ET '
 pages=[b'q /White gs 612 0 0 792 0 0 cm /Im Do Q',  # 0 scan under an all-white luminosity mask
@@ -195,9 +198,12 @@ pages=[b'q /White gs 612 0 0 792 0 0 cm /Im Do Q',  # 0 scan under an all-white 
  scan+b'q 612 0 0 792 0 0 cm /Hi Do Q',            # 2 a 300 dpi layer with alpha 0 over the 150 dpi scan
  b'q 612 0 0 792 0 0 cm /Hi Do Q',                 # 3 only that invisible layer
  scan+b'q /White gs '+text+b'Q',                   # 4 vector text under a white mask: visible
- scan+b'q /Black gs '+text+b'Q']                   # 5 under a black one: not
+ scan+b'q /Black gs '+text+b'Q',                   # 5 under a black one: not
+ b'q /Scaled gs 612 0 0 792 0 0 cm /Im Do Q',      # 6 scan under a white mask drawn at half size and scaled 2x by its form matrix
+ b'q /WhiteBC gs 612 0 0 792 0 0 cm /Im Do Q',     # 7 scan under an empty mask with a white backdrop
+ scan+b'q /Left gs 612 0 0 792 0 0 cm /Hi2 Do Q']  # 8 a visible 300 dpi layer masked to the left half (the mask's bbox)
 for c in pages:
-  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im,Hi=hi),Font=Dictionary(F=font),ExtGState=Dictionary(White=gs(1),Black=gs(0))); pg.Contents=Stream(p,c)
+  pg=p.add_blank_page(page_size=(612,792)); pg.Resources=Dictionary(XObject=Dictionary(Im=im,Hi=hi,Hi2=Stream(p,bytes([160])*2550*3300,Type=Name.XObject,Subtype=Name.Image,Width=2550,Height=3300,ColorSpace=Name.DeviceGray,BitsPerComponent=8)),Font=Dictionary(F=font),ExtGState=Dictionary(White=gs(1),Black=gs(0),Scaled=gs(1,(0,0,306,396),[2,0,0,2,0,0],content=b'1 g 0 0 306 396 re f'),WhiteBC=gs(1,bc=1,content=b''),Left=gs(1,(0,0,306,792)))); pg.Contents=Stream(p,c)
 p.save('${SM}'); print(json.dumps(1))`);
   const w = await launch(SM);
   const sm = await w.eval(async () => {
@@ -210,7 +216,8 @@ p.save('${SM}'); print(json.dumps(1))`);
       a.setSelection(p, maskFromRect(Math.round(70 * s), Math.round(170 * s), Math.round(250 * s), Math.round(28 * s)));
       const o = await a.liftSelection(true);
       p.objects = [];
-      out.push({ scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), local: Math.round((R.rasterScaleAt(p, { x: 70, y: 170, w: 250, h: 28 }) || 0) * 72) });
+      out.push({ scan: p.scan, scanDpi: Math.round((p.scanScale || 0) * 72), lift: Math.round((o.canvas.width / o.w) * 72), local: Math.round((R.rasterScaleAt(p, { x: 70, y: 170, w: 250, h: 28 }) || 0) * 72),
+        left: Math.round((R.rasterScaleAt(p, { x: 80, y: 400, w: 80, h: 40 }) || 0) * 72), right: Math.round((R.rasterScaleAt(p, { x: 400, y: 400, w: 80, h: 40 }) || 0) * 72) });
     }
     return out;
   });
@@ -221,5 +228,30 @@ p.save('${SM}'); print(json.dumps(1))`);
   assert(!sm[3].scan && sm[3].local === 0, 'an invisible image counts as raster');
   assert(sm[4].lift === 576 && sm[4].local === 0, 'vector text under a white soft mask lost its protection');
   assert(sm[5].lift === 150 && sm[5].local === 150, 'vector text under a black soft mask (invisible) still protects');
+  assert(sm[6].scan && sm[6].scanDpi === 150, 'a scan under a scaled (form matrix) white soft mask is no longer a scan: ' + JSON.stringify(sm[6]));
+  assert(sm[7].scan && sm[7].scanDpi === 150, 'a scan under a soft mask with a white backdrop is no longer a scan');
+  assert(sm[8].left === 300 && sm[8].right === 150, `a layer masked to the left half sets the right half's resolution: ${sm[8].left} / ${sm[8].right}`);
+
+  await w.close();
+
+  // closing a tab destroys its document (its decoded images close), and an
+  // analysis of a page of a destroyed document settles instead of hanging
+  const z = await launch(SM);
+  const closed = await z.eval(async () => {
+    const a = window.__ls, R = await import('./js/render.js'), pp = a.doc.pages[0].pdfPage, { OPS } = await import('./js/pdfengine.js');
+    const ol = await pp.getOperatorList({ intent: 'any' });
+    const id = ol.argsArray[ol.fnArray.indexOf(OPS.paintImageXObject)][0];
+    const img = await new Promise((r) => (String(id).startsWith('g_') ? pp.commonObjs : pp.objs).get(id, r));
+    const late = { source: { type: 'pdf' }, pdfPage: a.doc.pages[2].pdfPage, width: 612, height: 792, workScale: 4, ptPerUnit: 1 };
+    const timeout = (ms) => new Promise((r) => setTimeout(() => r('pending'), ms));
+    const close = await Promise.race([a.run('closeTab').then(() => 'closed'), timeout(10000)]);
+    const settled = await Promise.race([R.rasterInfo(late).then(() => 'settled', () => 'settled'), timeout(5000)]);
+    const f = img.bitmap;
+    return { close, settled, frame: f ? String(f.format ?? f.width) : 'none', frameClosed: !f || f.format === null || f.codedWidth === 0 || f.width === 0 };
+  });
+  console.log('tab close', JSON.stringify(closed));
+  assert(closed.close === 'closed', 'closing the tab did not finish');
+  assert(closed.settled === 'settled', 'analysis of a destroyed document stays pending');
+  assert(closed.frameClosed, 'decoded images stay open after the tab closed: ' + closed.frame);
   console.log('s38 ok');
 };

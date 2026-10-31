@@ -845,7 +845,8 @@ async function closeTabNow(t) {
   if (i < 0) return true;
   tabs.splice(i, 1);
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
-  for (const src of t.doc?.sources || []) src.pdf?.destroy?.();
+  // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
+  for (const src of t.doc?.sources || []) src.pdf?.loadingTask?.destroy?.();
   return true;
 }
 function cycleTab(step) {

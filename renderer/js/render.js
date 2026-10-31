@@ -107,8 +107,21 @@ export function rasterInfo(page) {
 }
 
 async function pdfRaster(pp) {
+  // A page or document destroyed meanwhile (tab closed) may never answer:
+  // then the analysis settles as "nothing here" instead of staying pending.
+  let poll = 0;
+  const gone = new Promise((r) => (poll = setInterval(() => (pp.destroyed || pp._transport?.loadingTask?.destroyed) && r(null), 250)));
+  try {
+    return await pdfRasterOf(pp, gone);
+  } finally {
+    clearInterval(poll);
+  }
+}
+async function pdfRasterOf(pp, gone) {
   // its own intent, so it never disturbs the display render's operator list
-  const { fnArray, argsArray } = await pp.getOperatorList({ intent: 'any' });
+  const ol = await Promise.race([pp.getOperatorList({ intent: 'any' }), gone]);
+  if (!ol) return { images: [], vectorText: [], vectorInk: null };
+  const { fnArray, argsArray } = ol;
   const vp = baseViewport(pp).transform;
   const images = [], vectorText = [];
   const quad = (m, x0, y0, x1, y1) => {
@@ -171,7 +184,7 @@ async function pdfRaster(pp) {
     if (f !== OPS.paintImageXObject || imageData.has(argsArray[i][0])) return null;
     const id = argsArray[i][0], objs = String(id).startsWith('g_') ? pp.commonObjs : pp.objs;
     imageData.set(id, null);
-    return new Promise((r) => objs.get(id, r)).then((o) => imageData.set(id, o || null), () => {});
+    return Promise.race([new Promise((r) => objs.get(id, r)), gone]).then((o) => imageData.set(id, o || null), () => {});
   }));
   const imageObject = (id) => imageData.get(id) || null;
   // an image's pixels as something drawImage takes, or null if pdf.js gave none
@@ -265,6 +278,18 @@ async function pdfRaster(pp) {
     if (inked && !stencil && normal()) onMask(t, (c) => paint(c), true);
   };
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
+  // pdf.js hands matrices and boxes over as plain or typed arrays
+  const isList = (v, n) => (Array.isArray(v) || ArrayBuffer.isView(v)) && v.length === n;
+  // a form's or group's own matrix and bbox (the bbox clips what it paints)
+  const enterForm = (matrix, bbox) => {
+    if (isList(matrix, 6)) st = { ...st, ctm: Util.transform(st.ctm, matrix) };
+    if (isList(bbox, 4)) {
+      clipTo(quad(st.ctm, bbox[0], bbox[1], bbox[2], bbox[3]));
+      const r = new Path2D();
+      r.rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
+      clipPath(r);
+    }
+  };
   const clipPath = (path, rule = 'nonzero') => {
     const t = Util.transform(vp, st.ctm);
     st = { ...st, clipPaths: [...st.clipPaths, { path, t, rule }] };
@@ -287,16 +312,14 @@ async function pdfRaster(pp) {
     else if (f === OPS.transform) st = { ...st, ctm: Util.transform(st.ctm, a) };
     else if (f === OPS.paintFormXObjectBegin) {
       stack.push(st);
-      if (Array.isArray(a[0])) st = { ...st, ctm: Util.transform(st.ctm, a[0]) };
-      if (a[1]?.length === 4) {
-        clipTo(quad(st.ctm, a[1][0], a[1][1], a[1][2], a[1][3]));
-        const r = new Path2D();
-        r.rect(a[1][0], a[1][1], a[1][2] - a[1][0], a[1][3] - a[1][1]);
-        clipPath(r);
-      }
+      enterForm(a[0], a[1]);
     } else if (f === OPS.paintFormXObjectEnd) st = stack.pop() || st;
     else if (annot) continue;
     else if (f === OPS.beginGroup) {
+      // a transparency group's form: its matrix and bbox come with the group
+      // (its paintFormXObjectBegin has neither)
+      stack.push(st);
+      enterForm(a[0]?.matrix, a[0]?.bbox);
       if (maskMode) maskMode.depth++;
       else if (a[0]?.smask) {
         const canvas = makeCanvas(mask.width, mask.height), ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -305,6 +328,8 @@ async function pdfRaster(pp) {
         maskMode = { canvas, ctx, luminosity, depth: 0 };
       }
     } else if (f === OPS.endGroup) {
+      st = stack.pop() || st;
+      // outside its bbox the mask stays the backdrop (luminosity) or clear (alpha)
       if (maskMode && maskMode.depth-- === 0) (lastMask = maskOf(maskMode)), (maskMode = null);
     } else if (f === OPS.setLineWidth) st = { ...st, lw: a[0] };
     else if (f === OPS.setFillRGBColor) st = { ...st, fill: a[0] };
@@ -364,7 +389,7 @@ async function pdfRaster(pp) {
     else if (f === OPS.paintImageMaskXObject) image(a[0]?.width, a[0]?.height, true);
     // text: where visible glyphs are, from their advances (Tz, Tc, Tw, rise)
     else if (f === OPS.beginText) (tm = [1, 0, 0, 1, 0, 0]), (tx = ty = lx = ly = 0);
-    else if (f === OPS.setTextMatrix) (tm = Array.isArray(a[0]) ? a[0] : a), (tx = ty = lx = ly = 0);
+    else if (f === OPS.setTextMatrix) (tm = isList(a[0], 6) ? a[0] : a), (tx = ty = lx = ly = 0);
     else if (f === OPS.moveText || f === OPS.setLeadingMoveText) {
       if (f === OPS.setLeadingMoveText) st = { ...st, lead: -a[1] };
       tx = lx += a[0];
