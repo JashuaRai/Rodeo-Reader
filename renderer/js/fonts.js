@@ -198,7 +198,7 @@ export function preloadFonts() {
 // monospaced from proportional text and the ink mass tells the weight.
 // Returns the face, its size (px) and the text with the scan's spacing.
 const MONO = new Set(['Courier New', 'Courier', 'Menlo']);
-export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box }) {
+export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box, inkH = Infinity }) {
   // OCR reads a double quote as two singles ('') and drops the space after a
   // closing quote ("Yes"more): undo both
   const t = text.trim().replace(/''/g, '"').replace(/(?<=[\p{L}\d.,!?])(["”])(?=\p{L})/gu, '$1 ');
@@ -316,7 +316,10 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   let best = null;
   const all = [];
   globalThis.__matchDbg = all;
-  const tries = MATCH_FAMILIES.flatMap((fam) => [false, true].flatMap((bold) => styles.map((italic) => ({ fam, bold, italic }))));
+  // a line of symbols only (*****, -----) can't be fitted to its width (OCR
+  // reads a run of them as any count): its ink height sizes it, upright regular
+  const symbols = !/[\p{L}\p{N}]/u.test(t);
+  const tries = symbols ? MATCH_FAMILIES.map((fam) => ({ fam, bold: false, italic: false })) : MATCH_FAMILIES.flatMap((fam) => [false, true].flatMap((bold) => styles.map((italic) => ({ fam, bold, italic }))));
   const tried = new Set();
   for (let pass = 0; pass < 2; pass++) {
     // pass 2: when the ink leans, the six best faces upright too, so the
@@ -328,25 +331,34 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       const style = familyStyle(fam, bold, italic);
       const tt = textFor(fam), wds = tt.split(/\s+/);
       ctx.font = cssFont(style, 100);
-      const sizeV = (100 * asc) / (ctx.measureText(tt).actualBoundingBoxAscent || 1);
+      const m100 = ctx.measureText(tt), tall = m100.actualBoundingBoxAscent + m100.actualBoundingBoxDescent;
+      const sizeV = (100 * asc) / ((symbols ? tall : m100.actualBoundingBoxAscent) || 1);
       const wordW = wds.map((wd) => { const m = ctx.measureText(wd); return m.actualBoundingBoxLeft + m.actualBoundingBoxRight; });
       if (wordW.some((v) => v <= 0)) continue;
       // which blobs make up each word (OCR may drop or add a space): the
       // grouping whose widths fit this face best, starting from its cap-height
       // size, then again at the size those words give
       let spans = null, size = sizeV, inkW, scanW;
-      for (let it = 0; it < 3; it++) {
-        spans = alignWords(wordW.map((v) => (v * size) / 100), blobs);
-        inkW = spans ? wordW : [ctx.measureText(tt)].map((m) => m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
+      const fit = (refit) => {
+        spans = symbols ? null : alignWords(wordW.map((v) => (v * size) / 100), blobs);
+        inkW = spans ? wordW : [m100.actualBoundingBoxLeft + m100.actualBoundingBoxRight];
         scanW = spans ? spans.map(([a, b]) => b - a) : [inkWidth];
-        size = (100 * scanW.reduce((a, b) => a + b, 0)) / inkW.reduce((a, b) => a + b, 0);
-      }
+        if (refit) size = (100 * scanW.reduce((a, b) => a + b, 0)) / inkW.reduce((a, b) => a + b, 0);
+      };
+      for (let it = 0; it < 3; it++) fit(!symbols);
+      // the width can't outvote the height (a dropped or merged word, a
+      // misread run): far off it, the height's size; and no face whose ink
+      // stands taller than the line's
+      if (size > 1.6 * sizeV || size < sizeV / 1.6) (size = sizeV), fit(false);
+      if ((tall * size) / 100 > 1.25 * inkH) continue;
+      // (symbols sit on their ink's bottom, not on a baseline)
+      const lift = symbols ? (m100.actualBoundingBoxDescent * size) / 100 : 0;
       // per-word width error, in em
       const rms = Math.sqrt(inkW.reduce((e, v, i) => e + ((v * size) / 100 - scanW[i]) ** 2, 0) / inkW.length) / size;
       ctx.clearRect(0, 0, w, h);
       ctx.font = cssFont(style, size);
       ctx.fillStyle = '#000';
-      (spans ? wds : [tt]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline));
+      (spans ? wds : [tt]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline - lift));
       const a = ctx.getImageData(x0, y0, bw, bh).data;
       const alpha = new Float32Array(bw * bh);
       let mass = 0;
@@ -354,7 +366,7 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       const cc = corr(pool(alpha), target);
       const score = cc - 0.5 * Math.abs(Math.log(size / sizeV)) - 1.5 * rms - 0.6 * Math.abs(Math.log((mass || 1) / massScan));
       all.push({ fam, bold, italic, slant, size: +size.toFixed(2), sizeV: +sizeV.toFixed(2), blobs: blobs.length, words: words.length, score: +score.toFixed(3), cc: +cc.toFixed(3), v: +(size / sizeV).toFixed(3), rms: +rms.toFixed(3), mass: +(mass / massScan).toFixed(2) });
-      if (!best || score > best.score) best = { family: fam, bold, italic, sizePx: size, score, spans, rms };
+      if (!best || score > best.score) best = { family: fam, bold, italic, sizePx: size, score, spans, rms, liftPx: lift };
     }
   }
   if (!best) return null;

@@ -183,6 +183,11 @@ const OUT = new URL('../fixtures/', import.meta.url).pathname;
   // past the valley between the two
   q.drawText('gyp jog gyp more summer sun', { x: 72, y: 160, size: 12, font: hv });
   q.drawText('case macaw ocean If lift hill', { x: 72, y: 149.5, size: 12, font: hv });
+  // a typewriter separator row between two text rows, as on a fax cover
+  const cr = await vec.embedFont(StandardFonts.Courier);
+  q.drawText('** DUE DATE: 11/02/2026 **', { x: 72, y: 760, size: 10, font: cr });
+  q.drawText('**************************', { x: 72, y: 750, size: 10, font: cr });
+  q.drawText('FROM THE REVIEW CONTRACTOR', { x: 72, y: 740, size: 10, font: cr });
   const tmp = mkdtempSync(tmpdir() + '/ls-textfx-');
   writeFileSync(tmp + '/v.pdf', await vec.save());
   // like the audit scans: 150 dpi, soft, grainy, gray ink (needs test/.venv, see build_all.sh)

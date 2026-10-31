@@ -780,9 +780,26 @@ async function rasterEdit(page, lines) {
     // the matcher sees this line only, not the neighbors' ascenders/descenders
     // (and, as it was tuned on, no more than OCR's box)
     const textBox = [bx0, bx1, Math.max(bandLo, by0, Math.min(by1 - 1, capTop - 2)), Math.min(bandHi, by1)];
-    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox });
+    // (no face may stand taller than the line's ink, or OCR's box)
+    let inkLo = bandLo, inkHi = bandHi - 1;
+    while (inkLo < inkHi && !rows[inkLo]) inkLo++;
+    while (inkHi > inkLo && !rows[inkHi]) inkHi--;
+    const inkH = Math.max(inkHi + 1 - inkLo, (ln.bottom - ln.top) * ws);
+    const match = matchScannedFont(ink, r.w, r.h, ln.text, { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox, inkH });
     const famStyle = match ? familyStyle(match.family, match.bold, match.italic) : familyStyle('Helvetica');
-    const size = match ? match.sizePx / ws : ln.size;
+    // the retyped line's pen (symbols sit on their ink's bottom), and its size
+    // kept clear of the neighbors' bodies
+    const pen = placeBase - (match?.liftPx || 0);
+    let size = match ? match.sizePx / ws : ln.size;
+    {
+      const c = makeCanvas(4, 4).getContext('2d');
+      c.font = cssFont(famStyle, 100);
+      const m = c.measureText(ln.text.trim()), upA = (m.actualBoundingBoxAscent * size * ws) / 100, dnD = (m.actualBoundingBoxDescent * size * ws) / 100;
+      let f = 1;
+      if (up && upA > 0) f = Math.min(f, (pen - up.base) / upA);
+      if (dn && dnD > 0) f = Math.min(f, (dn.body - pen) / dnD);
+      if (f > 0 && f < 1) size *= f;
+    }
     // ink color: the darkest (or lightest) 40% of ink pixels
     const vals = [];
     for (let i = 0; i < ink.length; i++) if (ink[i]) vals.push(i);
@@ -842,7 +859,7 @@ async function rasterEdit(page, lines) {
     const style = { ...famStyle, size, color };
     if (match?.wordSpacingPx) style.wordSpacing = match.wordSpacingPx / ws;
     const text = match?.text || ln.text.trim(); // with the scan's runs of spaces
-    const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + placeBase) / ws, w: (right + 1 - left) / ws };
+    const fixedLn = { ...ln, x: (r.x + left) / ws, baseline: (r.y + pen) / ws, w: (right + 1 - left) / ws };
     // nudge x so the rendered ink starts where the scanned ink started
     const mctx = makeCanvas(4, 4).getContext('2d');
     mctx.font = cssFont(style, size * 10);
