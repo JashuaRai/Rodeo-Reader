@@ -266,21 +266,39 @@ const bboxOf = (q) => {
 };
 
 // ---------- what edits have consumed ----------
-// Mirrors textmodel.isConsumed: text under an edit's patch (`srcLines`: the
-// text-model lines it replaced) or more than half covered by an erase patch is
-// gone from the page. Returns test(box) or null when the page has no layers.
+// Text under an edit's patch (`srcLines`: the text-model lines it replaced,
+// as textmodel.isConsumed) is gone. Other patches (erase, remove brush, moved
+// pieces) are transparent outside what they painted, so text is gone where
+// more than half of its box is opaque patch. Returns test(box) or null when
+// the page has no layers.
 const deskew = (x, y, a) => (a ? { x: x * Math.cos(a) + y * Math.sin(a), y: -x * Math.sin(a) + y * Math.cos(a) } : { x, y });
+const alphaCache = new WeakMap(); // patch canvas -> { a: Uint8Array (1 cell per unit), w, h }
+function patchAlpha(l) {
+  let m = alphaCache.get(l.canvas);
+  if (m) return m;
+  const w = Math.max(1, Math.ceil(l.w)), h = Math.max(1, Math.ceil(l.h));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(l.canvas, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, a = new Uint8Array(w * h);
+  for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3];
+  alphaCache.set(l.canvas, (m = { a, w, h }));
+  return m;
+}
 function consumedTest(page) {
   if (!page.layers.length) return null;
   const model = page._textModel;
   const lines = [], centers = [], covers = [];
   for (const l of page.layers) {
-    if (!l.srcLines) covers.push(l);
-    else {
-      const ls = model?.lines.filter((ln) => l.srcLines.includes(ln.id)) || [];
-      if (ls.length) lines.push(...ls);
-      else centers.push(l); // the model was dropped: the patch's own rectangle
+    if (!l.srcLines) {
+      if (l.canvas) covers.push(l);
+      continue;
     }
+    const ls = model?.lines.filter((ln) => l.srcLines.includes(ln.id)) || [];
+    if (ls.length) lines.push(...ls);
+    else centers.push(l); // the model was dropped: the patch's own rectangle
   }
   return (b) => {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
@@ -289,10 +307,18 @@ function consumedTest(page) {
       if (p.x >= ln.x - pad && p.x <= ln.x + ln.w + pad && p.y >= ln.top - pad && p.y <= ln.bottom + pad) return true;
     }
     for (const l of centers) if (cx >= l.x && cx <= l.x + l.w && cy >= l.y && cy <= l.y + l.h) return true;
-    const area = Math.max(1e-6, b.w * b.h);
     for (const l of covers) {
-      const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x), iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);
-      if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5) return true;
+      if (b.x >= l.x + l.w || b.x + b.w <= l.x || b.y >= l.y + l.h || b.y + b.h <= l.y) continue;
+      const m = patchAlpha(l), kx = m.w / l.w, ky = m.h / l.h;
+      let on = 0, n = 0;
+      // sample the box on a grid of about one cell per unit
+      const nx = Math.max(2, Math.ceil(b.w)), ny = Math.max(2, Math.ceil(b.h));
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const px = Math.floor((b.x + ((i + 0.5) * b.w) / nx - l.x) * kx), py = Math.floor((b.y + ((j + 0.5) * b.h) / ny - l.y) * ky);
+        n++;
+        if (px >= 0 && py >= 0 && px < m.w && py < m.h && m.a[py * m.w + px] > 128) on++;
+      }
+      if (on / n > 0.5) return true;
     }
     return false;
   };
