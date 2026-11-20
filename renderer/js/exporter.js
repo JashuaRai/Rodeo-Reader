@@ -9,6 +9,7 @@ import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
+import { textWriter } from './textpdf.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
 export async function canvasBytes(c, type = 'image/png', quality = 0.92, dpi = 0) {
@@ -418,7 +419,7 @@ function glyphBoxes(b, kind = 'core') {
 // Replace the text-show operators at positions `remove` (ordinal -> TJ
 // advance) by plain pen advances, or keep only some of their glyphs
 // ({keep, blanks}), if the stream has `expect` of them.
-function blankShows(s, ops, remove, expect) {
+function blankShows(s, ops, remove, expect, gone = null) {
   if (!remove?.size || ops.filter((o) => SHOWS.has(o.op)).length !== expect) return s; // pdf.js read it differently
   let k = 0, last = 0;
   const parts = [];
@@ -436,6 +437,7 @@ function blankShows(s, ops, remove, expect) {
     }
     parts.push(s.slice(last, o.start), rep);
     last = o.end;
+    if (typeof adv === 'number') gone?.add(k - 1);
   }
   parts.push(s.slice(last));
   return parts.join('');
@@ -523,9 +525,14 @@ function keepGlyphs(src, op, { keep, blanks }) {
 // plain pen advance: what can't be seen can't be found or copied either. That
 // includes text in form XObjects the page paints directly (OCR layers often
 // live there); those forms get a copy private to this page.
+// Returns the operator indices (as textOpBoxes numbers them) of the text-show
+// operators it removed whole.
 async function rewriteContent(out, pg, page) {
   const ctx = out.context;
   const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance or {keep, blanks})
+  const removed = new Set();
+  const opAt = new Map(); // `${form}|${ordinal}` -> op index
+  const goneIn = (f) => ({ add: (k) => opAt.has(`${f}|${k}`) && removed.add(opAt.get(`${f}|${k}`)) });
   let boxes = null;
   if (page.layers.length) {
     boxes = await textOpBoxes(page);
@@ -535,6 +542,7 @@ async function rewriteContent(out, pg, page) {
       if (!remove.has(b.form)) remove.set(b.form, new Map());
       // all of it: one pen advance; some glyphs: which to keep, and each one's advance
       remove.get(b.form).set(b.ord, hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) });
+      opAt.set(`${b.form}|${b.ord}`, b.op);
     }
   }
   let s;
@@ -547,7 +555,7 @@ async function rewriteContent(out, pg, page) {
     const refs = pg.node.get(N('Contents'));
     const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
     pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream('\nQ\n'))]));
-    return;
+    return removed;
   }
   const ops = contentOps(s);
   let depth = 0, inText = false;
@@ -557,18 +565,18 @@ async function rewriteContent(out, pg, page) {
     else if (o.op === 'BT') inText = true;
     else if (o.op === 'ET') inText = false;
   }
-  const body = blankShows(s, ops, remove.get(-1), boxes?.shows[0]);
+  const body = blankShows(s, ops, remove.get(-1), boxes?.shows[0], goneIn(-1));
   pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + body + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
 
   // forms painted by the page content, in order, as pdf.js numbered them
-  if (![...remove.keys()].some((f) => f >= 0)) return;
+  if (![...remove.keys()].some((f) => f >= 0)) return removed;
   const res = pg.node.Resources();
   const xo = res?.lookupMaybe(N('XObject'), PDFDict);
   const forms = ops
     .filter((o) => o.op === 'Do')
     .map((o) => uncomment(s.slice(o.start, o.end)).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1])
     .filter((name) => name && ctx.lookup(xo?.get(N(name))) instanceof PDFStream && xo.lookup(N(name)).dict.get(N('Subtype')) === N('Form'));
-  if (forms.length !== boxes.forms) return;
+  if (forms.length !== boxes.forms) return removed;
   const xo2 = xo.clone(ctx);
   for (const [f, rm] of remove) {
     const name = forms[f];
@@ -580,13 +588,34 @@ async function rewriteContent(out, pg, page) {
     } catch {
       continue;
     }
-    const copy = ctx.flateStream(bytesOf(blankShows(fs, contentOps(fs), rm, boxes.shows[f + 1])));
+    const copy = ctx.flateStream(bytesOf(blankShows(fs, contentOps(fs), rm, boxes.shows[f + 1], goneIn(f))));
     for (const [k, v] of src.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
     xo2.set(N(name), ctx.register(copy));
   }
   const res2 = res.clone(ctx);
   res2.set(N('XObject'), xo2);
   pg.node.set(N('Resources'), res2);
+  return removed;
+}
+
+// A patch from a text edit that shows exactly what the page now paints there
+// (its glyphs removed from the content, nothing else changed) adds nothing but
+// bytes: true for those. Compared at the patch's own resolution, earlier
+// layers drawn in between as the patch has them.
+async function redundantPatch(page, l, removed) {
+  if (!l.srcLines || !removed.size || page.source.type !== 'pdf') return false;
+  const s = l.canvas.width / l.w;
+  const c = await renderWithout(page, { scale: s, rect: { x: l.x, y: l.y, w: l.w, h: l.h }, skip: removed });
+  if (c.width !== l.canvas.width || c.height !== l.canvas.height) return false;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.save();
+  g.translate(-l.x * s, -l.y * s);
+  drawLayers(g, page, s, page.layers.slice(0, page.layers.indexOf(l)));
+  g.restore();
+  const a = g.getImageData(0, 0, c.width, c.height).data;
+  const b = l.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8) return false;
+  return true;
 }
 
 function addContent(out, pg, ops) {
@@ -1519,13 +1548,25 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       continue;
     }
     await rasterInfo(page);
+    // (first: it decodes the page's own content, before anything adds resources)
+    let layers = page.layers;
+    if (src) {
+      const removed = await rewriteContent(out, pg, page);
+      addContent(out, pg, baked);
+      const keep = [];
+      for (const l of layers) if (!(await redundantPatch(page, l, removed))) keep.push(l);
+      layers = keep;
+    }
+    // text on vector content becomes real text (textpdf.js); the rest, and
+    // text that can't be, is drawn as pictures
+    st.text ||= textWriter(out);
+    const texts = new Map();
+    for (const o of page.objects) if (o.kind === 'text') texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf));
     const overlays = [
-      ...page.layers.map((l) => ({ rect: l, canvas: l.canvas })),
-      ...page.objects.map((o) => objectRaster(o, page)),
+      ...layers.map((l) => ({ rect: l, canvas: l.canvas })),
+      ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), ops: texts.get(o) } : objectRaster(o, page))),
     ];
     if (src) {
-      await rewriteContent(out, pg, page);
-      addContent(out, pg, baked);
       const hits = overlays.map(({ rect: r }) => {
         const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => toPdf(x, y));
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
@@ -1533,23 +1574,31 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       });
       await flattenAnnots(out, pg, hits, st, src);
     }
+    // in stacking order, in one stream
+    let draw = '';
     for (const ov of overlays) {
+      if (ov.ops) { draw += ov.ops; continue; }
       const emb = await out.embedPng(await canvasBytes(ov.canvas));
+      const name = String(pg.node.newXObject('LsImg', emb.ref));
       // size from transformed corners too, so /UserUnit and rotation scale right
       const r = ov.rect;
       const [px, py] = toPdf(r.x, r.y + r.h);
       const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
       const [tx, ty] = toPdf(r.x, r.y);
-      pg.drawImage(emb, { x: px, y: py, width: Math.hypot(qx - px, qy - py), height: Math.hypot(tx - px, ty - py), rotate: degrees(rot0) });
+      const a = (rot0 * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+      draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${name} Do Q\n`;
     }
-    if (page.objects.some((o) => o.kind === 'text')) {
+    const pictured = page.objects.filter((o) => o.kind === 'text' && !texts.get(o));
+    if (pictured.length) {
       textFont ||= st.helv ||= await out.embedFont(StandardFonts.Helvetica);
       const name = String(pg.node.newFontDictionary('LsText', textFont.ref)); // '/LsText-…'
-      addContent(out, pg, page.objects.map((o) => textLayer(page, o, toPdf, textFont, name)).join(''));
+      draw += pictured.map((o) => textLayer(page, o, toPdf, textFont, name)).join('');
     }
+    addContent(out, pg, draw);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
     await runPageHooks(st, pg, page, doc);
   }
+  st.text?.finish();
   await finishCatalog(st, doc, flatten);
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();

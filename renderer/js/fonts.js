@@ -42,6 +42,11 @@ export function parseFontName(raw) {
   return { name, family, key, bold, italic };
 }
 
+// The fonts behind the app's own families, for the PDF text writer
+// (textpdf.js): 'lsx-…' -> { name, bold, italic } (an installed face by name),
+// 'lsr-…' -> { font, bold, italic, fsType } (an embedded font rebuilt with opentype.js).
+export const appFamilies = new Map();
+
 const faceCache = new Map();
 // Register an installed face (by PostScript or full name) as its own family.
 async function localFace(name, bold, italic) {
@@ -49,6 +54,7 @@ async function localFace(name, bold, italic) {
   const k = `${name}|${bold}|${italic}`;
   if (!faceCache.has(k)) {
     const fam = 'lsx-' + name.replace(/[^A-Za-z0-9]/g, '') + (bold ? '-b' : '') + (italic ? '-i' : '');
+    appFamilies.set(fam, { name, bold, italic });
     const face = new FontFace(fam, `local("${name.replace(/"/g, '')}")`, { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
     faceCache.set(k, face.load().then(() => (document.fonts.add(face), fam), () => null));
   }
@@ -104,6 +110,7 @@ async function rebuildFont(fo, glyphMap, family, bold, italic) {
     const face = new FontFace(family, nf.toArrayBuffer(), { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
     await face.load();
     document.fonts.add(face);
+    appFamilies.set(family, { font: nf, bold, italic, fsType: f.tables.os2?.fsType ?? 0 });
     return { family, chars: seen };
   } catch (e) {
     console.warn('font rebuild failed', e);
@@ -162,6 +169,8 @@ export async function pdfFontStyle(page, loadedName) {
     let rebuilt = null;
     if (!exact && fo?.data && !fo.isType3Font && glyphMap.size) {
       rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}`, bold, italic);
+      // (saved text in it carries the original name, so it matches again on reopen)
+      if (rebuilt) appFamilies.get(rebuilt.family).ps = info.name;
     }
     const stack = [exact || rebuilt?.family, subst, generic].filter(Boolean);
     return {
