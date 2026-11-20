@@ -39,8 +39,19 @@ export function cssFamilies(css) {
 
 const toAB = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
 const parsed = new Map(); // ps -> opentype.Font
+// (font.bitmap: the face draws color or bitmap glyphs, which the outlines
+// opentype.js sees are only placeholders for)
 function parseOnce(ps, bytes) {
-  if (!parsed.has(ps)) parsed.set(ps, opentype.parse(toAB(bytes)));
+  if (!parsed.has(ps)) {
+    const font = opentype.parse(toAB(bytes));
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const n = v.getUint16(4);
+    for (let i = 0; i < n; i++) {
+      const tag = String.fromCharCode(...bytes.subarray(12 + 16 * i, 16 + 16 * i));
+      if (['sbix', 'CBDT', 'COLR', 'SVG ', 'EBDT', 'bdat'].includes(tag)) font.bitmap = true;
+    }
+    parsed.set(ps, font);
+  }
   return parsed.get(ps);
 }
 
@@ -82,7 +93,7 @@ async function loadFace(fam, bold, italic) {
 // the system fallback font, by PostScript name
 const faceByName = (ps) => face('\u0000' + ps, false, false);
 
-const embeddable = (f) => (f.fsType & 0x0f) !== 2 && !(f.fsType & 0x0300);
+const embeddable = (f) => (f.fsType & 0x0f) !== 2 && !(f.fsType & 0x0300) && !f.font.bitmap;
 const glyphOf = (f, ch) => f.font.charToGlyphIndex(ch) || 0;
 
 // The run's characters, each with the face and glyph the browser draws it with.

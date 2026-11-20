@@ -4,8 +4,9 @@ import { py } from './pdfcheck.mjs';
 
 // The saved page `i` rendered by pdf.js against the app's on-screen composite
 // of the same page, over unit rect `r` at `scale` px/unit. Both are blurred by
-// a 3x3 box first, so only antialiasing is forgiven. Returns the share of
-// pixels whose channels differ by more than `tol`, and the worst difference.
+// a 3x3 box first, and compared at the best shift of up to one pixel, so only
+// antialiasing and pixel snapping are forgiven. Returns the share of pixels
+// whose channels differ by more than `tol`, and the worst difference.
 export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null) => {
   const res = await t.eval(async ([b64, i, r, scale, tol, dump]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -41,16 +42,24 @@ export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null)
     };
     const a = blur(saved.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data);
     const b = blur(g.getImageData(0, 0, W, H).data);
-    let bad = 0, worst = 0, ink = 0;
-    for (let p = 0; p < W * H; p++) {
-      let d = 0;
-      for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(a[p * 3 + c] - b[p * 3 + c]));
-      if (d > tol) bad++;
-      worst = Math.max(worst, d);
-      if (b[p * 3] < 200) ink++;
+    // at the best whole-pixel shift of at most 1 px (the canvas snaps
+    // baselines to device pixels; pdf.js doesn't)
+    let best = null;
+    for (const [sx, sy] of [[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      let bad = 0, worst = 0, ink = 0;
+      for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+        const p = y * W + x, q = (y + sy) * W + x + sx;
+        let d = 0;
+        for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(a[p * 3 + c] - b[q * 3 + c]));
+        if (d > tol) bad++;
+        worst = Math.max(worst, d);
+        if (b[q * 3] < 200) ink++;
+      }
+      if (!best || bad < best.bad) best = { bad, worst, ink, shift: [sx, sy] };
     }
+    const { bad, worst, ink, shift } = best;
     await pdf.loadingTask?.destroy?.();
-    return { share: bad / (W * H), bad, ink, worst: Math.round(worst), w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL() } : {}) };
+    return { share: bad / (W * H), bad, ink, worst: Math.round(worst), shift, w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL() } : {}) };
   }, [readFileSync(pdfPath).toString('base64'), i, r, scale, tol, !!dump]);
   if (dump) {
     for (const k of ['saved', 'shown']) writeFileSync(`${dump}_${k}.png`, Buffer.from(res[k].split(',')[1], 'base64'));

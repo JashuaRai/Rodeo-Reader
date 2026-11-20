@@ -1,0 +1,70 @@
+// New text in installed fonts, every style the screen draws, saved as real
+// text: each object's saved pixels match the screen; text extraction returns
+// the typed words (CJK and Cyrillic through the system fallback fonts); an
+// emoji object stays a picture with its invisible text layer.
+import { qpdfCheck } from '../pdfcheck.mjs';
+import { parity, textBounds, pageInfo } from '../realtext.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+export const SPECS = [
+  { text: 'Helvetica plain 0123', fam: 'Helvetica' },
+  { text: 'Times bold italic Waffle', fam: 'Times New Roman', bold: true, italic: true },
+  { text: 'Arial red underlined', fam: 'Arial', color: '#c81e1e', underline: true },
+  { text: 'Georgia half opacity', fam: 'Georgia', opacity: 0.5 },
+  { text: 'Rotated Verdana thirty', fam: 'Verdana', rot: 30 },
+  { text: 'Tracked Menlo text', fam: 'Menlo', spacing: 1.2 },
+  { text: 'Wide word spacing here', fam: 'Gill Sans', wordSpacing: 6 },
+  { text: 'Stroked Futura', fam: 'Futura', stroke: 0.6 },
+  { text: 'Chancery fake bold slant', fam: 'Apple Chancery', bold: true, italic: true },
+  { text: 'Mixed 中文 Привет Ελλάδα', fam: 'Helvetica Neue' },
+  { text: 'Carlito bundled AV To', fam: 'Carlito', bold: true },
+];
+export async function addObjects(t, specs, page = 0, y0 = 60, step = 40) {
+  return t.eval(async ([specs, page, y0, step]) => {
+    const { familyStyle, preloadFonts } = await import('./js/fonts.js');
+    const { newTextObject } = await import('./js/textmodel.js');
+    const { withBox } = await import('./js/render.js');
+    await preloadFonts();
+    const p = window.__ls.doc.pages[page];
+    const objs = specs.map((s, i) => {
+      const style = { ...familyStyle(s.fam, s.bold, s.italic), size: s.size || 16, color: s.color || '#111111', ...(s.spacing ? { spacing: s.spacing } : {}), ...(s.wordSpacing ? { wordSpacing: s.wordSpacing } : {}), ...(s.underline ? { underline: true } : {}), ...(s.stroke ? { stroke: s.stroke } : {}) };
+      const o = newTextObject(s.x ?? 40, y0 + i * step, style);
+      return withBox({ ...o, rot: s.rot || 0, opacity: s.opacity ?? 1, lines: [{ dx: 0, runs: [{ text: s.text, style }] }] });
+    });
+    // fonts load lazily: draw once, wait for them, then compose
+    for (const o of objs) for (const r of o.lines[0].runs) await document.fonts.load(`${r.style.italic ? 'italic ' : ''}${r.style.weight} 16px ${r.style.family}`, r.text).catch(() => {});
+    p.objects = [...p.objects, ...objs.map(withBox)];
+    window.__ls.features.refresh(p);
+    return objs.length;
+  }, [specs, page, y0, step]);
+}
+export default async ({ launch, OUT }) => {
+  const t = await launch('test/fixtures/word_letter.pdf');
+  // on a blank page inserted after page 1 (page 2 of the saved file)
+  await t.eval(() => window.__ls.run('blankPage'));
+  await t.idle();
+  const bi = await t.eval(() => window.__ls.doc.pages.findIndex((p) => p.source.type === 'blank'));
+  assert(bi === 1, 'blank page at ' + bi);
+  await addObjects(t, [...SPECS, { text: 'Emoji 😀 stays a picture', fam: 'Helvetica' }], 1, 60, 50);
+  await t.idle();
+  const out = OUT + 'p132_styles.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const info = pageInfo(out, 2);
+  const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0');
+  console.log(ours.map((f) => f.base).join(' '));
+  assert(info.images === 1, 'expected only the emoji object as an image, got ' + info.images);
+  // (pdfplumber spaces out rotated letters: compared without whitespace)
+  const txt = info.text.replace(/\s+/g, '');
+  for (const s of SPECS) assert(txt.includes(s.text.replace(/\s+/g, '')), 'text extraction misses: ' + s.text + '\n' + info.text);
+  const bounds = await textBounds(t, 1);
+  let worst = 0;
+  for (const [k, r] of bounds.entries()) {
+    const p = await parity(t, out, 1, r, 4, 60, OUT + 'p132_' + k);
+    console.log(k, (SPECS[k] || { text: 'emoji' }).text, JSON.stringify(p));
+    worst = Math.max(worst, p.share);
+    // (the emoji object is a 450 dpi picture, resampled here)
+    assert(p.share < (SPECS[k] ? 0.002 : 0.01), `object ${k} differs from the screen: ${JSON.stringify(p)}`);
+  }
+  assert(!t.errors().length, t.errors().join('\n'));
+  console.log('ok, worst share', worst);
+};
