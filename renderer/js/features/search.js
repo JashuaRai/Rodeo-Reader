@@ -311,14 +311,15 @@ function hasStart(m, s) {
 }
 
 // ---------- UI updates (one per frame at most) ----------
+// ponytail: a 16 ms timer, not requestAnimationFrame, which hidden windows don't run
 let raf = 0, listDirty = false;
 function update(now = false) {
   listDirty = true;
   if (now) return flush();
-  if (!raf) raf = requestAnimationFrame(flush);
+  if (!raf) raf = setTimeout(flush, 16);
 }
 function flush() {
-  cancelAnimationFrame(raf);
+  clearTimeout(raf);
   raf = 0;
   const { count, status } = S.ui;
   if (S.pick && S.q && S.doc) {
@@ -634,6 +635,17 @@ registerFeature({
       },
       setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar?.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
       sweep: () => sweepNow(),
+      step: (dir = 1) => step(dir),
+      showList: () => showList(),
+      // drop the active document's index (tests time a fresh build)
+      reset: () => {
+        const idx = indexes.get(ctx.app.doc);
+        if (idx) idx.dead = true;
+        indexes.delete(ctx.app.doc);
+        S.res = new Map();
+        S.total = 0;
+        S.cur = null;
+      },
     };
   },
 });
