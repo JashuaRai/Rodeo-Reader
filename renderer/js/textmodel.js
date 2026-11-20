@@ -287,15 +287,10 @@ async function visibleOnly(page, lines) {
 
 // ---------- OCR ----------
 async function ocrLines(app, page) {
-  const ws = page.workScale;
-  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
-  const k = Math.min(1, 3600 / Math.max(W, H));
-  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
-  const c = makeCanvas(W * k, H * k);
-  c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
-  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-  const res = await window.host.ocr(new Uint8Array(await blob.arrayBuffer()));
-  const U = (v, total) => v * total; // normalized -> units
+  // Recognize Text results (features/ocr.js) are already in page units
+  const known = page.ocr;
+  const res = known || (await window.host.ocr(await ocrPng(page)));
+  const U = known ? (v) => v : (v, total) => v * total; // normalized -> units
   const lines = res.lines
     .filter((l) => l.text.trim())
     .map((l) => {
@@ -329,6 +324,17 @@ async function ocrLines(app, page) {
     delete ln.corners;
   }
   return lines;
+}
+
+async function ocrPng(page) {
+  const ws = page.workScale;
+  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
+  const k = Math.min(1, 3600 / Math.max(W, H));
+  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
+  const c = makeCanvas(W * k, H * k);
+  c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 // ---------- grouping ----------
@@ -424,7 +430,7 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     page._textModel = { lines, blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
-  if (ocr && !m.ocrDone) {
+  if ((ocr || page.ocr) && !m.ocrDone) {
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
       return !m.lines.some((vl) => {
