@@ -1,6 +1,6 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { openPdf } from './pdfengine.js';
-import { Doc, Page, History, uid, imageDpi, placeScale } from './model.js';
+import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
@@ -2993,4 +2993,17 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
+// page-edited (page, doc): once per changed page, after the code that changed its
+// objects/layers has finished (a microtask later), for pages in an open tab
+const editedPages = new Set();
+pageEdits.onChange = (p) => {
+  if (!editedPages.size) {
+    queueMicrotask(() => {
+      const batch = new Set(editedPages);
+      editedPages.clear();
+      for (const t of tabs) for (const pg of t.doc?.pages || []) if (batch.has(pg)) emit('page-edited', pg, t.doc);
+    });
+  }
+  editedPages.add(p);
+};
 startFeatures(featureCtx);
