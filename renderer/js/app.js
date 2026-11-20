@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey } from './features.js';
+import { startFeatures, emit, overlayPainters, featureKey, showDialog } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -2959,19 +2959,14 @@ function textPanel() {
 // ---------- misc ----------
 function askText(message, value = '', password = false) {
   return new Promise((resolve) => {
-    const root = $('#modal-root');
-    root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:420px"><h2>${escapeHtml(message)}</h2>
+    const bg = el('div', 'modal-bg');
+    bg.innerHTML = `<div class="modal" style="width:420px"><h2>${escapeHtml(message)}</h2>
       <div class="row"><input type="${password ? 'password' : 'text'}" value="${escapeHtml(value)}" data-in></div>
-      <div class="modal-actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>OK</button></div></div></div>`;
-    const inp = root.querySelector('[data-in]');
-    const done = (v) => {
-      root.innerHTML = '';
-      resolve(v);
-    };
-    root.querySelector('[data-x]').onclick = () => done(null);
-    root.querySelector('[data-ok]').onclick = () => done(inp.value);
-    inp.onkeydown = (e) => e.key === 'Enter' && done(inp.value);
-    inp.focus();
+      <div class="modal-actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>OK</button></div></div>`;
+    const inp = bg.querySelector('[data-in]');
+    const close = showDialog(bg, resolve, { onEnter: () => inp.value });
+    bg.querySelector('[data-x]').onclick = () => close(null);
+    bg.querySelector('[data-ok]').onclick = () => close(inp.value);
   });
 }
 

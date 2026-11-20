@@ -151,12 +151,45 @@ function showSidebarTab(id) {
   emit('sidebar-tab', id);
 }
 
-// ---------- modal dialogs (same look as the signature dialog) ----------
+// ---------- dialogs ----------
+// One dialog at a time in #modal-root (askText in app.js and modal below use this).
+// Opening one settles the one before it as cancelled (null). Focus moves into the dialog
+// and goes back where it was on close. Escape cancels; Enter in an input resolves
+// onEnter(). Keys that end an IME composition do neither.
+let openDialog = null; // close function of the dialog on screen
+export function showDialog(bg, settle, { onEnter } = {}) {
+  openDialog?.(null);
+  const root = document.getElementById('modal-root');
+  const back = document.activeElement;
+  const close = (v) => {
+    if (openDialog !== close) return;
+    openDialog = null;
+    if (bg.parentNode === root) root.replaceChildren();
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    settle(v);
+  };
+  openDialog = close;
+  bg.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation(); // not the app's Escape too
+      close(null);
+    } else if (e.key === 'Enter' && onEnter && e.target.tagName === 'INPUT') {
+      e.preventDefault();
+      close(onEnter());
+    }
+  });
+  root.replaceChildren(bg);
+  (bg.querySelector('input, select, textarea') || bg.querySelector('.btn.primary') || bg.querySelector('button'))?.focus({ preventScroll: true });
+  return close;
+}
+
 // modal({ title, body (HTML string or Node), buttons: [{ label, value, primary }], width })
-// resolves with the clicked button's value, or null on Cancel / Escape / backdrop click.
+// (same look as the signature dialog) resolves with the clicked button's value, or null on
+// Escape, a backdrop click, or another dialog replacing it.
 function modal({ title = '', body = '', buttons = [{ label: 'Cancel', value: null }, { label: 'OK', value: true, primary: true }], width = 420 } = {}) {
   return new Promise((resolve) => {
-    const root = document.getElementById('modal-root');
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
     const box = document.createElement('div');
@@ -169,21 +202,17 @@ function modal({ title = '', body = '', buttons = [{ label: 'Cancel', value: nul
     else if (body) content.appendChild(body);
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
-    const done = (v) => {
-      root.innerHTML = '';
-      resolve(v);
-    };
+    let close;
     for (const btn of buttons) {
       const b = document.createElement('button');
       b.className = 'btn' + (btn.primary ? ' primary' : '');
       b.textContent = btn.label;
-      b.onclick = () => done(btn.value);
+      b.onclick = () => close(btn.value);
       actions.appendChild(b);
     }
     box.append(h, content, actions);
     bg.appendChild(box);
-    bg.addEventListener('pointerdown', (e) => e.target === bg && done(null));
-    bg.addEventListener('keydown', (e) => e.key === 'Escape' && done(null));
-    root.replaceChildren(bg);
+    close = showDialog(bg, resolve);
+    bg.addEventListener('pointerdown', (e) => e.target === bg && close(null));
   });
 }
