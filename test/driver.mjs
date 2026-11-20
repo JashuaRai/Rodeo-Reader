@@ -7,14 +7,14 @@ export const OUT = root + 'test/out/';
 mkdirSync(OUT, { recursive: true });
 
 // tests never share the real app's profile (zoom, signatures, window state)
-export async function launch(file, { userData = '/tmp/ls-test-profile', timeout = 30000 } = {}) {
+export async function launch(file, { userData = '/tmp/lp-test-profile', timeout = 30000 } = {}) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked
   const args = ['.'];
   if (userData) args.push(`--user-data-dir=${userData}`);
   if (file) args.push(file.startsWith('/') ? file : root + file);
-  const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Lasso Studio.app/Contents/MacOS/Lasso Studio' : process.env.PACKAGED);
+  const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Lasso Pro.app/Contents/MacOS/Lasso Pro' : process.env.PACKAGED);
   if (packaged) args.shift();
   const app = await electron.launch({ args, cwd: root, env, ...(packaged ? { executablePath: packaged } : {}) });
   const proc = app.process(); // taken now: asking after the app has gone crashes Playwright

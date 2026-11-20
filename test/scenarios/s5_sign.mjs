@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 export default async ({ launch, OUT }) => {
-  const t = await launch('test/fixtures/invoice.pdf', { userData: '/tmp/ls-test-profile-' + Date.now() });
+  const t = await launch('test/fixtures/invoice.pdf', { userData: '/tmp/lp-test-profile-' + Date.now() });
   const Y = (y) => 792 - y;
   // total
   await t.tool('text');

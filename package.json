@@ -1,6 +1,6 @@
 {
-  "name": "lasso-studio",
-  "productName": "Lasso Studio",
+  "name": "lasso-pro",
+  "productName": "Lasso Pro",
   "version": "1.0.0",
   "description": "Lasso, move, erase, and edit text in PDFs, images and documents.",
   "main": "main.js",
@@ -23,8 +23,8 @@
     "playwright": "1.64.1"
   },
   "build": {
-    "appId": "com.jashua.lassostudio",
-    "productName": "Lasso Studio",
+    "appId": "com.jashua.lassopro",
+    "productName": "Lasso Pro",
     "directories": {
       "output": "dist.noindex"
     },

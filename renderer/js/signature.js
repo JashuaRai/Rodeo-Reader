@@ -151,7 +151,7 @@ export function openSignatureModal({ pickImage }) {
           <div class="type-preview" data-preview>Your name</div>
         </div>
         <div class="modal-actions">
-          <span class="note" style="flex:1;background:none;padding:0">Saved signatures stay in Lasso Studio for next time.</span>
+          <span class="note" style="flex:1;background:none;padding:0">Saved signatures stay in Lasso Pro for next time.</span>
           <button class="btn" data-act="cancel">Cancel</button>
           <button class="btn primary" data-act="save">Save signature</button>
         </div>

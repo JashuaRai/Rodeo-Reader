@@ -1,4 +1,4 @@
-// Lasso Studio renderer: views, tools, selection, objects, panels, files.
+// Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { openPdf } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale } from './model.js';
 import {
@@ -695,8 +695,8 @@ function showTab(t) {
     // no file, or an empty "new tab": the start screen (open or drop a file)
     thumbsEl.innerHTML = '';
     $('#status-page').textContent = '';
-    $('#doc-title').textContent = 'Lasso Studio';
-    host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Studio', representedFilename: '' });
+    $('#doc-title').textContent = 'Lasso Pro';
+    host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
     renderTabs();
     renderPanel();
     return;

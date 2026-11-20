@@ -1,4 +1,4 @@
-// Lasso Studio main process: windows, menus, file conversion, OCR, clipboard.
+// Lasso Pro main process: windows, menus, file conversion, OCR, clipboard.
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, clipboard, ClipboardItem, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -272,7 +272,7 @@ function buildMenu() {
     },
     {
       role: 'help',
-      submenu: [{ label: 'Lasso Studio Tutorial', click: openTutorial }],
+      submenu: [{ label: 'Lasso Pro Tutorial', click: openTutorial }],
     },
   ];
   // Single-key accelerators would swallow typing in text boxes, so tool keys
@@ -288,7 +288,7 @@ function buildMenu() {
 let tutorialWin = null;
 function openTutorial() {
   if (tutorialWin) return tutorialWin.focus();
-  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Studio Tutorial', backgroundColor: '#ffffff' });
+  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Pro Tutorial', backgroundColor: '#ffffff' });
   tutorialWin.loadURL('app://lasso/tutorial.html');
   tutorialWin.on('closed', () => (tutorialWin = null));
 }

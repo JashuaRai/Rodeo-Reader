@@ -1,6 +1,6 @@
-# Lasso Studio
+# Lasso Pro
 
-A Mac app for lassoing, moving and erasing anything on a page, retyping PDF text in its original font (scans too, via Apple's OCR), and stamping signatures. Open `renderer/tutorial.html` (Help → Lasso Studio Tutorial in the app) for the user guide.
+A Mac app for lassoing, moving and erasing anything on a page, retyping PDF text in its original font (scans too, via Apple's OCR), and stamping signatures. Open `renderer/tutorial.html` (Help → Lasso Pro Tutorial in the app) for the user guide.
 
 ## Develop
 ```
@@ -13,9 +13,9 @@ python3 -m venv test/.venv && test/.venv/bin/pip install -r test/requirements.tx
 Tests run hidden (`LS_HIDDEN=1`: no window, no dock icon, a private in-memory clipboard), so they never touch your cursor, focus, or clipboard. Set `LS_VISIBLE=1` to watch them.
 
 ```
-npm run dist         # builds + ad-hoc signs dist.noindex/mac-arm64/Lasso Studio.app
+npm run dist         # builds + ad-hoc signs dist.noindex/mac-arm64/Lasso Pro.app
 ```
-Install: `rm -rf "/Applications/Lasso Studio.app" && cp -R "dist.noindex/mac-arm64/Lasso Studio.app" /Applications/`
+Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/Lasso Pro.app" /Applications/`
 
 ## Layout
 - `main.js`: windows, menus, file conversion (LibreOffice for Office files, `sips` for HEIC/TIFF), OCR helper, clipboard, signatures store
