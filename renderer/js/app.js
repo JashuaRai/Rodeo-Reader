@@ -574,10 +574,18 @@ function viewFromPoint(x, y) {
   const e = document.elementFromPoint(x, y)?.closest?.('.page');
   return e?._view || null;
 }
-function scrollToPage(p, smooth = true) {
+// `at`: a point on the page (units) to bring a third of the way down the view
+function scrollToPage(p, smooth = true, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  viewport.scrollTo({ top: v.el.offsetTop - 24, behavior: smooth ? 'smooth' : 'auto' });
+  let top = v.el.offsetTop - 24, left = viewport.scrollLeft;
+  if (at) {
+    const c = unitsToClient(v, at.x, at.y), r = v.el.getBoundingClientRect();
+    top = v.el.offsetTop + c.y - r.top - viewport.clientHeight / 3;
+    const x = v.el.offsetLeft + c.x - r.left;
+    if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+  }
+  viewport.scrollTo({ top, left, behavior: smooth ? 'smooth' : 'auto' });
   app.current = p;
   updateCurrentPage(true);
 }
