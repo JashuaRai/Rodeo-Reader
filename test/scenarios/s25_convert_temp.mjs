@@ -2,9 +2,10 @@
 // work, and none leave their temp folder behind, on success or failure.
 import { readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { execSync } from 'node:child_process';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s25/';
+const dir = `${TMP}ls-s25/`;
 
 export default async ({ launch }) => {
   rmSync(dir, { recursive: true, force: true });

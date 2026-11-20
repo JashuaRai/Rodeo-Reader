@@ -6,9 +6,10 @@
 // squeezed into a PNG.
 import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s23/';
+const dir = `${TMP}ls-s23/`;
 const { PDFDocument } = createRequire(root + 'package.json')('pdf-lib');
 const pngSize = (f) => { const b = readFileSync(f); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
 

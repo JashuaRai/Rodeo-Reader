@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 const ellipse = (cx, cy, rx, ry, n = 40) => Array.from({ length: n + 1 }, (_, i) => [cx + rx * Math.cos((i / n) * 2 * Math.PI), cy + ry * Math.sin((i / n) * 2 * Math.PI)]);
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/word_letter.pdf');
@@ -41,7 +42,7 @@ export default async ({ launch }) => {
   await t.win.keyboard.press('Meta+Shift+z');
   await t.idle();
   console.log('redo', await t.eval(() => window.__ls.doc.pages[1].objects.length));
-  await t.save('/tmp/ls_s1.pdf');
+  await t.save(`${TMP}ls_s1.pdf`);
   console.log(t.errors().join('\n'));
   await t.close();
 };

@@ -2,6 +2,7 @@
 // it) and adds the new text as an invisible searchable layer. Text fully under
 // an erased area is dropped too. Nothing else on the page moves.
 import { qpdfCheck, cleanNames, gsRender, diffShare, pdftext, addPatches } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const SRC = 'test/fixtures/word_letter.pdf';
 const root = new URL('../../', import.meta.url).pathname;
 const words = (s) => new Set(s.split(/\s+/).filter(Boolean));
@@ -19,7 +20,7 @@ export default async ({ launch }) => {
     const { paintBounds } = await import('./js/render.js');
     return window.__ls.doc.pages.map((p) => [...p.layers, ...p.objects.map(paintBounds)].map((r) => [r.x, r.y, r.w, r.h]));
   });
-  const out = '/tmp/ls_s53.pdf';
+  const out = `${TMP}ls_s53.pdf`;
   await t.save(out);
   qpdfCheck(out);
   cleanNames(out);
@@ -33,7 +34,7 @@ export default async ({ launch }) => {
   const dpi = 100, k = dpi / 72;
   for (const i of [0, 1]) {
     const ignore = edited[i].map(([x, y, w, h]) => [Math.floor(x * k) - 2, Math.floor(y * k) - 2, Math.ceil(w * k) + 4, Math.ceil(h * k) + 4]);
-    const [share] = diffShare(gsRender(root + SRC, i + 1, dpi, `/tmp/ls_s53_a${i}.png`), gsRender(out, i + 1, dpi, `/tmp/ls_s53_b${i}.png`), 64, ignore);
+    const [share] = diffShare(gsRender(root + SRC, i + 1, dpi, `${TMP}ls_s53_a${i}.png`), gsRender(out, i + 1, dpi, `${TMP}ls_s53_b${i}.png`), 64, ignore);
     if (share > 0.0005) throw new Error(`page ${i + 1}: ${(share * 100).toFixed(3)}% of pixels changed outside the edits`);
   }
   console.log('ok replaced text removed, new text searchable');

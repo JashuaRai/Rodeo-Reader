@@ -10,6 +10,7 @@
 // and loses fields that are gone (an empty one stays); widgets on pages left
 // out of the output are dropped from their field.
 import { qpdfCheck, addSource, addPatches, py } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const fields = (pdf) => py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);pages=[pg.obj.objgen for pg in p.pages]
@@ -21,7 +22,7 @@ print(json.dumps(out))`, pdf);
 export default async ({ launch }) => {
   let t = await launch('test/fixtures/struct_forms.pdf');
   await addSource(t, root + 'test/fixtures/struct_forms.pdf', [0, 1]);
-  let out = '/tmp/ls_s58a.pdf';
+  let out = `${TMP}ls_s58a.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const a = fields(out);
@@ -35,7 +36,7 @@ export default async ({ launch }) => {
 
   t = await launch('test/fixtures/struct_kids.pdf');
   await t.eval(() => { window.__ls.doc.pages = window.__ls.doc.pages.slice(0, 1); });
-  out = '/tmp/ls_s58b.pdf';
+  out = `${TMP}ls_s58b.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const b = fields(out);
@@ -48,7 +49,7 @@ p=pikepdf.open(sys.argv[1]);af=p.Root.AcroForm
 print(json.dumps(dict(fields={str(f.T):dict(v=str(f.V),js=str(f.AA.C.JS) if '/AA' in f else None) for f in af.Fields},co=[str(f.T) for f in af.get('/CO',[])],coInFields=all(any(c.objgen==f.objgen for f in af.Fields) for c in af.get('/CO',[])))))`, pdf);
   t = await launch('test/fixtures/struct_calc_a.pdf');
   await addSource(t, root + 'test/fixtures/struct_calc_b.pdf');
-  out = '/tmp/ls_s58c.pdf';
+  out = `${TMP}ls_s58c.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const c = calc(out);
@@ -64,7 +65,7 @@ print(json.dumps(dict(fields={str(f.T):dict(v=str(f.V),js=str(f.AA.C.JS) if '/AA
   // a calculated field baked away by an edit leaves /CO
   t = await launch('test/fixtures/struct_calc_a.pdf');
   await addPatches(t, 0, [{ x: 40, y: 160, w: 220, h: 50 }]); // over 'output' (pdf y 300-330)
-  out = '/tmp/ls_s58d.pdf';
+  out = `${TMP}ls_s58d.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const d = calc(out);
@@ -79,7 +80,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   fields={str(f.T):str(f.AA.C.JS) if '/AA' in f else None for f in af.Fields},co=[str(f.T) for f in af.CO] if '/CO' in af else None)))`, pdf);
   const fx = (f) => root + 'test/fixtures/' + f;
   t = await launch('test/fixtures/struct_docjs_b.pdf');
-  out = '/tmp/ls_s58e.pdf';
+  out = `${TMP}ls_s58e.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const one = docjs(out);
@@ -89,7 +90,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   await t.close();
   t = await launch('test/fixtures/struct_docjs_a.pdf');
   await addSource(t, fx('struct_docjs_b.pdf'));
-  out = '/tmp/ls_s58f.pdf';
+  out = `${TMP}ls_s58f.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const two = docjs(out);
@@ -103,7 +104,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   // a new name is clear of names a script spells with escapes too
   t = await launch('test/fixtures/struct_esc_a.pdf');
   await addSource(t, fx('struct_docjs_b.pdf'));
-  out = '/tmp/ls_s58esc.pdf';
+  out = `${TMP}ls_s58esc.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const esc = docjs(out);
@@ -113,7 +114,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   // a loop over getArray() values is renamed
   t = await launch('test/fixtures/struct_scope_a.pdf');
   await addSource(t, fx('struct_arr_b.pdf'));
-  out = '/tmp/ls_s58arr.pdf';
+  out = `${TMP}ls_s58arr.pdf`;
   await t.save(out);
   const arr = docjs(out);
   if (arr.js['helpers (2)'] !== 'function f_2(){ var fl = this.getField("output_2"); var a = fl.getArray(); var total = 0; for (var i = 0; i < a.length; i++) total += a[i].value; return total; }' || arr.fields.output_2 !== 'event.value = f_2();' || t.logs.some((l) => /Combined form scripts may conflict/.test(l))) throw new Error('getArray() loop not renamed: ' + JSON.stringify(arr));
@@ -125,7 +126,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   for (const [file, want] of [['struct_dynfield_b.pdf', 'var k = "output"; function show(){ return getField(k).value; }'], ['struct_tplfield_b.pdf', 'function show(){ return getField(`output_2`).value; } function clear(){ this.resetForm(["output_2"]); }']]) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(file));
-    out = '/tmp/ls_s58' + file;
+    out = `${TMP}ls_s58` + file;
     await t.save(out);
     const got = docjs(out);
     const warned = t.logs.some((l) => /Combined form fields were renamed \(output\), but a script may not follow: getField\(\.\.\.\) with a computed name/.test(l));
@@ -138,7 +139,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   for (const tag of ['targetname', 'name', 'alias', 'doc', 'arrname', 'computed', 'toggle']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_obs_${tag}.pdf`));
-    out = `/tmp/ls_s58obs_${tag}.pdf`;
+    out = `${TMP}ls_s58obs_${tag}.pdf`;
     await t.save(out);
     const got = docjs(out);
     const warned = t.logs.some((l) => /Combined form fields were renamed \(output\), but a script may not follow/.test(l));
@@ -152,7 +153,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   t = await launch('test/fixtures/struct_reset_a.pdf');
   await addSource(t, fx('struct_reset_b.pdf'));
   await addSource(t, fx('struct_reset_c.pdf'));
-  out = '/tmp/ls_s58reset.pdf';
+  out = `${TMP}ls_s58reset.pdf`;
   await t.save(out);
   const rs = docjs(out);
   const rsWarned = t.logs.some((l) => /may not follow the combined form: resetForm\(\) with no list would reset the other forms/.test(l));
@@ -164,7 +165,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   await addSource(t, fx('struct_reset_b.pdf'));
   const k = (await t.eval(() => window.__ls.doc.pages[1].width)) / 400;
   await addPatches(t, 1, [{ x: 40 * k, y: 115 * k, w: 120 * k, h: 40 * k }]); // over 'other' (pdf y 250-280)
-  out = '/tmp/ls_s58resetbaked.pdf';
+  out = `${TMP}ls_s58resetbaked.pdf`;
   await t.save(out);
   const rb = docjs(out);
   if (rb.js['helpers (2)'] !== 'function clearB(){ this.resetForm(["input_2"]); }' || 'other' in rb.fields) throw new Error('baked field still reset: ' + JSON.stringify(rb));
@@ -173,7 +174,7 @@ print(json.dumps(dict(js={str(js[i]):str(js[i+1].JS) for i in range(0,len(js),2)
   // and in every action of the first document: open action, page open action, link
   t = await launch('test/fixtures/struct_resetoa_a.pdf');
   await addSource(t, fx('struct_reset_b.pdf'));
-  out = '/tmp/ls_s58resetoa.pdf';
+  out = `${TMP}ls_s58resetoa.pdf`;
   await t.save(out);
   const oa = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);pg=p.pages[0].obj
@@ -184,7 +185,7 @@ print(json.dumps([str(p.Root.OpenAction.JS),str(pg.AA.O.JS),[str(a.A.JS) for a i
   // ... and in its bookmarks
   t = await launch('test/fixtures/struct_bookmark_a.pdf');
   await addSource(t, fx('struct_reset_b.pdf'));
-  out = '/tmp/ls_s58bookmark.pdf';
+  out = `${TMP}ls_s58bookmark.pdf`;
   await t.save(out);
   const bm = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);print(json.dumps(str(p.Root.Outlines.First.A.JS)))`, out);
@@ -194,7 +195,7 @@ p=pikepdf.open(sys.argv[1]);print(json.dumps(str(p.Root.Outlines.First.A.JS)))`,
   // a new name is clear of names the first document's open action uses
   t = await launch('test/fixtures/struct_oaname_a.pdf');
   await addSource(t, fx('struct_oaname_b.pdf'));
-  out = '/tmp/ls_s58oaname.pdf';
+  out = `${TMP}ls_s58oaname.pdf`;
   await t.save(out);
   const on = docjs(out);
   if (on.js['helpers (2)'] !== 'function f_3(){return 20;}' || on.fields.output_2 !== 'event.value = f_3();') throw new Error('renamed to a name the open action uses: ' + JSON.stringify(on));
@@ -204,14 +205,14 @@ p=pikepdf.open(sys.argv[1]);print(json.dumps(str(p.Root.Outlines.First.A.JS)))`,
   // document's open action, a later named script's /Next action
   t = await launch('test/fixtures/struct_declopen_a.pdf');
   await addSource(t, fx('struct_oaname_b.pdf'));
-  out = '/tmp/ls_s58declopen.pdf';
+  out = `${TMP}ls_s58declopen.pdf`;
   await t.save(out);
   const dop = docjs(out);
   if (dop.js.helpers !== 'function f_2(){return 20;}' || dop.fields.output_2 !== 'event.value = f_2();') throw new Error('global from the open action not seen: ' + JSON.stringify(dop));
   await t.close();
   t = await launch('test/fixtures/struct_jsx_a.pdf');
   await addSource(t, fx('struct_declnext_b.pdf'));
-  out = '/tmp/ls_s58declnext.pdf';
+  out = `${TMP}ls_s58declnext.pdf`;
   await t.save(out);
   const dn = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
@@ -229,7 +230,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   ]) {
     t = await launch('test/fixtures/' + first);
     await addSource(t, fx(second));
-    out = '/tmp/ls_s58free.pdf';
+    out = `${TMP}ls_s58free.pdf`;
     await t.save(out);
     const fr = docjs(out);
     const got = { js: Object.values(fr.js), result: fr.fields.result, result_2: fr.fields.result_2 };
@@ -252,7 +253,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const [first, second] of [['struct_scroll_a.pdf', 'struct_scroll_b.pdf'], ['struct_scroll_b.pdf', 'struct_scroll_a.pdf']]) {
     t = await launch('test/fixtures/' + first);
     await addSource(t, fx(second));
-    out = '/tmp/ls_s58scroll.pdf';
+    out = `${TMP}ls_s58scroll.pdf`;
     await t.save(out);
     const sc2 = JSON.stringify(docjs(out));
     if (sc2.includes('scrollbars_2') || !t.logs.some((l) => /Combined form scripts may conflict: scrollbars/.test(l))) throw new Error(`${first} + ${second}: ${sc2}`);
@@ -265,7 +266,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const file of ['struct_order_b.pdf', 'struct_order2_b.pdf', 'struct_reorder_b.pdf', 'struct_calcfirst_b.pdf', 'struct_needapp_b.pdf']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(file));
-    out = '/tmp/ls_s58order.pdf';
+    out = `${TMP}ls_s58order.pdf`;
     await t.save(out);
     const od = JSON.stringify(docjs(out));
     if (od.includes('f_2') || !t.logs.some((l) => /Combined form scripts may conflict: f \(f may keep a value the viewer gives it until set\)/.test(l))) throw new Error(`${file}: ${od}`);
@@ -275,7 +276,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   // ... but a constant one in a document script, read by field calculations, is
   t = await launch('test/fixtures/struct_tax_a.pdf');
   await addSource(t, fx('struct_tax_b.pdf'));
-  out = '/tmp/ls_s58tax.pdf';
+  out = `${TMP}ls_s58tax.pdf`;
   await t.save(out);
   const tx = docjs(out);
   if (JSON.stringify([tx.js.rates, tx.js['rates (2)'], tx.fields.price, tx.fields.price_2]) !== JSON.stringify(['var TAX = 0.1;', 'var TAX_2 = 0.08;', 'event.value = 100 * TAX;', 'event.value = 100 * TAX_2;']) || t.logs.some((l) => /Combined form/.test(l))) throw new Error('constant var not renamed: ' + JSON.stringify(tx));
@@ -293,7 +294,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const first of ['struct_taxtrig_a.pdf', 'struct_taxneed_a.pdf']) {
     t = await launch('test/fixtures/' + first);
     await addSource(t, fx('struct_tax_b.pdf'));
-    out = '/tmp/ls_s58taxother.pdf';
+    out = `${TMP}ls_s58taxother.pdf`;
     await t.save(out);
     const to = JSON.stringify(docjs(out));
     if (to.includes('TAX_2') || !t.logs.some((l) => /Combined form scripts may conflict: TAX/.test(l))) throw new Error(`${first} + struct_tax_b.pdf: ${to}`);
@@ -305,7 +306,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const [first, second, name] of [['struct_stdmath_a.pdf', 'struct_stdmath_b.pdf', 'Math'], ['struct_stdmath_b.pdf', 'struct_stdmath_a.pdf', 'Math'], ['struct_stdparse_a.pdf', 'struct_stdparse_b.pdf', 'parseInt'], ...['Intl', 'Uint8Array', 'WeakRef', 'border', 'position', 'cursor'].flatMap((g) => [[`struct_std${g}_a.pdf`, `struct_std${g}_b.pdf`, g], [`struct_std${g}_b.pdf`, `struct_std${g}_a.pdf`, g]])]) {
     t = await launch('test/fixtures/' + first);
     await addSource(t, fx(second));
-    out = '/tmp/ls_s58std.pdf';
+    out = `${TMP}ls_s58std.pdf`;
     await t.save(out);
     const sd = docjs(out);
     const text = JSON.stringify(sd);
@@ -318,7 +319,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const merge of [false, true]) {
     t = await launch('test/fixtures/struct_evalreset_a.pdf');
     if (merge) await addSource(t, fx('struct_reset_b.pdf'));
-    out = '/tmp/ls_s58evalreset.pdf';
+    out = `${TMP}ls_s58evalreset.pdf`;
     await t.save(out);
     const warned = t.logs.some((l) => /Combined form scripts may affect the other combined forms/.test(l));
     if (warned !== merge) throw new Error(`eval reset in the first document, merged ${merge}: warned ${warned}`);
@@ -328,7 +329,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   // a template field list is a list too
   t = await launch('test/fixtures/struct_scope_a.pdf');
   await addSource(t, fx('struct_tplsum_b.pdf'));
-  out = '/tmp/ls_s58tplsum.pdf';
+  out = `${TMP}ls_s58tplsum.pdf`;
   await t.save(out);
   const ts = docjs(out);
   if (ts.fields.total !== 'AFSimple_Calculate("SUM", `output_2,other`);') throw new Error('template field list not followed: ' + JSON.stringify(ts.fields));
@@ -339,7 +340,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   for (const [file, want, warn] of [['struct_comma_b.pdf', 'event.value = this.getField("input,other_2").value;', false], ['struct_comma_c.pdf', 'AFSimple_Calculate("SUM", "input,other");', true]]) {
     t = await launch('test/fixtures/struct_comma_a.pdf');
     await addSource(t, fx(file));
-    out = '/tmp/ls_s58' + file;
+    out = `${TMP}ls_s58` + file;
     await t.save(out);
     const cm = docjs(out);
     const warned = t.logs.some((l) => /a field whose name has a comma/.test(l));
@@ -350,7 +351,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   // a clashing toString (a name objects look up themselves) is not renamed
   t = await launch('test/fixtures/struct_bail_reserved.pdf');
   await addSource(t, fx('struct_bail_reserved.pdf'));
-  out = '/tmp/ls_s58res.pdf';
+  out = `${TMP}ls_s58res.pdf`;
   await t.save(out);
   const res = docjs(out);
   if (res.js['helpers (2)'] !== 'function toString(){return "x";} var result=1;' || !t.logs.some((l) => /toString is a name objects or the document use/.test(l))) throw new Error('clashing toString renamed or no warning: ' + JSON.stringify(res.js));
@@ -359,7 +360,7 @@ print(json.dumps([str(n[3].Next.JS),[str(f.AA.C.JS) for f in p.Root.AcroForm.Fie
   // colliding top-level names: renamed as identifiers, not as properties or keys
   t = await launch('test/fixtures/struct_js_a.pdf');
   await addSource(t, fx('struct_js_b.pdf'));
-  out = '/tmp/ls_s58g.pdf';
+  out = `${TMP}ls_s58g.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const j = py(`import sys,json,pikepdf
@@ -384,7 +385,7 @@ print(json.dumps(dict(js=[str(n.JavaScript.Names[i+1].JS) for i in range(0,len(n
   // another function, shorthand {g}; and a new name must not be one a script uses
   t = await launch('test/fixtures/struct_jsx_a.pdf');
   await addSource(t, fx('struct_jsx_b.pdf'));
-  out = '/tmp/ls_s58h.pdf';
+  out = `${TMP}ls_s58h.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const x = py(`import sys,json,pikepdf
@@ -405,7 +406,7 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   t = await launch('test/fixtures/struct_jsx_a.pdf');
   await addSource(t, fx('struct_jsy_b.pdf'));
   await addSource(t, fx('struct_jsz.pdf'));
-  out = '/tmp/ls_s58i.pdf';
+  out = `${TMP}ls_s58i.pdf`;
   await t.save(out);
   qpdfCheck(out);
   const y = py(`import sys,json,pikepdf
@@ -423,7 +424,7 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   // bindings of the same name are not)
   t = await launch('test/fixtures/struct_scope_a.pdf');
   await addSource(t, fx('struct_scope_b.pdf'));
-  out = '/tmp/ls_s58j.pdf';
+  out = `${TMP}ls_s58j.pdf`;
   await t.save(out);
   const sc = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);r=p.Root;n=r.Names.JavaScript.Names
@@ -437,7 +438,7 @@ print(json.dumps(dict(js=[str(n[i+1].JS) for i in range(0,len(n),2)],calc={str(f
   // eval can see any name: that document isn't renamed, and Save says so
   t = await launch('test/fixtures/struct_scope_a.pdf');
   await addSource(t, fx('struct_scope_c.pdf'));
-  out = '/tmp/ls_s58k.pdf';
+  out = `${TMP}ls_s58k.pdf`;
   await t.save(out);
   const ev = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);n=p.Root.Names.JavaScript.Names
@@ -452,7 +453,7 @@ print(json.dumps([str(n[i+1].JS) for i in range(0,len(n),2)]))`, out);
   for (const name of ['defaults', 'strict', 'computedthis', 'indirecteval', 'destructuring', 'forof', 'getter', 'klass', 'alias', 'globalthis', 'catchpattern', 'viewer', 'fields', 'dynkey', 'dynname', 'method', 'jsx', 'jsy', 'proto', 'protoset', 'appkey', 'apptimer', 'constructed', 'ctor', 'fname', 'fstring', 'ftostring', 'fjoin', 'fconcat', 'falias', 'ftypeof', 'fcond', 'fhelper', 'fhelpernum', 'fnarg', 'asgstring', 'asgarg', 'asgarray', 'asgobject', 'asgreturn', 'asgchain', 'asgseq', 'asgarrow', 'thisprop', 'escaped', 'strescape', 'coerce', 'forin', 'spread', 'fieldvalue', 'source', 'fieldalias', 'fieldassign', 'eventkey', 'eventsource', 'inalias', 'inevent', 'inop', 'deleteop', 'arrname', 'arrdoc', 'arridx', 'arralias', 'blockvar', 'uninit', 'readfirst', 'selfinit', 'calcnow', 'fieldwritefirst', 'purethrow', 'coerceprefix', 'coerceunary', 'targetname', 'alerttarget', 'eventunknown', 'fieldkey', 'fieldconcat', 'fieldtemplate', 'resetkey', 'sumvar']) {
     t = await launch('test/fixtures/struct_scope_a.pdf');
     await addSource(t, fx(`struct_bail_${name}.pdf`));
-    out = `/tmp/ls_s58_bail_${name}.pdf`;
+    out = `${TMP}ls_s58_bail_${name}.pdf`;
     let shown = null;
     if (name === 'defaults') {
       await t.eval((p) => { window.__ls.doc.savePath = p; }, out);

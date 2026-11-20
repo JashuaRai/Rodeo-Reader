@@ -3,8 +3,9 @@
 import { writeFileSync } from 'node:fs';
 import { py } from '../pdfcheck.mjs';
 import { placedImages } from '../dpi.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const SCAN = '/tmp/ls_s35_scan.png';
+const SCAN = `${TMP}ls_s35_scan.png`;
 export default async ({ launch }) => {
   // the scan: text drawn at 600 dpi, box-downsampled to 150, blurred, gray
   // grainy ink on grainy paper
@@ -43,7 +44,7 @@ print(json.dumps(1))`);
   console.log('lines', r.lines.length, 'dpi', r.dpi, 'soft', r.soft, 'texture', JSON.stringify(r.texture));
   assert(Math.abs(r.dpi - 150) < 0.5, 'retyped text not drawn at the scan resolution: ' + r.dpi);
   // compare the retyped line with an untouched one, on the page composite
-  writeFileSync('/tmp/ls_s35_comp.png', Buffer.from(r.png.split(',')[1], 'base64'));
+  writeFileSync(`${TMP}ls_s35_comp.png`, Buffer.from(r.png.split(',')[1], 'base64'));
   const stats = py(`import sys,json,numpy as np
 from PIL import Image
 im=np.asarray(Image.open(sys.argv[1]).convert('L'),float)
@@ -53,7 +54,7 @@ def st(b):
   inside[[0,-1],:]=False; inside[:,[0,-1]]=False
   g=np.hypot(*np.gradient(a)); c=np.median(a[~ink])-np.median(a[ink])
   return {'grain':float(a[inside].std()),'tone':float(a[ink].mean()),'edge':float(np.percentile(g,99.5)/c),'n':int(inside.sum())}
-print(json.dumps({k:st(json.loads(sys.argv[i])) for k,i in (('edited',2),('ref',3))}))`, '/tmp/ls_s35_comp.png', JSON.stringify(r.edited), JSON.stringify(r.ref));
+print(json.dumps({k:st(json.loads(sys.argv[i])) for k,i in (('edited',2),('ref',3))}))`, `${TMP}ls_s35_comp.png`, JSON.stringify(r.edited), JSON.stringify(r.ref));
   console.log(JSON.stringify(stats));
   const { edited: e, ref } = stats;
   assert(e.n > 25 && ref.n > 25, 'no ink found');
@@ -61,8 +62,8 @@ print(json.dumps({k:st(json.loads(sys.argv[i])) for k,i in (('edited',2),('ref',
   assert(e.grain < 1.6 * ref.grain, `retyped ink grainier than the scan: ${e.grain.toFixed(1)} vs ${ref.grain.toFixed(1)}`);
   assert(Math.abs(e.tone - ref.tone) < 25, `ink tone differs: ${e.tone.toFixed(0)} vs ${ref.tone.toFixed(0)}`);
   assert(e.edge / ref.edge < 1.35 && e.edge / ref.edge > 0.7, `edge sharpness differs: ${(e.edge / ref.edge).toFixed(2)}x the scan's`);
-  await t.save('/tmp/ls_s35.pdf');
-  const imgs = placedImages('/tmp/ls_s35.pdf').images;
+  await t.save(`${TMP}ls_s35.pdf`);
+  const imgs = placedImages(`${TMP}ls_s35.pdf`).images;
   console.log('saved', JSON.stringify(imgs.map((i) => [i.px, Math.round(i.dpi)])));
   assert(imgs.length === 3 && imgs.every((i) => Math.abs(i.dpi - 150) < 1), 'saved overlays not at 150 dpi');
   // a signature stamped on the scan: scan resolution, softened like the scan (~1 px)

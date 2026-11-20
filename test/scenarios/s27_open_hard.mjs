@@ -2,9 +2,10 @@
 // 12000x9000 photo. Each opens or fails with a message; the open file is untouched.
 import { copyFileSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s27/';
+const dir = `${TMP}ls-s27/`;
 
 export default async ({ launch }) => {
   rmSync(dir, { recursive: true, force: true });

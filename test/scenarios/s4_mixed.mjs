@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/clean_mixed.pdf');
   const Y = (y) => 792 - y;
@@ -33,7 +34,7 @@ export default async ({ launch }) => {
     console.log(i, find, '->', rep, ok ? 'OK' : 'NOT FOUND', JSON.stringify(lines)?.slice(0, 120), JSON.stringify(o));
     i++;
   }
-  await t.save('/tmp/ls_s4.pdf');
+  await t.save(`${TMP}ls_s4.pdf`);
   console.log(t.errors().join('\n'));
   await t.close();
 };

@@ -3,6 +3,7 @@
 // are sized by the same mapping.
 import { py } from '../pdfcheck.mjs';
 import { placedImages } from '../dpi.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const root = new URL('../..', import.meta.url).pathname;
 export default async ({ launch }) => {
@@ -10,23 +11,23 @@ export default async ({ launch }) => {
   py(`import sys,json
 from PIL import Image
 im=Image.new('RGB',(900,600),(240,240,240))
-im.save('/tmp/ls_s32_300.png',dpi=(300,300))
+im.save('${TMP}ls_s32_300.png',dpi=(300,300))
 e=Image.Exif(); e[282]=240.0; e[283]=240.0; e[296]=2
-im.save('/tmp/ls_s32_exif.jpg',exif=e.tobytes())
-im.save('/tmp/ls_s32_none.png')
+im.save('${TMP}ls_s32_exif.jpg',exif=e.tobytes())
+im.save('${TMP}ls_s32_none.png')
 # a placeholder 72 dpi in front of a real value elsewhere
 e2=Image.Exif(); e2[282]=300.0; e2[283]=300.0; e2[296]=2
-im.save('/tmp/ls_s32_jfif72_exif300.jpg',dpi=(72,72),exif=e2.tobytes())
-im.save('/tmp/ls_s32_phys72_exif300.png',dpi=(72,72),exif=e2.tobytes())
+im.save('${TMP}ls_s32_jfif72_exif300.jpg',dpi=(72,72),exif=e2.tobytes())
+im.save('${TMP}ls_s32_phys72_exif300.png',dpi=(72,72),exif=e2.tobytes())
 print(json.dumps(1))`);
-  const head = py(`import sys,json;b=open(sys.argv[1],'rb').read();print(json.dumps(list(b[:20])))`, '/tmp/ls_s32_exif.jpg');
+  const head = py(`import sys,json;b=open(sys.argv[1],'rb').read();print(json.dumps(list(b[:20])))`, `${TMP}ls_s32_exif.jpg`);
   assert(!(head[6] === 0x4a && head[13] === 1), 'test JPEG should carry no JFIF density');
   const t = await launch('test/fixtures/scanned_page.jpg');
   const pg = await t.eval(() => { const p = window.__ls.doc.pages[0]; return { w: p.width * p.ptPerUnit, h: p.height * p.ptPerUnit }; });
   console.log('scanned_page.jpg (200 dpi JFIF):', pg);
   assert(Math.abs(pg.w - 612) < 0.5 && Math.abs(pg.h - 792) < 0.5, 'page not 612x792 pt: ' + JSON.stringify(pg));
-  await t.save('/tmp/ls_s32.pdf');
-  const saved = placedImages('/tmp/ls_s32.pdf');
+  await t.save(`${TMP}ls_s32.pdf`);
+  const saved = placedImages(`${TMP}ls_s32.pdf`);
   console.log('saved', JSON.stringify(saved));
   assert(Math.abs(saved.mbox[2] - 612) < 0.5 && Math.abs(saved.mbox[3] - 792) < 0.5, 'saved page size changed');
   assert(Math.abs(saved.images[0].dpi - 200) < 0.5, 'saved scan not at 200 dpi');
@@ -39,7 +40,7 @@ print(json.dumps(1))`);
     out.insertNone = 600 / placeScale(p, null);
     out.ppu = p.ptPerUnit;
     return out;
-  }, ['/tmp/ls_s32_300.png', '/tmp/ls_s32_exif.jpg', '/tmp/ls_s32_none.png', '/tmp/ls_s32_jfif72_exif300.jpg', '/tmp/ls_s32_phys72_exif300.png', root + 'test/fixtures/photo_sign.jpg', root + 'test/fixtures/scanned_page.jpg']);
+  }, [`${TMP}ls_s32_300.png`, `${TMP}ls_s32_exif.jpg`, `${TMP}ls_s32_none.png`, `${TMP}ls_s32_jfif72_exif300.jpg`, `${TMP}ls_s32_phys72_exif300.png`, root + 'test/fixtures/photo_sign.jpg', root + 'test/fixtures/scanned_page.jpg']);
   console.log('density', res);
   assert(Math.abs(res['ls_s32_300.png'] - 300) < 0.5, 'PNG pHYs not read');
   assert(Math.abs(res['ls_s32_exif.jpg'] - 240) < 0.5, 'EXIF resolution not read');
@@ -51,7 +52,7 @@ print(json.dumps(1))`);
   assert(Math.abs(res.insert300 * res.ppu - 144) < 0.5, 'inserted 300 dpi image not 144 pt wide');
   assert(Math.abs(res.insertNone - 600) < 0.5, 'image without density not placed pixel for pixel on an image page');
   // opening the 300 dpi PNG: 900 px = 3 in = 216 pt
-  await t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), '/tmp/ls_s32_300.png');
+  await t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), `${TMP}ls_s32_300.png`);
   await t.win.waitForFunction(() => window.__ls.doc?.name === 'ls_s32_300.png' && document.querySelector('.page canvas.base')?.width > 10, null, { timeout: 30000 });
   const p300 = await t.eval(() => { const p = window.__ls.doc.pages[0]; return p.width * p.ptPerUnit; });
   assert(Math.abs(p300 - 216) < 0.5, '300 dpi PNG page is not 216 pt wide: ' + p300);

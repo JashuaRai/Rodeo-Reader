@@ -1,0 +1,10 @@
+/* feature registry: sidebar tab strip (only exists once a second sidebar tab is registered) */
+#sidebar { width: 132px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+#sidebar > #thumbs, #sidebar > .side-pane { flex: 1; min-height: 0; width: auto; border-right: 0; overflow-y: auto; }
+#sidebar > .side-pane { padding: 8px; }
+#sidebar > [hidden] { display: none; }
+#side-strip { display: flex; gap: 2px; padding: 4px; border-bottom: 1px solid var(--line); }
+.side-tab { flex: 1; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; display: flex; align-items: center; justify-content: center; }
+.side-tab svg { width: 16px; height: 16px; }
+.side-tab:hover { background: var(--panel-2); }
+.side-tab.active { background: var(--accent-2); color: #fff; }

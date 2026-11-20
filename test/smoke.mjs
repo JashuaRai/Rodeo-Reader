@@ -1,6 +1,7 @@
 // Launch the app, open a file, screenshot. Usage: node test/smoke.mjs <file> [out.png]
 import { _electron as electron } from 'playwright';
-const [file, out = '/tmp/ls-smoke.png'] = process.argv.slice(2);
+import { TMP } from './tmp.mjs';
+const [file, out = `${TMP}ls-smoke.png`] = process.argv.slice(2);
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({ args: ['.', file].filter(Boolean), cwd: new URL('..', import.meta.url).pathname, env });
 const win = await app.firstWindow();

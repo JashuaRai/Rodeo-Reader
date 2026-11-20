@@ -13,6 +13,8 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
+import { startFeatures, emit, overlayPainters, featureKey } from './features.js';
+import './features/index.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -257,7 +259,8 @@ class PageView {
     const d = app.drag;
     const mine = d && d.view === this && d.paint;
     const cursor = app.tool === 'heal' && app.pointer?.page === this.page;
-    if (!hasSel && !mine && !cursor) {
+    const painters = overlayPainters.length > 0;
+    if (!hasSel && !mine && !cursor && !painters) {
       // nothing to show: free the overlay instead of allocating a blank one
       if (this.overlay.width > 1) this.overlay.width = this.overlay.height = 1;
       this._dirtyOverlay = false;
@@ -304,6 +307,20 @@ class PageView {
       ctx.stroke();
       this._dirtyOverlay = true;
     }
+    if (painters) {
+      // feature painters draw in page units (see docs/ARCHITECTURE.md)
+      for (const fn of overlayPainters) {
+        ctx.save();
+        ctx.setTransform(s, 0, 0, s, 0, 0);
+        try {
+          fn(ctx, this.page, this);
+        } catch (e) {
+          console.error(e);
+        }
+        ctx.restore();
+      }
+      this._dirtyOverlay = true;
+    }
   }
 }
 
@@ -333,15 +350,20 @@ const io = new IntersectionObserver(
     for (const en of entries) {
       const v = en.target._view;
       v.visible = en.isIntersecting;
-      if (en.isIntersecting) v.ensureRendered().catch(fail);
+      if (en.isIntersecting) v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()).catch(fail);
       else v.release();
+      emit(en.isIntersecting ? 'view-visible' : 'view-hidden', v.page, v);
     }
     updateCurrentPage();
   },
   { root: viewport, rootMargin: '600px 0px' },
 );
 
+const lastPages = new WeakMap(); // doc -> pages array the views were last built for
 function buildViews() {
+  const prev = lastPages.get(app.doc);
+  lastPages.set(app.doc, app.doc.pages);
+  if (prev && prev !== app.doc.pages) queueMicrotask(() => emit('pages-changed', app.doc));
   const keep = new Set(app.doc.pages);
   for (const [p, v] of app.views) {
     if (!keep.has(p)) {
@@ -519,6 +541,7 @@ function setZoom(z, anchor) {
     viewport.scrollTop += p.y - pin.ay;
   }
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
+  emit('zoom', z);
   clearTimeout(setZoom.t);
   setZoom.t = setTimeout(() => {
     for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
@@ -558,6 +581,7 @@ function scrollToPage(p, smooth = true) {
   app.current = p;
   updateCurrentPage(true);
 }
+let lastCurrent = null;
 function updateCurrentPage(force) {
   if (!app.doc) return;
   if (!force) {
@@ -576,6 +600,7 @@ function updateCurrentPage(force) {
     }
     if (best) app.current = best;
   }
+  if (app.current !== lastCurrent) emit('page-current', (lastCurrent = app.current));
   const idx = app.doc.pages.indexOf(app.current);
   $('#status-page').textContent = `Page ${idx + 1} of ${app.doc.pages.length}`;
   for (const p of app.doc.pages) thumbState.get(p)?.el.classList.toggle('current', p === app.current);
@@ -661,6 +686,7 @@ async function loadDocument(f) {
   else tabs.push(t);
   renderTabs();
   await activate(t);
+  emit('doc-open', doc);
   if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
 
@@ -699,6 +725,7 @@ function showTab(t) {
     host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
     renderTabs();
     renderPanel();
+    emit('tab-switch', activeTab);
     return;
   }
   if (app.selObj && !getObj()) app.selObj = null;
@@ -717,6 +744,7 @@ function showTab(t) {
   updateCurrentPage(true);
   updateTitle();
   setTool(app.tool);
+  emit('tab-switch', activeTab);
 }
 // Work bound to the current file (saving, OCR, importing, pasting) holds the
 // tab lock; every tab switch waits for it, so nothing finishes against the
@@ -844,6 +872,7 @@ async function closeTabNow(t) {
   const i = tabs.indexOf(t);
   if (i < 0) return true;
   tabs.splice(i, 1);
+  if (t.doc) emit('doc-close', t.doc);
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   for (const src of t.doc?.sources || []) src.pdf?.loadingTask?.destroy?.();
@@ -925,6 +954,7 @@ function landPiece(c, cur, h) {
 function onHistory() {
   app.version++;
   updateTitle();
+  emit('history');
 }
 // Clean = the newest undo checkpoint is the one that was saved, so undoing
 // back to the saved state clears "Edited" again.
@@ -2311,6 +2341,7 @@ async function saveNow(as = false) {
       d.name = path.split('/').pop();
     }
     markClean(top, snap);
+    emit('saved', d, path);
     toast('Saved ' + d.name);
     if (warnings?.length) note(`Saved ${d.name}. ${warnings.join(' ')}`);
     return true;
@@ -2515,6 +2546,8 @@ function afterHistory() {
   for (const p of app.doc.pages) app.views.get(p)?.layout();
   renderPanel();
 }
+// commands that run with no file open (features add theirs with `noDoc`)
+const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
 function runCommand(cmd) {
   // the same shortcut can arrive from the menu and from keydown; run it once
@@ -2530,7 +2563,7 @@ function runCommand(cmd) {
   if (cmd.startsWith('tool:')) return setTool(cmd.slice(5));
   if (cmd === 'nextTab' || cmd === 'prevTab' || cmd === 'closeTab' || cmd === 'newTab') return Promise.resolve(commands[cmd]()).catch(fail);
   // save-and-close answers a close prompt, so it must run even from an empty New Tab
-  if (!app.doc && !['open', 'tutorial', 'save-and-close'].includes(cmd)) return;
+  if (!app.doc && !noDocCommands.has(cmd)) return;
   const fn = commands[cmd];
   if (fn) guard(fn)();
 }
@@ -2553,6 +2586,12 @@ window.addEventListener('keydown', (e) => {
     return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
   }
   if (isTyping(e.target)) return;
+  // feature shortcuts (plain keys stay typing while text is being edited)
+  const fk = featureKey(e);
+  if (fk && ((e.metaKey || e.ctrlKey) || !(editor.isOpen || typeAhead))) {
+    e.preventDefault();
+    return typeof fk === 'function' ? fk(featureCtx, e) : runCommand(fk);
+  }
   if (!app.doc) return;
   const k = e.key.toLowerCase();
   // Editing text: plain keys are typing even if the box lost focus, so send
@@ -2943,3 +2982,19 @@ applyIcons();
 preloadFonts();
 loadSignatures().catch(fail);
 setTool('move');
+
+// ---------- features ----------
+// The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
+// addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
+const featureCtx = {
+  app, host, runCommand, setTool, mutate, guard, busy, toast, fail, withTabLock,
+  refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
+  getTextModel, newTextObject, newTextLike, editTextObject, commitText, addImageObject,
+  history: () => app.history,
+  redrawOverlays(page) {
+    for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
+  },
+  _tables: { commands, noDocCommands },
+};
+app.features = featureCtx; // test hook
+startFeatures(featureCtx);

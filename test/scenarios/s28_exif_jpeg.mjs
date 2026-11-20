@@ -1,9 +1,10 @@
 // JPEGs with mirrored/rotated EXIF orientation (2, 4, 5, 7, plus 6): Save in
 // place writes upright pixels, and reopening shows the same picture, same size.
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s28/';
+const dir = `${TMP}ls-s28/`;
 // little-endian EXIF APP1 with a single Orientation tag
 const app1 = (o) => Buffer.from('ffe10022' + '457869660000' + '49492a0008000000' + '0100' + '120103000100' + '0000' + o + '00' + '0000' + '00000000', 'hex');
 

@@ -4,8 +4,9 @@
 // scan's look too: 1-bit like the retyped text near it, or on a grainy gray
 // scan its blur, grain and ink tone.
 import { py } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const MRC = '/tmp/ls_s39_mrc.pdf', GRAY = '/tmp/ls_s39_gray.png', DARK = '/tmp/ls_s39_dark.png';
+const MRC = `${TMP}ls_s39_mrc.pdf`, GRAY = `${TMP}ls_s39_gray.png`, DARK = `${TMP}ls_s39_dark.png`;
 export default async ({ launch }) => {
   py(`import json,numpy as np
 from PIL import Image,ImageDraw,ImageFont,ImageFilter

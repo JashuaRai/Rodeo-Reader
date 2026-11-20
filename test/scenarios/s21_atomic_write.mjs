@@ -2,10 +2,11 @@
 // file behind, tells the user, and keeps the tab dirty.
 import { copyFileSync, mkdirSync, rmSync, readFileSync, readdirSync, chmodSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const { PDFDocument } = createRequire(root + 'package.json')('pdf-lib');
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s21/';
+const dir = `${TMP}ls-s21/`;
 
 export default async ({ launch }) => {
   rmSync(dir, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/word_letter.pdf');
   const Y = (y) => 792 - y;
@@ -37,7 +38,7 @@ export default async ({ launch }) => {
   await t.key('Escape');
   await t.shotRect('s2e_styles', 0, 60, Y(345), 420, 45);
   await t.shot('s2f_full');
-  await t.save('/tmp/ls_s2.pdf');
+  await t.save(`${TMP}ls_s2.pdf`);
   console.log(t.errors().join('\n'));
   await t.close();
 };

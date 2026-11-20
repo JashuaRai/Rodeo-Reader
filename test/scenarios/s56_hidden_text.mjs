@@ -5,6 +5,7 @@
 // could paint is under the erase.
 import { execFileSync } from 'node:child_process';
 import { qpdfCheck, cleanNames, pdftext, addPatches, gsRender, diffShare } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const SRC = new URL('../fixtures/struct_ocrform.pdf', import.meta.url).pathname;
 // word boxes (points from the top) from pdftotext
 const boxes = () => {
@@ -20,7 +21,7 @@ export default async ({ launch }) => {
   const [dx0, dy0, dx1, dy1] = b.delta; // grazed: a strip along its lower 40%
   // 'zeta' is erased where its ink is, 4 pt below its OCR text (as in a scan)
   await addPatches(t, 0, [around(b.alpha), around(b.gamma), around(b.epsilon), { x: dx0 - 2, y: dy1 - (dy1 - dy0) * 0.4, w: dx1 - dx0 + 4, h: (dy1 - dy0) * 0.4 + 2 }, around(b.zeta)]);
-  const out = '/tmp/ls_s56.pdf';
+  const out = `${TMP}ls_s56.pdf`;
   await t.save(out);
   qpdfCheck(out);
   cleanNames(out);
@@ -34,13 +35,13 @@ export default async ({ launch }) => {
   // from a TJ with a comment inside leaves the next glyph where it was
   const AB = { x: 43, y: 77, w: 29, h: 32 };
   for (const [file, patch] of [['struct_accent.pdf', { x: 38, y: 171, w: 40, h: 40 }], ['struct_type3.pdf', { x: 29, y: 85, w: 14, h: 17 }], ['struct_tjcomment.pdf', AB], ['struct_type3_shear.pdf', { x: 29, y: 83, w: 38, h: 18 }], ['struct_type3_skew.pdf', { x: 29, y: 83, w: 38, h: 19 }], ['struct_stroke.pdf', AB]]) {
-    const src = new URL('../fixtures/' + file, import.meta.url).pathname, o = '/tmp/ls_s56_' + file;
+    const src = new URL('../fixtures/' + file, import.meta.url).pathname, o = `${TMP}ls_s56_` + file;
     const t2 = await launch('test/fixtures/' + file);
     await addPatches(t2, 0, [patch]);
     await t2.save(o);
     await t2.close();
     qpdfCheck(o);
-    const [moved] = diffShare(gsRender(src, 1, 144, '/tmp/ls_s56_a.png'), gsRender(o, 1, 144, '/tmp/ls_s56_b.png'), 0, [[patch.x * 2 - 2, patch.y * 2 - 2, patch.w * 2 + 4, patch.h * 2 + 4]]);
+    const [moved] = diffShare(gsRender(src, 1, 144, `${TMP}ls_s56_a.png`), gsRender(o, 1, 144, `${TMP}ls_s56_b.png`), 0, [[patch.x * 2 - 2, patch.y * 2 - 2, patch.w * 2 + 4, patch.h * 2 + 4]]);
     if (moved > 0) throw new Error(`${file}: ink outside the erase lost (${(moved * 100).toFixed(3)}%)`);
     if (file === 'struct_tjcomment.pdf' && !/^B$/m.test(pdftext(o).trim())) throw new Error('struct_tjcomment.pdf: expected only B left, got ' + JSON.stringify(pdftext(o)));
   }

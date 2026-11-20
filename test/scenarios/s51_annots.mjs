@@ -2,6 +2,7 @@
 // stamp can't show over an erased area), others stay interactive; forms keep
 // their /AcroForm and widgets point at their own page.
 import { qpdfCheck, cleanNames, gsRender, pixels, appRender, diffShare, addPatches, py } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const blue = (p) => p[2] > 200 && p[0] < 60 && p[1] < 60;
 const white = (p) => p.every((v) => v > 245);
 export default async ({ launch }) => {
@@ -12,18 +13,18 @@ export default async ({ launch }) => {
     { x: 30, y: 205, w: 200, h: 50 }, // the 'erase' text field
     { x: 240, y: 155, w: 100, h: 50 }, // the screen-only red square
   ]);
-  const out = '/tmp/ls_s51.pdf';
+  const out = `${TMP}ls_s51.pdf`;
   await t.save(out);
   qpdfCheck(out);
   cleanNames(out);
-  const saved = gsRender(out, 1, 72, '/tmp/ls_s51_gs.png');
+  const saved = gsRender(out, 1, 72, `${TMP}ls_s51_gs.png`);
   const [under, right, corner, past, square] = pixels(saved, [[60, 80], [160, 80], [197, 62], [206, 80], [290, 180]]);
   if (!white(under)) throw new Error(`stamp shows over the erased area: ${under}`);
   if (!blue(right) || !blue(corner)) throw new Error(`stamp outside the erase lost or misplaced: ${right} ${corner}`);
   if (blue(past)) throw new Error(`stamp drawn past its /Rect: ${past}`);
   if (!white(square)) throw new Error(`screen-only annotation shows over the erased area: ${square}`);
-  const app = await appRender(t, 0, 2, '/tmp/ls_s51_app.png');
-  const [share] = diffShare(app, gsRender(out, 1, 144, '/tmp/ls_s51_gs2.png'));
+  const app = await appRender(t, 0, 2, `${TMP}ls_s51_app.png`);
+  const [share] = diffShare(app, gsRender(out, 1, 144, `${TMP}ls_s51_gs2.png`));
   if (share > 0.005) throw new Error(`app and saved file differ on ${(share * 100).toFixed(2)}% of pixels`);
   const r = py(`import sys,json,pikepdf
 pdf=pikepdf.open(sys.argv[1]);root=pdf.Root

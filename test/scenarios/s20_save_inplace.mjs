@@ -3,10 +3,11 @@
 import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const { PDFDocument, PDFName, PDFString } = createRequire(root + 'package.json')('pdf-lib');
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s20/';
+const dir = `${TMP}ls-s20/`;
 const pngSize = (f) => { const b = readFileSync(f); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
 const images = (pg) => pg.node.Resources()?.lookup(PDFName.of('XObject'))?.keys().length || 0;
 

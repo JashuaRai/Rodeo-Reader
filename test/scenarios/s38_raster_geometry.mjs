@@ -9,8 +9,9 @@
 // away, transparent, invisible text modes) protects nothing; an image painted
 // over vector ink only hides it where it is opaque.
 import { py } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const PDF = '/tmp/ls_s38.pdf';
+const PDF = `${TMP}ls_s38.pdf`;
 export default async ({ launch }) => {
   py(`import json
 from pikepdf import Pdf,Name,Dictionary,Stream
@@ -75,7 +76,7 @@ p.save('${PDF}'); print(json.dumps(1))`);
   await t.close();
 
   // --- vector marks, clipped layers and tiles on a 150 dpi scan ---
-  const MARKS = '/tmp/ls_s38_marks.pdf';
+  const MARKS = `${TMP}ls_s38_marks.pdf`;
   py(`import json,numpy as np
 from PIL import Image,ImageDraw,ImageFont,ImageFilter
 from pikepdf import Pdf,Name,Dictionary,Stream
@@ -133,7 +134,7 @@ p.save('${MARKS}'); print(json.dumps(1))`);
   await u.close();
 
   // --- invisible vector ink, and images painted over visible ink ---
-  const INV = '/tmp/ls_s38_invisible.pdf';
+  const INV = `${TMP}ls_s38_invisible.pdf`;
   py(`import json
 from pikepdf import Pdf,Name,Dictionary,Stream
 src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
@@ -178,7 +179,7 @@ p.save('${INV}'); print(json.dumps(1))`);
   await v.close();
 
   // --- soft masks and transparent layers act by what they show ---
-  const SM = '/tmp/ls_s38_smask.pdf';
+  const SM = `${TMP}ls_s38_smask.pdf`;
   py(`import json
 from pikepdf import Pdf,Name,Dictionary,Stream,Array
 src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
@@ -237,7 +238,7 @@ p.save('${SM}'); print(json.dumps(1))`);
   // --- group and soft-mask form matrices apply once: shrunk, enlarged,
   // translated and nested forms put the scan (and vector text) where pdf.js
   // paints them ---
-  const GM = '/tmp/ls_s38_groups.pdf';
+  const GM = `${TMP}ls_s38_groups.pdf`;
   py(`import json
 from pikepdf import Pdf,Name,Dictionary,Stream,Array
 src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)
@@ -295,7 +296,7 @@ p.save('${GM}'); print(json.dumps(1))`);
 
   // --- tiling patterns are painted by their content: a scan wrapped in a
   // pattern is still the scan; a vector pattern is vector ink where it paints ---
-  const PT = '/tmp/ls_s38_patterns.pdf';
+  const PT = `${TMP}ls_s38_patterns.pdf`;
   py(`import json
 from pikepdf import Pdf,Name,Dictionary,Stream,Array
 src=Pdf.open('${MARKS}'); p=Pdf.new(); im=p.copy_foreign(src.pages[0].Resources.XObject.Im)

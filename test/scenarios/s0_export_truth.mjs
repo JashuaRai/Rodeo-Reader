@@ -3,7 +3,8 @@
 // text is there and the old text is gone.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
-const tmp = mkdtempSync('/tmp/ls_truth-'); // own folder, so parallel runs don't share files
+import { TMP } from '../tmp.mjs';
+const tmp = mkdtempSync(`${TMP}ls_truth-`); // own folder, so parallel runs don't share files
 const ocr = (pdf, page = 1) => {
   execFileSync('gs', ['-q', '-sDEVICE=png16m', '-r200', `-dFirstPage=${page}`, `-dLastPage=${page}`, '-o', tmp + '/page.png', pdf]);
   return JSON.parse(execFileSync(new URL('../../bin/lsocr', import.meta.url).pathname, [tmp + '/page.png']).toString()).lines.map((l) => l.text).join('\n');

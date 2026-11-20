@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { TMP } from '../tmp.mjs';
 export default async ({ launch, OUT }) => {
-  const t = await launch('test/fixtures/invoice.pdf', { userData: '/tmp/lp-test-profile-' + Date.now() });
+  const t = await launch('test/fixtures/invoice.pdf', { userData: `${TMP}lp-test-profile-` + Date.now() });
   const Y = (y) => 792 - y;
   // total
   await t.tool('text');
@@ -50,7 +51,7 @@ export default async ({ launch, OUT }) => {
     return c.toDataURL('image/png').split(',')[1];
   }, b64);
   writeFileSync(OUT + 's5d_cleaned_sig.png', Buffer.from(png, 'base64'));
-  await t.save('/tmp/ls_s5.pdf');
+  await t.save(`${TMP}ls_s5.pdf`);
   console.log(t.errors().join('\n'));
   await t.close();
 };

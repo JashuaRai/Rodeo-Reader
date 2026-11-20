@@ -1,11 +1,12 @@
+import { TMP } from '../tmp.mjs';
 const ellipse = (cx, cy, rx, ry, n = 48) => Array.from({ length: n + 1 }, (_, i) => [cx + rx * Math.cos((i / n) * 2 * Math.PI), cy + ry * Math.sin((i / n) * 2 * Math.PI)]);
 const D = new URL('../../renderer/tutorial/', import.meta.url).pathname;
 export default async ({ launch }) => {
   const Y = (y) => 792 - y;
-  let t = await launch(null, { userData: '/tmp/ls-tut-' + Date.now() });
+  let t = await launch(null, { userData: `${TMP}ls-tut-` + Date.now() });
   await t.win.screenshot({ path: D + '01-start.png' });
   await t.close();
-  t = await launch('test/fixtures/word_letter.pdf', { userData: '/tmp/ls-tut2-' + Date.now() });
+  t = await launch('test/fixtures/word_letter.pdf', { userData: `${TMP}ls-tut2-` + Date.now() });
   await t.tool('lasso');
   await t.drag(0, ellipse(200, 85, 145, 20));
   await t.win.screenshot({ path: D + '02-lasso.png' });
@@ -33,14 +34,14 @@ export default async ({ launch }) => {
   await t.idle(200);
   await t.win.screenshot({ path: D + '06-stamp.png' });
   await t.close();
-  t = await launch('test/fixtures/scanned.pdf', { userData: '/tmp/ls-tut3-' + Date.now() });
+  t = await launch('test/fixtures/scanned.pdf', { userData: `${TMP}ls-tut3-` + Date.now() });
   await t.tool('text');
   await t.click(0, 120, 185);
   await t.selectText('Eleanor');
   await t.type('Margaret');
   await t.win.screenshot({ path: D + '07-scan-text.png' });
   await t.close();
-  t = await launch('test/fixtures/photo_sign.jpg', { userData: '/tmp/ls-tut4-' + Date.now() });
+  t = await launch('test/fixtures/photo_sign.jpg', { userData: `${TMP}ls-tut4-` + Date.now() });
   await t.tool('heal');
   await t.eval(() => (window.__ls.opts.brush = 30));
   await t.tool('marquee');

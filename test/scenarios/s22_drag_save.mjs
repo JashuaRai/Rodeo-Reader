@@ -2,9 +2,10 @@
 // is a new, unsaved edit, and the next save has the moved piece. Covers a save
 // that finished before the drop and one still encoding when the drop lands.
 import { copyFileSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const dir = '/tmp/ls-s22/';
+const dir = `${TMP}ls-s22/`;
 
 export default async ({ launch }) => {
   rmSync(dir, { recursive: true, force: true });

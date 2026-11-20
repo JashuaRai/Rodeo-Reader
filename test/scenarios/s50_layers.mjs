@@ -2,6 +2,7 @@
 // off, also when pages come from two PDFs with different default states.
 import { readFileSync } from 'node:fs';
 import { qpdfCheck, gsRender, pixels, appRender, diffShare, addPatches } from '../pdfcheck.mjs';
+import { TMP } from '../tmp.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const white = (p) => p.every((v) => v > 245);
 const green = (p) => p[1] > 120 && p[0] < 60 && p[2] < 60;
@@ -22,12 +23,12 @@ export default async ({ launch }) => {
     d.pages = [...d.pages, page];
   }, readFileSync(root + 'test/fixtures/struct_layers_b.pdf').toString('base64'));
   await addPatches(t, 1, [{ x: 250, y: 100, w: 20, h: 20 }]);
-  const out = '/tmp/ls_s50.pdf';
+  const out = `${TMP}ls_s50.pdf`;
   await t.save(out);
   qpdfCheck(out);
   for (const i of [0, 1]) {
-    const app = await appRender(t, i, 1, `/tmp/ls_s50_app${i}.png`);
-    const saved = gsRender(out, i + 1, 72, `/tmp/ls_s50_gs${i}.png`);
+    const app = await appRender(t, i, 1, `${TMP}ls_s50_app${i}.png`);
+    const saved = gsRender(out, i + 1, 72, `${TMP}ls_s50_gs${i}.png`);
     const [hidden, shown] = pixels(saved, [[80, 80], [260, 30]]);
     if (!white(hidden)) throw new Error(`page ${i + 1}: hidden layer shows after Save: ${hidden}`);
     if (!green(shown)) throw new Error(`page ${i + 1}: visible layer lost: ${shown}`);

@@ -2,6 +2,7 @@
 // resolution: it's baked into the page pixel for pixel, only the erased spot
 // is filled.
 import { placedImages } from '../dpi.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/word_letter.pdf');
@@ -30,8 +31,8 @@ export default async ({ launch }) => {
   assert(baked && baked.px[0] === 2120 && baked.px[1] === 224, 'baked piece lost resolution: ' + JSON.stringify(after.layers));
   const small = after.layers.filter((l) => l !== baked);
   assert(small.length === 1 && small[0].w * small[0].h < 400, 'erase patch is not just the erased spot');
-  await t.save('/tmp/ls_s31.pdf');
-  const imgs = placedImages('/tmp/ls_s31.pdf').images;
+  await t.save(`${TMP}ls_s31.pdf`);
+  const imgs = placedImages(`${TMP}ls_s31.pdf`).images;
   console.log('saved', JSON.stringify(imgs.map((i) => [i.px, Math.round(i.dpi)])));
   assert(imgs.some((i) => i.px[0] === 2120 && i.px[1] === 224 && Math.abs(i.dpi - 576) < 1), 'saved heading is not 2120x224 at 576 dpi');
   // healing over a lifted piece: same

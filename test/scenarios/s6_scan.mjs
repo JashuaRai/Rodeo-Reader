@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/scanned.pdf');
   const Y = (y) => 792 - y;
@@ -37,6 +38,6 @@ export default async ({ launch }) => {
   await t.key('Backspace');
   await t.shotRect('s6f_erased', 0, 40, 360, 540, 100);
   console.log(t.errors().join('\n'));
-  await t.save('/tmp/ls_s6.pdf');
+  await t.save(`${TMP}ls_s6.pdf`);
   await t.close();
 };

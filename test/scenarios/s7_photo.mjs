@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 const ellipse = (cx, cy, rx, ry, n = 48) => Array.from({ length: n + 1 }, (_, i) => [cx + rx * Math.cos((i / n) * 2 * Math.PI), cy + ry * Math.sin((i / n) * 2 * Math.PI)]);
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/photo_sign.jpg');
@@ -26,6 +27,6 @@ export default async ({ launch }) => {
   const sel = await t.eval(() => window.__ls.sel && { w: window.__ls.sel.mask.w, h: window.__ls.sel.mask.h });
   console.log('wand selection', JSON.stringify(sel));
   await t.shot('s7b_after');
-  await t.save('/tmp/ls_s7.jpg');
+  await t.save(`${TMP}ls_s7.jpg`);
   console.log(t.errors().join('\n'));
 };

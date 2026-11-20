@@ -1,3 +1,4 @@
+import { TMP } from '../tmp.mjs';
 const ellipse = (cx, cy, rx, ry, n = 48) => Array.from({ length: n + 1 }, (_, i) => [cx + rx * Math.cos((i / n) * 2 * Math.PI), cy + ry * Math.sin((i / n) * 2 * Math.PI)]);
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/scanned_page.jpg'); // 1700x2200 px units
@@ -41,7 +42,7 @@ export default async ({ launch }) => {
   await t.type(' Extra words.');
   await t.key('Escape');
   await t.shot('s9c_after');
-  await t.save('/tmp/ls_s9.jpg');
-  await t.save('/tmp/ls_s9.pdf');
+  await t.save(`${TMP}ls_s9.jpg`);
+  await t.save(`${TMP}ls_s9.pdf`);
   console.log(t.errors().join('\n'));
 };

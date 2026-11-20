@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const Y = (y) => 792 - y;
   if (process.env.ONLY_PAGES) { return pagesPart({ launch, Y }); }
@@ -15,9 +16,9 @@ export default async ({ launch }) => {
   await t.lassoRect(0, 495, Y(386), 62, 18);
   await t.dragTo(0, [525, Y(377)], 0, [300, Y(200)]);
   await t.shot('s8a_rotated');
-  await t.save('/tmp/ls_s8_rot.pdf');
+  await t.save(`${TMP}ls_s8_rot.pdf`);
   await t.close();
-  execSync('gs -q -sDEVICE=png16m -r50 -o /tmp/ls_s8_rot.png /tmp/ls_s8_rot.pdf');
+  execSync(`gs -q -sDEVICE=png16m -r50 -o ${TMP}ls_s8_rot.png ${TMP}ls_s8_rot.pdf`);
   // --- scanned_ocr.pdf: invisible text layer -> raster path
   t = await launch('test/fixtures/scanned_ocr.pdf');
   await t.tool('text');
@@ -82,7 +83,7 @@ async function pagesPart({ launch, Y }) {
   await t.dragTo(0, [200, 600], 1, [300, 150]);
   console.log('p2 objects', await t.eval(() => window.__ls.doc.pages[1].objects.length), 'p1 objects', await t.eval(() => window.__ls.doc.pages[0].objects.length));
   await t.shot('s8e_pages');
-  await t.save('/tmp/ls_s8_pages.pdf');
+  await t.save(`${TMP}ls_s8_pages.pdf`);
   // undo everything back to start
   let n = 0;
   console.log('stack before undo', await t.eval(() => window.__ls.history.undoStack.length));
@@ -91,5 +92,5 @@ async function pagesPart({ launch, Y }) {
   console.log('undid', n, 'pages', await t.eval(() => window.__ls.doc.pages.length), 'objs', await t.eval(() => window.__ls.doc.pages.reduce((a, p) => a + p.objects.length + p.layers.length, 0)));
   console.log(t.errors().join('\n'));
   await t.close();
-  console.log(execSync('qpdf --check /tmp/ls_s8_pages.pdf | tail -1; qpdf --show-npages /tmp/ls_s8_pages.pdf').toString());
+  console.log(execSync(`qpdf --check ${TMP}ls_s8_pages.pdf | tail -1; qpdf --show-npages ${TMP}ls_s8_pages.pdf`).toString());
 }

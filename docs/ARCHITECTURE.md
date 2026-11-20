@@ -1,0 +1,259 @@
+# Lasso Pro architecture: the feature registry
+
+Features plug in from their own files. A new feature should not need to edit
+`renderer/js/app.js` or `main.js`. If it really needs a hook there, keep it to one
+line (an `emit(...)` or a call) and list it in your report.
+
+```
+renderer/js/features.js        registerFeature, events, overlay painters, sidebar tabs, modal
+renderer/js/features.css       the sidebar tab strip
+renderer/js/features/index.js  one import per feature, sorted (merge=union)
+renderer/js/features/<id>.js   a feature
+renderer/js/features/<id>.css  its CSS, loaded when the feature says css: true
+main/index.js                  one require per main-process module, sorted (merge=union)
+main/<name>.js                 exports register(api)
+```
+
+`.gitattributes` marks both index files `merge=union`, so two branches that each
+add a line merge without a conflict. Keep one entry per line, with a trailing comma
+in `main/index.js`.
+
+## A feature
+
+```js
+// renderer/js/features/pagecount.js
+import { registerFeature } from '../features.js';
+
+registerFeature({
+  id: 'pagecount',
+  css: true, // loads renderer/js/features/pagecount.css
+  menu: [
+    { menu: 'View', label: 'Show Page Count', accelerator: 'CmdOrCtrl+Shift+K', cmd: 'pagecount.show', separatorBefore: true },
+    { menu: 'Tools', label: 'Count Mode', accelerator: 'K', cmd: 'pagecount.mode' }, // single key: shown, handled by the renderer
+  ],
+  commands: {
+    'pagecount.show': (ctx) => ctx.toast(`${ctx.app.doc.pages.length} pages`),
+    'pagecount.mode': (ctx) => ctx.setTool('move'),
+    'pagecount.about': (ctx) => ctx.modal({ title: 'Page count', body: '<p>Counts pages.</p>', buttons: [{ label: 'OK', value: true, primary: true }] }),
+  },
+  noDoc: ['pagecount.about'], // these run with no file open; all others need a document
+  keys: { 'Mod+Alt+k': 'pagecount.about' }, // renderer-only shortcuts (not in any menu)
+  on: { 'doc-open': (ctx, doc) => console.debug('opened', doc.name) }, // same as ctx.on in init
+  init(ctx) {
+    ctx.on('page-current', (page) => ctx.redrawOverlays());
+    ctx.addOverlayPainter((g, page, view) => {
+      if (page !== ctx.app.current) return;
+      g.strokeStyle = 'rgba(47,111,224,.8)';
+      g.lineWidth = 2 / view.overlay.width * page.width; // 2 canvas pixels, in page units
+      g.strokeRect(4, 4, page.width - 8, page.height - 8);
+    });
+    ctx.addSidebarTab({ id: 'pagecount', title: 'Count', icon: 'text', render: (el) => (el.textContent = `${ctx.app.doc?.pages.length ?? 0} pages`) });
+    ctx.host.feat('pagecount-hello').catch(() => {}); // a main/ module's handler
+  },
+});
+```
+
+Then add `import './pagecount.js';` to `renderer/js/features/index.js`. The real
+sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu).
+
+### Definition fields
+
+- `id` (required, unique).
+- `commands: { name: (ctx, arg) => ... }`. Merged into the app's command table, so
+  `ctx.runCommand('name')`, menu items and `data-cmd="name"` buttons all work.
+  A name that already exists throws. Use a `feature.verb` name. The command runs
+  through `guard` (errors toast, `app.pending` counts it). `arg` is whatever the caller
+  passed: nothing from menus and keys, the button element from panel `data-pcmd`
+  buttons, a value from your own `runCommand` call.
+- `noDoc: ['name']`. Commands that run with no document open. Every other
+  command is dropped when no file is open.
+- `menu: [{ menu, label, accelerator, cmd, separatorBefore }]`. `menu` is a top-level
+  label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name).
+  An unknown label makes a new top-level menu placed before `Window`. Items are
+  appended at the end of the menu. The renderer sends the whole list to main once
+  at startup (`host.setFeatureMenu`), and main rebuilds the application menu.
+  Single-key accelerators (`'K'`) are shown but not registered, like the tool keys,
+  and the renderer handles them as keys (not while typing).
+- `keys: { 'Mod+Alt+Shift+k': 'commandName' | (ctx, keyEvent) => ... }`. Handled in the
+  renderer keydown path when the user is not typing in an input or the text editor.
+  `Mod` is ⌘ (or Ctrl). Letters and digits match the physical key, so ⌥ combos
+  work. Don't bind the same combo in both `menu` and `keys`, or it runs twice.
+- `css: true` loads `renderer/js/features/<id>.css`.
+- `on: { event: (ctx, ...args) => ... }` and `init(ctx)`, which runs once after the app is
+  ready. A feature registered later (from a test) is installed right away.
+
+## ctx
+
+One object, built at the end of `app.js` (`featureCtx`). Everything is the real
+function or object, by reference.
+
+| name | what |
+| --- | --- |
+| `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView), `tabs`, `history`, `tool`, `sel`, `selObj` |
+| `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
+| `runCommand(name)` | run any command (built-in or feature) |
+| `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
+| `mutate(fn)` | run a document edit in the one-at-a-time edit queue |
+| `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
+| `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
+| `toast(msg, ms)` / `fail(err)` | messages |
+| `withTabLock(fn)` | work bound to the current file; tab switches wait for it |
+| `refresh(page)` / `refreshAll()` | recompose one page / rebuild every view after an edit |
+| `scrollToPage(page, smooth = true)` | scroll there and make it current |
+| `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
+| `askText(message, value, password)` | text prompt, resolves the string or null |
+| `modal({ title, body, buttons, width })` | dialog in the signature dialog's style; resolves the clicked button's `value`, null on backdrop / Escape |
+| `history()` | the active `History` (`ctx.history().push()` before mutating, inside `mutate`) |
+| `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
+| `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
+| `renderPanel()` | redraw the right-hand panel |
+| `redrawOverlays(page?)` | redraw the overlay of one page view, or all |
+| `addOverlayPainter(fn)` | see below, returns a remove function |
+| `addSidebarTab(def)` / `showSidebarTab(id)` | see below |
+| `on(event, fn)` | subscribe, returns an unsubscribe function |
+| `registerFeature(def)` | same as the import |
+
+An edit looks like this:
+
+```js
+await ctx.mutate(() => {
+  if (!ctx.app.doc?.pages.includes(page)) return; // the page can be gone by now
+  ctx.history().push();                            // before changing anything
+  page.objects = [...page.objects, obj];          // arrays are replaced, never mutated (undo relies on it)
+  ctx.refresh(page);
+});
+```
+
+## Events
+
+| event | args | fired from |
+| --- | --- | --- |
+| `doc-open` | doc | a file finished opening in a tab |
+| `doc-close` | doc | its tab was closed |
+| `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
+| `page-current` | page | the current page changed (scrolling, Go to Page, tab switch) |
+| `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt) |
+| `history` | none | any undo checkpoint push, undo, redo, or rollback |
+| `saved` | doc, path | a save finished and the tab was marked clean |
+| `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px) |
+| `zoom` | zoom | the zoom changed |
+| `sidebar-tab` | id | a sidebar tab was shown |
+
+Listener errors are caught and logged with `console.error`, so one feature can't
+break another. Check `t.errors()` in your scenario to catch them.
+
+## Overlay painters
+
+`ctx.addOverlayPainter(fn)`, with `fn(g, page, view)` called at the end of
+`PageView.drawOverlay` for every visible page view.
+
+- `g` is the overlay canvas 2D context, transformed so **one unit is one page unit**:
+  the same units as `page.width` / `page.height`, object `x/y/w/h`, and
+  `window.__ls.toClient(pageIndex, x, y)`. The origin is the top-left of the
+  unrotated page, y points down. Page rotation (`page.userRotation`) is applied by
+  CSS on the whole page, so don't rotate yourself.
+- The canvas has `view.overlay.width / page.width` device pixels per page unit.
+  For a hairline, use `lineWidth = page.width / view.overlay.width`.
+- The overlay is cleared before each draw, and `g.save()` / `g.restore()` wrap each
+  painter. Draw only what you need; it redraws on selection ants (every 180 ms while a
+  selection exists), zoom, tool changes and `ctx.redrawOverlays()`.
+- While any painter is registered, every visible page keeps an overlay canvas
+  (without painters, pages with nothing to show free theirs). Off-screen views
+  are released and repainted when they come back.
+
+## Sidebar tabs
+
+`ctx.addSidebarTab({ id, title, icon, render(el) })` returns the pane element.
+
+- The thumbnails (`#thumbs`, id `thumbs`) stay the default tab. Until a second tab
+  is added there is no strip and the sidebar looks as it always did.
+- The first added tab wraps `#thumbs` in `#sidebar` with a strip (`#side-strip`) of
+  `.side-tab` buttons. `icon` is a name from `icons.js` or an `<svg>` string.
+  Without one, the button shows `title`.
+- `render(el)` is called each time the tab is shown. `ctx.showSidebarTab(id)` shows
+  one from code (for example, search shows its results tab on ⌘F).
+- The sidebar is 132 px wide. A feature that needs it wider sets
+  `#sidebar { width: ... }` in its CSS while its tab is shown.
+
+## Main-process modules
+
+`main/<name>.js`:
+
+```js
+exports.register = (api) => {
+  api.handle('ocr-page', async (event, pageNo, png) => {
+    const dir = api.tmpDir();                  // fresh mkdtemp folder, you remove it
+    api.send(event.sender, 'ocr-progress', { pageNo, done: 0.5 });
+    return JSON.parse(await api.run(api.resourcePath('lsocr'), [/* ... */]));
+  });
+};
+```
+
+and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
+
+- `handle(channel, fn)`: `ipcMain.handle('feat:' + channel, fn)`. The renderer calls
+  `host.feat(channel, ...args)` (a promise).
+- `send(webContents, channel, ...args)`: an event to the renderer, received with
+  `host.onFeat(channel, (...args) => ...)`.
+- `ipcMain`, `app`, `BrowserWindow`, `windows` (the set of document windows).
+- `run(cmd, args, opts)`: execFile as a promise (64 MB buffer, 3 minute timeout).
+- `tmpDir()`: a new `os.tmpdir()/lasso-XXXX` folder.
+- `HIDDEN`: true in test runs. Never show windows, dialogs or touch the clipboard then.
+- `resourcePath(name)`: a bundled helper binary. `bin/<name>` in dev,
+  `Contents/Resources/<name>` in the packaged app. Add an `extraResources` entry in
+  `package.json` for a new binary.
+
+`main/**/*` is in the electron-builder `files` list.
+
+## Scenarios
+
+`test/scenarios/p<NN>_<topic>.mjs` (your brief gives the range) exports
+`default async ({ launch, OUT }) => { ... }`. `launch(file)` starts a hidden app
+with a private profile and returns helpers (`t.eval`, `t.click(page, x, y)`,
+`t.drag`, `t.key`, `t.save(path)`, `t.idle()`, `t.app` for the main process). See
+`test/driver.mjs` and `p100_registry.mjs`. Throw to fail; a page error fails the run
+(`test/run.mjs`), and `t.errors()` lists console errors and warnings to assert on.
+
+- Run one: `env -u ELECTRON_RUN_AS_NODE node test/driver.mjs test/scenarios/p100_registry.mjs`.
+  `npm test` runs every `s*` and `p*` file.
+- Temp files: `import { TMP } from '../tmp.mjs'` and write under `TMP`
+  (`/tmp/lp-<hash of repo root>/`), or under `OUT` (`test/out/`). Never a fixed `/tmp/...`
+  path: several checkouts run tests at the same time. The default test profile is
+  `TMP + 'profile'`.
+- Drive the app through `window.__ls` (the `app` object; `window.__ls.features` is
+  ctx) and through `t.app.evaluate` for menus (`Menu.getApplicationMenu()`, then
+  `item.click(undefined, BrowserWindow.getAllWindows()[0])`). No real mouse outside the
+  hidden window, no focus stealing, no clipboard.
+
+## Map of app.js
+
+Line numbers as of W0. They drift, so search for the section comment.
+
+| lines | section |
+| --- | --- |
+| 1-58 | imports, `app` state object (`window.__ls`) |
+| 59-103 | small UI helpers: `busy`, `toast`, `fail`, `mutate`, `guard` |
+| 104-406 | `PageView` (render, compose, objects, handles, `drawOverlay`), the IntersectionObserver render window, `buildViews`, `refresh`, `refreshAll` |
+| 407-518 | thumbnails, page context menu |
+| 519-620 | zoom, `unitsToClient`, `scrollToPage`, `updateCurrentPage` |
+| 621-692 | opening documents: `openPath`, `pdfPagesFrom`, `loadDocument` |
+| 693-976 | tabs: `showTab`, `withTabLock`, `activate`, `save` chain, `renderTabs`, `closeTab`, drag between tabs, `onHistory`, `updateTitle` |
+| 977-1113 | tools (`setTool`, hints) and pointer handling |
+| 1114-1348 | objects: hit-testing, select, drag, resize, flatten |
+| 1349-1715 | pixel selection (lasso, marquee, wand), lift/move/erase, remove brush |
+| 1716-1936 | text: `textToolDownNow`, type-ahead, `commitText` |
+| 1937-2036 | signatures |
+| 2037-2235 | copy / paste, insert image |
+| 2236-2288 | page operations (rotate, delete, move, blank, add from file) |
+| 2289-2418 | saving: `saveNow`, `writeDoc`, exports |
+| 2419-2579 | `commands` table, `runCommand`, `noDocCommands` |
+| 2580-2663 | keyboard (feature keys come right after the "typing" check) |
+| 2664-2699 | drag and drop files |
+| 2700-2957 | the right-hand panel (`renderPanel` and per-tool panels) |
+| 2958-2985 | `askText`, startup |
+| 2986-end | `featureCtx` and `startFeatures` |
+
+Other renderer files: `pdfengine.js` (pdf.js open), `model.js` (`Doc`, `Page`,
+`History`), `render.js` (page and object rasterizing), `textmodel.js` (text runs,
+lines, font matching), `texteditor.js` (the inline editor), `exporter.js` (saving PDF
+and images), `fonts.js`, `raster.js` (masks, inpaint), `signature.js`.

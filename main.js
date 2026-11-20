@@ -78,9 +78,11 @@ async function loadFile(filePath) {
   throw new Error(`Unsupported file type: .${ext}`);
 }
 
-function ocrBinary() {
-  return app.isPackaged ? path.join(process.resourcesPath, 'lsocr') : path.join(__dirname, 'bin', 'lsocr');
+// a bundled helper binary: extraResources in the packaged app, bin/ in dev
+function resourcePath(name) {
+  return app.isPackaged ? path.join(process.resourcesPath, name) : path.join(__dirname, 'bin', name);
 }
+const ocrBinary = () => resourcePath('lsocr');
 
 // ---------- windows ----------
 const windows = new Set();
@@ -179,6 +181,7 @@ async function showOpenDialog() {
   if (!res.canceled) openPaths(res.filePaths);
 }
 
+let featureMenu = []; // [{ menu, label, accelerator, cmd, separatorBefore }] from renderer/js/features
 function buildMenu() {
   const item = (label, accelerator, cmd) => ({
     label,
@@ -275,6 +278,17 @@ function buildMenu() {
       submenu: [{ label: 'Lasso Pro Tutorial', click: openTutorial }],
     },
   ];
+  // feature items: into their top-level menu, or a new one placed before Window
+  const topLabel = (m) => m.label || { appMenu: app.name, window: 'Window', help: 'Help' }[m.role];
+  for (const f of featureMenu) {
+    let m = template.find((x) => topLabel(x) === f.menu);
+    if (!m) {
+      m = { label: f.menu, submenu: [] };
+      template.splice(template.findIndex((x) => x.role === 'window'), 0, m);
+    }
+    if (f.separatorBefore && m.submenu.length) m.submenu.push({ type: 'separator' });
+    m.submenu.push(item(f.label, f.accelerator, f.cmd));
+  }
   // Single-key accelerators would swallow typing in text boxes, so tool keys
   // are handled in the renderer; the menu just shows them.
   for (const m of template) {
@@ -399,6 +413,22 @@ ipcMain.on('save-close-failed', (e) => {
   quitPending = false;
 });
 ipcMain.on('open-tutorial', openTutorial);
+// every window sends the same list at startup; rebuilding is idempotent
+ipcMain.on('feature-menu', (_e, items) => {
+  if (JSON.stringify(items) === JSON.stringify(featureMenu)) return;
+  featureMenu = items;
+  if (ready) buildMenu();
+});
+
+// ---------- feature modules (main/*.js) ----------
+const featApi = {
+  ipcMain, app, BrowserWindow, run, tmpDir, HIDDEN, resourcePath,
+  handle: (channel, fn) => ipcMain.handle('feat:' + channel, fn),
+  // events to a renderer (host.onFeat(channel, fn)): send(event.sender, 'ocr-progress', data)
+  send: (webContents, channel, ...args) => webContents.send('feat:' + channel, ...args),
+  windows,
+};
+for (const mod of require('./main/index.js')) mod.register(featApi);
 // the Paste button: same as ⌘V (fires the page's paste event with the clipboard)
 ipcMain.on('paste', (e) => e.sender.paste());
 ipcMain.handle('confirm-close', (e, name) =>

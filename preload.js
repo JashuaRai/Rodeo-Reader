@@ -21,5 +21,8 @@ contextBridge.exposeInMainWorld('host', {
   openTutorial: () => ipcRenderer.send('open-tutorial'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   onMenu: (fn) => ipcRenderer.on('menu', (_e, cmd) => fn(cmd)),
+  setFeatureMenu: (items) => ipcRenderer.send('feature-menu', items),
+  feat: (channel, ...args) => ipcRenderer.invoke('feat:' + channel, ...args),
+  onFeat: (channel, fn) => ipcRenderer.on('feat:' + channel, (_e, ...args) => fn(...args)),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
 });

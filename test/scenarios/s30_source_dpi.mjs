@@ -2,6 +2,7 @@
 // vector pages at the high-resolution policy: retyped text, lifted piece,
 // erase, heal, signature and inserted image, measured in the saved PDF.
 import { newImages } from '../dpi.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const near = (v, want, tol, what) => assert(Math.abs(v - want) <= tol, `${what}: ${v.toFixed(1)} dpi, want ${want}`);
 const root = new URL('../..', import.meta.url).pathname;
@@ -10,7 +11,7 @@ export default async ({ launch }) => {
   for (const [file, scan] of [['test/fixtures/scanned.pdf', true], ['test/fixtures/word_letter.pdf', false]]) {
     const t = await launch(file);
     const name = scan ? 'scan' : 'vector';
-    const out = (e) => `/tmp/ls_s30_${name}_${e}.pdf`;
+    const out = (e) => `${TMP}ls_s30_${name}_${e}.pdf`;
     const ws = await t.eval(() => { const a = window.__ls; a.doc.pages = [a.doc.pages[0]]; a.current = a.doc.pages[0]; return a.current.workScale; });
     if (scan) near((ws * 72), 200, 0.5, 'scan work scale');
     else assert(ws === 4, 'vector work scale changed: ' + ws);

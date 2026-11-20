@@ -2,12 +2,14 @@
 // A scenario exports default async ({ t }) => {...} using the helpers below.
 import { _electron as electron } from 'playwright';
 import { mkdirSync } from 'node:fs';
+import { TMP } from './tmp.mjs';
 const root = new URL('..', import.meta.url).pathname;
 export const OUT = root + 'test/out/';
 mkdirSync(OUT, { recursive: true });
 
-// tests never share the real app's profile (zoom, signatures, window state)
-export async function launch(file, { userData = '/tmp/lp-test-profile', timeout = 30000 } = {}) {
+// tests never share the real app's profile (zoom, signatures, window state),
+// and each checkout has its own (TMP is per repo root)
+export async function launch(file, { userData = TMP + 'profile', timeout = 30000 } = {}) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked

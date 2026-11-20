@@ -3,8 +3,9 @@
 // a lifted piece's resolution changes smoothly with its size (no 2x jump).
 import { py } from '../pdfcheck.mjs';
 import { newImages } from '../dpi.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const PDF = '/tmp/ls_s36_mixed.pdf';
+const PDF = `${TMP}ls_s36_mixed.pdf`;
 export default async ({ launch }) => {
   py(`import json,numpy as np,pikepdf
 from pikepdf import Pdf,Name,Dictionary,Stream
@@ -18,7 +19,7 @@ pdf.save('${PDF}'); print(json.dumps(1))`);
   const t = await launch(PDF);
   const info = await t.eval(() => { const p = window.__ls.doc.pages[0]; return { ws: p.workScale, scan: p.scan, images: p.images, text: p.vectorText?.length }; });
   console.log('page', JSON.stringify(info));
-  await t.save('/tmp/ls_s36_base.pdf');
+  await t.save(`${TMP}ls_s36_base.pdf`);
   const reset = () => t.eval(() => { const p = window.__ls.doc.pages[0]; p.layers = []; p.objects = []; });
   const lift = (r, copy = false) => t.eval(async ([r, copy]) => {
     const a = window.__ls, p = a.doc.pages[0], ws = p.workScale;
@@ -29,8 +30,8 @@ pdf.save('${PDF}'); print(json.dumps(1))`);
   }, [r, copy]);
   // inside the photo (units: x 100-400, y 292-492)
   const inPhoto = await lift([150, 380, 150, 30]);
-  await t.save('/tmp/ls_s36_photo_lasso.pdf');
-  const photoLasso = newImages('/tmp/ls_s36_photo_lasso.pdf', '/tmp/ls_s36_base.pdf').map((i) => Math.round(i.dpi));
+  await t.save(`${TMP}ls_s36_photo_lasso.pdf`);
+  const photoLasso = newImages(`${TMP}ls_s36_photo_lasso.pdf`, `${TMP}ls_s36_base.pdf`).map((i) => Math.round(i.dpi));
   await reset();
   await t.eval(async () => {
     const a = window.__ls, p = a.doc.pages[0], ws = p.workScale;
@@ -38,8 +39,8 @@ pdf.save('${PDF}'); print(json.dumps(1))`);
     a.setSelection(p, maskFromRect(200 * ws, 420 * ws, 60 * ws, 20 * ws));
     await a.eraseSelection();
   });
-  await t.save('/tmp/ls_s36_photo_erase.pdf');
-  const photoErase = newImages('/tmp/ls_s36_photo_erase.pdf', '/tmp/ls_s36_base.pdf').map((i) => Math.round(i.dpi));
+  await t.save(`${TMP}ls_s36_photo_erase.pdf`);
+  const photoErase = newImages(`${TMP}ls_s36_photo_erase.pdf`, `${TMP}ls_s36_base.pdf`).map((i) => Math.round(i.dpi));
   await reset();
   // on the vector text
   const onText = await lift([70, 76, 200, 22], true);
