@@ -530,6 +530,7 @@ function setZoom(z, anchor) {
     const v = viewFromPoint(cx, cy) || app.views.get(app.current);
     if (v) pin = { v, u: v.toUnits(cx, cy), ax: cx, ay: cy };
   }
+  const changed = z !== app.zoom;
   app.zoom = z;
   for (const v of app.views.values()) v.layout();
   editor.updateZoom();
@@ -541,7 +542,7 @@ function setZoom(z, anchor) {
     viewport.scrollTop += p.y - pin.ay;
   }
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
-  emit('zoom', z);
+  if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
   setZoom.t = setTimeout(() => {
     for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
@@ -2549,7 +2550,7 @@ function afterHistory() {
 // commands that run with no file open (features add theirs with `noDoc`)
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
-function runCommand(cmd) {
+function runCommand(cmd, arg) {
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -2565,10 +2566,10 @@ function runCommand(cmd) {
   // save-and-close answers a close prompt, so it must run even from an empty New Tab
   if (!app.doc && !noDocCommands.has(cmd)) return;
   const fn = commands[cmd];
-  if (fn) guard(fn)();
+  if (fn) guard(fn)(arg);
 }
 app.run = runCommand;
-host.onMenu(runCommand);
+host.onMenu((cmd) => runCommand(cmd));
 host.onOpenPath((p) => guard(openPath)(p));
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
