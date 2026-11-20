@@ -44,9 +44,11 @@ export function comboOf(e) {
 function normCombo(s) {
   const parts = s.split('+');
   const key = parts.pop();
-  const mods = new Set(parts.map((p) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol|mod|meta)$/i.test(p) ? 'Mod' : p[0].toUpperCase() + p.slice(1).toLowerCase())));
+  const mods = new Set(parts.map((p) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol|mod|meta)$/i.test(p) ? 'Mod' : /^(alt|option)$/i.test(p) ? 'Alt' : p[0].toUpperCase() + p.slice(1).toLowerCase())));
   return [mods.has('Mod') && 'Mod', mods.has('Alt') && 'Alt', mods.has('Shift') && 'Shift', key.length === 1 ? key.toLowerCase() : key].filter(Boolean).join('+');
 }
+// A bare key has no ⌘/Ctrl, so it is typing in a text box. Same rule as isBareKey in main.js.
+export const isBareKey = (a) => !/(^|\+)(CmdOrCtrl|CommandOrControl|Cmd|Command|Ctrl|Control|Super|Meta)(\+|$)/i.test(a);
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
@@ -65,8 +67,8 @@ function install(def) {
   for (const [combo, cmd] of Object.entries(def.keys || {})) keyMap.set(normCombo(combo), cmd);
   for (const m of def.menu || []) {
     menuItems.push(m);
-    // single-key accelerators are shown but not registered (main.js); the renderer handles them
-    if (m.accelerator && /^[A-Za-z0-9]$/.test(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
+    // bare keys are only shown in the menu (main.js); the renderer handles them when not typing
+    if (m.accelerator && isBareKey(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
   }
   if (def.css) {
     const link = document.createElement('link');
