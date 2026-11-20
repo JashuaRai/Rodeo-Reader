@@ -1422,6 +1422,11 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
+// Features add their own output to saved pages: fn({ out, pg, page, doc, fontCache })
+// runs for each output page after that page's own content is final.
+const pageExportHooks = [];
+export const registerPageExportHook = (fn) => pageExportHooks.push(fn);
+
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [] };
@@ -1527,6 +1532,8 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     }
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
+  const fontCache = new Map(); // every doc.pages entry added exactly one output page, in order
+  for (const [i, pg] of out.getPages().entries()) for (const fn of pageExportHooks) await fn({ out, pg, page: doc.pages[i], doc, fontCache });
   await finishCatalog(st, doc, flatten);
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
