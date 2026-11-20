@@ -160,6 +160,27 @@ async function flatPage(out, page, dpi) {
   const pg = out.addPage([page.width * page.ptPerUnit, page.height * page.ptPerUnit]);
   pg.drawImage(img, { x: 0, y: 0, width: pg.getWidth(), height: pg.getHeight() });
   pg.setRotation(degrees(page.userRotation));
+  return pg;
+}
+
+// Functions that add to each output page once its own content is final (the
+// OCR text layer, page numbers). Each is awaited as
+// fn({ out, pg, page, doc, fontCache }): `out` the pdf-lib PDFDocument being
+// written, `pg` its PDFPage for `page` (a model Page of `doc`), `fontCache` a
+// Map shared by every page of this one export, for fonts or other objects a
+// hook embeds once and reuses (key them with the hook's own prefix). A hook may
+// add content streams and resources to `pg`; it runs for flattened pages too.
+// `pg`'s rotation is already set (pg.getRotation()); coordinates are the
+// page's default user space. Content added with pdf-lib's pg.draw* starts from
+// a clean graphics state (pdf-lib wraps the existing content in q/Q).
+// Returns a function that unregisters it.
+const pageHooks = [];
+export function registerPageExportHook(fn) {
+  pageHooks.push(fn);
+  return () => pageHooks.splice(pageHooks.indexOf(fn) >>> 0, 1);
+}
+async function runPageHooks(st, pg, page, doc) {
+  for (const fn of pageHooks) await fn({ out: st.out, pg, page, doc, fontCache: st.fontCache });
 }
 
 const N = (k) => PDFName.of(k);
@@ -1424,7 +1445,7 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [] };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map() };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1444,7 +1465,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     onProgress?.(i, doc.pages.length);
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      await flatPage(out, page, dpi);
+      await runPageHooks(st, await flatPage(out, page, dpi), page, doc);
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -1452,7 +1473,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        await flatPage(out, page, 300);
+        await runPageHooks(st, await flatPage(out, page, 300), page, doc);
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
@@ -1494,6 +1515,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
+      await runPageHooks(st, pg, page, doc);
       continue;
     }
     await rasterInfo(page);
@@ -1526,6 +1548,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       addContent(out, pg, page.objects.map((o) => textLayer(page, o, toPdf, textFont, name)).join(''));
     }
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
+    await runPageHooks(st, pg, page, doc);
   }
   await finishCatalog(st, doc, flatten);
   // the file, plus what the user should know about it (bytes.warnings)
