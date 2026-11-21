@@ -1,7 +1,10 @@
 // The embedding policy applies to a PDF's own embedded fonts as found in the
 // file: Carlito embedded with its OS/2 fsType set to no-subsetting (0x100) or
 // restricted (2) is not re-embedded when its text is edited (the object is
-// saved as a picture); editable (8) is, and the subset keeps fsType 8.
+// saved as a picture); editable (8) is, and the subset keeps fsType 8. The
+// flags are those of the font the edited text uses: in one file with both an
+// editable and a no-subsetting Carlito under the same name, each page's edit
+// follows its own font's flags.
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
@@ -38,7 +41,43 @@ p.save(sys.argv[2])`, root + 'renderer/fonts/Carlito-Regular.ttf', out, String(f
   return out;
 }
 
+// both fixtures' pages in one file, in this order
+function combined(order) {
+  const out = `${TMP}p148_both_${order.join('_')}.pdf`;
+  execFileSync(root + 'test/.venv/bin/python', ['-c', `import sys,pikepdf
+p=pikepdf.new()
+for f in sys.argv[2:]:
+  p.pages.extend(pikepdf.open(f).pages)
+names=set(str(f.BaseFont) for pg in p.pages for f in pg.Resources.Font.values() if '/FontDescriptor' in f or '/DescendantFonts' in f)
+assert names=={'/AAAAAA+Carlito'}, names
+p.save(sys.argv[1])`, out, ...order.map(fixture)]);
+  return out;
+}
+
 export default async ({ launch, OUT }) => {
+  for (const order of [[0x100, 8], [8, 0x100]]) {
+    const src = combined(order);
+    for (const [i, fs] of order.entries()) {
+      const t = await launch(src);
+      await t.tool('text');
+      await t.eval((i) => { const c = window.__ls.toClient(i, 0, 87); document.getElementById('viewport').scrollBy(0, c.y - 300); }, i);
+      await t.idle(150);
+      await t.click(i, 110, 87);
+      assert(await t.selectText('abcdefg'), 'no abcdefg in the editor');
+      await t.type('gfedcba');
+      await t.key('Escape');
+      const out = `${OUT}p148_both_${order.join('_')}_${i}.pdf`;
+      await t.save(out);
+      await t.close();
+      qpdfCheck(out);
+      const info = pageInfo(out, i + 1);
+      const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || ''));
+      console.log('both', order, 'page', i + 1, 'fsType', fs, JSON.stringify(ours.map((f) => f.base)), 'images', info.images);
+      if (fs === 8) assert(ours.length === 1, `page ${i + 1} of [${order}]: the editable font's edit is not real text`);
+      else assert(!ours.length && info.images >= 1, `page ${i + 1} of [${order}]: the no-subsetting font was re-embedded`);
+    }
+  }
+
   for (const [fs, real] of [[0x100, false], [2, false], [8, true]]) {
     const t = await launch(fixture(fs));
     await t.tool('text');

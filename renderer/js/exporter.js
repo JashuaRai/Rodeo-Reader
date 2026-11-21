@@ -270,7 +270,7 @@ const numbers = (a) => (a instanceof PDFArray ? a.asArray().map((v) => v.asNumbe
 
 // Operators of a content stream with the span of each, operands included.
 const DELIMS = '()<>[]{}/%';
-function contentOps(s) {
+export function contentOps(s) {
   const ops = [];
   const n = s.length;
   const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;

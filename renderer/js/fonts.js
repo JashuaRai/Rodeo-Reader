@@ -1,57 +1,121 @@
 // Font matching: rebuild embedded PDF fonts with real Unicode cmaps, find
 // installed equivalents, and match scanned text against candidate fonts.
 import * as opentype from '../vendor/opentype.mjs';
-import { fontObject, glyphMaps } from './pdfengine.js';
+import { fontObject, glyphMaps, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { loadShared } from './pdfsource.js';
 
 // The embedding flags and name records of a PDF's own embedded font, read from
 // the font program in the file (pdf.js rebuilds embedded fonts and zeroes
-// those). Per source: BaseFont -> its FontFile2 / FontFile3 stream, found once.
+// those). The font is the resource the page's text uses (fontResources), not
+// whatever font has its name: two fonts may share a name and not their flags.
 const N = (k) => PDFName.of(k);
-const sourceFonts = new WeakMap();
-export async function originalFontInfo(page, baseFont) {
-  const bytes = page.source?.bytes;
-  if (!bytes || !baseFont) return null;
-  if (!sourceFonts.has(bytes)) {
-    sourceFonts.set(bytes, (async () => {
-      const doc = await loadShared(bytes);
-      const files = new Map();
-      for (const [, obj] of doc.context.enumerateIndirectObjects()) {
-        if (!(obj instanceof PDFDict) || obj.get(N('Type')) !== N('Font')) continue;
-        const name = String(obj.get(N('BaseFont')) ?? '').replace(/^\//, '');
-        const desc = obj.lookupMaybe(N('DescendantFonts'), PDFArray);
-        const fd = (desc ? doc.context.lookup(desc.get(0)) : obj)?.lookupMaybe?.(N('FontDescriptor'), PDFDict);
-        if (!name || !fd) continue;
-        const file = fd.lookupMaybe(N('FontFile2'), PDFStream) || fd.lookupMaybe(N('FontFile3'), PDFStream) || fd.lookupMaybe(N('FontFile'), PDFStream);
-        if (file && !files.has(name)) files.set(name, file);
+const restrictive = (fs) => ((fs & 2) && !(fs & 12)) || !!(fs & 0x300);
+export async function originalFontInfo(page, loadedName) {
+  if (!page.source?.bytes || !loadedName) return null;
+  const res = await fontResources(page);
+  if (!res) return null;
+  const ref = res.byLoaded.get(loadedName);
+  if (ref) return fontFileInfo(res.doc, res.doc.context.lookup(ref));
+  // (the page's operators didn't line up with pdf.js's: of the page's fonts
+  // with this one's name, the one with the strictest flags)
+  const name = fontObject(page.pdfPage, loadedName)?.name;
+  const infos = res.all.filter((f) => baseName(f) === name).map((f) => fontFileInfo(res.doc, f)).filter(Boolean);
+  return infos.find((i) => restrictive(i.fsType)) || infos[0] || null;
+}
+const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
+
+// For a page: the font dictionaries its content (and the forms it paints)
+// selects with Tf, in order, matched one for one with pdf.js's setFont
+// operators, which come in the same order (forms inline): pdf.js font name ->
+// font object reference. Plus every font the page's resources name.
+async function fontResources(page) {
+  page._fontResources ||= (async () => {
+    const { contentOps } = await import('./exporter.js');
+    const doc = await loadShared(page.source.bytes);
+    const node = doc.getPages()[page.index]?.node;
+    if (!node) return null;
+    const ctx = doc.context;
+    const text = (st) => {
+      const b = decodePDFRawStream(st).decode();
+      let out = '';
+      for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+      return out;
+    };
+    const name = (src) => src.match(/^\s*\/([^\s/<>\[\]()%{}]+)/)?.[1]?.replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    const used = [], all = new Set();
+    const walk = (streams, res, depth, seen) => {
+      const fonts = res?.lookupMaybe(N('Font'), PDFDict), xo = res?.lookupMaybe(N('XObject'), PDFDict);
+      for (const [, v] of fonts?.entries() || []) {
+        const f = v instanceof PDFDict ? v : ctx.lookup(v);
+        if (f instanceof PDFDict) all.add(f);
       }
-      return files;
-    })().catch(() => new Map()));
-  }
-  const file = (await sourceFonts.get(bytes)).get(baseFont);
-  if (!file) return null;
-  try {
-    const b = decodePDFRawStream(file).decode();
-    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    const tag = String.fromCharCode(b[0], b[1], b[2], b[3]);
-    // an sfnt (TrueType / OpenType): its OS/2 fsType and its names; bare CFF
-    // and Type 1 programs carry no embedding flags
-    if (!['\0\x01\0\0', 'OTTO', 'true'].includes(tag)) return { fsType: 0, names: null };
-    let fsType = 0;
-    for (let i = 0, n = v.getUint16(4); i < n; i++) {
-      const r = 12 + 16 * i;
-      if (String.fromCharCode(b[r], b[r + 1], b[r + 2], b[r + 3]) === 'OS/2') fsType = v.getUint16(v.getUint32(r + 8) + 8);
+      const s = streams.map(text).join('\n');
+      for (const o of contentOps(s)) {
+        if (o.op === 'Tf') used.push(fonts?.get(N(name(s.slice(o.start, o.end)) || '')) ?? null);
+        else if (o.op === 'Do' && depth < 16) {
+          const ref = xo?.get(N(name(s.slice(o.start, o.end)) || ''));
+          const f = ref && ctx.lookup(ref);
+          if (f instanceof PDFStream && f.dict.get(N('Subtype')) === N('Form') && !seen.has(f)) walk([f], f.dict.lookupMaybe(N('Resources'), PDFDict) || res, depth + 1, new Set([...seen, f]));
+        }
+      }
+    };
+    const contents = node.get(N('Contents')) && ctx.lookup(node.get(N('Contents')));
+    const streams = contents instanceof PDFArray ? contents.asArray().map((r) => ctx.lookup(r)) : contents ? [contents] : [];
+    walk(streams.filter((x) => x instanceof PDFStream), node.Resources?.() || node.lookupMaybe(N('Resources'), PDFDict), 0, new Set());
+    const ol = await page.pdfPage.getOperatorList();
+    const loaded = [];
+    for (let i = 0; i < ol.fnArray.length; i++) if (ol.fnArray[i] === OPS.setFont) loaded.push(ol.argsArray[i][0]);
+    const byLoaded = new Map();
+    // one for one, or not at all (a font pdf.js named twice, or two names for one font, means they don't line up)
+    let lined = loaded.length >= used.length;
+    for (let i = 0; lined && i < used.length; i++) {
+      const ref = used[i] && !(used[i] instanceof PDFDict) ? used[i] : null;
+      if (!ref) continue;
+      const had = byLoaded.get(loaded[i]);
+      if (had && had !== ref) lined = false;
+      byLoaded.set(loaded[i], ref);
     }
-    let names = null;
-    try {
-      names = opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).names;
-    } catch {}
-    return { fsType, names };
-  } catch {
-    return null;
-  }
+    return { doc, byLoaded: lined ? byLoaded : new Map(), all: [...all] };
+  })().catch(() => null);
+  return page._fontResources;
+}
+
+// { fsType, names } of font dictionary `font`'s program (Type0: its
+// descendant's), or null without one.
+const fileInfos = new WeakMap();
+function fontFileInfo(doc, font) {
+  if (!(font instanceof PDFDict)) return null;
+  if (fileInfos.has(font)) return fileInfos.get(font);
+  let info = null;
+  try {
+    const desc = font.lookupMaybe(N('DescendantFonts'), PDFArray);
+    const fd = (desc ? doc.context.lookup(desc.get(0)) : font)?.lookupMaybe?.(N('FontDescriptor'), PDFDict);
+    const file = fd && (fd.lookupMaybe(N('FontFile2'), PDFStream) || fd.lookupMaybe(N('FontFile3'), PDFStream) || fd.lookupMaybe(N('FontFile'), PDFStream));
+    if (file) {
+      const b = decodePDFRawStream(file).decode();
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      const tag = String.fromCharCode(b[0], b[1], b[2], b[3]);
+      // an sfnt (TrueType / OpenType): its OS/2 fsType and its names; bare CFF
+      // and Type 1 programs carry no embedding flags
+      if (!['\0\x01\0\0', 'OTTO', 'true'].includes(tag)) info = { fsType: 0, names: null };
+      else {
+        let fsType = 0;
+        for (let i = 0, n = v.getUint16(4); i < n; i++) {
+          const r = 12 + 16 * i;
+          if (String.fromCharCode(b[r], b[r + 1], b[r + 2], b[r + 3]) === 'OS/2') fsType = v.getUint16(v.getUint32(r + 8) + 8);
+        }
+        let names = null;
+        try {
+          names = opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).names;
+        } catch {}
+        info = { fsType, names };
+      }
+    }
+  } catch {}
+  fileInfos.set(font, info);
+  return info;
 }
 
 // Families the user can pick, and that scanned text is matched against.
@@ -229,7 +293,7 @@ export async function pdfFontStyle(page, loadedName) {
         // (saved text in it carries the original name, so it matches again on reopen)
         own.ps = info.name;
         // the flags and names of the font as embedded in the file
-        const orig = await originalFontInfo(page, fo.name);
+        const orig = await originalFontInfo(page, loadedName);
         if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
       }
     }
