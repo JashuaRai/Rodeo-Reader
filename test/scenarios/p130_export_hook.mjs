@@ -3,8 +3,9 @@
 // { out, pg, page, doc, fontCache, toPdf, sourceTextKept }. Two copies of one source
 // page don't share what a hook adds; a source whose content leaves a `q` open
 // (and a cm in force) still gives hooks a clean graphics state. An encrypted
-// source is saved from its unlocked copy (g-organize decrypt.js), its text kept,
-// and the hook is called for its pages too, with sourceTextKept true (integ).
+// source is saved from its unlocked copy (decrypt.js; review W3-G r3, item 2), so
+// its pages are copied like any other, and the hook is called for them with
+// sourceTextKept true.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
@@ -151,8 +152,8 @@ print(json.dumps({'x':round(w[0]['x0'],1) if w else None,'ink':ink}))`, e, OUT +
   await t.eval(() => window.__unhook());
   await t.close();
 
-  // encrypted source (opens without a password): saved from its unlocked copy,
-  // its text kept, hooks called with sourceTextKept true
+  // encrypted source (opens without a password): saved from its unlocked copy, its
+  // pages copied (not flattened), hooks called with sourceTextKept true
   const { execFileSync } = await import('node:child_process');
   const enc = TMP + 'p130_enc.pdf';
   execFileSync('qpdf', ['--encrypt', '', 'owner', '256', '--', 'test/fixtures/word_letter.pdf', enc]);
@@ -164,7 +165,7 @@ print(json.dumps({'x':round(w[0]['x0'],1) if w else None,'ink':ink}))`, e, OUT +
   const seenEnc = await t.eval(() => window.__hookSeen);
   console.log('encrypted', JSON.stringify(seenEnc));
   assert(seenEnc.length === 2 && seenEnc.every((h) => h.kept === true && JSON.stringify(h.corner) === '[0,792]'), 'hook on the encrypted source: ' + JSON.stringify(seenEnc));
-  assert(JSON.stringify(marks(eo).map((p) => p.map((m) => m[0]))) === '[["HOOKMARK0X"],["HOOKMARK1X"]]', 'the hook text on the unlocked copy: ' + JSON.stringify(marks(eo)));
+  assert(JSON.stringify(marks(eo).map((p) => p.map((m) => m[0]))) === '[["HOOKMARK0X"],["HOOKMARK1X"]]', 'the hook text on the copied pages: ' + JSON.stringify(marks(eo)));
   assert(!t.errors().length, t.errors().join('\n'));
   await t.eval(() => window.__unhook());
 };

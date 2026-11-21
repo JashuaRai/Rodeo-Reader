@@ -45,6 +45,11 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.commands.rotatePage());
   assert(await t.eval(() => window.__ls.commands.save()), 'encrypted save');
   assert(JSON.stringify(await t.app.evaluate(() => global.offered)) === JSON.stringify([dir + 'pw (edited).pdf']) && enc.equals(readFileSync(dir + 'pw.pdf')), 'encrypted original kept');
+  // the copy is built from the unlocked file, and Save says it has no password (W3-G r3, item 2)
+  const said = await t.eval(() => document.querySelector('#modal-root .modal h2')?.textContent || '');
+  assert(/Saved without the file's password/.test(said), 'the save message: ' + said);
+  await t.win.click('#modal-root [data-ok]');
+  await t.idle(200);
 
   await open(dir + 'big.jpg');
   await t.win.waitForFunction(() => window.__ls.tabs.length === 3 || /wrong|could/i.test(document.querySelector('#toast').textContent), null, { timeout: 60000 });
