@@ -983,25 +983,32 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
     const c = typeof paper === 'function' ? paper(x, y) : paper;
     if (owned(x, y) && Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24) ink.push(p);
   }
-  // (a row whose ink runs through the whole box and half its height past it
-  // on both sides is a rule or a table line, not this glyph)
+  // (a straight run of ink through the whole box, a row or a column, that
+  // goes on past it on both sides by half the box's height, the page's edge
+  // counting as going on, is a rule or a table line: not this glyph's ink,
+  // however small the glyph; what is left is its own, maybe nothing)
   if (ink.length) {
     const c0 = typeof paper === 'function' ? null : paper;
     const inky = (x, y) => {
-      if (x < 0 || x >= W) return false;
+      if (x < 0 || x >= W || y < 0 || y >= H) return true;
       const i = (y * W + x) * 4, c = c0 || paper(x, y);
       return Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24;
     };
-    const rule = new Set(), E = Math.max(3, Math.round(0.5 * (y1 - y0)));
+    const E = Math.max(3, Math.round(0.5 * (y1 - y0)));
+    const rows = new Set(), cols = new Set();
     for (let y = y0; y < y1; y++) {
       let all = true;
       for (let x = x0 - E; x < x1 + E && all; x++) all = inky(x, y);
-      if (all) rule.add(y);
+      if (all) rows.add(y);
     }
-    if (rule.size) {
-      const kept = ink.filter((p) => !rule.has((p / W) | 0));
-      if (kept.length) return (kept.inBox = box), kept;
-    } else return (ink.inBox = box), ink;
+    for (let x = x0; x < x1; x++) {
+      let all = true;
+      for (let y = y0 - E; y < y1 + E && all; y++) all = inky(x, y);
+      if (all) cols.add(x);
+    }
+    const kept = rows.size || cols.size ? ink.filter((p) => !rows.has((p / W) | 0) && !cols.has(p % W)) : ink;
+    kept.inBox = box;
+    if (kept.length || rows.size || cols.size) return kept;
   }
   box.box = true;
   return box;
@@ -1303,6 +1310,9 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
         // the page's look; plain paper, or anything unclear: the plain rule)
         const ex = o.paper.expected;
         const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
+        // (very little ink of its own, a rule taken out: undecided, it goes
+        // as the nearest decided glyph of its word does)
+        if (!Mx.box && Mx.length < 12) return 'small';
         if (inkGone(area, Mx, GONE_OCR, null, { expected: ex })) return true;
         if (ex || !(o.paper.d >= 0.03)) return false;
         return looksLikePaper(area, Mx.inBox || Mx, o.paper);
@@ -1310,7 +1320,15 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
       const m = o.pm[j]?.m;
       return m?.length ? inkGone(area, m, GONE_PRINTED, o.pm[j].strong) : null; // (paints nothing: a space)
     });
-    // glyphs that paint nothing go when the inked glyphs on both sides do
+    // a glyph with very little ink as the nearest decided one; glyphs that
+    // paint nothing go when the inked glyphs on both sides do
+    for (let j = 0; j < gone.length; j++) if (gone[j] === 'small') {
+      let pick = null;
+      for (let d = 1; d < gone.length && pick === null; d++) {
+        for (const k of [j - d, j + d]) if (typeof gone[k] === 'boolean') { pick = gone[k]; break; }
+      }
+      gone[j] = pick ?? false;
+    }
     const v = gone.map((x, j) => {
       if (x !== null) return x;
       let l = j - 1, r = j + 1;
@@ -2830,10 +2848,10 @@ function mayHaveRaster(out, pg) {
 // with transparency, as RGB plus a soft mask, the colour under transparent
 // pixels carried 2 px out from the opaque ones (a canvas keeps black there,
 // and viewers that smooth the image and its mask apart, Poppler among them,
-// would darken the edges with it). An erase patch (`grow`) gets one pixel
-// more of opaque edge. Alpha that is only clear or opaque goes as a 1-bit
-// mask: hard edges, nothing for a viewer to smooth.
-async function embedOverlay(out, canvas, grow = false) {
+// would darken the edges with it). Alpha that is only clear or opaque goes
+// as a 1-bit mask: hard edges, nothing for a viewer to smooth. No pixel is
+// made more opaque than the edit made it.
+async function embedOverlay(out, canvas) {
   const w = canvas.width, h = canvas.height;
   // (read through a copy made for reading)
   const copy = makeCanvas(w, h);
@@ -2863,21 +2881,6 @@ async function embedOverlay(out, canvas, grow = false) {
     }
     known = next;
   }
-  // (an erase patch: its opaque part one pixel wider on its own grid, in the
-  // colour carried out from its edge, so a viewer that draws the scan under
-  // it a little softer doesn't show the erased ink's fringe around it)
-  if (grow) {
-    const g2 = a.slice();
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      if (a[p] === 255) continue;
-      for (let dy = -1; dy <= 1 && g2[p] !== 255; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const X = x + dx, Y = y + dy;
-        if (X >= 0 && Y >= 0 && X < w && Y < h && a[Y * w + X] === 255) { g2[p] = 255; break; }
-      }
-    }
-    a.set(g2);
-  }
   // the colour as an opaque PNG, then the alpha as its soft mask
   const im = new ImageData(w, h);
   for (let p = 0; p < w * h; p++) im.data.set([rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2], 255], p * 4);
@@ -2904,7 +2907,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
     const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
-    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas, ov.rect?.kind === 'patch')));
+    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
     // size from transformed corners too, so /UserUnit and rotation scale right
     const [px, py] = toPdf(r.x, r.y + r.h);
     const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
