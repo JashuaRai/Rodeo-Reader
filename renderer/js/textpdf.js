@@ -467,6 +467,26 @@ export function checkFont(bytes, want, fsType, copyright) {
 
 // One writer per export: fonts are shared by every page and embedded, as
 // subsets, at the end (finish).
+// Can `r` (page units) lie over an image of `page`? From the page's image
+// placements as c-ocr's page classifier reads them (ocrpage.js makeup: the
+// content walked by pdf-lib in a worker, no image decoded). Only where one
+// may does the raster survey (rasterInfo, which decodes the page's images)
+// decide; rasterAt needs images painting 90% of `r`, which nothing outside
+// every placement can. Unsure (unreadable content, a failure): true. (integ)
+async function mayLieOverImage(page, r) {
+  if (page._infoDone) return true; // (surveyed already: rasterAt answers at no cost)
+  try {
+    const { makeup } = await import('./ocrpage.js');
+    const m = await makeup(page);
+    usedMakeup = true;
+    if (!m) return true;
+    return m.images.some((im) => im.x < r.x + r.w + 1 && r.x - 1 < im.x + im.w && im.y < r.y + r.h + 1 && r.y - 1 < im.y + im.h);
+  } catch {
+    return true;
+  }
+}
+let usedMakeup = false;
+
 export function textWriter(out) {
   const entries = new Map(); // face key -> [{ face, ref, codes: Map, list: [{ gid, text }], widths }]
   const pageNames = new WeakMap(); // page node -> Map(entry | 'gs'+a -> resource name)
@@ -502,7 +522,7 @@ export function textWriter(out) {
     if (o.kind !== 'text' || o.rasterScale || o.texture || o.bilevel || o.softness > 0) return null;
     // where it is now: over a scan or photo it is drawn like scan text (a
     // page with no raster content at all needs no survey)
-    if (raster) {
+    if (raster && (await mayLieOverImage(page, objectBounds(o)))) {
       await rasterInfo(page);
       if (rasterAt(page, objectBounds(o))) return null;
     }
@@ -575,6 +595,9 @@ export function textWriter(out) {
   // checked after it is built. Returns the entries that failed (their objects
   // must be drawn as pictures instead).
   function finish() {
+    // (the classifier's worker holds a parsed copy of the file: let it go,
+    // unless Recognize Text is using it)
+    if (usedMakeup) (usedMakeup = false), import('./ocrpage.js').then((m) => m.releaseMakeupIfIdle()).catch(() => {});
     const ctx = out.context;
     const failed = new Set();
     // subset tags already in the file (copied fonts), so ours are unique

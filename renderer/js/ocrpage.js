@@ -303,16 +303,22 @@ function call(msg, transfer = []) {
 }
 // the worker gets its own copy of the source's bytes, made in slices so the page
 // never stalls for long (a 120 MB file in 8 MB steps)
+let opening = 0;
 async function openSource(page) {
   const key = page.source.key;
   if (!opened.has(key)) {
     opened.set(key, (async () => {
-      const src = page.source.bytes, copy = new Uint8Array(src.length);
-      for (let i = 0; i < src.length; i += 8 << 20) {
-        copy.set(src.subarray(i, i + (8 << 20)), i);
-        await new Promise((r) => setTimeout(r, 0));
+      opening++;
+      try {
+        const src = page.source.bytes, copy = new Uint8Array(src.length);
+        for (let i = 0; i < src.length; i += 8 << 20) {
+          copy.set(src.subarray(i, i + (8 << 20)), i);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        return await call({ type: 'open', key, bytes: copy }, [copy.buffer]);
+      } finally {
+        opening--;
       }
-      return call({ type: 'open', key, bytes: copy }, [copy.buffer]);
     })());
   }
   return opened.get(key);
@@ -324,6 +330,12 @@ export function releaseMakeup() {
   for (const c of calls.values()) c.reject(new Error('cancelled'));
   calls.clear();
   opened.clear();
+}
+
+// the same when nothing is asking the worker anything (Save uses the
+// classifier too: it lets the worker go after a save unless OCR is at work; integ)
+export function releaseMakeupIfIdle() {
+  if (!calls.size && !opening) releaseMakeup();
 }
 
 // what Redo needs to know about the page's own content (ocrscan-worker.js redoInfo),
