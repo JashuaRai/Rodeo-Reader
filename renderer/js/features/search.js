@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, matchIdentity } from './search-index.js';
+import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, displayText, displayRange } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -158,7 +158,7 @@ function searchPage(idx, p) {
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
   else S.res.delete(p), S.keys.delete(p);
-  if (S.cur?.page === p) reconcileCur(e, m, u?.keys);
+  if (S.cur?.page === p && !S.cur.lost) reconcileCur(e, m);
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
@@ -190,6 +190,7 @@ function runSearch() {
   S.gen++;
   S.doc = doc;
   const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key } : null;
+  const goneCur = S.cur && S.cur.page && !doc?.pages.includes(S.cur.page) ? { ...S.cur, lost: true, after: null } : null;
   clearState();
   S.q = typed().trim() && doc ? normalizeQuery(typed()) : null;
   if (!S.q?.text) {
@@ -206,9 +207,10 @@ function runSearch() {
   const ap = keepCur ? keepCur.page : ctx.app.current && pages.includes(ctx.app.current) ? ctx.app.current : pages[0];
   S.anchor = { page: ap, s: keepCur ? keepCur.s : -1, key: keepCur?.key || null };
   S.pick = true;
-  if (keepCur?.id && before0 && before0 === sig()) {
-    // found again on its page by who it is (reconcileCur), not by its old offset
-    S.cur = keepCur;
+  if ((keepCur?.entry || goneCur) && before0 && before0 === sig()) {
+    // the same search again: the selection is mapped (reconcileCur), or, its page
+    // deleted, resolved from that page's place once the results are in (flush)
+    S.cur = keepCur || goneCur;
     S.pick = false;
   }
   // pages already indexed: from the anchor on, in short slices so typing stays smooth
@@ -320,55 +322,75 @@ function step(dir) {
   }
 }
 
-// The selected match keeps who it is (matchIdentity) and where it was shown
-// (key), so a re-index of its page finds the same hit again, whatever its new
-// offsets; when it's gone, the hit nearest where it was is selected.
+// The selected match after its page is indexed again (the review's rule): it
+// keeps the entry it was chosen in; its range there is mapped from that
+// page's displayed-order text to the new one through their longest common
+// prefix and suffix (inside the prefix it stays, inside the suffix it shifts,
+// touching the changed middle it becomes that middle; prefix and suffix are
+// taken both ways round, prefix first and suffix first, and the one keeping
+// the hit in unchanged text wins: they differ when repeated text sits at the
+// edit; if both keep it, prefix first, except when the change undoes the last
+// mapped one: then back to the hit it came from). The new selection is
+// the hit with that range, else one overlapping it, else the first hit at or
+// after it in document order (this page's later hits, then following pages),
+// else the last hit before it.
 function identify(cur) {
-  if (!cur || cur.id) return cur;
+  if (!cur || cur.entry) return cur;
   const e = S.doc && indexes.get(S.doc)?.entries.get(cur.page);
-  if (!e) return cur;
-  // its text with what's around it in its block (up to 20 characters each side)
-  const t = e.text, lo = t.lastIndexOf('\x00', cur.s - 1) + 1;
-  let hi = t.indexOf('\x00', cur.e);
-  if (hi < 0) hi = t.length;
-  const ctx = { text: t.slice(cur.s, cur.e), after: t.slice(cur.e, Math.min(hi, cur.e + 20)), before: t.slice(Math.max(lo, cur.s - 20), cur.s) };
-  return { ...cur, id: matchIdentity(e, cur.s, cur.e), key: keyOf(cur), ctx };
+  return e ? { ...cur, entry: e, pageIndex: S.doc.pages.indexOf(cur.page), key: keyOf(cur) } : cur;
 }
-// Re-find the selected match on its re-indexed page: the same text with the
-// same text after it (then before it), the closest such to where it was; else
-// the nearest hit where it was. With no hit left on the page, the selection
-// is "lost" but keeps its place, and the sweep picks the next in document order.
-function reconcileCur(e, m, keys) {
-  const cur = S.cur;
-  if (!cur.id || !e) return;
-  const t = e.text, dist = (j) => (cur.key && keys ? Math.abs(keys[j] - cur.key[0]) * 4 + Math.abs(keys[j + 1] - cur.key[1]) : 0);
-  const ctxOf = (j) => {
-    const s0 = m[j], e0 = m[j + 1], lo = t.lastIndexOf('\x00', s0 - 1) + 1;
-    let hi = t.indexOf('\x00', e0);
-    if (hi < 0) hi = t.length;
-    return { text: t.slice(s0, e0), after: t.slice(e0, Math.min(hi, e0 + 20)), before: t.slice(Math.max(lo, s0 - 20), s0) };
+let lastMap = null; // the last selection mapping: old and new text, old and new range
+function reconcileCur(e, m) {
+  const cur = S.cur, old = cur.entry;
+  if (!old || !e || old === e) return;
+  const A = displayText(old, cur.page), B = displayText(e, cur.page);
+  const r = displayRange(old, A, cur.s, cur.e);
+  if (!r) return void (S.cur = { ...cur, entry: e, lost: true, at: 0 });
+  const a = A.text, b = B.text, la = a.length, lb = b.length;
+  // common prefix and suffix, each way round (they differ when repeated text
+  // sits at the edit): use the one that keeps the hit in unchanged text
+  const pre = (lim) => {
+    let n = 0;
+    while (n < lim && a[n] === b[n]) n++;
+    return n;
   };
-  let best = -1, score = -Infinity;
+  const suf = (lim) => {
+    let n = 0;
+    while (n < lim && a[la - 1 - n] === b[lb - 1 - n]) n++;
+    return n;
+  };
+  const p1 = pre(Math.min(la, lb)), q1 = suf(Math.min(la, lb) - p1);
+  const q2 = suf(Math.min(la, lb)), p2 = pre(Math.min(la, lb) - q2);
+  const map = (p, q) => (r[1] <= p ? r : r[0] >= la - q ? [r[0] + lb - la, r[1] + lb - la] : null);
+  const c1 = map(p1, q1), c2 = map(p2, q2);
+  // undoing the last mapped change: back to the hit it was mapped from (both
+  // splits can keep it then, and text alone can't tell which was meant)
+  const back = lastMap && lastMap.a === b && lastMap.b === a && lastMap.to[0] === r[0] && lastMap.to[1] === r[1] ? lastMap.from : null;
+  const mapped = back || c1 || c2 || [p1, lb - q1];
+  let equal = -1, over = -1, after = -1;
+  lastMap = null;
   for (let j = 0; j < m.length; j += 2) {
-    const c = ctxOf(j);
-    // context first, then identity, then nearness
-    const sc = (c.text === cur.ctx?.text ? 1000 : 0) + (c.after === cur.ctx?.after ? 400 : 0) + (c.before === cur.ctx?.before ? 200 : 0) + (matchIdentity(e, m[j], m[j + 1]) === cur.id ? 50 : 0) - Math.min(49, dist(j) / 10);
-    if (sc > score) (score = sc), (best = j);
+    const d = displayRange(e, B, m[j], m[j + 1]);
+    if (!d) continue;
+    if (d[0] === mapped[0] && d[1] === mapped[1]) (equal = j), (lastMap = { a, b, from: r, to: d });
+    else if (over < 0 && d[0] < mapped[1] && d[1] > mapped[0]) over = j;
+    if (after < 0 && d[0] >= mapped[0]) after = j;
+    if (equal >= 0) break;
   }
-  S.cur = best >= 0 ? identify({ page: cur.page, s: m[best], e: m[best + 1] }) : { page: cur.page, s: -1, e: -1, key: cur.key, lost: true };
+  const j = equal >= 0 ? equal : over;
+  if (j >= 0) S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e, pageIndex: S.doc.pages.indexOf(cur.page) };
+  // no hit there: the first at or after it in document order (this page's later hits first)
+  else S.cur = { ...cur, entry: e, lost: true, after: after >= 0 ? { s: m[after], e: m[after + 1] } : null };
 }
-// The selection's page lost its hits: the first hit after where it was, in
-// document order, else the last one before it.
+// The first hit at or after a lost selection in document order, else the last before.
 function afterLost(cur) {
-  const pages = S.doc.pages, a = pages.indexOf(cur.page);
-  for (let i = Math.max(0, a); i < pages.length; i++) {
-    const m = S.res.get(pages[i]), k = S.keys.get(pages[i]);
-    if (!m) continue;
-    let j = 0;
-    if (i === a && cur.key && k) while (j < m.length && before(k, j, cur.key)) j += 2;
-    if (j < m.length) return { page: pages[i], s: m[j], e: m[j + 1] };
+  const pages = S.doc.pages, a = pages.includes(cur.page) ? pages.indexOf(cur.page) : Math.min(cur.pageIndex ?? 0, pages.length);
+  if (cur.after && pages.includes(cur.page)) return { page: cur.page, s: cur.after.s, e: cur.after.e };
+  for (let i = pages.includes(cur.page) ? a + 1 : a; i < pages.length; i++) {
+    const m = S.res.get(pages[i]);
+    if (m) return { page: pages[i], s: m[0], e: m[1] };
   }
-  for (let i = Math.min(a, pages.length - 1); i >= 0; i--) {
+  for (let i = Math.min(pages.includes(cur.page) ? a : a - 1, pages.length - 1); i >= 0; i--) {
     const m = S.res.get(pages[i]);
     if (m) return { page: pages[i], s: m[m.length - 2], e: m[m.length - 1] };
   }
@@ -468,11 +490,12 @@ function sweepNow() {
   }
   idx.sweep();
   if (!idx.done) idx.build(idx.anchor);
-  if (S.doc === doc && S.cur && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0) {
-    // the current match was edited away: the next one from there
-    S.cur = S.total ? identify(doc.pages.includes(S.cur.page) ? afterLost(S.cur) : firstFrom({ page: doc.pages[0], s: -1 }).cur) : null;
+  if (S.doc === doc && S.cur && (S.cur.lost || indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0)) {
+    // the selected hit is gone: the next in document order (else the last before)
+    S.cur = S.total ? identify(afterLost(S.cur)) : null;
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
+
   update(true);
 }
 
@@ -504,6 +527,11 @@ function flush() {
   }
   const idx = S.doc && indexes.get(S.doc);
   const indexing = !!(idx && S.q && !idx.done);
+  if (S.cur?.lost && S.q && S.last.done !== false) {
+    // a selection whose hit (or page) went: the next hit in document order, else the last before
+    S.cur = S.total ? identify(afterLost(S.cur)) : null;
+    if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
+  }
   if (count) {
     const k = curK();
     count.textContent = !S.q ? '' : S.total ? `${k ?? '–'} of ${S.total}` : indexing ? '' : 'No results';
