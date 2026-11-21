@@ -345,13 +345,25 @@ function revealCur() {
   ctx.scrollToPage(page, false, at);
 }
 
+// Re-index the pages that changed, of the given document (page-edited names
+// it; an edit can land in a tab that isn't in front) or of the one in front.
 let sweepTimer = 0;
-function scheduleSweep() {
+const sweepDocs = new Set();
+function scheduleSweep(doc = ctx.app.doc) {
+  if (doc) sweepDocs.add(doc);
   clearTimeout(sweepTimer);
-  sweepTimer = setTimeout(sweepNow, 120);
+  sweepTimer = setTimeout(() => {
+    const docs = [...sweepDocs];
+    sweepDocs.clear();
+    for (const d of docs) if (d !== ctx.app.doc) indexes.get(d)?.sweep();
+    sweepNow();
+  }, 120);
 }
 function sweepNow() {
   clearTimeout(sweepTimer);
+  sweepDocs.delete(ctx.app.doc);
+  for (const d of [...sweepDocs]) indexes.get(d)?.sweep();
+  sweepDocs.clear();
   const doc = ctx.app.doc;
   const idx = doc && indexes.get(doc);
   if (!idx) return;
@@ -600,8 +612,9 @@ function renderList() {
 }
 function drawRows() {
   const pane = S.ui.list;
-  if (!pane || pane.hidden || !S.doc) return;
+  if (!pane || pane.hidden) return;
   const space = pane.querySelector('.sr-space');
+  if (!S.doc) return space.replaceChildren();
   const top = Math.max(0, pane.scrollTop - space.offsetTop);
   const first = Math.max(0, Math.floor(top / ROW) - 4), last = Math.min(L.rows, first + Math.ceil(pane.clientHeight / ROW) + 8);
   const frag = document.createDocumentFragment();
@@ -655,7 +668,8 @@ registerFeature({
   },
   init(c) {
     ctx = c;
-    for (const ev of ['history', 'page-edited', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
+    for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
+    ctx.on('page-edited', (page, doc) => indexes.get(doc) && scheduleSweep(doc));
     // a page coming into view gets its highlights (the current match included)
     ctx.on('view-visible', (page) => S.open && S.res.has(page) && ctx.redrawOverlays(page));
     // a page out of view drops its painted geometry and placed glyphs (they come back on demand)
@@ -669,9 +683,19 @@ registerFeature({
       if (S.doc === doc && S.q) runSearch();
       else scheduleSweep();
     });
+    // another document in front: with Find open, search it; with Find closed, the
+    // results (and the list) of the one before go; its index catches up either way
     ctx.on('tab-switch', () => {
-      if (S.open && ctx.app.doc) runSearch();
-      else if (!ctx.app.doc && S.ui.bar) closeBar();
+      if (ctx.app.doc && indexes.get(ctx.app.doc)) indexes.get(ctx.app.doc).sweep();
+      if (S.open && ctx.app.doc) return runSearch();
+      if (!ctx.app.doc && S.ui.bar) closeBar();
+      if (S.doc && S.doc !== ctx.app.doc) {
+        S.doc = null;
+        S.q = null; // the field keeps the text: opening Find searches it again
+        S.gen++;
+        clearState();
+        update(true);
+      }
     });
     ctx.on('doc-close', (doc) => {
       const idx = indexes.get(doc);

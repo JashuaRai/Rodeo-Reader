@@ -6,7 +6,7 @@
 import { TMP } from '../tmp.mjs';
 import { makeBig } from '../gen/make_search_big.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50, refineMs: 50, paintMs: 4 };
+const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50, refineMs: 50, paintMs: 4, firstPaintMs: 50 };
 
 export default async ({ launch }) => {
   const file = await makeBig(TMP + 'search_big_600_v2.pdf');
@@ -14,12 +14,25 @@ export default async ({ launch }) => {
   const state = () => t.eval(() => window.__ls.search.state());
   // retained heap, precise, after a full GC
   const cdp = await t.win.context().newCDPSession(t.win);
-  const heap = async () => {
+  // V8 heap + ArrayBuffer backing stores + embedder (DOM, canvas) memory
+  const parts = async () => {
     for (let i = 0; i < 2; i++) await cdp.send('HeapProfiler.collectGarbage');
-    return (await cdp.send('Runtime.getHeapUsage')).usedSize;
+    const h = await cdp.send('Runtime.getHeapUsage');
+    return { used: h.usedSize, backing: h.backingStorageSize || 0, embedder: h.embedderHeapUsedSize || 0 };
   };
+  const heap = async () => Object.values(await parts()).reduce((a, b) => a + b, 0);
+  const mb = (x) => +(x / 2 ** 20).toFixed(1);
+  const procMB = () => t.app.evaluate(({ app }) => app.getAppMetrics().filter((m) => m.type === 'Tab' || m.type === 'Renderer').map((m) => Math.round(m.memory.workingSetSize / 1024)));
+  // the baseline has the app's own cost of showing every page (rendering, pdf.js caches):
+  // scroll through them all first, then measure what Find adds
+  for (let p = 0; p < 600; p += 15) {
+    await t.eval((p) => window.__ls.features.scrollToPage(window.__ls.doc.pages[p], false), p);
+    await t.win.waitForTimeout(60);
+  }
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
   await t.idle(500);
-  const heap0 = await heap();
+  const p0 = await parts();
+  const heap0 = Object.values(p0).reduce((a, b) => a + b, 0);
 
   // one fresh build: from page 301, type 'needle', time to the match there,
   // the event-loop lag while it builds, and the time to the full index
@@ -146,6 +159,7 @@ export default async ({ launch }) => {
   await t.win.waitForFunction(() => window.__ls.search.state().query === 'x' && window.__ls.search.state().last.done, null, { timeout: 20000 });
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
   await t.idle(800);
+  await t.eval(() => window.__ls.search.geometry(1)); // its glyphs placed
   const paints = await t.eval(() => {
     const ls = window.__ls, p = ls.doc.pages[1], v = ls.views.get(p);
     const first = ls.search.paintMs(1, true);
@@ -159,6 +173,7 @@ export default async ({ launch }) => {
   });
   console.log('paint', paints.n, 'matches: first (builds the path)', paints.first.toFixed(2), 'ms, then median', paints.ms[5].toFixed(3), 'max', paints.ms[9].toFixed(3), 'pixel', paints.px);
   assert(paints.px[3] > 40, 'the dense page is not painted');
+  assert(paints.first < BUDGET.firstPaintMs, `first paint of 2,400 matches took ${paints.first.toFixed(1)} ms (budget ${BUDGET.firstPaintMs})`);
   assert(paints.n === 2400, 'dense page count ' + paints.n);
   assert(paints.ms[5] < BUDGET.paintMs, 'painting 2,400 matches took ' + paints.ms[5]);
 
@@ -172,10 +187,25 @@ export default async ({ launch }) => {
     most = Math.max(most, (await t.eval(() => window.__ls.search.held())).paths);
   }
   await t.idle(500);
-  const heap1 = await heap();
+  const p1 = await parts();
+  // with Find closed the overlay canvases go (any open page keeps one while highlights show)
+  await t.eval(() => window.__ls.run('search.close'));
+  await t.idle(500);
+  const p2 = await parts();
+  const heap1 = Object.values(p2).reduce((a, b) => a + b, 0);
+  console.log('memory growth MB, Find open:', JSON.stringify(Object.fromEntries(Object.keys(p0).map((k) => [k, mb(p1[k] - p0[k])]))), 'Find closed (index and caches):', JSON.stringify(Object.fromEntries(Object.keys(p0).map((k) => [k, mb(p2[k] - p0[k])]))));
   const held = await t.eval(() => window.__ls.search.held());
-  console.log('memory: heap growth with Find used', ((heap1 - heap0) / 2 ** 20).toFixed(1), 'MB (index estimate', (await t.eval(() => window.__ls.search.bytes()) / 2 ** 20).toFixed(1), 'MB); painted pages cached at most', most, 'now', held.paths);
-  assert(heap1 - heap0 < BUDGET.bytes, 'heap grew ' + ((heap1 - heap0) / 2 ** 20).toFixed(1) + ' MB');
+  // the PDF-side data Find made (text-op boxes of the edit copy) is kept only for pages in view
+  const opPages = await t.eval(async () => {
+    const { editPage } = await import('./js/pdfengine.js');
+    let n = 0;
+    for (const p of window.__ls.doc.pages) if ((await editPage(p))._lsTextOps) n++;
+    return n;
+  });
+  console.log('pages keeping text-op data', opPages, '; renderer process MB', JSON.stringify(await procMB()));
+  assert(opPages <= 12, 'text-op data kept for ' + opPages + ' pages');
+  console.log('memory: heap + backing stores + embedder growth, index and caches,', ((heap1 - heap0) / 2 ** 20).toFixed(1), 'MB (index estimate', (await t.eval(() => window.__ls.search.bytes()) / 2 ** 20).toFixed(1), 'MB); painted pages cached at most', most, 'now', held.paths);
+  assert(heap1 - heap0 < BUDGET.bytes, 'index and caches grew ' + ((heap1 - heap0) / 2 ** 20).toFixed(1) + ' MB');
   assert(most <= 12, 'painted-page cache not bounded: ' + most);
 
   const errs = t.errors();

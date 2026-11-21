@@ -115,6 +115,46 @@ export default async ({ launch }) => {
     await t.idle(150);
   }
 
+  if (on(6)) {
+    // 6. the results list with Find closed, across tab switches; an edit in a background tab
+    const root = new URL('../..', import.meta.url).pathname;
+    await t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), root + 'test/fixtures/search_layout.pdf');
+    await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc?.pages.length === 3, null, { timeout: 30000 });
+    await t.idle(500);
+    await t.eval(() => window.__ls.run('search.find'));
+    await t.win.fill('#find-q', 'Sodium');
+    await t.win.waitForFunction(() => window.__ls.search.state().done && window.__ls.search.state().total > 0);
+    await t.eval(() => window.__ls.run('search.results'));
+    await t.idle(300);
+    const rows = () => t.eval(() => ({ rows: document.querySelectorAll('.side-pane[data-side=search] .sr-row').length, head: document.querySelector('.side-pane[data-side=search] .sr-head').textContent }));
+    assert((await rows()).rows > 0, 'setup: results listed');
+    await t.eval(() => window.__ls.run('search.close'));
+    await t.eval(() => window.__ls.showTab(0)); // the first document, Find closed, the list still showing
+    await t.idle(400);
+    const r1 = await rows();
+    console.log('6. after the switch', JSON.stringify(r1));
+    assert(r1.rows === 0 && /Type in the find bar/.test(r1.head), 'the list still shows the other document\'s results');
+    // an edit in the background document, then back to it
+    await t.eval(async () => {
+      const { withBox } = await import('./js/render.js');
+      const doc = window.__ls.tabs[1].doc, page = doc.pages[1];
+      const style = { family: 'Helvetica, sans-serif', weight: 400, italic: false, size: 12, color: '#000000' };
+      const o = window.__ls.features.newTextObject(72, 500, style);
+      o.lines = [{ dx: 0, runs: [{ text: 'Quokka in the background', style }] }];
+      page.objects = [...page.objects, withBox(o)];
+    });
+    await t.idle(400);
+    await t.eval(() => window.__ls.showTab(1));
+    await t.idle(400);
+    const r2 = await rows();
+    assert(r2.rows === 0, 'stale results on coming back: ' + JSON.stringify(r2));
+    await t.eval(() => window.__ls.run('search.find'));
+    await t.win.fill('#find-q', 'Quokka');
+    await t.win.waitForFunction(() => window.__ls.search.state().query && window.__ls.search.state().done && window.__ls.search.state().last.done);
+    await t.idle(200);
+    assert((await t.eval(() => window.__ls.search.state().total)) === 1, 'the background edit is not found');
+  }
+
   const errs = t.errors();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
   await t.close();
