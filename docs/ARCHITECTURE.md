@@ -158,7 +158,8 @@ Escape that end an IME composition don't close it.
 While a dialog is open:
 
 - It owns the keyboard. Escape closes it wherever focus is (drawing on the signature pad
-  leaves focus on the page), Tab and ⇧Tab cycle through its controls, and no key reaches
+  leaves focus on the page), Tab and ⇧Tab follow the browser's own order and wrap at the
+  ends (two focus sentinels), and no key reaches
   the app's shortcuts. When nothing in the dialog can take focus, the dialog itself does.
 - The app behind it (`#titlebar`, `#main`) is `inert`: no focus, clicks or keys.
 - Commands are refused (`runCommand`), including the ones the native menu sends. Undo,
@@ -313,36 +314,49 @@ before. Replace the arrays, never push into them.
 
 ## Drags and dialogs
 
-A drag is live from pointer-down to pointer-up (`app.drag`). Every kind follows the same
-rules: object move and ⌥-copy, resize and rotate handles, selection move and ⌥-copy, a
-remove-brush stroke, lasso/marquee drawing, a piece carried to another page or tab, and
-panning. Signature placement is a click, not a drag.
+A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds.
 
-- **A gesture starts after every earlier edit.** If an edit is still in the edit queue (a
-  fill, a feature's `mutate`) when the pointer goes down, the gesture waits its turn. What
-  the pointer does meanwhile (moves, release) is recorded and replayed in order once the
-  queue gets there, so two quick strokes both land and nothing is dropped.
-- **One snapshot per drag**, taken when the gesture starts: the tab and document, the
-  owning page, `history.snap()`, the undo and redo stacks, the state id (so saved/dirty),
-  the selection, and the pointer id. Taken after earlier edits, it only covers what the
-  drag itself does.
-- **`cancelDrag(true)` restores exactly that snapshot**: page content, both stacks and the
-  state id, and the source tab's selection (also when the drag moved on to another tab).
-  It refreshes the window's edited state and removes the ghost and previews. The restore
-  is queued in the edit queue right away, after anything the drag still has in flight (a
-  lift). The next mouse-up does nothing.
-- **A drag commits into the document it started in**, unless the user carried it to
-  another tab on purpose (hovered a tab until it came forward, or released over one). A
-  drag whose page or tab is gone by mouse-up is cancelled instead of committed.
-- **A drag is bound to its pointer.** Moves, release, cancel and the "no button down"
-  check only count for the pointer that started it. Another pointer's events change
-  nothing, and its pointer-down is ignored until the drag ends.
-- Window blur does not cancel. A native menu, a file dialog sheet, an IME candidate panel
-  or DevTools can take focus without the drag ending. Releasing outside the window still
-  delivers the pointer-up (the viewport captures the pointer), and a release we never saw
-  shows up as a move with no button down, which cancels.
-- An ordinary drag commits exactly one undo step (a marquee or lasso drawing commits
-  none).
+- **Pure until release.** Lasso and marquee drawing, the remove-brush stroke, and panning
+  (the hand tool, space or the middle button). Nothing in the document changes until the
+  button comes up; until then it is only an overlay. A pure drag starts at once, whatever
+  the edit queue is doing, and its edit joins the queue on release, so two quick strokes
+  both land, in order. Cancelling one only drops the overlay. There is nothing to roll back,
+  so an earlier stroke still in the queue is never touched.
+- **Provisional.** Object move and ⌥-copy, resize and rotate handles, selection move and
+  copy (the lift), and a piece carried to another page or tab. The document changes while
+  the button is down, so each is a transaction. It takes a snapshot when it starts (the tab
+  and document, the owning page, `history.snap()`, both undo stacks, the state id, and the
+  selection), and `cancelDrag(true)` restores exactly that, including the source tab's
+  selection and the window's edited state.
+  - A transaction only begins on an idle edit queue. If an edit is still running at
+    pointer-down, the cursor shows "wait". The drag starts when the queue goes idle, and
+    only if everything still holds: the same pointer is still down, the same tab (open,
+    not closing), document and tool, and the same object, handle or selection under the
+    original down point. Otherwise it is dropped: no click, no drag. Nothing is recorded
+    or replayed.
+- **Clicks that are not drags** happen when they happen, in event order, as they always
+  did: a text click (and type-ahead), signature placement, plain selection clicks, a
+  double-click to edit text, a wand click.
+
+Rules for every live drag:
+
+- It belongs to its pointer: moves, release, cancel, carrying over tabs and the "no button
+  down" check only count for the pointer that started it. Another pointer's pointer-down is
+  ignored until it ends.
+- It commits into the document it started in, unless the user carried it to another tab
+  on purpose (hovered a tab until it came forward, or released over one). A drag whose page
+  or tab is gone at mouse-up is cancelled, not committed.
+- Window blur does not end it. Releasing outside the window still delivers the pointer-up
+  (the viewport captures the pointer), and a release we never saw shows up as a move with
+  no button down, which cancels.
+- An ordinary drag commits exactly one undo step; a marquee or lasso drawing commits none.
+
+**Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
+woken when the edit queue goes idle, when a drag ends, or when a dialog closes. There are no
+timers. A provisional drag waits for an idle queue. An external open waits for "no drag
+and no dialog" twice: before it loads the file, and again at the moment its tab would come
+forward. Escape, the pointer coming up, or a dialog opening drops a waiting drag and its
+waiter.
 
 While a dialog is open, see Dialogs under `ctx` above: it owns the keyboard, the app behind
 it is inert, and commands are refused.
@@ -350,22 +364,25 @@ it is inert, and commands are refused.
 What happens when a second thing comes along (each row has a check in
 `p100_registry.mjs`; search for the quoted name):
 
-| while a drag is live, this happens | rule | check |
+| while a drag is live (or about to start), this happens | rule | check |
 | --- | --- | --- |
-| an edit is still running when the pointer goes down | the gesture waits, then replays | "two fast strokes both landed", "Escape after an earlier edit" |
-| Escape, `pointercancel`, lost capture, a move with no button | cancels (restored) | "after the cancel" loop |
+| an edit is still running at pointer-down, pure drag | starts at once; its edit queues behind | "two fast strokes both landed", "Escape during the second stroke" |
+| an edit is still running at pointer-down, provisional drag | waits (wait cursor), starts on an idle queue if nothing changed, else dropped | "an object drag waits for a busy queue", "waiting drag dropped: released first / tool change / scroll / Escape", "a waiting drag after a tab switch", "a waiting drag whose document closed", "Escape after an earlier edit" |
+| a click (text, signature, double-click) with an edit running | handled at once, in order | "text click and typing while an edit runs", "double-click with Move while an edit runs" |
+| Escape, `pointercancel`, lost capture, a move with no button | cancels (a provisional one is restored) | "after the cancel" loop |
 | Undo / Redo (keys, native menu) | only cancels the drag, like Escape; redo branch kept | "native Redo during an ⌥-drag", "native Undo during a carry" |
 | any other command (menu, key, button), other keys, paste, cut | refused | "commands and keys during a drag" |
 | the close prompt's Save (`save-and-close`) | cancels, then runs | "save-and-close during a drag" |
-| an external open (Finder, second instance, menu Open, files dropped) | deferred until no drag or dialog, then in order | "an external open during a drag waits" |
+| an external open (Finder, second instance, menu Open, files dropped) | waits; checked again when its tab would come forward | "an external open during a drag waits", "a document that finished loading during a stroke waits for it" |
+| quit while an external open is still queued | quit goes ahead; the queued open is dropped with the window | (by design; no test, quitting ends the run) |
 | a feature's `ctx.mutate` (e.g. OCR results arriving) | cancels (restored), then runs | "a feature edit during a drag" |
 | a feature's `ctx.addImageObject` / `ctx.editTextObject` | cancels (restored), then runs | "addImageObject during a drag" |
 | a dialog opens (`ctx.modal`, `ctx.askText`, ...) | cancels (restored), then shows | "a dialog opening during a drag" |
 | the dragged page leaves its document | cancels | "resize whose page vanished" |
 | a tab switch by keyboard (Ctrl+Tab, ⇧⌘]) or by another pointer | refused | "tab switches during a drag" |
-| a carry hovers another tab | that tab comes forward; the drop may commit there | "source tab after cancelling a carry" |
-| zoom (⌘-wheel) | harmless: the drag works in page units | "zoom (⌘-wheel) during a drag is harmless" |
-| a second pointer moves, releases, cancels | ignored | "another pointer ended the drag" |
+| another pointer hovers a tab, moves, releases, cancels | ignored | "a second pointer over the tab strip", "another pointer ended the drag" |
+| the drag's own pointer hovers another tab (carry) | that tab comes forward; the drop may commit there | "source tab after cancelling a carry" |
+| zoom (⌘-wheel) | harmless: drags work in page units | "zoom (⌘-wheel) during a drag is harmless" |
 | window blur, leaving the window and coming back | harmless | "selection move with blur / leave and return / release outside" |
 | the text editor opening | only through a feature (`ctx.editTextObject`, cancels first); keys and clicks can't open it | as above |
 
@@ -375,7 +392,7 @@ What happens when a second thing comes along (each row has a check in
 | Escape, Tab, ⇧Tab | close it / cycle inside it, wherever focus is | "Escape with focus on body", "Tab order inside the dialog" |
 | a click or focus on the app behind it | inert; a click on the backdrop cancels the dialog | "a tab click under a dialog" |
 | another dialog opens | the open one resolves as cancelled | "two prompts on screen", "Go to Page replacing New Signature" |
-| an external open | deferred until it closes | "an external open under a dialog waits" |
+| an external open | waits until it closes, also when the file finished loading meanwhile | "an external open under a dialog waits", "a document that finished loading under a dialog waits for it" |
 | a feature's `ctx.mutate` | goes ahead (the dialog stays) | "a feature edit under a dialog" |
 | the close prompt's Save (`save-and-close`) | runs | (same path as above) |
 
