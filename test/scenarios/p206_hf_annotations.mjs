@@ -33,6 +33,8 @@ export default async ({ launch, OUT }) => {
     const out = OUT + 'p206_pn3_annot_link.pdf';
     await t.save(out);
     assert(placed === '1,1,1' && annots(out).join() === before.join(), `a link that paints nothing blocked a stamp, or was lost: ${placed} ${annots(out)}`);
+    const props0 = JSON.stringify(annotProps('test/fixtures/pn3_annot.pdf')), props1 = JSON.stringify(annotProps(out));
+    assert(props0 === props1, `pn3_annot: link properties changed:\n${props0}\n${props1}`);
     assert(!t.errors().length, `pn3_annot: console errors: ${t.errors().join('\n')}`);
     await t.close();
   }
