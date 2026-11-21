@@ -91,7 +91,7 @@ function addOpenDocuments() {
 }
 // a row's reader, when it never made it into a tab
 function forget(row) {
-  row.f?.pdf?.destroy?.().catch?.(() => {});
+  row.f?.pdf?.loadingTask?.destroy().catch(() => {});
   if (row.f) row.f.bytes = row.f.pdf = null;
 }
 const rangeOf = (row) => (row.count == null ? { pages: [] } : parseRange(row.range, row.kind === 'tab' ? row.doc.pages.length : row.count));
