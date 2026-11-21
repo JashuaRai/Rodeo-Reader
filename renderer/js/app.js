@@ -3208,7 +3208,7 @@ const featureCtx = {
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => app.history,
-  interactionBusy: () => !!(app.drag || heldGesture() || dialogOpen() || editor.isOpen), // a drag, a gesture waiting for the edit queue, a dialog or the text editor owns the interaction
+  interactionBusy: () => !!(app.drag || waitingDrag || dialogOpen() || editor.isOpen), // a drag (live, or waiting for the edit queue), a dialog or the text editor owns the interaction
   redrawOverlays(page) {
     for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
   },
