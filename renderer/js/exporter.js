@@ -1422,9 +1422,11 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
-// Features add to each saved page: fn({ out, pg, page, doc, fontCache }) runs
-// once per output page after its content is final (out: the pdf-lib output
-// document, pg: its page, page: the app's page model).
+// Features add to each saved page: fn({ out, pg, page, doc, fontCache,
+// sourceTextKept }) runs once per output page, in order, after the catalog is
+// final (out: the pdf-lib output document, pg: its page, page: the app's page
+// model, fontCache: a Map shared by the whole export, sourceTextKept: false on
+// a flattened page). A hook may write the output's Info dictionary.
 const pageExportHooks = [];
 export function registerPageExportHook(fn) {
   pageExportHooks.push(fn);
@@ -1447,11 +1449,13 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     await radioGroupsToBake(st, doc);
   }
   let textFont = null;
+  const flat = new Set(); // pages saved as one picture
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
+      flat.add(i);
       await flatPage(out, page, dpi);
       continue;
     }
@@ -1460,6 +1464,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
+        flat.add(i);
         await flatPage(out, page, 300);
         continue;
       }
@@ -1536,7 +1541,8 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
   await finishCatalog(st, doc, flatten);
-  for (const fn of pageExportHooks) for (let i = 0; i < doc.pages.length; i++) await fn({ out, pg: out.getPage(i), page: doc.pages[i], doc, fontCache: null });
+  const fontCache = new Map();
+  for (let i = 0; i < doc.pages.length; i++) for (const fn of pageExportHooks) await fn({ out, pg: out.getPage(i), page: doc.pages[i], doc, fontCache, sourceTextKept: !flatten && !flat.has(i) });
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;
