@@ -735,22 +735,30 @@ export async function editedArea(page, R, s, { base = null, objects = false } = 
   base ??= pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: new Set() }), W, H);
   // (objects: the page's placed objects cover too, over the layers, as a
   // flattened export paints them)
-  const draw = (c) => {
+  // (layers and objects drawn as asked onto canvas c)
+  const draw = (c, layers = true, objs = objects) => {
     const g = c.getContext('2d', { willReadFrequently: true });
     g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
-    drawLayers(g, page, s);
-    if (objects) {
+    if (layers) drawLayers(g, page, s);
+    if (objs) {
       g.scale(s, s);
       for (const o of page.objects) drawObject(g, o, s);
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
     return g.getImageData(0, 0, W, H).data;
   };
+  const withBase = () => {
+    const c = makeCanvas(W, H);
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(base), W, H), 0, 0);
+    return c;
+  };
   const alpha = draw(makeCanvas(W, H));
-  const nc = makeCanvas(W, H);
-  nc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(base), W, H), 0, 0);
-  const now = draw(nc);
-  return { R, s, W, H, base, now, K: coverMask(alpha, W, H) };
+  const area = { R, s, W, H, base, now: draw(withBase()), K: coverMask(alpha, W, H) };
+  // with objects: whether a glyph looks as before is a question about the
+  // pixel edits alone (a Text-tool edit's patch counts, whatever its new text
+  // paints over it), and what objects cover goes by their coverage alone
+  if (objects) Object.assign(area, { nowLayers: draw(withBase(), true, false), KO: coverMask(draw(makeCanvas(W, H), false, true), W, H) });
+  return area;
 }
 // K from the combined alpha of what covers the page: at least 0.5, or less
 // than that but more than nothing within 1 px of such a pixel (a soft edge),
@@ -806,7 +814,14 @@ export function inkGone(area, M, share, strong = null, { d = 0, pattern = null }
     if (covered < share * real) return false;
   } else if (inK < share * M.length || shows > Math.max(2, 0.01 * M.length)) return false;
   if (M.box) return true;
-  // untouched: over M grown by 2 px, the page is as it was
+  // under objects (with objects: KO): gone, whatever the pixel edits did
+  if (area.KO) {
+    let inO = 0;
+    for (const p of M) if (area.KO[p]) inO++;
+    if (inO >= share * M.length) return true;
+  }
+  // untouched: over M grown by 2 px, the page (with the pixel edits) is as it was
+  const after = area.nowLayers || now;
   let mark = stamps.get(area);
   if (!mark) stamps.set(area, (mark = { a: new Uint32Array(W * H), n: 0 }));
   const id = ++mark.n;
@@ -818,7 +833,7 @@ export function inkGone(area, M, share, strong = null, { d = 0, pattern = null }
       if (mark.a[q] === id) continue;
       mark.a[q] = id;
       n++;
-      if (maxDiff(now, base, q * 4) <= SAME) same++;
+      if (maxDiff(after, base, q * 4) <= SAME) same++;
     }
   }
   return same < 0.98 * n;
