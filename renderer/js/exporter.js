@@ -1423,18 +1423,13 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
 }
 
 // Features add their own output to saved pages: fn({ out, pg, page, doc, fontCache,
-// toPdf, sourceTextKept }) runs for each output page after that page's own content is
-// final. toPdf(x, y): page units -> that output page's PDF space. sourceTextKept: the
-// page is a copy of its source PDF page, so the source's own text is in it (minus
-// what the patches hide); false for flattened, raster-fallback and image pages.
+// toPdf, sourceTextKept }) runs for each output page once the file is otherwise
+// complete (after finishCatalog). toPdf(x, y): page units -> that output page's PDF
+// space. sourceTextKept: the page is a copy of its source PDF page, so the source's own
+// text is in it (minus what the patches hide); false for flattened, raster-fallback
+// and image pages.
 const pageExportHooks = [];
 export const registerPageExportHook = (fn) => pageExportHooks.push(fn);
-// fn({ out, src, page }) runs before a source PDF page is copied (src: sourceFor's
-// record, with its copier); it may return fn(pg), run on the copied output page
-// before anything is added to it. Layers with `exportedBy` set are written by such a
-// feature, not drawn as overlays (and don't count as patches over the source).
-const pageCopyHooks = [];
-export const registerPageCopyHook = (fn) => pageCopyHooks.push(fn);
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
@@ -1470,8 +1465,6 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         await flatPage(out, page, 300);
         continue;
       }
-      const afterCopy = [];
-      for (const fn of pageCopyHooks) afterCopy.push(await fn({ out, src, page }));
       const node = src.copier.copy(src.pages[page.index].node);
       const repeat = src.copied.has(page.index);
       const ref = repeat ? out.context.nextRef() : src.out.get(page.index);
@@ -1485,7 +1478,6 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
       hookInfo[i] = { toPdf, sourceTextKept: true };
-      for (const f of afterCopy) await f?.(pg);
     } else {
       k = page.ptPerUnit;
       pg = out.addPage([page.width * k, page.height * k]);
@@ -1509,9 +1501,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
     }
-    const own = page.layers.filter((l) => !l.exportedBy);
-    const pv = own.length === page.layers.length ? page : Object.assign(Object.create(Object.getPrototypeOf(page)), page, { layers: own });
-    if (!own.length && !page.objects.length) {
+    if (!page.layers.length && !page.objects.length) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
@@ -1519,11 +1509,11 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     }
     await rasterInfo(page);
     const overlays = [
-      ...own.map((l) => ({ rect: l, canvas: l.canvas })),
+      ...page.layers.map((l) => ({ rect: l, canvas: l.canvas })),
       ...page.objects.map((o) => objectRaster(o, page)),
     ];
     if (src) {
-      await rewriteContent(out, pg, pv);
+      await rewriteContent(out, pg, page);
       addContent(out, pg, baked);
       const hits = overlays.map(({ rect: r }) => {
         const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => toPdf(x, y));
@@ -1548,13 +1538,13 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     }
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
+  await finishCatalog(st, doc, flatten);
   const fontCache = new Map(); // every doc.pages entry added exactly one output page, in order
   for (const [i, pg] of out.getPages().entries()) {
     const page = doc.pages[i], k = page.ptPerUnit;
     const info = hookInfo[i] || { toPdf: (x, y) => [x * k, (page.height - y) * k], sourceTextKept: false };
     for (const fn of pageExportHooks) await fn({ out, pg, page, doc, fontCache, ...info });
   }
-  await finishCatalog(st, doc, flatten);
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;

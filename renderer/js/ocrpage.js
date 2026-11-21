@@ -332,7 +332,7 @@ export async function makeup(page) {
   return (page._makeup = { images, visible, inv, vector: m.vector });
 }
 // The same from pdf.js (decrypts, but decodes the page's images): for files the
-// worker can't read. No image encodings, so scan clean-up skips such pages.
+// worker can't read.
 async function renderedMakeup(page) {
   const { rasterInfo } = await import('./render.js');
   await rasterInfo(page);
@@ -352,8 +352,4 @@ async function renderedMakeup(page) {
   const images = (page.images || []).map((im) => ({ ...(im.vis || im), scale: im.scale, px: null, filters: [], axis: false }));
   release(page);
   return { images, visible, inv, vector: (page.vectorInk?.share || 0) > 0, rendered: true };
-}
-export async function imageStream(page, im) {
-  await openSource(page);
-  return call({ type: 'image', key: page.source.key, index: page.index, name: im.name, form: im.form });
 }

@@ -1,13 +1,12 @@
 // What a PDF page is made of, without decoding any image or rendering: image
 // placements (box, pixel size, encoding) and text-show operators (render mode, a
 // rough box), from the page's content stream and the form XObjects it paints. The
-// Recognize Text run uses it to decide, page by page, what needs OCR; scan clean-up
-// uses it to find the page's scan image. Runs in a worker (features/ocr.js).
+// Recognize Text run uses it to decide, page by page, what needs OCR. Runs in a
+// worker (features/ocr.js).
 //   { type: 'open', key, bytes }                -> { id, ok }
 //   { type: 'page', key, index, id }            -> { id, page } (PDF user space, see `analyze`)
-//   { type: 'image', key, index, name, id }     -> { id, bytes, filters, ... } (the raw stream)
 //   { type: 'close', key }
-import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, PDFRef, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 
 const docs = new Map(); // key -> Promise<PDFDocument>
 const N = (k) => PDFName.of(k);
@@ -172,20 +171,6 @@ function analyze(doc, index) {
   return out;
 }
 
-// the raw stream of image XObject `name` painted by page `index` (directly or in a form)
-function imageBytes(doc, index, name, form) {
-  let res = doc.getPage(index).node.Resources();
-  if (form) {
-    const f = res?.lookupMaybe(N('XObject'), PDFDict)?.lookup(N(form));
-    res = f?.dict?.lookupMaybe(N('Resources'), PDFDict) || res;
-  }
-  const ref = res?.lookupMaybe(N('XObject'), PDFDict)?.get(N(name));
-  const st = doc.context.lookup(ref);
-  if (!(st instanceof PDFStream)) return null;
-  const f = st.dict.lookup(N('Filter'));
-  return { bytes: st.contents.slice(), filters: (f instanceof PDFArray ? f.asArray() : f ? [f] : []).map((x) => String(x).slice(1)), ref: ref instanceof PDFRef ? [ref.objectNumber, ref.generationNumber] : null };
-}
-
 self.onmessage = async (e) => {
   const m = e.data;
   try {
@@ -195,9 +180,6 @@ self.onmessage = async (e) => {
       self.postMessage({ id: m.id, ok: true, encrypted: (await docs.get(m.key)).isEncrypted });
     } else if (m.type === 'page') {
       self.postMessage({ id: m.id, page: analyze(await docs.get(m.key), m.index) });
-    } else if (m.type === 'image') {
-      const r = imageBytes(await docs.get(m.key), m.index, m.name, m.form);
-      self.postMessage({ id: m.id, ...r }, r ? [r.bytes.buffer] : []);
     } else if (m.type === 'close') docs.delete(m.key);
   } catch (err) {
     self.postMessage({ id: m.id, error: String(err?.message || err) });

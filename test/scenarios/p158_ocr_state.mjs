@@ -1,5 +1,4 @@
-// page.ocr follows the pixels: undo of Straighten brings back the results read from
-// the skewed pixels; a layer undone while a page is being read makes it read again;
+// page.ocr follows the pixels: undo of an edit brings back the results read before it; a layer undone while a page is being read makes it read again;
 // OCR results make the tab Edited (Save clears it, results arriving during a Save
 // don't); the text tool's cached lines follow page.ocr; ocr-page isn't lost when
 // page.ocr is read right after an edit.
@@ -19,23 +18,27 @@ export default async ({ launch }) => {
   await t.idle();
   if (await dirty()) throw new Error('Save did not clear Edited');
 
-  // 6. Straighten, then undo: page.ocr is the skewed read again; redo: the level one
-  const a0 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
+  // 6. an erase, read again, then undo: page.ocr is the first read again; redo: the second
+  const lines = () => t.eval(() => window.__ls.doc.pages[3].ocr?.lines.length ?? null);
+  const n0 = await lines();
   await t.eval(async () => {
-    await (await window.__ls.commands['scan.straighten']({ from: 4, to: 4 })).promise;
-    await window.__lsOcr.job?.promise; // the page is read again after it's turned
+    const p = window.__ls.doc.pages[3], ctx = window.__ls.features;
+    const { makeCanvas } = await import('./js/raster.js');
+    const c = makeCanvas(10, 10), g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 10, 10);
+    await ctx.mutate(() => { ctx.history().push(); p.layers = [...p.layers, { kind: 'patch', id: 1e9 + 2, x: 40, y: 120, w: 540, h: 300, canvas: c }]; ctx.refresh(p); });
+    await window.__lsOcr.start([p]).promise; // pixels changed: read again
   });
-  await t.idle();
-  const a1 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
+  const n1 = await lines();
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
-  const a2 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
+  const n2 = await lines();
   const plan2 = await t.eval(async () => (await window.__lsOcr.plan(window.__ls.doc.pages[3], false)).skip);
   await t.eval(() => window.__ls.run('redo'));
   await t.idle();
-  const a3 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
-  console.log(`median line angle: read ${a0.toFixed(2)}, straightened ${a1.toFixed(2)}, undo ${a2.toFixed(2)} (plan: ${plan2}), redo ${a3.toFixed(2)}`);
-  if (Math.abs(a0 + 2) > 0.5 || Math.abs(a1) > 0.5 || Math.abs(a2 - a0) > 0.01 || Math.abs(a3 - a1) > 0.01) throw new Error('page.ocr does not follow undo/redo');
+  const n3 = await lines();
+  console.log(`page 4 lines: read ${n0}, after erase + read ${n1}, undo ${n2} (plan: ${plan2}), redo ${n3}`);
+  if (!(n1 < n0) || n2 !== n0 || plan2 !== 'done' || n3 !== n1) throw new Error('page.ocr does not follow undo/redo');
 
   // 11. reading page.ocr right after an edit still gets its ocr-page
   const ev = await t.eval(async () => {
@@ -78,28 +81,27 @@ export default async ({ launch }) => {
   if (!re.applies || re.usesPatch || re.layers !== 0 || re.failed) throw new Error('a result read from undone pixels was kept');
   await t.close();
 
-  // 10. the text tool: a model built by per-click OCR gives way to Recognize Text,
-  // and under a full-page layer added after the read (Whiten, which keeps the words)
-  // its lines are hit, not "consumed"
+  // 10. the text tool: a model built by per-click OCR gives way to Recognize Text, and
+  // a layer that was already there when the page was read doesn't "consume" its lines
   t = await launch('test/fixtures/scanned.pdf');
   const tm = await t.eval(async () => {
     const ctx = window.__ls.features, p = window.__ls.doc.pages[0];
     const m0 = await ctx.getTextModel(window.__ls, p, { ocr: true }); // the click path's own OCR
     const legacy = m0.lines.filter((l) => l.source === 'ocr').length;
+    // a full-page layer (transparent) before the read
+    const { makeCanvas } = await import('./js/raster.js');
+    await ctx.mutate(() => { ctx.history().push(); p.layers = [...p.layers, { kind: 'patch', id: 1e9 + 3, x: 0, y: 0, w: p.width, h: p.height, canvas: makeCanvas(20, 20) }]; ctx.refresh(p); });
     await window.__lsOcr.start([p], { redo: true }).promise;
     const m1 = await ctx.getTextModel(window.__ls, p);
     const follows = m1.ocrOf === p.ocr && m1.lines.filter((l) => l.source === 'ocr').length === p.ocr.lines.length;
-    await (await window.__ls.commands['scan.whiten']({ from: 1, to: 1 })).promise;
-    await window.__lsOcr.job?.promise;
     const { hitLine, isConsumed } = await import('./js/textmodel.js');
-    const m2 = await ctx.getTextModel(window.__ls, p);
     const L = p.ocr.lines[3];
-    const hit = hitLine(p, m2, L.x + L.w / 2, L.y + L.h / 2);
-    return { legacy, follows, whitened: p.layers.length, hit: hit?.text, consumed: hit ? isConsumed(p, hit) : null, want: L.text };
+    const hit = hitLine(p, m1, L.x + L.w / 2, L.y + L.h / 2);
+    return { legacy, follows, hit: hit?.text, consumed: hit ? isConsumed(p, hit) : null, want: L.text };
   });
   console.log('text tool:', JSON.stringify(tm));
   if (!tm.legacy || !tm.follows) throw new Error('the per-click OCR model survived Recognize Text');
-  if (!tm.whitened || tm.hit !== tm.want || tm.consumed) throw new Error('after Whiten the text tool misses the line');
+  if (tm.hit !== tm.want || tm.consumed) throw new Error('a layer from before the read consumed its lines');
   await t.close();
 
   // 7b. results arriving during a Save leave the tab Edited

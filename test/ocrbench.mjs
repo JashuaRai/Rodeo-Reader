@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { TMP } from './tmp.mjs';
 const root = new URL('..', import.meta.url).pathname;
-export function benchPdf(n = 40, skew = 0) {
-  const f = `${TMP}ocr_bench_${n}${skew ? `_skew${skew}` : ''}.pdf`;
-  if (!existsSync(f)) execFileSync(root + 'test/.venv/bin/python', [root + 'test/gen/make_ocr_scans.py', 'bench', f, String(n), String(skew)]);
+export function benchPdf(n = 40) {
+  const f = `${TMP}ocr_bench_${n}.pdf`;
+  if (!existsSync(f)) execFileSync(root + 'test/.venv/bin/python', [root + 'test/gen/make_ocr_scans.py', 'bench', f, String(n)]);
   return f;
 }
