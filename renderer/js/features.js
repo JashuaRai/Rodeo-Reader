@@ -66,7 +66,7 @@ export const featureKey = (e) => keyMap.get(comboOf(e));
 
 const menuItems = [];
 function sendMenu() {
-  ctx.host.setFeatureMenu?.(menuItems.map(({ menu, label, accelerator, cmd, separatorBefore }) => ({ menu, label, accelerator: accelerator || null, cmd, separatorBefore: !!separatorBefore })));
+  ctx.host.setFeatureMenu?.(menuItems.map(({ menu, label, accelerator, cmd, separatorBefore, checked }) => ({ menu, label, accelerator: accelerator || null, cmd, separatorBefore: !!separatorBefore, ...(checked != null && { checked: !!checked }) })));
 }
 
 // Shapes main.js would drop, and keys the renderer could not match, fail here instead.
@@ -76,6 +76,7 @@ function check(def) {
     if (!str(m?.menu) || !str(m.label) || !str(m.cmd)) throw new Error(`feature ${def.id}: a menu entry needs string menu, label and cmd: ${JSON.stringify(m)}`);
     if (m.accelerator != null && !parseAccel(m.accelerator)) throw new Error(`feature ${def.id}: unsupported accelerator "${m.accelerator}" on "${m.label}"`);
     if (m.separatorBefore != null && typeof m.separatorBefore !== 'boolean') throw new Error(`feature ${def.id}: separatorBefore must be true or false on "${m.label}"`);
+    if (m.checked != null && typeof m.checked !== 'boolean') throw new Error(`feature ${def.id}: checked must be true or false on "${m.label}"`);
   }
   for (const combo of Object.keys(def.keys || {})) if (!parseAccel(combo)) throw new Error(`feature ${def.id}: unsupported key "${combo}"`);
   const bareKeys = [...Object.keys(def.keys || {}), ...(def.menu || []).map((m) => m.accelerator).filter((a) => a != null)];
@@ -127,6 +128,11 @@ export function startFeatures(c) {
   ctx.addSidebarTab = addSidebarTab;
   ctx.showSidebarTab = showSidebarTab;
   ctx.modal = modal;
+  // a menu entry's check mark (an entry with `checked`), by its command
+  ctx.setMenuChecked = (cmd, on) => {
+    for (const m of menuItems) if (m.cmd === cmd && m.checked != null) m.checked = !!on;
+    sendMenu();
+  };
   for (const def of features) install(def);
   sendMenu();
 }

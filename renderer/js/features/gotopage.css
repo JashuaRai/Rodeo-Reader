@@ -1,0 +1,7 @@
+/* the title-bar page control: ◀ [212] of 455 ▶ */
+#tb-pages[hidden] { display: none; }
+#tb-pages { font-variant-numeric: tabular-nums; }
+#tb-page-box { height: 22px; background: transparent; border: 1px solid var(--line); border-radius: 4px; color: inherit; font: inherit; text-align: center; padding: 0 3px; min-width: 3ch; box-sizing: content-box; }
+#tb-page-box:focus { outline: none; border-color: var(--accent); background: rgba(0,0,0,.25); }
+#tb-page-count { padding: 0 4px 0 5px; opacity: .75; white-space: nowrap; }
+#tb-pages .pg-step:disabled { opacity: .35; }

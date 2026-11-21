@@ -1,0 +1,6 @@
+/* Show Editable Boxes: thin, calm, never filled, never in the pointer's way */
+.page .eb-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.eb-layer > div { position: absolute; box-sizing: border-box; pointer-events: none; }
+.eb-layer > .eb-text { border: 1px solid rgba(92, 116, 148, .5); }
+.eb-layer > .eb-object { border: 1px solid rgba(120, 138, 160, .28); }
+.eb-layer > .eb-refused { border: 1px dashed rgba(120, 128, 140, .4); }

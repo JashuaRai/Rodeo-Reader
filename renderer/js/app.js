@@ -648,7 +648,6 @@ function buildViews() {
     for (const c of u.chunks) if (c._attached) for (const e of c.children) io.observe(e);
     for (const c of u.tchunks) if (c._attached) for (const e of c.children) if (!e._thumb.observed) (tio.observe(e), (e._thumb.observed = true));
   }
-  updatePageBox();
 }
 // Boxes in groups of 8 with content-visibility: auto, so Chrome skips the
 // groups that are off screen. Without that, every pointer event after any DOM
@@ -1417,7 +1416,6 @@ Object.defineProperty(app, 'current', {
 });
 let currentPending = false;
 function noteCurrent() {
-  updatePageBox();
   if (currentPage === lastCurrent) return;
   // while edits are queued, the news waits for the queue to be idle: an action and its Undo
   // pressed together give one answer (app.current itself is already up to date)
@@ -1474,21 +1472,8 @@ viewport.addEventListener(
 );
 
 // ---------- page navigation ----------
-// The page box in the status bar: "212 / 455"; type a number and Enter to go.
-const pageBox = $('#page-box'), pageCount = $('#page-count');
-let boxShown = '';
-function updatePageBox() {
-  const n = app.doc?.pages.length || 0;
-  $('#status-page').hidden = !n;
-  if (!n) return;
-  const i = app.doc.pages.indexOf(app.current) + 1;
-  const key = i + '/' + n;
-  if (key === boxShown) return;
-  boxShown = key;
-  if (document.activeElement !== pageBox) pageBox.value = String(i);
-  pageBox.style.width = String(n).length + 1 + 'ch';
-  pageCount.textContent = `/ ${n}`;
-}
+// The page boxes (title bar and status bar) are features/gotopage.js; they jump through
+// app.goToPage, as Go to Page and the navigation keys do.
 function goToPage(i) {
   if (!app.doc) return false;
   const n = app.doc.pages.length;
@@ -1500,21 +1485,6 @@ function goToPage(i) {
 app.goToPage = goToPage;
 app.scrollToPage = scrollToPage;
 app.setZoom = (z) => setZoom(z, null, true); // test hook: a zoom command to any level
-pageBox.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    if (!goToPage(pageBox.value)) toast(`No page ${pageBox.value}. This file has ${app.doc?.pages.length || 0} pages.`);
-    boxShown = '';
-    pageBox.blur();
-    updatePageBox();
-  } else if (e.key === 'Escape') {
-    boxShown = '';
-    pageBox.blur();
-    updatePageBox();
-  }
-});
-pageBox.addEventListener('focus', () => pageBox.select());
-pageBox.addEventListener('blur', () => ((boxShown = ''), updatePageBox()));
 // Home/End, PageUp/PageDown, ⌘↑/⌘↓ (keyboard handler)
 function navKey(e) {
   if (!app.doc) return false;
@@ -2047,7 +2017,9 @@ function setTool(t) {
   if (editor.isOpen && t !== 'text') commitText();
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
+  const was = app.tool;
   app.tool = t;
+  if (t !== was) emit('tool', t);
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
   $('#status-hint').textContent = HINTS[t] || '';

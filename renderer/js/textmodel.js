@@ -545,7 +545,9 @@ export function textModelFor(app, page, opts = {}) {
   page._tmBusy = (page._tmBusy || 0) + 1;
   const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(async () => {
     const m = await getTextModel(app, page, opts);
-    await readInk(page, m.lines); // (each line's glyph ink, for wordErased)
+    // (each line's glyph ink, for wordErased; `ink: false` (editboxes.js) skips it on a
+    // page without pixel edits, where erasedPart can't be true; the same lines either way)
+    if (opts.ink !== false) await readInk(page, m.lines);
     return m;
   }).finally(() => page._tmBusy--);
   page._tmChain = run;
@@ -589,6 +591,14 @@ export function warmText(app, page) {
     })().catch(() => {}).finally(() => (page._textWarm = warming = null));
   }
   return page._textWarm || null;
+}
+
+// A model read for something other than a click (editboxes.js), for a page that left the
+// view: dropped by the warm list's own rule (an edited page, the page in front, the one
+// being edited and one still being read keep theirs; a warmed page is the list's).
+export function releaseModel(app, page) {
+  if (warmed.includes(page) || page._textWarm || page.layers.some((l) => l.srcLines) || page === app.current || app.editor?.active?.page === page || page._tmBusy) return;
+  page._textModel = null;
 }
 
 // The lines a click on `ln` opens: the run of untouched lines around it in its

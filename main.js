@@ -367,23 +367,24 @@ function featureItem(f) {
   return {
     label: f.label,
     accelerator: f.accelerator || undefined,
+    ...(f.checked != null && { type: 'checkbox', checked: f.checked }), // (the renderer sends the new state back)
     click: (_i, win) => {
       const w = win || BrowserWindow.getFocusedWindow();
       if (w && windows.has(w)) w.webContents.send('menu', f.cmd);
     },
   };
 }
-// The renderer's list: [{ menu, label, cmd, accelerator?, separatorBefore? }], all strings
-// except separatorBefore (boolean), the accelerator one parseAccel supports (stored in its
+// The renderer's list: [{ menu, label, cmd, accelerator?, separatorBefore?, checked? }], all strings
+// except separatorBefore and checked (booleans), the accelerator one parseAccel supports (stored in its
 // normal form). Anything else is dropped; a non-array is ignored (null).
 function validFeatureMenu(items) {
   if (!Array.isArray(items)) return null;
   const str = (v) => typeof v === 'string' && v.length > 0 && v.length < 200;
   return items
     .filter((f) => f && Object.getPrototypeOf(f) === Object.prototype && str(f.menu) && str(f.label) && str(f.cmd)
-      && (f.accelerator == null || parseAccel(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean'))
+      && (f.accelerator == null || parseAccel(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean') && (f.checked == null || typeof f.checked === 'boolean'))
     .slice(0, 200)
-    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore }));
+    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore, ...(f.checked != null && { checked: f.checked }) }));
 }
 
 let tutorialWin = null;
