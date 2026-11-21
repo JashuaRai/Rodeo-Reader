@@ -85,8 +85,8 @@ input, select, textarea { font: inherit; }
    editor (s41). The negative margin takes the padding back out of the layout. */
 .page-chunk { display: flex; flex-direction: column; align-items: center; gap: 28px; min-width: min-content; content-visibility: auto; padding: 16px; margin: -16px; overflow-clip-margin: 40px; }
 /* stand-ins for groups out of the DOM (app.js windowChunks): the same box model */
-.page-chunk-spacer { flex: none; padding: 16px; margin: -16px; }
-.thumb-chunk-spacer { display: block; padding: 4px 0; margin: -4px 0; }
+.page-chunk-spacer { flex: none; padding: 16px; margin: -16px; box-sizing: content-box; }
+.thumb-chunk-spacer { display: block; padding: 4px 0; margin: -4px 0; box-sizing: content-box; }
 .thumb-chunk { content-visibility: auto; padding: 4px 0; margin: -4px 0; }
 .thumb { margin: 0 auto 12px; width: 96px; text-align: center; color: var(--muted); font-size: 11px; }
 .thumb canvas { width: 96px; display: block; background: #fff; border-radius: 2px; box-shadow: 0 1px 3px rgba(0,0,0,.5); outline: 2px solid transparent; outline-offset: 2px; }
@@ -97,7 +97,7 @@ input, select, textarea { font: inherit; }
 .thumb span { display: block; margin-top: 4px; height: 14px; line-height: 14px; } /* THUMB_EXTRA in app.js: 4 + 14 + the 12 px margin */
 
 /* viewport */
-#viewport { flex: 1; overflow: auto; background: var(--canvas); position: relative; outline: none; }
+#viewport { flex: 1; overflow: auto; background: var(--canvas); position: relative; outline: none; overflow-anchor: none; } /* app.js places the pages itself (page groups come and go as spacers) */
 #pages { padding: 32px; display: flex; flex-direction: column; align-items: center; gap: 28px; min-width: min-content; }
 .page { position: relative; flex: none; box-shadow: 0 2px 12px rgba(0,0,0,.45); background: #fff; }
 .page .inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }

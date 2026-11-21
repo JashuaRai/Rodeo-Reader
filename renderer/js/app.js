@@ -171,7 +171,7 @@ class PageView {
     this.inner.remove();
   }
   toUnits(cx, cy) {
-    const rect = this.el.getBoundingClientRect();
+    const rect = pageRect(this);
     const lx = cx - rect.left, ly = cy - rect.top, W = this.W, H = this.H;
     let ix = lx, iy = ly;
     switch (this.page.userRotation) {
@@ -474,7 +474,7 @@ function nextRender() {
       renderWant.delete(v);
       continue;
     }
-    const b = v.el.getBoundingClientRect();
+    const b = pageRect(v);
     const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
     if (d < bd) (bd = d), (best = v);
   }
@@ -585,6 +585,7 @@ const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margin
 function sizeChunks() {
   const u = app.doc && uiOf(app.doc);
   if (!u?.chunks) return;
+  u.geo = null; // (page geometry: sizes changed)
   for (const c of u.chunks) {
     let w = 0, h = 0;
     for (const e of c.children) (w = Math.max(w, e._view.bw)), (h += e._view.bh);
@@ -665,19 +666,57 @@ function windowChunks() {
   run(u.chunks, viewport, PAGES_PAD, PAGE_GAP);
   if (u.thumbBox.isConnected) run(u.tchunks, thumbsEl, THUMBS_PAD, 0);
 }
-// Client y of a page view's top. Inside a group the browser still skips
-// (content-visibility), the page's own box can report a stale position right
-// after the group comes into the DOM; the group's box is always laid out, so the
-// page's place is the group's top (+ its 16 px padding) plus the pages before it.
-function pageTop(v) {
-  const c = v.el.parentNode;
-  if (!c?._spacer) return v.el.getBoundingClientRect().top;
-  let y = c.getBoundingClientRect().top + 16;
-  for (const e of c.children) {
-    if (e === v.el) break;
-    y += e._view.bh + PAGE_GAP;
+// ---------- page geometry ----------
+// Where every page box is, from the layout model: the pages' box sizes at this
+// zoom stacked in the #pages column (32 px padding, 28 px gaps, each page
+// centred). Page boxes far from view are out of the DOM (spacers stand in),
+// and a box in a group the browser still skips can report a stale position,
+// so positions, hit tests and anchors all come from here, never from a box.
+function layoutOf(u) {
+  if (u.geo) return u.geo;
+  const pages = app.doc.pages, tops = new Float64Array(pages.length), index = new Map();
+  let y = PAGES_PAD, maxW = 0;
+  pages.forEach((p, i) => {
+    const v = u.views.get(p);
+    index.set(p, i);
+    tops[i] = y;
+    y += v.bh + PAGE_GAP;
+    maxW = Math.max(maxW, v.bw);
+  });
+  return (u.geo = { tops, index, maxW });
+}
+// a page view's box in client coordinates
+function pageRect(v) {
+  const u = app.doc && uiOf(app.doc), i = u && app.views === u.views ? layoutOf(u).index.get(v.page) : null;
+  if (i == null) return v.el.getBoundingClientRect(); // (another document's view, mid tab switch)
+  // (#pages itself is always laid out: its box gives the column's centre and top)
+  const g = u.geo, r = pagesEl.getBoundingClientRect();
+  const left = r.left + (r.width - v.bw) / 2;
+  const top = r.top + g.tops[i];
+  return { left, top, width: v.bw, height: v.bh, right: left + v.bw, bottom: top + v.bh };
+}
+app.pageRect = (i) => pageRect(app.views.get(app.doc.pages[i])); // tests
+const pageTop = (v) => pageRect(v).top;
+// index of the last page whose top is at or above content y `ys` (-1: above all)
+function pageIndexAt(ys) {
+  const { tops } = layoutOf(uiOf(app.doc));
+  let lo = 0, hi = tops.length - 1, k = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (tops[mid] <= ys) (k = mid), (lo = mid + 1);
+    else hi = mid - 1;
   }
-  return y;
+  return k;
+}
+// content y (scroll coordinates) of a client y
+const contentY = (y) => y - viewport.getBoundingClientRect().top - viewport.clientTop + viewport.scrollTop;
+// the page nearest client y (in a gap: the closer neighbour; ties to the earlier)
+function pageNearY(y) {
+  if (!app.doc?.pages.length) return null;
+  const ys = contentY(y), i = Math.max(0, pageIndexAt(ys)), pages = app.doc.pages;
+  const v = app.views.get(pages[i]), g = layoutOf(uiOf(app.doc));
+  if (ys <= g.tops[i] + v.bh || i === pages.length - 1) return pages[i];
+  return ys - (g.tops[i] + v.bh) <= g.tops[i + 1] - ys ? pages[i] : pages[i + 1];
 }
 // the groups of `page` (view and thumbnail) in the DOM now
 function ensureChunk(page) {
@@ -1004,12 +1043,13 @@ function setZoom(z, anchor, now = false) {
   sizeChunks();
   editor.updateZoom();
   if (pin) {
-    // keep the same page point under the anchor
-    const rect = pin.v.el.getBoundingClientRect();
-    const p = unitsToClient(pin.v, pin.u.x, pin.u.y, rect);
+    // keep the same page point under the anchor (the layout model: the anchor's
+    // box may be out of the DOM until the groups follow the new scroll)
+    const p = unitsToClient(pin.v, pin.u.x, pin.u.y);
     viewport.scrollLeft += p.x - pin.ax;
     viewport.scrollTop += p.y - pin.ay;
   }
+  windowChunks();
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1019,7 +1059,7 @@ function setZoom(z, anchor, now = false) {
   if (now) repaint();
   else setZoom.t = setTimeout(repaint, 140);
 }
-function unitsToClient(v, ux, uy, rect = v.el.getBoundingClientRect()) {
+function unitsToClient(v, ux, uy, rect = pageRect(v)) {
   const z = app.zoom, W = v.W, H = v.H;
   const ix = ux * z, iy = uy * z;
   let lx = ix, ly = iy;
@@ -1042,35 +1082,46 @@ function zoomFit() {
   setZoom(fitZoom(), null, true);
   if (app.current) scrollToPage(app.current, false);
 }
-// The page view under a client point: by geometry among the views on screen
-// (inside the viewport's client area). A hit test (elementFromPoint) costs
-// ~4x more per pointer event on a 600-page document than on a 5-page one.
+// The page view under a client point (inside the viewport's client area), by
+// the layout model: right after a jump the page there may not be shown yet,
+// its group may be a spacer, and a hit test (elementFromPoint) costs ~4x more
+// per pointer event on a 600-page document than on a 5-page one.
 function viewFromPoint(x, y) {
+  if (!app.doc) return null;
   const r = viewport.getBoundingClientRect();
   const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
   if (x < left || y < top || x >= left + viewport.clientWidth || y >= top + viewport.clientHeight) return null;
-  for (const v of shown) {
-    const b = v.el.getBoundingClientRect();
-    if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) return v;
-  }
-  return null;
+  const i = pageIndexAt(contentY(y));
+  const v = i >= 0 && app.views.get(app.doc.pages[i]);
+  if (!v) return null;
+  const b = pageRect(v);
+  return x >= b.left && x < b.right && y >= b.top && y < b.bottom ? v : null;
 }
 // Smooth only for short hops: a smooth scroll across 900 pages would mount and
 // render every page on the way.
 function scrollToPage(p, smooth = true) {
   const v = app.views.get(p);
   if (!v) return;
-  ensureChunk(p);
-  // (offsetTop is relative to the page's group, see chunked)
-  const top = pageTop(v) - viewport.getBoundingClientRect().top + viewport.scrollTop - 24;
+  const top = layoutOf(uiOf(app.doc)).tops[layoutOf(uiOf(app.doc)).index.get(p)] - 24;
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
   viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'instant' });
+  windowChunks();
   app.current = p;
-  // the last pages can't scroll to the top: scroll events at this position keep p
-  jumpedTo = smooth && !far ? null : viewport.scrollTop;
+  // p stays current until the user scrolls (the last pages can't reach the
+  // top; layout may still settle); if the layout moved meanwhile, go again
+  jumpPage = p;
   updateCurrentPage(true);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (jumpPage !== p || !app.doc?.pages.includes(p) || smooth) return;
+    const g = layoutOf(uiOf(app.doc)), want = Math.min(g.tops[g.index.get(p)] - 24, viewport.scrollHeight - viewport.clientHeight);
+    if (Math.abs(viewport.scrollTop - want) > 1) viewport.scrollTo({ top: want, behavior: 'instant' });
+  }));
 }
-let jumpedTo = null;
+let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
+const userScrolls = () => (jumpPage = null);
+viewport.addEventListener('pointerdown', userScrolls, true); // (scrollbar, pan, a click: which sets its own page)
+viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && userScrolls(), { passive: true });
+viewport.addEventListener('touchstart', userScrolls, { passive: true });
 
 // The current page: every assignment goes through here, and listeners hear
 // once per real change (null included). showTab holds the news until it's done.
@@ -1094,33 +1145,29 @@ function noteCurrent() {
   thumbState.get(currentPage)?.el.classList.add('current');
   emit('page-current', (lastCurrent = currentPage));
 }
-// The page nearest a third of the way down the viewport is current (only the
-// views in the render window that are on screen are candidates).
+// The page nearest a third of the way down the viewport is current (by the
+// layout model). A jump's page stays current until the user scrolls; layout
+// changes (a page deleted, zoom) keep a current page that is still on screen.
 function updateCurrentPage(force, keepOnScreen = false) {
   if (!app.doc) return;
-  const r = viewport.getBoundingClientRect();
-  const cv = keepOnScreen && app.views.get(app.current);
-  const kept = cv?.visible && ((b) => b.bottom > r.top && b.top < r.bottom)(cv.el.getBoundingClientRect());
-  if (!force && !kept) {
-    const mid = r.top + r.height / 3;
-    let best = null, bd = Infinity, bi = Infinity;
-    for (const v of shown) {
-      const b = v.el.getBoundingClientRect();
-      // right after a jump the window still holds the old views: off screen, they don't count
-      if (b.bottom <= r.top || b.top >= r.bottom) continue;
-      const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
-      // ties go to the earlier page, as a top-to-bottom scan would
-      if (d < bd || (d === bd && b.top < bi)) (bd = d), (bi = b.top), (best = v.page);
+  if (!force) {
+    if (jumpPage && app.doc.pages.includes(jumpPage)) app.current = jumpPage;
+    else {
+      jumpPage = null;
+      const r = viewport.getBoundingClientRect();
+      const cv = keepOnScreen && app.doc.pages.includes(app.current) && app.views.get(app.current);
+      const b = cv && pageRect(cv);
+      if (!(b && b.bottom > r.top && b.top < r.bottom)) {
+        const p = pageNearY(r.top + r.height / 3);
+        if (p) app.current = p;
+      }
     }
-    if (best) app.current = best;
   }
   noteCurrent();
 }
 viewport.addEventListener('scroll', () => {
   windowSoon();
   refreshPins();
-  if (jumpedTo !== null && Math.abs(viewport.scrollTop - jumpedTo) < 2) return;
-  jumpedTo = null;
   updateCurrentPage();
 });
 viewport.addEventListener(
@@ -1290,7 +1337,7 @@ function showTab(t) {
   holdCurrent++;
   try {
     detachDoc();
-    app.pointer = null;
+    app.pointer = app.pointerClient = null;
     removeGhost();
     activeTab = t || null;
     for (const k of TAB_STATE) app[k] = t ? t[k] : null;
@@ -1602,6 +1649,12 @@ viewport.addEventListener('dblclick', guard(onDblClick));
 function pagePoint(e) {
   const v = viewFromPoint(e.clientX, e.clientY);
   if (!v) return null;
+  // on screen but not reported yet (right after a jump): it is shown now
+  if (!v.visible) {
+    ensureChunk(v.page);
+    v.inWindow = true;
+    setVisible(v, true);
+  }
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
 }
 
@@ -1681,6 +1734,7 @@ function toolDown(e, hit, handle) {
 }
 
 function onPointerMove(e) {
+  app.pointerClient = { x: e.clientX, y: e.clientY };
   const hit = app.doc && pagePoint(e);
   if (hit) {
     const prevPage = app.pointer?.page;
@@ -1831,6 +1885,8 @@ function startObjectDrag(e, hit, o, pushHistory) {
       v.previewTransform(o.id, '');
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
+      // released where no page is (a gap, outside the pages): nothing moves
+      if (!h) return;
       const u = v.toUnits(ev.clientX, ev.clientY);
       let dx = u.x - u0.x, dy = u.y - u0.y;
       if (pushHistory) app.history.push();
@@ -2226,18 +2282,19 @@ function startSelectionMove(e, hit, copy) {
   let last = null;
   const carry = { tab: activeTab, page, id: null, u0 };
   const sel0 = app.sel;
+  let cancel;
   app.drag = {
     carry,
     page,
     // cancelled (Escape, blur, pointercancel...): take the lift back if nothing came after it
-    cancel: () => lifting && mutate(async () => {
+    cancel: (cancel = () => lifting && mutate(async () => {
       const o = await lifting.catch(() => null);
       if (!o || carry.tab.history.stateId !== liftStates.get(o)) return;
       carry.tab.history.revertLast();
       if (carry.tab !== activeTab) return;
       refresh(page);
       if (!app.sel && sel0?.page === page) setSelection(page, sel0.mask);
-    }),
+    })),
     move: (ev) => {
       if (carry.tab !== activeTab) return;
       const v = view();
@@ -2256,6 +2313,8 @@ function startSelectionMove(e, hit, copy) {
       const v = view();
       v.previewTransform(o.id, '');
       if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
+      // released where no page is: as if cancelled (the lift is taken back)
+      if (!h && carry.tab === activeTab) return void (await cancel());
       if (carry.tab !== activeTab || (h && h.page !== page)) {
         // landing on another page or file copies it: undo the lift so the
         // original stays where it was, then add the piece where it was dropped
@@ -2749,9 +2808,15 @@ function pasteTarget(w, h) {
   t.y = clamp(t.y, Math.min(0, t.page.height - h), Math.max(0, t.page.height - h));
   return t;
 }
+// Under the pointer if it is over a page now (where it last was, against the
+// current scroll: after End or Go to Page the page it hovered is gone), else
+// in the middle of the current page's part of the viewport.
 function rawPasteTarget(w, h) {
-  const p = app.pointer && app.views.get(app.pointer.page) && app.pointer;
-  if (p) return { page: p.page, x: p.x - w / 2, y: p.y - h / 2 };
+  const pc = app.pointerClient, pv = pc && viewFromPoint(pc.x, pc.y);
+  if (pv) {
+    const u = pv.toUnits(pc.x, pc.y);
+    return { page: pv.page, x: u.x - w / 2, y: u.y - h / 2 };
+  }
   const page = app.current;
   const v = app.views.get(page);
   const r = viewport.getBoundingClientRect();
@@ -2945,12 +3010,9 @@ const deletePages = pagesOp((pages) => {
     refreshAll();
     const kv = app.views.get(keep);
     if (top0 != null && kv) {
-      // twice: the first move can bring other page groups in or out of the DOM
-      for (let i = 0; i < 2; i++) {
-        viewport.scrollTop += pageTop(kv) - top0;
-        windowChunks();
-      }
-      jumpedTo = viewport.scrollTop; // (scroll events at this spot keep `keep` current)
+      viewport.scrollTop += pageTop(kv) - top0;
+      windowChunks();
+      jumpPage = keep; // current until the user scrolls
     }
   } finally {
     holdCurrent--;
@@ -3222,7 +3284,7 @@ const commands = {
   closeTab: () => closeTab(),
   // the Paste button: the mouse is on the button, so paste mid-view, not at an old pointer spot
   paste: () => {
-    app.pointer = null;
+    app.pointer = app.pointerClient = null;
     host.paste();
   },
   // empty tab with the start screen; reuses one that's already open
@@ -3376,6 +3438,8 @@ document.addEventListener('click', (e) => {
 // ---------- keyboard ----------
 const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
 window.addEventListener('keydown', (e) => {
+  // keys that scroll end a jump's hold on the current page (navigation keys jump again)
+  if (/^(Arrow|Page|Home$|End$| $)/.test(e.key) && !isTyping(e.target)) userScrolls();
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
   if (e.key === 'Escape' && app.drag) {
     e.preventDefault();

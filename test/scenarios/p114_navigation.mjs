@@ -48,7 +48,10 @@ export default async ({ launch }) => {
   await t.idle(200);
   assert((await cur()) === 12 && (await box()) === '12 / 40', 'page.goto 12');
   // scrolling updates the box
-  await t.eval(() => { const v = document.getElementById('viewport'); v.scrollTop = v.scrollHeight; });
+  // (a user scroll: the page a jump asked for stays current until the user scrolls)
+  const vpc = await t.eval(() => { const r = document.getElementById('viewport').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await t.win.mouse.move(vpc.x, vpc.y);
+  for (let i = 0; i < 40; i++) await t.win.mouse.wheel(0, 2000);
   await t.idle(400);
   assert((await box()) === '40 / 40', 'box after scrolling to the end: ' + (await box()));
 
