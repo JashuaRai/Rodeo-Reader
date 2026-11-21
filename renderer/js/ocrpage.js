@@ -472,30 +472,46 @@ export async function ownWords(page) {
   if (page.source.type !== 'pdf') return [];
   const boxes = await textOpBoxes(page);
   const gone = page.layers.length ? await hiddenGlyphs(page, boxes) : new Map();
+  // the surviving glyphs in content order, across text operators: a word runs on
+  // while the next glyph starts where the last one ended on its baseline (a gap
+  // under 0.1 of the text height, ahead of it); a space, a gap, another line or
+  // render mode, an erased glyph or a dropped operator ends it (Sil + ver in two
+  // shows is one word; Silver Silver set by TJ gaps alone is two)
   const out = [];
+  let cur = null;
+  const flush = () => {
+    if (cur?.text.trim()) {
+      const q = [cur.a.quad[0], cur.z.quad[1], cur.z.quad[2], cur.a.quad[3]];
+      const c = [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
+      out.push({ text: cur.text, quad: q, c, h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv: cur.inv });
+    }
+    cur = null;
+  };
+  const follows = (z, g) => {
+    const [b0, b1, , t0] = z.quad, ux = b1[0] - b0[0], uy = b1[1] - b0[1], L = Math.hypot(ux, uy) || 1;
+    const h = Math.hypot(t0[0] - b0[0], t0[1] - b0[1]) || 1;
+    const dx = g.quad[0][0] - b1[0], dy = g.quad[0][1] - b1[1];
+    const along = (dx * ux + dy * uy) / L, across = (dx * -uy + dy * ux) / L;
+    const [g0, g1] = g.quad, cos = ((g1[0] - g0[0]) * ux + (g1[1] - g0[1]) * uy) / (L * (Math.hypot(g1[0] - g0[0], g1[1] - g0[1]) || 1));
+    return cos > 0.98 && Math.abs(across) < 0.3 * h && along > -0.3 * h && along < 0.1 * h;
+  };
   for (const b of boxes) {
-    if (b.annot || !b.parts || !b.glyph || !b.uni || !b.geo || b.adv == null) continue;
+    if (b.annot || !b.parts || !b.glyph || !b.uni || !b.geo || b.adv == null) { flush(); continue; }
     const h = gone.get(b);
-    if (h === true) continue;
-    const gb = glyphBoxes(b), inv = [3, 7].includes(b.tr);
-    let cur = null;
-    const flush = () => {
-      if (cur?.text.trim()) {
-        const q = [cur.a.quad[0], cur.z.quad[1], cur.z.quad[2], cur.a.quad[3]];
-        const c = [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
-        out.push({ text: cur.text, quad: q, c, h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv });
-      }
-      cur = null;
-    };
-    gb.forEach((g, j) => {
+    if (h === true) { flush(); continue; }
+    const inv = [3, 7].includes(b.tr);
+    glyphBoxes(b).forEach((g, j) => {
       const ch = b.uni[g.el] ?? '';
       if ((h && h.keep && !h.keep[j]) || !ch.trim()) return flush();
-      if (!cur) cur = { text: '', a: g, z: g };
+      // (a combining mark belongs to the letter before it, wherever it is drawn)
+      if (cur && cur.inv === inv && /^\p{M}+$/u.test(ch)) return void (cur.text += ch);
+      if (cur && (cur.inv !== inv || !follows(cur.z, g))) flush();
+      if (!cur) cur = { text: '', a: g, z: g, inv };
       cur.text += ch;
       cur.z = g;
     });
-    flush();
   }
+  flush();
   return out;
 }
 const boxOf = (q) => {
@@ -514,13 +530,16 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
     // (pieces that butt end to start on one baseline also count as the word they spell
     // together: the carried text can split a word at a combining accent; c-ocr 24ee6f5)
     // (each own word names the pieces it is made of: a match uses them all up; c-ocr ed17fd8)
+    // (assembled first: a piece of a joined word never pairs on its own, so a shifted
+    // fragment can't claim a separately printed word; post/kept-layer)
     const st = sourceText || [], joined = [];
     for (let i = 0; i < st.length; i++) {
       let q = st[i].quad, text = st[i].text, j = i;
       while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) (text += st[++j].text), (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
-      if (j > i) joined.push({ text, quad: q, parts: Array.from({ length: j - i + 1 }, (_, n) => i + n) });
+      joined.push({ text, quad: q, parts: Array.from({ length: j - i + 1 }, (_, n) => i + n) });
+      i = j;
     }
-    own = [...st.map((w, i) => ({ ...w, parts: [i] })), ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: w.parts }));
+    own = joined.map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: w.parts }));
     at = (x, y) => toPdf(x, y);
     if (!R.replaces) {
       // the kept layer: its invisible words (by render mode) the exporter didn't carry
