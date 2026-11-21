@@ -1830,6 +1830,9 @@ function addContent(out, pg, ops) {
 //   sourceTextKept  true when the source page's own text operators are in pg's
 //             content (a copied PDF page); false for flattened pages, the
 //             raster fallback of an encrypted source, and image/blank pages
+//   sourceRefs  the refs of pg's own content streams (copied, or rewritten for
+//             the edits) before Save added anything, null for other pages; a hook
+//             that checks or strips the source's text looks at these only (integ)
 //   sourceText  for a flattened page (and the raster fallback): the words of
 //             the page's own text Save wrote into its invisible layer, those
 //             still showing in its picture, [{ text, quad }] with quad the
@@ -3228,11 +3231,14 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
     }
+    // (the page's own content streams, before anything is added: hooks that
+    // check or rewrite the source's text look at these only; integ)
+    let sourceRefs = src ? contentRefs(pg) : null;
     if (!page.layers.length && !page.objects.length) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-      st.outPages.push({ pg, page, kept: !!src, toPdf });
+      st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs });
       continue;
     }
     // (the raster survey sets the scale glyph removal works at, and pictures'
@@ -3242,6 +3248,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     let layers = page.layers;
     if (src) {
       const removed = await rewriteContent(out, pg, page, st);
+      sourceRefs = contentRefs(pg);
       addContent(out, pg, baked);
       const keep = [];
       for (const l of layers) if (!(await redundantPatch(page, l, removed, pg, toPdf, src))) keep.push(l);
@@ -3278,7 +3285,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     if (overlays.some((ov) => ov.real)) st.deferred.push(job);
     else await drawOverlays(out, st, job, null);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-    st.outPages.push({ pg, page, kept: !!src, toPdf });
+    st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs });
   }
   let failed = new Set();
   try {
@@ -3309,12 +3316,12 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
   }
   if (pageHooks.length) {
     for (const e of st.outPages) {
-      const { pg, page, kept, toPdf, sourceText = null } = e;
+      const { pg, page, kept, toPdf, sourceText = null, sourceRefs = null } = e;
       await st.breathe();
       // (balanced only when a hook writes to it: its output then starts from
       // the page's own starting state)
       const before = contentRefs(pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText }), onProgress?.();
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText, sourceRefs }), onProgress?.();
       const after = contentRefs(pg);
       // (a hook that replaced the page's own streams has its own reasons: left as it made it)
       if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) {

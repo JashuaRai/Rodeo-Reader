@@ -518,7 +518,7 @@ registerFeature({
       // was checked (replaceable); a flattened page has no source content left to edit
       let strip = false;
       if (R.replaces && !flat) {
-        const info = pageInfo(out, pg);
+        const info = pageInfo(out, pg, a.sourceRefs);
         strip = !!(info && !info.unreadable && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip });

@@ -140,8 +140,12 @@ export const doName = (src) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(src.replace(/%
 // The page's own content as Save sees it, stream by stream: how many text-shows, how
 // often each XObject is drawn, whether some inline image's data couldn't be read to its
 // exact end (contentOps stops there: what follows is unknown) (null: can't read it)
-export function pageInfo(out, pg) {
-  const list = streams(out, pg);
+// (`only`: the refs of the page's own content streams, the exporter's sourceRefs:
+// what Save added for objects, a stamp's text included, is neither counted nor
+// stripped; integ)
+const ownOnly = (list, only) => (list && only ? list.filter((x) => only.some((r) => String(r) === String(x.ref))) : list);
+export function pageInfo(out, pg, only = null) {
+  const list = ownOnly(streams(out, pg), only);
   if (!list) return null;
   let shows = 0, unreadable = false;
   const dos = new Map();
@@ -161,11 +165,13 @@ export function pageInfo(out, pg) {
 
 // Redo (checked by the caller): drop the page's text-show operators and the Do of each
 // form in `drop`, whole, in the stream that holds each; everything else stays as it is
-function strip(out, pg, drop) {
+function strip(out, pg, drop, only = null) {
   const list = streams(out, pg);
   if (!list) return;
+  const mine = ownOnly(list, only);
   const ctx = out.context;
   const refs = list.map(({ ref, s }) => {
+    if (!mine.some((x) => x.ref === ref)) return ref;
     const parts = [];
     let last = 0;
     for (const o of contentOps(s)) {
@@ -181,8 +187,8 @@ function strip(out, pg, drop) {
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
 // (invisible) text-shows and the `Do` of the forms in `drop` go first.
-export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [] }) {
-  if (redo) strip(out, pg, drop);
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [], sourceRefs = null }) {
+  if (redo) strip(out, pg, drop, sourceRefs);
   if (!lines.some((l) => l.words.length)) return;
   const font = glyphlessFont(out, fontCache);
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
