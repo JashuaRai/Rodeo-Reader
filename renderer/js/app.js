@@ -2962,9 +2962,14 @@ function textOffPage(p, o) {
 app.textOffPage = textOffPage;
 
 // The first text click should already be warm: the PDF's edit copy opens in
-// idle time after a document opens (nothing else is kept for a document whose
-// text is never edited), and choosing the Text tool reads the current page.
+// idle time after a document opens with the Text tool chosen (nothing else is
+// kept for a document whose text is never edited), and choosing the Text tool
+// reads the current page (which opens the copy). (integ: the copy is a second
+// parse of the file, ~150 MB more for a 120 MB packet, so a document opened
+// with another tool doesn't get one until the Text tool is chosen; a-perf's
+// memory budget, p111.)
 function warmEditCopy(doc) {
+  if (app.tool !== 'text') return;
   const page = doc?.pages.find((p) => p.source.type === 'pdf');
   if (page) requestIdleCallback(() => app.doc === doc && editPage(page).catch(() => {}), { timeout: 3000 });
 }
