@@ -58,17 +58,25 @@ app.editor = editor;
 
 // ---------- small UI helpers ----------
 let busyCount = 0;
+// tasks can overlap (a close waiting behind a text read): the indicator shows the newest one
+// still running, and when that ends, the one under it again
+const busyShown = [];
+const showBusy = () => {
+  const top = busyShown[busyShown.length - 1];
+  if (top) $('#busy-text').textContent = top.text;
+  $('#busy').hidden = !top;
+};
 async function busy(text, fn) {
   busyCount++;
-  const timer = setTimeout(() => {
-    $('#busy-text').textContent = text;
-    $('#busy').hidden = false;
-  }, 150);
+  const entry = { text };
+  const timer = setTimeout(() => (busyShown.push(entry), showBusy()), 150);
   try {
     return await fn();
   } finally {
     clearTimeout(timer);
-    if (--busyCount === 0) $('#busy').hidden = true;
+    busyCount--;
+    if (busyShown.includes(entry)) busyShown.splice(busyShown.indexOf(entry), 1);
+    showBusy();
   }
 }
 let toastTimer;
