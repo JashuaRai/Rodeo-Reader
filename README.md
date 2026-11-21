@@ -52,3 +52,36 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 - Header & Footer writes no marker into the saved file: after Save and reopen the stamps are ordinary page text, so the dialog can't find them again to Update or Remove.
 - Organize Pages and Combine Files drive the same page operations as the sidebar (one Undo step each; Extract has none). Combine Files does not carry the files' bookmarks (outlines) into the combined document. Each file added to the Combine dialog is held as an open tab would hold it (the app's copy of its bytes plus pdf.js's worker copy) until the dialog closes; the combined tab keeps them. Pages taken from a password-protected PDF (Combine Files, Insert Pages from File) are copied from a decrypted copy so they keep their links, form fields and rotation, which means the document they go into is saved without that file's password (standard security handler only; another handler's pages are flattened at Save as before). A protected PDF opened in its own tab is unchanged until it is saved; Save asks for a new name, builds the file from the unlocked copy (vector content, text, links and form fields kept) and writes it without the password, and the Save message says so ("Saved without the file's password"). Putting the protection back is not in this version. If the file can't be unlocked for saving (another security handler), its pages are saved as pictures, as before, and the message says that instead.
 - Remove Page Numbers removes a number exactly or not at all: a number whose removal would take any other glyph, or that Save can't carry out, is refused or reported and stays; on scans, a number whose strokes run into other marks is refused.
+
+### Open review findings, by feature
+
+Recognize Text
+- A scanned word printed in the gap between real (vector) letters can be left out of the text layer, mostly on pages that repeat the same image several times. A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
+- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments, or drop a separate word beside them. Export Flattened drops the accents from words carried over from an old layer.
+- On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
+- Erasing less than half of a recognized word keeps the whole word in the text.
+- `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
+- Closing a tab at the instant recognition starts can leave one file reader open until the app quits.
+- Scan clean-up (straighten, whiten) is not in this version.
+
+Page numbers
+- Removing a number that is part of a scanned picture is offered only on clean, lossless scans; JPEG, blurred or noisy scans, and numbers with any other mark in their zone, are left in place.
+- A mark of the same colour touching a scanned digit is erased with it. Lone scanned digits are often not offered.
+- A duplicate of the page number in the same margin that is tilted and split across several text operators, written with a colon after the page word, with a page word the feature does not know, or zero-padded, can be reported as removed while it is still in the searchable text.
+- A vector page number sitting tightly on a ruled line: a few pixels of the line can be repainted slightly lighter.
+- Numbers added with Header & Footer are offered again, after reopening, through Remove Page Numbers.
+
+Text editing
+- A line does not open for editing once any part of it has been erased, even a speck inside its letters; clicking it starts a new text box. Erase the whole line and retype it instead.
+- Raised and lowered marks: a subscript or superscript preceded by a space can open as its own piece; when a mark lies between two lines that could both claim it, it can go to the wrong one; editing a line can clip a few edge pixels of the line directly below at very tight leading.
+- In a document set in a Type 3 font whose letters are drawn outside the box the font declares, erasing only the overhanging part of a letter and then editing that line keeps the letter.
+
+Find
+- Text moved with the lasso is not searchable at its new place.
+- A phrase that spans a typed box sitting a few points below a printed line and another typed word on that line can be missed after reopening a flattened export.
+
+Organize Pages and Combine Files
+- Combine holds about twice the size of the files in memory while it works. While the grid is open the page box and Home/End do not act on it.
+
+Save
+- Stamping every page of a scan-heavy file is the slow case (about half a minute for a 480-page scanned packet); see docs/MEASUREMENTS.md.
