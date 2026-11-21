@@ -597,13 +597,31 @@ function copiesElsewhere(page, glyphs, c) {
   if (!want) return out;
   const same = (n) => n && n.kind === want.kind && n.value === want.value && n.of === want.of && (n.kind === 'page' || n.fam === want.fam);
   const top = c.y + c.h / 2 < page.height / 2;
-  for (const seg of glyphSegments(page, glyphs)) {
-    if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
-    for (const [i, j] of spansOf(seg.text, true)) {
-      if (!same(parseNumbering(seg.text.slice(i, j), true))) continue;
-      const gs = [...new Set(seg.chars.slice(i, j).filter(Boolean))];
+  const look = (text, chars) => {
+    for (const [i, j] of spansOf(text, true)) {
+      if (!same(parseNumbering(text.slice(i, j), true))) continue;
+      const gs = [...new Set(chars.slice(i, j).filter(Boolean))];
       if (gs.length && !gs.some((g) => mine.has(g))) out.push(...gs);
     }
+  };
+  for (const seg of glyphSegments(page, glyphs)) {
+    if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
+    look(seg.text, seg.chars);
+  }
+  // text at an angle (which glyphSegments leaves out): each operator's glyphs
+  // in their own order, read the same way
+  // ponytail: one operator at a time; a turned copy split across operators is missed
+  const turned = new Map();
+  for (const g of glyphs) {
+    if (g.horizontal || g.unknown || !g.core || !inStrip(page, (g.core.y0 + g.core.y1) / 2) || (g.core.y0 < page.height / 2) !== top) continue;
+    (turned.get(g.op) || turned.set(g.op, []).get(g.op)).push(g);
+  }
+  for (const gs of turned.values()) {
+    gs.sort((a, b) => a.k - b.k);
+    let text = '';
+    const chars = [];
+    for (const g of gs) for (const ch of g.ch || ' ') (text += ch), chars.push(g);
+    look(text, chars);
   }
   return out;
 }

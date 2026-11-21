@@ -57,8 +57,9 @@ export function vectorPlan(page, c, all) {
 // fifth of the height) with at least 80% of it inside the recognizer's
 // character boxes; any other ink there (a rule, a border, a stamp, a mark,
 // other text) and the number is left alone. The fill is exactly those pieces
-// grown by 2 px, which can touch nothing else since the zone is otherwise
-// clean. { kind: 'raster', u, px, s, fill (mask, w*h), preview } or { why }.
+// grown by 2 px, and then the fill itself must hold only the glyphs and
+// paper (see below). { kind: 'raster', u, px, s, fill, foot (masks, w*h),
+// preview } or { why }.
 // Glyphs are told apart at a core level (half the zone's strongest contrast)
 // and counted per character box (one piece per character); at the low level
 // each piece of ink must hold a glyph's core and stay in the number's box.
@@ -162,7 +163,7 @@ export async function rasterPlan(page, c) {
   // is filled); a piece with no core is a mark of its own, unless it is a
   // speck of scanner noise (a tenth of the text height across at most, fainter
   // than half the core level)
-  const low = new Uint8ClampedArray(w * h), seen2 = new Uint8Array(w * h), speck = Math.max(6, (0.1 * th * s) ** 2);
+  const seen2 = new Uint8Array(w * h), speck = Math.max(6, (0.1 * th * s) ** 2);
   // (a glyph's soft edge reaches a tenth of the text height from its core at
   // most, but for a speck's worth of pixels: more ink further out, joined to
   // it, is a pale rule or border)
@@ -190,15 +191,91 @@ export async function rasterPlan(page, c) {
     const inside = comp.every((j) => inR(B, j % w, (j - (j % w)) / w));
     if (glyph && (!inside || comp.filter((j) => !edge[j]).length > speck)) return refuse; // a faint rule or border joined to it
     if (!glyph && (comp.length > speck || peak >= T / 2)) return refuse;
-    if (glyph || inside) for (const j of comp) low[j] = 255;
   }
-  const fill = dilate(low, w, h, 2);
+  // The fill itself, judged against the paper at a tight band (the ink level
+  // above lets faint things pass as neighbours):
+  // - off the paper: more than 3 levels, twice its noise, more than all but
+  //   0.5% of the ring's own paper (a textured or noisy scan), and more than
+  //   1.5 times what 95% of the pixels just past the glyphs' soft edge are
+  //   (a JPEG scan's ringing) off it;
+  // - a glyph is its dark core and a soft edge of E px (2 px at 216 dpi): every
+  //   pixel off the paper within E of a core is the glyph's, and is filled
+  //   (grown 2 px);
+  // - the footprint is all the saved patch may change (the fill, grown 2 px
+  //   more for the writer's opaque edge and resampling); the preview shows it;
+  // - any other run of pixels off the paper, bigger than a speck, that is
+  //   attached to a glyph (beyond its soft edge) or lies in the footprint,
+  //   refuses the number: a pale rule through it, a gray mark on a digit, a
+  //   shadow across the zone (a speck: as big as the paper's own clumps of
+  //   noise in the ring, at most (0.15 h)^2 px)
+  // ponytail: a fixed soft edge, not measured from each glyph's sides: blurrier scans are refused
+  const ringDev = ringPx.map(dev).sort((p, q) => p - q);
+  const E = Math.max(2, Math.round((2 * s) / 3));
+  // (a JPEG scan rings around its glyphs, a few px out: the band also takes
+  // in what 95% of the pixels just past the soft edge do)
+  const past = [], e0 = dilate(mask, w, h, E), e3 = dilate(mask, w, h, E + 3);
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) if (e3[y * w + x] && !e0[y * w + x]) past.push(dev(y * w + x));
+  past.sort((p, q) => p - q);
+  const band = Math.max(3, 2 * sigma, ringDev[Math.floor(0.995 * (ringDev.length - 1))], 1.5 * (past[Math.floor(0.95 * (past.length - 1))] || 0));
+  const off = (i) => Math.abs(d[i * 4] - paper[0]) > band || Math.abs(d[i * 4 + 1] - paper[1]) > band || Math.abs(d[i * 4 + 2] - paper[2]) > band;
+  // (a speck: the biggest clump of off-paper pixels the ring's own paper
+  // holds, leaving out any running into the zone, at most (0.15 h)^2)
+  const seenR = new Uint8Array(w * h);
+  let clump = 0;
+  for (const i0 of ringPx) {
+    if (seenR[i0] || !off(i0)) continue;
+    let n = 0, inZone = false;
+    seenR[i0] = 1;
+    stack.push(i0);
+    while (stack.length) {
+      const j = stack.pop();
+      n++;
+      const jx = j % w, jy = (j - jx) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = jx + dx, qy = jy + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+        const q = qy * w + qx;
+        if (inR(Z, qx, qy)) inZone ||= off(q);
+        else if (!seenR[q] && off(q)) (seenR[q] = 1), stack.push(q);
+      }
+    }
+    if (!inZone) clump = Math.max(clump, n);
+  }
+  const tiny = Math.min(Math.max(3, clump), Math.max(3, Math.round((0.15 * th * s) ** 2)));
+  const near = e0, own = new Uint8ClampedArray(w * h);
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) if (near[y * w + x] && off(y * w + x)) own[y * w + x] = 255;
+  const fill = dilate(own, w, h, 2);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
+  const foot = dilate(fill, w, h, 2);
+  // (the footprint must lie in the zone, where the paper has been checked)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (foot[y * w + x] && !inR(Z, x, y)) return refuse;
+  const seen3 = new Uint8Array(w * h);
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
+    const i0 = y * w + x;
+    if (seen3[i0] || own[i0] || !off(i0)) continue;
+    let n = 0, touches = false;
+    seen3[i0] = 1;
+    stack.push(i0);
+    while (stack.length) {
+      const j = stack.pop();
+      n++;
+      touches ||= foot[j] > 0;
+      const jx = j % w, jy = (j - jx) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = jx + dx, qy = jy + dy;
+        if (!inR(Z, qx, qy)) continue;
+        const q = qy * w + qx;
+        if (own[q]) touches = true;
+        else if (!seen3[q] && off(q)) (seen3[q] = 1), stack.push(q);
+      }
+    }
+    if (touches && n > tiny) return refuse;
+  }
   const preview = makeCanvas(w, h);
   const pi = ctxOf(preview).createImageData(w, h);
-  for (let i = 0; i < w * h; i++) if (fill[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
+  for (let i = 0; i < w * h; i++) if (foot[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
   ctxOf(preview).putImageData(pi, 0, 0);
-  return { kind: 'raster', u, px, s, fill, preview };
+  return { kind: 'raster', u, px, s, fill, foot, preview };
 }
 
 function differs(a, b) {

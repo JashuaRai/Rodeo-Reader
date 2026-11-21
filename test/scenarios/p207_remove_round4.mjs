@@ -59,6 +59,13 @@ export default async ({ launch, OUT }) => {
     await t.idle();
     const after = await Promise.all([0, 1, 2].map((i) => dark(t, i, spot)));
     assert(after.join() === before.join(), `${name}: ink changed ${before} -> ${after}`);
+    // and each saved page, drawn by Poppler, exactly as it was
+    const saved = OUT + `p207_${name}.pdf`;
+    await t.save(saved);
+    for (let p = 1; p <= 3; p++) {
+      const n = differing(`test/fixtures/${name}.pdf`, saved, p);
+      assert(n === 0, `${name} p${p}: ${n} pixels changed in the saved page`);
+    }
     assert(!t.errors().length, `${name}: console errors: ${t.errors().join('\n')}`);
     await t.close();
   }

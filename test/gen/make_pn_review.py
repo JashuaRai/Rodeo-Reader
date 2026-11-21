@@ -53,6 +53,12 @@ pn5_split.pdf     "Page N of 3" in one text operator split across two content st
 pn5_tight.pdf     vector "Page N of 3" with a rule just under it (the "g" reaches it); pn5_tight_ref.pdf the same without the number
 pn5_tilt_ref.pdf  pn3_tilt without its "Page: N of 6"
 pn5_inline.pdf    "Page N of 3", then inline image data 4 bytes short (Save leaves the text)
+Round 6:
+pn6_rotcopy.pdf   vector "Page N of 3" and a hidden copy "page N of 3" turned 5 degrees in the same strip
+pn6_faintconn.pdf a scanned number with a rule 8 levels off the paper through it
+pn6_faintmark.pdf a gray mark touching the scanned digit
+pn6_break.pdf     35 scanned cases: rules and marks 5-40 levels off the paper, clean, cream paper, a shadow
+pn6_break_marks.pdf the same marks alone on white (where they are, for p210)
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -445,3 +451,109 @@ with pikepdf.open(inl, allow_overwriting_input=True) as pdf:
         img = b"q 20 0 0 20 23 23 cm BI /W 20 /H 20 /BPC 8 /CS /G ID " + bytes([128]) * 396 + b" EI\nQ\n"
         page.Contents = pdf.make_stream(b + b"\n" + img)
     pdf.save(inl)
+
+
+# ---- round 6 ----
+# a turned copy of the footer in the same strip (hidden text 5 degrees off)
+def rotcopy(c, p):
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 400, "Synthetic body record")
+    c.setFont("Helvetica", 14)
+    c.drawString(242, 40, f"Page {p} of 3")
+    c.saveState()
+    c.translate(430, 40)
+    c.rotate(5)
+    t = c.beginText(0, 0)
+    t.setFont("Helvetica", 14)
+    t.setTextRenderMode(3)
+    t.textOut(f"page {p} of 3")
+    c.drawText(t)
+    c.restoreState()
+
+
+make("pn6_rotcopy", 3, rotcopy)
+
+
+def r6scan(name, draw, layer=True):
+    import numpy as np
+
+    def page(c, p):
+        im = Image.new("RGB", (1836, 2376), "white")
+        d = ImageDraw.Draw(im)
+        d.text((648, 2226), f"Page {p} of 3", font=FONT48, fill="black")
+        im = draw(im, p)
+        c.drawImage(ImageReader(im), 0, 0, 612, 792)
+        if layer:
+            hidden(216, lambda q: f"Page {q} of 3")(c, p)
+    make(name, 3, page)
+
+
+def faintconn(im, p):
+    # a rule 8 levels off the paper running through the number
+    import numpy as np
+    rule = Image.new("RGB", im.size, "white")
+    ImageDraw.Draw(rule).line((644, 2260, 925, 2260), fill="#f7f7f7", width=2)
+    return Image.fromarray(np.minimum(np.asarray(im), np.asarray(rule)))
+
+
+def faintmark(im, p):
+    # a gray mark touching the digit
+    ImageDraw.Draw(im).rectangle((790, 2259, 796, 2264), fill="#bdbdbd")
+    return im
+
+
+r6scan("pn6_faintconn", faintconn, layer=False)
+r6scan("pn6_faintmark", faintmark)
+
+
+# The break matrix: one page per case, "Page N of 35" at 216 dpi (no text
+# layer: read by OCR). Pages 1-32: marks 5, 10, 20 and 40 levels off the
+# paper (pages 1-8, 9-16, 17-24, 25-32): a rule through the number, under it,
+# beside it; a mark touching the digit's left, right, top and bottom; a mark
+# between the digit and "of". 33: clean (control). 34: cream paper. 35: a
+# shadow across the zone (paper 255 -> 215 left to right).
+def breakpage(c, p, marks_only=False):
+    import numpy as np
+    paper = (245, 238, 220) if p == 34 and not marks_only else (255, 255, 255)
+    im = Image.new("RGB", (1836, 2376), paper)
+    d = ImageDraw.Draw(im)
+    x0 = 648
+    text = f"Page {p} of 35"
+    if not marks_only:
+        d.text((x0, 2226), text, font=FONT48, fill="black")
+    dl, dt, dr, db = d.textbbox((x0 + FONT48.getlength("Page "), 2226), str(p), font=FONT48)
+    of_x = x0 + FONT48.getlength(f"Page {p} ")
+    if p <= 32:
+        lvl = (5, 10, 20, 40)[(p - 1) // 8]
+        g = (255 - lvl,) * 3
+        kind = (p - 1) % 8
+        mark = Image.new("RGB", im.size, "white")
+        m = ImageDraw.Draw(mark)
+        if kind == 0:
+            m.line((630, 2246, 930, 2246), fill=g, width=2)
+        elif kind == 1:
+            m.line((630, 2268, 930, 2268), fill=g, width=2)
+        elif kind == 2:
+            m.line((925, 2215, 925, 2275), fill=g, width=2)
+        elif kind == 3:
+            m.rectangle((dl - 6, 2242, dl, 2248), fill=g)
+        elif kind == 4:
+            m.rectangle((dr, 2242, dr + 6, 2248), fill=g)
+        elif kind == 5:
+            m.rectangle(((dl + dr) // 2 - 3, dt - 6, (dl + dr) // 2 + 3, dt), fill=g)
+        elif kind == 6:
+            m.rectangle(((dl + dr) // 2 - 3, db, (dl + dr) // 2 + 3, db + 6), fill=g)
+        else:
+            mx = int((dr + of_x) / 2)
+            m.rectangle((mx - 2, 2245, mx + 2, 2250), fill=g)
+        im = Image.fromarray(np.minimum(np.asarray(im), np.asarray(mark)))
+    if p == 35 and not marks_only:
+        a = np.asarray(im).astype(float)
+        ramp = np.linspace(0, 40, im.size[0])[None, :, None]
+        a = np.clip(a - ramp, 0, 255)
+        im = Image.fromarray(a.astype(np.uint8))
+    c.drawImage(ImageReader(im), 0, 0, 612, 792)
+
+
+make("pn6_break", 35, breakpage)
+make("pn6_break_marks", 35, lambda c, p: breakpage(c, p, True))  # (the marks alone, for the test)
