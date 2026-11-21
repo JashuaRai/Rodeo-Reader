@@ -158,7 +158,7 @@ function searchPage(idx, p) {
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
   else S.res.delete(p), S.keys.delete(p);
-  if (S.cur?.page === p && !S.cur.lost) reconcileCur(e, m, had);
+  if (!(e && moveBack(p, e, m)) && S.cur?.page === p && !S.cur.lost) reconcileCur(e, m, S.cur.had || had);
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
@@ -189,10 +189,13 @@ function runSearch() {
   const before0 = S.doc === doc ? sig() : null;
   S.gen++;
   S.doc = doc;
-  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key } : null;
+  // (with its page's hits as they were, for level 3 of reconcileCur: this
+  // rebuild drops them, and idx.sweep() below may refill them from the new entry)
+  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key, had: S.res.get(S.cur.page) } : null;
   // a deleted page's selection keeps the page list as it was, to find its place (afterLost)
   const goneCur = S.cur && S.cur.page && !doc?.pages.includes(S.cur.page) ? { ...S.cur, lost: true, list: S.pages } : null;
   S.pages = doc ? doc.pages.slice() : null;
+  if (!before0 || before0 !== sig()) lastMove = null;
   clearState();
   S.q = typed().trim() && doc ? normalizeQuery(typed()) : null;
   if (!S.q?.text) {
@@ -390,8 +393,14 @@ function rangeIn(E, T, s, e) {
 let lastMap = null; // the last level-2 mapping: old and new source text, old and new range
 function reconcileCur(e, m, had) {
   const cur = S.cur, old = cur.entry;
-  if (!old || !e || old === e) return;
+  if (!old || !e || old === e) return void (cur.had = null);
   const set = (j) => void (S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e });
+  // a hit whose whole text object went (its creation undone, the box deleted): remembered, for moveBack
+  const leave = () => {
+    const k0 = firstGlyph(old, cur.s, cur.e), x = k0 >= 0 && old.seg[k0] >= old.nItems ? old.extra[old.seg[k0] - old.nItems] : null;
+    const gone = x?.kind === 'obj' && !e.objects.some((o) => o.id === x.o.id);
+    lastMove = gone ? { page: cur.page, state: [old.objects, old.layers, old.ocr], key: hitKey(old, cur.s, cur.e), to: null } : null;
+  };
   // 1. the same glyphs
   const want = hitKey(old, cur.s, cur.e);
   for (let j = 0; j < m.length; j += 2) if (hitKey(e, m[j], m[j + 1]) === want) return set(j);
@@ -433,8 +442,33 @@ function reconcileCur(e, m, had) {
   // 3. gone: the first hit after its old place (m is in document order)
   const jc = indexOfStart(had, cur.s), later = new Set();
   if (jc >= 0) for (let j = jc + 2; j < had.length; j += 2) later.add(hitKey(old, had[j], had[j + 1]));
-  for (let j = 0; j < m.length; j += 2) if (j === inSrc || later.has(hitKey(e, m[j], m[j + 1]))) return set(j);
-  S.cur = { ...cur, entry: e, lost: true };
+  leave();
+  for (let j = 0; j < m.length; j += 2) if (j === inSrc || later.has(hitKey(e, m[j], m[j + 1]))) return set(j), lastMove && (lastMove.to = { page: cur.page, s: m[j] });
+  S.cur = { ...cur, entry: e, lost: true, had: null };
+}
+// Level 3 moved the selection off a hit whose text object was removed
+// (lastMove); its page back in exactly that state (the creation undone, then
+// redone) with the selection still where it went: back to that hit. (A hit
+// whose object survives an edit isn't remembered: undoing that edit keeps the
+// hit the selection went to.)
+let lastMove = null;
+function moveBack(p, e, m) {
+  const L = lastMove, c = S.cur;
+  if (!L?.to || L.page !== p || !c || c.lost || c.page !== L.to.page || c.s !== L.to.s) return false;
+  if (e.objects !== L.state[0] || e.layers !== L.state[1] || e.ocr !== L.state[2]) return false;
+  for (let j = 0; j < m.length; j += 2) {
+    if (hitKey(e, m[j], m[j + 1]) !== L.key) continue;
+    lastMove = null;
+    if (S.open && c.page !== p) ctx.redrawOverlays(c.page);
+    S.cur = { page: p, s: m[j], e: m[j + 1], entry: e };
+    return true;
+  }
+  return false;
+}
+// a lost selection resolved (afterLost); a level-3 move records where it went
+function resolveLost() {
+  S.cur = S.total ? identify(afterLost(S.cur)) : null;
+  if (lastMove && !lastMove.to && S.cur) lastMove.to = { page: S.cur.page, s: S.cur.s };
 }
 // The first hit after a lost selection's place in document order, else the
 // last before. Its page may be gone: then its place in the page list as it
@@ -455,6 +489,7 @@ function afterLost(cur) {
 }
 function setCur(cur, reveal) {
   const prev = S.cur?.page;
+  lastMove = null; // chosen by the user
   S.cur = cur = identify(cur);
   if (S.open && prev && prev !== cur?.page) ctx.redrawOverlays(prev);
   if (cur) {
@@ -549,7 +584,7 @@ function sweepNow() {
   if (!idx.done) idx.build(idx.anchor);
   if (S.doc === doc && S.cur && (S.cur.lost || indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0)) {
     // the selected hit is gone: the next in document order (else the last before)
-    S.cur = S.total ? identify(afterLost(S.cur)) : null;
+    resolveLost();
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
 
@@ -586,7 +621,7 @@ function flush() {
   const indexing = !!(idx && S.q && !idx.done);
   if (S.cur?.lost && S.q && S.last.done !== false) {
     // a selection whose hit (or page) went: the next hit in document order, else the last before
-    S.cur = S.total ? identify(afterLost(S.cur)) : null;
+    resolveLost();
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
   if (count) {
@@ -878,6 +913,7 @@ registerFeature({
       if (S.doc && S.doc !== ctx.app.doc) {
         S.doc = null;
         S.pages = null;
+        lastMove = null;
         S.q = null; // the field keeps the text: opening Find searches it again
         S.gen++;
         clearState();
@@ -896,6 +932,7 @@ registerFeature({
       if (S.doc === doc) {
         S.doc = null;
         S.pages = null;
+        lastMove = null;
         S.gen++;
         clearState();
         L = { pages: [], start: new Int32Array(1), rows: 0 };
