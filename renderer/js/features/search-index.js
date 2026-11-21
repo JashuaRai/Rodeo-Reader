@@ -531,59 +531,53 @@ export function uniqueMatches(entry, m) {
   return { m: out, keys };
 }
 
-// The page's text in displayed order across its sources: the PDF's text in
-// row order, the text objects' lines and OCR words, one line after another
-// by height, then left to right. Find maps the selected match through it when
-// the page is indexed again (search.js). Built from an entry's own snapshot,
-// only for the page with the selection; it keeps the entry's segment numbers,
-// so a match can be found in it by its glyphs.
-export function displayText(entry, page) {
-  const raw = entry.raw, nItems = entry.nItems;
-  const test = consumedTest({ objects: entry.objects, layers: entry.layers, ocr: entry.ocr, _textModel: page?._textModel });
-  const lines = []; // { y, x, emit(builder) }
-  if (nItems) {
-    for (const group of readingOrders(raw).rows) for (const line of group) {
-      const i0 = line[0].i;
-      lines.push({ y: raw.geo[i0 * G + 5], x: raw.geo[i0 * G + 4], emit: (b) => {
-        for (const { i, space } of line) {
-          if (space) b.space(-1, 0, 0);
-          const r = test ? consumedRanges(raw, i, test) : null;
-          b.add(raw.str[i], i, r && ((k) => r.some((_, j) => j % 2 === 0 && k >= r[j] && k < r[j + 1])));
-        }
-      } });
-    }
-  }
-  const objLines = new Map();
-  entry.extra.forEach((x, k) => {
-    const sg = nItems + k;
-    if (x.kind === 'obj') {
-      const key = x.o.id + ':' + x.li;
-      if (!objLines.has(key)) {
-        const ln = x.lay.lines[x.li], L = { runs: [] };
-        objLines.set(key, L);
-        lines.push({ y: ln.baseline, x: ln.x, emit: (b) => L.runs.forEach(([s2, t2]) => b.add(t2, s2)) });
-      }
-      objLines.get(key).runs.push([sg, x.o.lines[x.li].runs[x.ri].text]);
-    } else if (x.kind === 'ocr') lines.push({ y: x.y + 0.8 * x.h, x: x.x, emit: (b) => b.add(x.text, sg) });
-    else lines.push({ y: Math.max(x.quad[5], x.quad[7]), x: Math.min(x.quad[0], x.quad[6]), emit: (b) => b.add(x.text, sg) });
-  });
-  lines.sort((u, v) => u.y - v.y || u.x - v.x);
-  const b = new Builder();
-  for (const L of lines) (L.emit(b), b.eol());
-  return b.done();
+// A glyph's identity while its source is unchanged: a PDF item and character
+// of the same PDF text, a character of a text object's run in the same
+// `lines` array (an edit replaces the array; undo brings the old one back), an
+// OCR word or span by its values. Find keeps the selection on the hit made of
+// the same glyphs (search.js). null for separators.
+const ids = new WeakMap();
+let nextId = 1;
+const idOf = (o) => ids.get(o) || (ids.set(o, nextId), nextId++);
+export function glyphKey(entry, k) {
+  const sg = entry.seg[k], off = entry.off[k];
+  if (sg < 0) return null;
+  if (sg < entry.nItems) return 'p' + idOf(entry.raw) + ':' + sg + ':' + off;
+  const x = entry.extra[sg - entry.nItems];
+  if (x.kind === 'obj') return 'o' + idOf(x.o.lines) + ':' + x.li + ':' + x.ri + ':' + off;
+  if (x.kind === 'ocr') return 'w' + [x.text, x.x, x.y, x.w, x.h].join(',') + ':' + off;
+  return 's' + x.text + ',' + x.quad.join(',') + ':' + off;
 }
-// Where entry match [s, e) sits in a displayText of the same entry: [ds, de) or null.
-export function displayRange(entry, disp, s, e) {
+// Match [s, e) by its glyphs: its first and last glyph's keys (as uniqueMatches tells hits apart).
+export function hitKey(entry, s, e) {
   let a = s, z = e - 1;
   while (a < e && entry.seg[a] < 0) a++;
   while (z > a && entry.seg[z] < 0) z--;
-  if (a >= e) return null;
-  let ds = -1, de = -1;
-  for (let d = 0; d < disp.text.length; d++) {
-    if (ds < 0 && disp.seg[d] === entry.seg[a] && disp.off[d] === entry.off[a]) ds = d;
-    if (disp.seg[d] === entry.seg[z] && disp.off[d] === entry.off[z]) de = d + 1;
+  return a < e ? glyphKey(entry, a) + '|' + glyphKey(entry, z) + ':' + entry.len[z] : null;
+}
+// The text of the glyphs `keep(k)` accepts, as their sources have it, each
+// glyph once (the reading orders repeat the PDF's text), in entry order;
+// separators between them as one space. { text: [chars], at: glyphKey -> index }.
+export function sourceText(entry, keep) {
+  const text = [], at = new Map();
+  let gap = false, prev = null;
+  for (let k = 0; k < entry.seg.length; k++) {
+    const sg = entry.seg[k];
+    if (sg < 0) {
+      gap = text.length > 0;
+      continue;
+    }
+    if (!keep(k)) continue;
+    const g = glyphKey(entry, k);
+    if (at.has(g) && g !== prev) continue; // another reading order's copy
+    prev = g;
+    if (gap) (text.push(' '), (gap = false));
+    if (!at.has(g)) at.set(g, text.length);
+    const x = sg < entry.nItems ? null : entry.extra[sg - entry.nItems];
+    const src = !x ? entry.raw.str[sg] : x.kind === 'obj' ? x.o.lines[x.li].runs[x.ri].text : x.text;
+    text.push(src[entry.off[k]] ?? '');
   }
-  return ds >= 0 && de > ds ? [ds, de] : null;
+  return { text, at };
 }
 
 export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr;

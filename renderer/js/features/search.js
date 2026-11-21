@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, displayText, displayRange } from './search-index.js';
+import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -158,7 +158,7 @@ function searchPage(idx, p) {
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
   else S.res.delete(p), S.keys.delete(p);
-  if (S.cur?.page === p && !S.cur.lost) reconcileCur(e, m);
+  if (S.cur?.page === p && !S.cur.lost) reconcileCur(e, m, had);
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
@@ -190,7 +190,9 @@ function runSearch() {
   S.gen++;
   S.doc = doc;
   const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key } : null;
-  const goneCur = S.cur && S.cur.page && !doc?.pages.includes(S.cur.page) ? { ...S.cur, lost: true, after: null } : null;
+  // a deleted page's selection keeps the page list as it was, to find its place (afterLost)
+  const goneCur = S.cur && S.cur.page && !doc?.pages.includes(S.cur.page) ? { ...S.cur, lost: true, list: S.pages } : null;
+  S.pages = doc ? doc.pages.slice() : null;
   clearState();
   S.q = typed().trim() && doc ? normalizeQuery(typed()) : null;
   if (!S.q?.text) {
@@ -322,88 +324,132 @@ function step(dir) {
   }
 }
 
-// The selected match after its page is indexed again (the review's rule): it
-// keeps the entry it was chosen in; its range there is mapped from that
-// page's displayed-order text to the new one through their longest common
-// prefix and suffix (inside the prefix it stays, inside the suffix it shifts,
-// touching the changed middle it becomes that middle; prefix and suffix are
-// taken both ways round, prefix first and suffix first, and the one keeping
-// the hit in unchanged text wins: they differ when repeated text sits at the
-// edit; if both keep it: back to the hit it came from when the change undoes
-// the last mapped one, else the one starting in the hit's own source, else
-// prefix first). The new selection is
-// the hit with that range, else one overlapping it, else the first hit at or
-// after it in document order (this page's later hits, then following pages),
-// else the last hit before it.
+// The selected match after its page is indexed again (the review's rule):
+// 1. identity: the hit made of the same glyphs, when there is one (its
+//    sources unchanged: the same PDF text, not taken into an object; the same
+//    text object `lines` array; the same OCR word); nothing else is consulted
+// 2. its own source changed (its text object edited, its PDF lines taken
+//    into an object, or that undone): its range mapped within that source,
+//    old text against new, by common prefix and suffix (taken both ways
+//    round, the one keeping the hit in unchanged text, prefix first; a change
+//    that exactly reverses the last mapped one goes back to the hit it came
+//    from); the hit with that range, else one overlapping it
+// 3. gone: the first hit after its old place in document order (in its
+//    source at or after the mapped place, or one that came after it before),
+//    else on the following pages, else the last before (afterLost)
 function identify(cur) {
   if (!cur || cur.entry) return cur;
   const e = S.doc && indexes.get(S.doc)?.entries.get(cur.page);
-  return e ? { ...cur, entry: e, pageIndex: S.doc.pages.indexOf(cur.page), key: keyOf(cur) } : cur;
+  return e ? { ...cur, entry: e, key: keyOf(cur) } : cur;
 }
-let lastMap = null; // the last selection mapping: old and new text, old and new range
-function reconcileCur(e, m) {
+const firstGlyph = (E, s, e) => {
+  while (s < e && E.seg[s] < 0) s++;
+  return s < e ? s : -1;
+};
+const lastGlyph = (E, s, e) => {
+  while (e > s && E.seg[e - 1] < 0) e--;
+  return e > s ? e - 1 : -1;
+};
+const isText = (E, k, test) => {
+  const sg = E.seg[k];
+  if (sg < E.nItems) return false;
+  const x = E.extra[sg - E.nItems];
+  return x.kind === 'obj' && test(x.o.id);
+};
+const pdfGlyphs = (E) => {
+  const out = new Set();
+  for (let k = 0; k < E.seg.length; k++) if (E.seg[k] >= 0 && E.seg[k] < E.nItems) out.add(glyphKey(E, k));
+  return out;
+};
+// the hit's source in the old entry and what stands for it in the new one
+function sourcePair(old, e, k) {
+  const sg = old.seg[k], x = sg >= old.nItems ? old.extra[sg - old.nItems] : null;
+  let A, B;
+  if (x?.kind === 'obj') {
+    const id = x.o.id;
+    A = sourceText(old, (i) => isText(old, i, (o) => o === id));
+    if (e.objects.some((o) => o.id === id)) B = sourceText(e, (i) => isText(e, i, (o) => o === id));
+    else { // its text back in the PDF (taking it into the object undone)
+      const had = pdfGlyphs(old);
+      B = sourceText(e, (i) => e.seg[i] < e.nItems && !had.has(glyphKey(e, i)));
+    }
+  } else if (!x) { // PDF text taken into new text objects
+    const now = pdfGlyphs(e), before = new Set(old.objects.map((o) => o.id));
+    A = sourceText(old, (i) => old.seg[i] < old.nItems && !now.has(glyphKey(old, i)));
+    B = sourceText(e, (i) => isText(e, i, (o) => !before.has(o)));
+  } else return null; // an OCR word or span: no text to map within
+  return A.text.length && B.text.length ? { A, B } : null;
+}
+// a hit's range in a source text, by its first and last glyph
+function rangeIn(E, T, s, e) {
+  const a = firstGlyph(E, s, e), z = lastGlyph(E, s, e);
+  if (a < 0) return null;
+  const ra = T.at.get(glyphKey(E, a)), rz = T.at.get(glyphKey(E, z));
+  return ra != null && rz != null && rz >= ra ? [ra, rz + 1] : null;
+}
+let lastMap = null; // the last level-2 mapping: old and new source text, old and new range
+function reconcileCur(e, m, had) {
   const cur = S.cur, old = cur.entry;
   if (!old || !e || old === e) return;
-  const A = displayText(old, cur.page), B = displayText(e, cur.page);
-  const r = displayRange(old, A, cur.s, cur.e);
-  if (!r) return void (S.cur = { ...cur, entry: e, lost: true, at: 0 });
-  const a = A.text, b = B.text, la = a.length, lb = b.length;
-  // common prefix and suffix, each way round (they differ when repeated text
-  // sits at the edit): use the one that keeps the hit in unchanged text
-  const pre = (lim) => {
-    let n = 0;
-    while (n < lim && a[n] === b[n]) n++;
-    return n;
-  };
-  const suf = (lim) => {
-    let n = 0;
-    while (n < lim && a[la - 1 - n] === b[lb - 1 - n]) n++;
-    return n;
-  };
-  const p1 = pre(Math.min(la, lb)), q1 = suf(Math.min(la, lb) - p1);
-  const q2 = suf(Math.min(la, lb)), p2 = pre(Math.min(la, lb) - q2);
-  const map = (p, q) => (r[1] <= p ? r : r[0] >= la - q ? [r[0] + lb - la, r[1] + lb - la] : null);
-  const c1 = map(p1, q1), c2 = map(p2, q2);
-  // undoing the last mapped change: back to the hit it was mapped from (both
-  // splits can keep it then, and text alone can't tell which was meant)
-  const back = lastMap && lastMap.a === b && lastMap.b === a && lastMap.to[0] === r[0] && lastMap.to[1] === r[1] ? lastMap.from : null;
-  // otherwise, if both keep it, the one starting in the same source (text
-  // object line, PDF item, OCR word, span) as the hit did
-  const src = (E, D, d) => {
-    const sg = D.seg[d];
-    if (sg == null || sg < 0) return null;
-    if (sg < E.nItems) return 'p' + sg;
-    const x = E.extra[sg - E.nItems];
-    return x.kind === 'obj' ? 'o' + x.o.id + ':' + x.li : x.kind === 'ocr' ? 'w' + x.x + ',' + x.y : 's' + x.quad.join(',');
-  };
-  const own = (c) => src(e, B, c[0]) === src(old, A, r[0]);
-  const mapped = back || (c1 && c2 && !own(c1) && own(c2) ? c2 : c1 || c2) || [p1, lb - q1];
-  let equal = -1, over = -1, after = -1;
-  lastMap = null;
-  for (let j = 0; j < m.length; j += 2) {
-    const d = displayRange(e, B, m[j], m[j + 1]);
-    if (!d) continue;
-    if (d[0] === mapped[0] && d[1] === mapped[1]) (equal = j), (lastMap = { a, b, from: r, to: d });
-    else if (over < 0 && d[0] < mapped[1] && d[1] > mapped[0]) over = j;
-    if (after < 0 && d[0] >= mapped[0]) after = j;
-    if (equal >= 0) break;
+  const set = (j) => void (S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e });
+  // 1. the same glyphs
+  const want = hitKey(old, cur.s, cur.e);
+  for (let j = 0; j < m.length; j += 2) if (hitKey(e, m[j], m[j + 1]) === want) return set(j);
+  // 2. mapped within its source
+  let inSrc = -1;
+  const k = firstGlyph(old, cur.s, cur.e), src = k >= 0 ? sourcePair(old, e, k) : null;
+  const r = src && rangeIn(old, src.A, cur.s, cur.e);
+  if (r) {
+    const a = src.A.text, b = src.B.text, la = a.length, lb = b.length, sa = a.join(''), sb = b.join('');
+    const pre = (lim) => {
+      let n = 0;
+      while (n < lim && a[n] === b[n]) n++;
+      return n;
+    };
+    const suf = (lim) => {
+      let n = 0;
+      while (n < lim && a[la - 1 - n] === b[lb - 1 - n]) n++;
+      return n;
+    };
+    const p1 = pre(Math.min(la, lb)), q1 = suf(Math.min(la, lb) - p1);
+    const q2 = suf(Math.min(la, lb)), p2 = pre(Math.min(la, lb) - q2);
+    const map = (p, q) => (r[1] <= p ? r : r[0] >= la - q ? [r[0] + lb - la, r[1] + lb - la] : null);
+    const back = lastMap && lastMap.a === sb && lastMap.b === sa && lastMap.to[0] === r[0] && lastMap.to[1] === r[1] ? lastMap.from : null;
+    const mapped = back || map(p1, q1) || map(p2, q2) || [p1, lb - q1];
+    let over = -1;
+    lastMap = null;
+    for (let j = 0; j < m.length; j += 2) {
+      const d = rangeIn(e, src.B, m[j], m[j + 1]);
+      if (!d) continue;
+      if (d[0] === mapped[0] && d[1] === mapped[1]) {
+        lastMap = { a: sa, b: sb, from: r, to: d };
+        return set(j);
+      }
+      if (over < 0 && d[0] < mapped[1] && d[1] > mapped[0]) over = j;
+      if (inSrc < 0 && d[0] >= mapped[0]) inSrc = j;
+    }
+    if (over >= 0) return set(over);
   }
-  const j = equal >= 0 ? equal : over;
-  if (j >= 0) S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e, pageIndex: S.doc.pages.indexOf(cur.page) };
-  // no hit there: the first at or after it in document order (this page's later hits first)
-  else S.cur = { ...cur, entry: e, lost: true, after: after >= 0 ? { s: m[after], e: m[after + 1] } : null };
+  // 3. gone: the first hit after its old place (m is in document order)
+  const jc = indexOfStart(had, cur.s), later = new Set();
+  if (jc >= 0) for (let j = jc + 2; j < had.length; j += 2) later.add(hitKey(old, had[j], had[j + 1]));
+  for (let j = 0; j < m.length; j += 2) if (j === inSrc || later.has(hitKey(e, m[j], m[j + 1]))) return set(j);
+  S.cur = { ...cur, entry: e, lost: true };
 }
-// The first hit at or after a lost selection in document order, else the last before.
+// The first hit after a lost selection's place in document order, else the
+// last before. Its page may be gone: then its place in the page list as it
+// was before (cur.list), and the pages after it that are still there.
 function afterLost(cur) {
-  const pages = S.doc.pages, a = pages.includes(cur.page) ? pages.indexOf(cur.page) : Math.min(cur.pageIndex ?? 0, pages.length);
-  if (cur.after && pages.includes(cur.page)) return { page: cur.page, s: cur.after.s, e: cur.after.e };
-  for (let i = pages.includes(cur.page) ? a + 1 : a; i < pages.length; i++) {
-    const m = S.res.get(pages[i]);
-    if (m) return { page: pages[i], s: m[0], e: m[1] };
+  const pages = S.doc.pages, here = pages.includes(cur.page), list = !here && cur.list?.includes(cur.page) ? cur.list : pages;
+  const i = list.indexOf(cur.page), live = new Set(pages);
+  const next = list.slice(i + 1), prev = list.slice(0, here ? i + 1 : Math.max(0, i)).reverse();
+  for (const p of next) {
+    const m = live.has(p) && S.res.get(p);
+    if (m) return { page: p, s: m[0], e: m[1] };
   }
-  for (let i = Math.min(pages.includes(cur.page) ? a : a - 1, pages.length - 1); i >= 0; i--) {
-    const m = S.res.get(pages[i]);
-    if (m) return { page: pages[i], s: m[m.length - 2], e: m[m.length - 1] };
+  for (const p of prev) {
+    const m = live.has(p) && S.res.get(p);
+    if (m) return { page: p, s: m[m.length - 2], e: m[m.length - 1] };
   }
   return null;
 }
@@ -831,6 +877,7 @@ registerFeature({
       if (!ctx.app.doc && S.ui.bar) closeBar();
       if (S.doc && S.doc !== ctx.app.doc) {
         S.doc = null;
+        S.pages = null;
         S.q = null; // the field keeps the text: opening Find searches it again
         S.gen++;
         clearState();
@@ -848,6 +895,7 @@ registerFeature({
       indexes.delete(doc);
       if (S.doc === doc) {
         S.doc = null;
+        S.pages = null;
         S.gen++;
         clearState();
         L = { pages: [], start: new Int32Array(1), rows: 0 };
