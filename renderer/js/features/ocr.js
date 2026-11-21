@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, wordCells, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -313,7 +313,7 @@ async function pageText(page, R, { baked = false, replaced = false } = {}) {
   } else {
     // a copy keeps the file's text minus what pixel edits removed (the exporter's job):
     // recognized words go only where none of it is
-    const items = src.flatMap((l) => l.words.map((w) => ({ cells: wordCells(w), unit: 'word', w })));
+    const items = src.flatMap((l) => l.words.map((w) => ({ cells: [w], unit: 'word', w })));
     const res = page.layers.length ? await stillShows(page, items, [], page.layers) : items.map(() => [false]);
     source = [{ words: items.filter((_, n) => !res[n][0]).map((it) => it.w).filter(once) }];
   }

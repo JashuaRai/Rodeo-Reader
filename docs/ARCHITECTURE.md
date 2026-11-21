@@ -540,21 +540,20 @@ words), used by `page.ocr`, search and Save:
   pixels, and the pixel rule applies: the test is whether the word's original ink still
   shows, not whether something contrasting is painted where it was.
 
-One implementation decides "still shows" for every kind of text: `stillShowing` in
-exporter.js (its case table is p153_glyph_rule). A glyph's ink is its mask in the
-original page render (for recognized and invisible text: the scan's dark pixels in its
-place) and its ring the non-ink pixels up to 2 px around it; it's gone when, with the
-pixel layers drawn (and for a flattened file, the objects too), under 30% of the original
-ink-to-ring contrast is left. Text with no measurable ink is judged by its box instead.
+One implementation decides "still shows" for every kind of text: the glyph rule in
+exporter.js (`editedArea`, `scanInk`, `inkGone`; its case table is p153_glyph_rule). K is
+the edited area: pixels a layer covers at alpha 0.5 or more, or visibly changes. A glyph's
+ink M is what it paints (for recognized and invisible text: the scan's ink in its box, or
+the box itself over blank paper). It's gone when at least 90% of M lies in K for printed
+glyphs (and none of the rest clearly shows), 60% for recognized and invisible text.
 
 - The file's own text is judged glyph by glyph, so the glyphs that survive stay (half of
   `TARGETWORD` erased leaves `TWORD`, in a normal Save and in a flattened file's carried
   text alike); painted text that shows no ink even before any edit (the file itself paints
   over it) is not carried into a flattened file.
-- A recognized word has no glyph boxes, so it is judged as one unit: its box is cut into
-  one cell per character, and it is gone when more than half of them are (ocrpage.js
-  stillShows, the wrapper around `stillShowing`; a speck erased inside a letter leaves the
-  word). For a flattened file the pixel layers are applied first and objects second, so
+- A recognized word has no glyph boxes, so it is judged as one unit: M is the scan's ink
+  in the word's box (ocrpage.js stillShows, the wrapper around the rule; a speck erased
+  inside a letter leaves the word). For a flattened file the objects' cover joins K, so
   an object can hide a word but never bring a removed one back.
 
 ## Document OCR (`page.ocr`, `ocr-page`)

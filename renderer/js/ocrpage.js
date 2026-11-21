@@ -13,7 +13,7 @@
 import { Page } from './model.js';
 import { renderRegion, textContent, baseViewport, fontObject, OPS } from './pdfengine.js';
 import { drawLayers, drawObject, paintBounds } from './render.js';
-import { stillShowing } from './exporter.js';
+import { editedArea, scanInk, inkGone, GONE_OCR, GONE_PRINTED } from './exporter.js';
 import { makeCanvas } from './raster.js';
 
 let ids = 0;
@@ -133,7 +133,7 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
   if (fresh.length || boxes.length) R.raw.lines.forEach((ln, i) => ln.words.forEach((w, k) => (fresh.some((l) => touches(w, l)) || boxes.some((b) => touches(w, b))) && cand.push({ w, i, k })));
   if (!cand.length) v = view(R, R.raw.lines, []);
   else {
-    const res = await stillShows(page, cand.map((c) => ({ cells: wordCells(c.w), unit: 'word' })), layers.filter((l) => R.base.has(l)), fresh, objects);
+    const res = await stillShows(page, cand.map((c) => ({ cells: [c.w], unit: 'word' })), layers.filter((l) => R.base.has(l)), fresh, objects);
     const gone = new Set(cand.filter((_, n) => res[n][0]).map((c) => `${c.i}.${c.k}`));
     v = filterLines(R, (w, i, k) => gone.has(`${i}.${k}`));
   }
@@ -141,106 +141,72 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
   return v;
 }
 
-// ---------- does it still show (exporter.js stillShowing: one rule for all text) ----------
-// "What removes text" in docs/ARCHITECTURE.md. Items are judged in one region render:
-// `base` the page's pixels as they were read (pristine + the `base` layers), `now` with
-// the `fresh` layers drawn over them and, for a flattened file only, `objects` in a
-// second pass (an object can hide a word, never bring a removed one back).
+// ---------- does it still show (exporter.js's glyph rule: one rule for all text) ----------
+// "What removes text" in docs/ARCHITECTURE.md. Items are judged in one region render by
+// the exporter's editedArea / scanInk / inkGone: `base` the page's pixels as they were
+// read (the original render with the `base` layers over it), K what the `fresh` layers
+// cover or visibly change and, for a flattened file only, what `objects` cover or change
+// too (an object can hide a word, never bring a removed one back).
 // Each item is { cells: [{ x, y, w, h, quad? }] (page units), unit: 'word' | 'glyph',
-// painted }: a recognized word has no glyph boxes, so its box is cut into one cell per
-// character and it's gone when more than half of them are; the file's own text is judged
-// glyph by glyph (one cell each). Returns, per item, an array of gone flags (one per
-// cell) or, for a word, [gone].
+// painted }: a recognized word is one cell, its ink the scan's ink in its box (GONE_OCR);
+// the file's own text is judged glyph by glyph, one cell each, its ink the ink in the
+// glyph's box (GONE_PRINTED for printed glyphs, GONE_OCR for invisible ones; a printed
+// glyph with no ink in its box is hidden by the file itself and gone). Returns, per item,
+// a gone flag per cell.
 export async function stillShows(page, items, base, fresh, objects = []) {
   const cells = items.flatMap((it) => it.cells);
   if (!cells.length) return items.map(() => []);
-  const s = Math.max(2, page.workScale || 2);
-  const pad = (RING + 1) / s + Math.max(...cells.map((c) => 0.3 * Math.min(c.w, c.h) || 1));
+  // the region: every cell and around it (scanInk reads the paper 0.3 of a cell's size
+  // around it), at up to ~16 Mpx, on the page's pixel grid at that scale (as layers are)
+  const pad = Math.max(...cells.map((c) => 0.3 * Math.min(c.w, c.h))) + 1;
   const x0 = Math.max(0, Math.min(...cells.map((c) => c.x)) - pad), y0 = Math.max(0, Math.min(...cells.map((c) => c.y)) - pad);
   const R = { x: x0, y: y0, w: Math.min(page.width, Math.max(...cells.map((c) => c.x + c.w)) + pad) - x0, h: Math.min(page.height, Math.max(...cells.map((c) => c.y + c.h)) + pad) - y0 };
+  if (!(R.w > 0 && R.h > 0)) return items.map((it) => it.cells.map(() => false));
+  const s = Math.min(Math.max(2, page.workScale || 2), Math.sqrt(16e6 / (R.w * R.h)));
+  const gx = Math.floor(R.x * s) / s, gy = Math.floor(R.y * s) / s;
+  Object.assign(R, { x: gx, y: gy, w: Math.ceil((R.x + R.w) * s) / s - gx, h: Math.ceil((R.y + R.h) * s) / s - gy });
   const W = Math.max(1, Math.round(R.w * s)), H = Math.max(1, Math.round(R.h * s));
   let c;
   if (page.source.type === 'pdf') c = await renderRegion(page.pdfPage, { scale: s, rect: R });
   else {
     c = makeCanvas(W, H);
-    const g = c.getContext('2d', { willReadFrequently: true });
+    const g = c.getContext('2d');
     g.fillStyle = '#fff';
     g.fillRect(0, 0, W, H);
     if (page.source.canvas) g.drawImage(page.source.canvas, -R.x * s, -R.y * s, page.width * s, page.height * s);
   }
   const g = c.getContext('2d', { willReadFrequently: true });
-  const over = (layers, objs) => {
-    g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
-    drawLayers(g, page, s, layers);
-    g.scale(s, s);
-    for (const o of objs) drawObject(g, o, s);
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    return g.getImageData(0, 0, W, H).data;
-  };
-  const baseImg = over(base, []);
-  const now = over(fresh, []);
-  const nowAll = objects.length ? over([], objects) : null;
+  g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
+  drawLayers(g, page, s, base);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const baseImg = g.getImageData(0, 0, W, H).data;
   c.width = c.height = 0;
-  // the cells in pixels: core where it lies, ink its neighbourhood (0.3 of its size)
-  const px = (q) => {
-    const e = 0.3 * Math.min(q.w, q.h);
-    const r = (a, b, k) => [Math.floor((a - R.x) * s), Math.ceil((b - R.x) * s), Math.floor((k[0] - R.y) * s), Math.ceil((k[1] - R.y) * s)];
-    return { core: r(q.x, q.x + q.w, [q.y, q.y + q.h]), ink: r(q.x - e, q.x + q.w + e, [q.y - e, q.y + q.h + e]), quad: q.quad?.map(([x, y]) => [(x - R.x) * s, (y - R.y) * s]) };
-  };
-  const glyphs = cells.map(px);
-  const judge = (img) => {
-    let gone = stillShowing(baseImg, baseImg, img, null, W, H, glyphs);
-    if (gone) return gone;
-    // no measurable ink anywhere (text over blank paper): its boxes stand in for its ink,
-    // filled in the colour that stands out from what is there (the exporter's way)
-    const sc = makeCanvas(W, H), sg = sc.getContext('2d', { willReadFrequently: true });
-    const paint = (d) => {
-      sg.putImageData(new ImageData(new Uint8ClampedArray(d), W, H), 0, 0);
-      for (const q of glyphs) {
-        const [a, b, y, z] = q.core;
-        const k = sg.getImageData(a, y, Math.max(1, b - a), Math.max(1, z - y)).data;
-        let l = 0;
-        for (let i = 0; i < k.length; i += 4) l += k[i] * 0.299 + k[i + 1] * 0.587 + k[i + 2] * 0.114;
-        sg.fillStyle = l / (k.length / 4) > 128 ? '#000' : '#fff';
-        sg.fillRect(a, y, b - a, z - y);
-      }
-      return sg.getImageData(0, 0, W, H).data;
+  // ponytail: editedArea draws page.layers; a view of the page with only the fresh ones
+  let area = await editedArea(Object.create(page, { layers: { value: fresh } }), R, s, { base: baseImg });
+  if (objects.length) {
+    // the objects over that, and their cover added to K the way editedArea makes it
+    // (alpha of at least 0.5, or a visible change: over 32)
+    const draw = (cv, from) => {
+      const q = cv.getContext('2d', { willReadFrequently: true });
+      if (from) q.putImageData(new ImageData(new Uint8ClampedArray(from), W, H), 0, 0);
+      q.setTransform(s, 0, 0, s, -R.x * s, -R.y * s);
+      for (const o of objects) drawObject(q, o, s);
+      q.setTransform(1, 0, 0, 1, 0, 0);
+      return q.getImageData(0, 0, W, H).data;
     };
-    // (the stand-in where the cover is now: the same boxes over `img` where it differs)
-    const solid = paint(baseImg), solidNow = new Uint8ClampedArray(solid);
-    for (let i = 0; i < solid.length; i += 4) if (img[i] !== baseImg[i] || img[i + 1] !== baseImg[i + 1] || img[i + 2] !== baseImg[i + 2]) (solidNow[i] = img[i]), (solidNow[i + 1] = img[i + 1]), (solidNow[i + 2] = img[i + 2]);
-    gone = stillShowing(solid, baseImg, solidNow, null, W, H, glyphs.map((q) => ({ ...q, ink: q.core })));
-    return gone || glyphs.map(() => false);
-  };
-  const g1 = judge(now), g2 = nowAll ? judge(nowAll) : null;
-  const gone = g1.map((v, k) => v || !!g2?.[k]);
-  // painted text with no ink where it lies, even before any edit, is hidden in the file
-  // itself (painted over, white on white): the same dark-pixel test stillShowing uses
-  const lum = (i) => baseImg[i] * 0.299 + baseImg[i + 1] * 0.587 + baseImg[i + 2] * 0.114;
-  const inkless = (q) => {
-    const [a, b, y0, y1] = q.ink, [c0, c1, d0, d1] = q.core;
-    const ls = [];
-    for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, a); x < Math.min(W, b); x++) ls.push(lum((y * W + x) * 4));
-    if (!ls.length) return true;
-    ls.sort((u, v) => u - v);
-    const paper = ls[Math.floor(ls.length * 0.9)];
-    let n = 0;
-    for (let y = Math.max(0, d0); y < Math.min(H, d1); y++) for (let x = Math.max(0, c0); x < Math.min(W, c1); x++) if (lum((y * W + x) * 4) < paper - 20) n++;
-    return n < 3;
-  };
-  let k = 0;
-  return items.map((it) => {
-    const from = k, mine = gone.slice(k, (k += it.cells.length));
-    if (it.painted) for (let j = 0; j < mine.length; j++) if (inkless(glyphs[from + j])) mine[j] = true;
-    return it.unit === 'word' ? [mine.filter(Boolean).length * 2 > mine.length] : mine;
-  });
-}
-const RING = 2;
-
-// a recognized word's cells: one per character along its longer side
-export function wordCells(w) {
-  const n = Math.max(1, [...w.text].length), along = w.w >= w.h;
-  return Array.from({ length: n }, (_, i) => (along ? { x: w.x + (w.w * i) / n, y: w.y, w: w.w / n, h: w.h } : { x: w.x, y: w.y + (w.h * i) / n, w: w.w, h: w.h / n }));
+    const alpha = draw(makeCanvas(W, H)), now = draw(makeCanvas(W, H), area.now);
+    const K = area.K.slice();
+    for (let p = 0, i = 0; p < K.length; p++, i += 4) if (alpha[i + 3] >= 128 || Math.max(Math.abs(now[i] - baseImg[i]), Math.abs(now[i + 1] - baseImg[i + 1]), Math.abs(now[i + 2] - baseImg[i + 2])) > 32) K[p] = 1;
+    area = { ...area, now, K };
+  }
+  const px = (q) => ({ r: [Math.floor((q.x - R.x) * s), Math.ceil((q.x + q.w - R.x) * s), Math.floor((q.y - R.y) * s), Math.ceil((q.y + q.h - R.y) * s)], q: q.quad?.map(([x, y]) => [(x - R.x) * s, (y - R.y) * s]) });
+  return items.map((it) => it.cells.map((cell) => {
+    const { r, q } = px(cell);
+    const M = scanInk(area, r, q);
+    if (it.unit === 'word' || !it.painted) return inkGone(area, M, GONE_OCR);
+    // (printed: any of its ink outside K shows)
+    return !!M.box || inkGone(area, M, GONE_PRINTED, M.map(() => true));
+  }));
 }
 
 // the line cut down to `words`: its quad keeps its angle, spanning only them

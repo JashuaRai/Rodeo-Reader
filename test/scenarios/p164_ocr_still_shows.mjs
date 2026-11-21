@@ -1,6 +1,6 @@
-// "Does this word still show" through the export branch's one rule (stillShowing):
+// "Does this word still show" through the export branch's one glyph rule (editedArea, scanInk, inkGone):
 // a solid cover the colour of the ink hides it (flattened, and once baked, everywhere);
-// erasing a speck inside a faint word leaves the word; a Text-tool replacement doesn't
+// erasing a speck inside a faint word (28 levels off the paper: scanInk sees ink from 25) leaves the word; a Text-tool replacement doesn't
 // come back in the flattened text; text the file itself hides isn't carried; a half
 // erased word of the file's own layer keeps its surviving glyphs.
 import { execFileSync } from 'node:child_process';
@@ -25,7 +25,7 @@ def scan(draw):
         d.text((x*k, y*k), name, font=f, fill=ink)
         l,t,r,b=d.textbbox((x*k, y*k), name, font=f); boxes[name]=[l/k, t/k, (r-l)/k, (b-t)/k]
     return im, d, boxes
-im, d, boxes = scan([('BLACKWORD', 60, 80, (0,0,0), None), ('GRAYWORD', 60, 200, (150,150,150), None), ('TINTWORD', 60, 320, (70,60,40), (230,215,180)), ('FAINTWORD', 60, 440, (228,228,228), None)])
+im, d, boxes = scan([('BLACKWORD', 60, 80, (0,0,0), None), ('GRAYWORD', 60, 200, (150,150,150), None), ('TINTWORD', 60, 320, (70,60,40), (230,215,180)), ('FAINTWORD', 60, 440, (222,222,222), None)])
 # a black speck inside the O of FAINTWORD
 fx=boxes['FAINTWORD']
 d.ellipse([(fx[0]+0.585*fx[2])*k, (fx[1]+0.42*fx[3])*k, (fx[0]+0.605*fx[2])*k, (fx[1]+0.58*fx[3])*k], fill=(0,0,0))
