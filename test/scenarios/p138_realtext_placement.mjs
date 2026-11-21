@@ -1,7 +1,9 @@
 // Real text or picture is decided by where a text object is when the file is
 // saved: vector text moved over a photo on a vector page, or onto a page that
 // is a scan, is saved as a picture (with its invisible text layer); the same
-// object on blank paper is real text.
+// object on blank paper is real text. The other way, text with a scan's look
+// (grain, blur, the scan's resolution) moved onto vector paper keeps that look
+// as the screen shows it: a picture.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
@@ -43,7 +45,8 @@ export default async ({ launch, OUT }) => {
     const mk = (x, y, text) => withBox({ ...newTextObject(x, y, style), lines: [{ dx: 0, runs: [{ text, style }] }] });
     const [a, b] = window.__ls.doc.pages;
     // (as if dragged there: no scan look of their own)
-    a.objects = [mk(72, 200, 'On blank paper'), mk(330, 500, 'Over the photo')];
+    // (and scan-look text, as retyped on a scan, moved onto the blank paper)
+    a.objects = [mk(72, 200, 'On blank paper'), mk(330, 500, 'Over the photo'), { ...mk(72, 300, 'Scan look on paper'), rasterScale: 200 / 72, texture: { sigma: 6, lift: 12 } }];
     b.objects = [mk(72, 300, 'On the scan page')];
   });
   await t.idle();
@@ -54,9 +57,9 @@ export default async ({ launch, OUT }) => {
   const real = (info) => Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || '')).length;
   console.log('page 1', p1.images, 'images', real(p1), 'real fonts; page 2', p2.images, 'images', real(p2), 'real fonts');
   assert(real(p1) === 1, 'the blank-paper object is not real text');
-  assert(p1.images === 2, 'expected the photo and the picture of the text over it, got ' + p1.images + ' images');
+  assert(p1.images === 3, 'expected the photo, the text over it and the scan-look text as pictures, got ' + p1.images + ' images');
   assert(real(p2) === 0 && p2.images === 2, `scan page: ${real(p2)} real fonts, ${p2.images} images`);
   const txt = pdftext(out);
-  for (const s of ['On blank paper', 'Over the photo', 'On the scan page']) assert(txt.includes(s), 'not searchable: ' + s);
+  for (const s of ['On blank paper', 'Over the photo', 'On the scan page', 'Scan look on paper']) assert(txt.includes(s), 'not searchable: ' + s);
   assert(!t.errors().length, t.errors().join('\n'));
 };

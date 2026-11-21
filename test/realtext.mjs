@@ -12,9 +12,11 @@ import { py } from './pdfcheck.mjs';
 // whose channels differ by more than `tol`, and the worst difference. The
 // object's ink (every pixel it changes on the page without objects, however
 // faintly) is compared as well: the count within 15%, 90% overlap, edges
-// within 3 px; when it disagrees the share is 1.
-export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null) => {
-  const res = await t.eval(async ([b64, i, r, scale, tol, dump]) => {
+// within 3 px; when it disagrees the share is 1. An object with (almost) no
+// ink on screen can't be told from blank output: share 1 and faint: true,
+// unless allowFaint (check such objects another way).
+export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null, allowFaint = false) => {
+  const res = await t.eval(async ([b64, i, r, scale, tol, dump, allowFaint]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const { openPdf, renderRegion } = await import('./js/pdfengine.js');
     const { renderComposite } = await import('./js/render.js');
@@ -119,8 +121,10 @@ export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null)
     await pdf.loadingTask?.destroy?.();
     // the ink must agree too: about as much, in the same place, to the same edges
     const inkBad = inkCheck.shown > 30 && (inkCheck.saved < 0.85 * inkCheck.shown || inkCheck.saved > 1.15 * inkCheck.shown || inkCheck.overlap < 0.9 || inkCheck.edges > 3);
-    return { share: inkBad ? 1 : bad / (W * H), bad, ink, worst: Math.round(worst), shift, inkCheck, w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL(), bare: bgc.toDataURL() } : {}) };
-  }, [readFileSync(pdfPath).toString('base64'), i, r, scale, tol, !!dump]);
+    // too faint to tell apart from blank: no verdict, unless the caller expects that
+    const faint = inkCheck.shown <= 30 && !allowFaint;
+    return { share: inkBad || faint ? 1 : bad / (W * H), faint, bad, ink, worst: Math.round(worst), shift, inkCheck, w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL(), bare: bgc.toDataURL() } : {}) };
+  }, [readFileSync(pdfPath).toString('base64'), i, r, scale, tol, !!dump, allowFaint]);
   if (dump) {
     for (const k of ['saved', 'shown', 'bare']) writeFileSync(`${dump}_${k}.png`, Buffer.from(res[k].split(',')[1], 'base64'));
     delete res.saved, delete res.shown, delete res.bare;
@@ -167,9 +171,10 @@ with pdfplumber.open(sys.argv[1]) as q:
 print(json.dumps(out))`, pdf, String(page), JSON.stringify(rects));
 
 // The file through PDFKit / CoreGraphics (Preview's engine): every page must
-// render, and the strings must be in the given pages' text (1-based pages).
+// render, the strings must be in the given pages' text, and the pages in
+// minInk must show at least that many ink pixels (1-based pages).
 // The checker is compiled once per checkout into the test TMP.
-export function pdfkitCheck(pdf, expect = {}) {
+export function pdfkitCheck(pdf, expect = {}, minInk = {}) {
   const src = new URL('./pdfkit_check.swift', import.meta.url).pathname;
   const hash = createHash('sha1').update(readFileSync(src)).digest('hex').slice(0, 8);
   const bin = `${TMP}pdfkit_check_${hash}`;
@@ -179,6 +184,8 @@ export function pdfkitCheck(pdf, expect = {}) {
   const bad = res.pages.map((p, i) => (p.ok ? null : i + 1)).filter(Boolean);
   if (bad.length) throw new Error(`${pdf}: PDFKit failed to render page(s) ${bad}`);
   if (/error|invalid|failed/i.test(res.log)) throw new Error(`${pdf}: CoreGraphics complained: ${res.log.slice(0, 400)}`);
+  // pages that must show ink (non-white pixels at 600 px on the long side)
+  for (const [page, n] of Object.entries(minInk)) if (!(res.pages[page - 1].ink >= n)) throw new Error(`${pdf}: PDFKit renders page ${page} with ${res.pages[page - 1].ink} ink pixels, want ${n}`);
   for (const [page, words] of Object.entries(expect)) {
     const text = res.pages[page - 1].text.replace(/\s+/g, '');
     for (const w of words) if (!text.includes(w.replace(/\s+/g, ''))) throw new Error(`${pdf}: PDFKit's text of page ${page} lacks "${w}"`);

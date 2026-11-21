@@ -50,7 +50,7 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   const bi = await t.eval(() => window.__ls.doc.pages.findIndex((p) => p.source.type === 'blank'));
   assert(bi === 1, 'blank page at ' + bi);
-  await addObjects(t, [...SPECS, { text: 'Emoji 😀 stays a picture', fam: 'Helvetica' }], 1, 50, 46);
+  await addObjects(t, [...SPECS, { text: 'Emoji 😀 stays a picture', fam: 'Helvetica' }, { text: 'Near white text', fam: 'Helvetica', color: '#fafafa' }], 1, 50, 44);
   await t.idle();
   const out = OUT + 'p132_styles.pdf';
   await t.save(out);
@@ -64,15 +64,39 @@ export default async ({ launch, OUT }) => {
   // letters: compared without whitespace)
   const found = textIn(out, 2, bounds);
   SPECS.forEach((s, k) => assert(found[k].replace(/\s+/g, '').includes(s.text.replace(/\s+/g, '')), `text extraction misses "${s.text}": got "${found[k]}"`));
-  pdfkitCheck(out, { 2: SPECS.filter((s) => !s.rot).map((s) => s.text) });
+  pdfkitCheck(out, { 2: SPECS.filter((s) => !s.rot).map((s) => s.text) }, { 2: 4000 });
+  // the ink check of the PDFKit checker can fail: a page of near-white text only
+  {
+    const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+    const d = await PDFDocument.create();
+    const pg = d.addPage([612, 792]);
+    pg.drawText('Faint only', { x: 72, y: 700, size: 30, font: await d.embedFont(StandardFonts.Helvetica), color: rgb(0.98, 0.98, 0.98) });
+    const faint = OUT + 'p132_faint_control.pdf';
+    (await import('node:fs')).writeFileSync(faint, await d.save());
+    let threw = false;
+    try { pdfkitCheck(faint, {}, { 1: 100 }); } catch { threw = true; }
+    assert(threw, 'the PDFKit ink check passed a page with no visible ink');
+  }
   let worst = 0;
   for (const [k, r] of bounds.entries()) {
     const p = await parity(t, out, 1, r, 4, 60, OUT + 'p132_' + k);
     console.log(k, (SPECS[k] || { text: 'emoji' }).text, JSON.stringify(p));
+    // (the near-white object can't be compared by pixels: checked below)
+    if (k === SPECS.length + 1) {
+      assert(p.faint, 'a near-white object passed the pixel comparison: ' + JSON.stringify(p));
+      continue;
+    }
     worst = Math.max(worst, p.share);
     // (the emoji object is a 450 dpi picture, resampled here)
     assert(p.share < (SPECS[k] ? 0.002 : 0.01), `object ${k} differs from the screen: ${JSON.stringify(p)}`);
   }
+  // the near-white object: real text, in its color, with its words
+  const nw = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);cs=p.pages[1].obj.Contents
+cs=list(cs) if isinstance(cs,pikepdf.Array) else [cs]
+print(json.dumps(any(b'0.9804 0.9804 0.9804 rg' in c.read_bytes() for c in cs)))`, out);
+  assert(nw, 'the near-white text was not written in its color');
+  assert(found[SPECS.length + 1]?.replace(/\s+/g, '') === 'Nearwhitetext' || pageInfo(out, 2).text.includes('Near white text'), 'the near-white text does not extract');
   // the checker itself: with every real-text object made invisible (Tr 3),
   // each must fail
   const blanked = OUT + 'p132_blanked.pdf';

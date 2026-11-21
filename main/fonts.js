@@ -5,8 +5,8 @@
 //
 // Inputs come from PDF font names, so they are checked: names up to 128
 // printable characters, fallback text up to 1024 UTF-16 units. Font files
-// over 64 MB are refused. Results are cached up to 256 MB of font bytes
-// (least recently used go first); a failure is remembered for 30 s only, so a
+// over 64 MB are refused. Results are cached up to 256 MB of font bytes and
+// 512 entries (least recently used go first); a failure is remembered for 30 s only, so a
 // busy or crashed helper is tried again.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,6 +14,7 @@ const path = require('node:path');
 const MAX_NAME = 128, MAX_TEXT = 1024, MAX_FILE = 64 * 1024 * 1024;
 const CACHE_BYTES = (+process.env.LS_FONT_CACHE_MB || 256) * 1024 * 1024;
 const RETRY_MS = +process.env.LS_FONT_RETRY_MS || 30000;
+const CACHE_ENTRIES = +process.env.LS_FONT_CACHE_ENTRIES || 512; // (failures and fallback lists hold no bytes)
 
 const okName = (s) => typeof s === 'string' && s.length > 0 && s.length <= MAX_NAME && !/[\u0000-\u001f\u007f]/.test(s);
 
@@ -23,7 +24,7 @@ exports.register = (api) => {
   let total = 0;
   const evict = () => {
     for (const [k, e] of cache) {
-      if (total <= CACHE_BYTES) break;
+      if (total <= CACHE_BYTES && cache.size <= CACHE_ENTRIES) break;
       total -= e.bytes;
       cache.delete(k);
     }
@@ -37,6 +38,8 @@ exports.register = (api) => {
     }
     if (hit) (total -= hit.bytes), cache.delete(key);
     const e = { bytes: 0, failedAt: 0 };
+    cache.set(key, e);
+    evict();
     e.value = fn().then(
       (v) => {
         if (v == null) e.failedAt = Date.now();
@@ -46,7 +49,6 @@ exports.register = (api) => {
       },
       () => ((e.failedAt = Date.now()), null),
     );
-    cache.set(key, e);
     return e.value;
   };
   // { ps, family, bold, italic, weight, bytes } or null when nothing matches
@@ -70,5 +72,5 @@ exports.register = (api) => {
     return once(JSON.stringify(['fallback', base, text]), async () => JSON.parse(String(await api.run(helper(), ['fallback', base, text], { timeout: 30000 }))));
   });
   // (for tests) what the cache holds
-  api.handle('font-cache-stats', () => ({ entries: cache.size, held: total, limit: CACHE_BYTES }));
+  api.handle('font-cache-stats', () => ({ entries: cache.size, held: total, limit: CACHE_BYTES, entryLimit: CACHE_ENTRIES }));
 };

@@ -13,8 +13,9 @@ export default async ({ launch }) => {
   process.env.LS_FONT_HELPER = flaky;
   process.env.LS_FONT_RETRY_MS = '400';
   process.env.LS_FONT_CACHE_MB = '1';
+  process.env.LS_FONT_CACHE_ENTRIES = '12';
   const t = await launch(null);
-  for (const k of ['LS_FONT_HELPER', 'LS_FONT_RETRY_MS', 'LS_FONT_CACHE_MB']) delete process.env[k];
+  for (const k of ['LS_FONT_HELPER', 'LS_FONT_RETRY_MS', 'LS_FONT_CACHE_MB', 'LS_FONT_CACHE_ENTRIES']) delete process.env[k];
   const call = (...a) => t.eval((a) => window.host.feat(...a).then((v) => (v && v.bytes ? { ps: v.ps, n: v.bytes.length } : v)), a);
 
   // 1. the helper is missing: null, and still null right away (remembered)
@@ -38,5 +39,11 @@ export default async ({ launch }) => {
   const stats = await call('font-cache-stats');
   console.log(JSON.stringify(stats));
   assert(stats.held <= stats.limit && stats.limit === 1024 * 1024, 'font cache over its limit: ' + JSON.stringify(stats));
+  // and entries stay bounded too (failed lookups and fallback lists hold no bytes)
+  for (let i = 0; i < 20; i++) await call('font-fallback', 'Helvetica', String.fromCodePoint(0x4e00 + i));
+  for (let i = 0; i < 10; i++) await call('font-face', 'No Such Family ' + i, false, false);
+  const st2 = await call('font-cache-stats');
+  console.log(JSON.stringify(st2));
+  assert(st2.entries <= st2.entryLimit && st2.entryLimit === 12, 'font cache entries unbounded: ' + JSON.stringify(st2));
   assert(!t.errors().length, t.errors().join('\n'));
 };
