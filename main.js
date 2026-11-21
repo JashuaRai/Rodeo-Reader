@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
+const { parseAccel } = require('./renderer/js/accel.mjs'); // the renderer uses the same parser
 
 const RENDERER = path.join(__dirname, 'renderer');
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
@@ -299,22 +300,22 @@ function buildMenu(list = featureMenu) {
     m.submenu.splice(at, 0, ...add);
     if (m.featureAt != null) m.featureAt += add.length;
   }
-  // Bare keys (no ⌘/Ctrl) are typing in a text box, so the renderer handles them and the
-  // menu only shows them. registerAccelerator: false works on Windows and Linux only; on
-  // macOS any accelerator is a native key equivalent, so there the key goes in the label.
+  // Bare keys (no ⌘/Ctrl, renderer/js/accel.mjs) are typing in a text box, so the renderer
+  // handles them and the menu only shows them. registerAccelerator: false works on Windows
+  // and Linux only; on macOS any accelerator is a native key equivalent, so there the key
+  // goes in the label.
   for (const m of template) {
     for (const it of m.submenu || []) {
-      if (!it.accelerator || !isBareKey(it.accelerator)) continue;
+      const a = it.accelerator && parseAccel(it.accelerator);
+      if (!a?.bare) continue;
       if (process.platform === 'darwin') {
-        it.label += '  ' + it.accelerator.replace(/Backspace/, '⌫').replace(/Delete/, '⌦').replace(/Shift\+/, '⇧').replace(/(Alt|Option)\+/, '⌥');
+        it.label += '  ' + a.hint;
         delete it.accelerator;
       } else it.registerAccelerator = false;
     }
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
-// Same rule as isBareKey in renderer/js/features.js.
-const isBareKey = (a) => !/(^|\+)(CmdOrCtrl|CommandOrControl|Cmd|Command|Ctrl|Control|Super|Meta)(\+|$)/i.test(a);
 // A feature entry only ever sends its command string to a document window's renderer
 // (never the tutorial window, never main-process logic, even for a built-in name).
 function featureItem(f) {
@@ -328,15 +329,16 @@ function featureItem(f) {
   };
 }
 // The renderer's list: [{ menu, label, cmd, accelerator?, separatorBefore? }], all strings
-// except separatorBefore (boolean). Anything else is dropped; a non-array is ignored (null).
+// except separatorBefore (boolean), the accelerator one parseAccel supports (stored in its
+// normal form). Anything else is dropped; a non-array is ignored (null).
 function validFeatureMenu(items) {
   if (!Array.isArray(items)) return null;
   const str = (v) => typeof v === 'string' && v.length > 0 && v.length < 200;
   return items
     .filter((f) => f && Object.getPrototypeOf(f) === Object.prototype && str(f.menu) && str(f.label) && str(f.cmd)
-      && (f.accelerator == null || str(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean'))
+      && (f.accelerator == null || parseAccel(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean'))
     .slice(0, 200)
-    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator || null, cmd: f.cmd, separatorBefore: !!f.separatorBefore }));
+    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore }));
 }
 
 let tutorialWin = null;
@@ -456,9 +458,9 @@ ipcMain.on('open-tutorial', openTutorial);
 // every window sends the same list at startup; rebuilding is idempotent. The list is
 // kept only once a menu built from it is in place.
 ipcMain.on('feature-menu', (_e, items) => {
-  const list = validFeatureMenu(items);
-  if (!list || JSON.stringify(list) === JSON.stringify(featureMenu)) return;
   try {
+    const list = validFeatureMenu(items);
+    if (!list || JSON.stringify(list) === JSON.stringify(featureMenu)) return;
     if (ready) buildMenu(list);
     featureMenu = list;
   } catch (err) {

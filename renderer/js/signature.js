@@ -1,5 +1,6 @@
 // Signature studio: draw, import (with paper/lighting cleanup), or type.
 import { makeCanvas, ctxOf } from './raster.js';
+import { showDialog } from './features.js';
 
 export const SCRIPT_FONTS = ['Snell Roundhand', 'Savoye LET', 'Apple Chancery', 'Bradley Hand', 'Brush Script MT', 'Zapfino', 'Noteworthy'];
 const INKS = { Black: '#111111', Blue: '#1b3a9a', Navy: '#0b2265' };
@@ -117,9 +118,11 @@ export function typedSignature(text, font, color, widthPt = 150) {
 // ---------- modal ----------
 export function openSignatureModal({ pickImage }) {
   return new Promise((resolve) => {
-    const root = document.getElementById('modal-root');
-    root.innerHTML = `
-      <div class="modal-bg"><div class="modal">
+    // the handlers below only look inside this dialog (bg), never at #modal-root
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `
+      <div class="modal">
         <h2>New signature</h2>
         <div class="tabs">
           <button class="btn on" data-tab="draw">Draw</button>
@@ -155,19 +158,16 @@ export function openSignatureModal({ pickImage }) {
           <button class="btn" data-act="cancel">Cancel</button>
           <button class="btn primary" data-act="save">Save signature</button>
         </div>
-      </div></div>`;
-    const $ = (s) => root.querySelector(s);
+      </div>`;
+    const $ = (s) => bg.querySelector(s);
     let tab = 'draw';
     let imported = null;
-    const close = (v) => {
-      root.innerHTML = '';
-      resolve(v);
-    };
-    root.querySelectorAll('[data-tab]').forEach((b) =>
+    const close = showDialog(bg, resolve);
+    bg.querySelectorAll('[data-tab]').forEach((b) =>
       b.addEventListener('click', () => {
         tab = b.dataset.tab;
-        root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
-        root.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== tab));
+        bg.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
+        bg.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== tab));
       }),
     );
     // --- draw ---
@@ -202,10 +202,10 @@ export function openSignatureModal({ pickImage }) {
     });
     pad.addEventListener('pointerup', () => (current = null));
     redraw();
-    root.querySelectorAll('[data-ink]').forEach((b) =>
+    bg.querySelectorAll('[data-ink]').forEach((b) =>
       b.addEventListener('click', () => {
         ink = b.dataset.ink;
-        root.querySelectorAll('[data-ink]').forEach((x) => x.classList.toggle('on', x === b));
+        bg.querySelectorAll('[data-ink]').forEach((x) => x.classList.toggle('on', x === b));
       }),
     );
     $('[data-act=clear]').onclick = () => { strokes.length = 0; redraw(); };
@@ -248,7 +248,7 @@ export function openSignatureModal({ pickImage }) {
     updType();
 
     $('[data-act=cancel]').onclick = () => close(null);
-    $('.modal-bg').addEventListener('pointerdown', (e) => e.target === e.currentTarget && close(null));
+    bg.addEventListener('pointerdown', (e) => e.target === bg && close(null));
     $('[data-act=save]').onclick = () => {
       let out = null;
       if (tab === 'draw') {
@@ -261,7 +261,6 @@ export function openSignatureModal({ pickImage }) {
       if (!out) return;
       close(out);
     };
-    (tab === 'type' ? nameIn : pad).focus();
   });
 }
 

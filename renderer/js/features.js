@@ -1,6 +1,7 @@
 // Feature registry: features plug in from their own files (renderer/js/features/<id>.js)
 // instead of editing app.js. See docs/ARCHITECTURE.md for the API.
 import { ICONS } from './icons.js';
+import { parseAccel, comboOf } from './accel.mjs';
 
 const features = [];
 const listeners = new Map(); // event -> Set(fn)
@@ -10,6 +11,7 @@ let ctx = null; // set once app.js calls startFeatures
 export function registerFeature(def) {
   if (!def?.id) throw new Error('registerFeature: a feature needs an id');
   if (features.some((f) => f.id === def.id)) throw new Error(`registerFeature: duplicate id ${def.id}`);
+  check(def);
   features.push(def);
   if (ctx) {
     install(def);
@@ -34,27 +36,23 @@ function on(event, fn) {
   return () => listeners.get(event).delete(fn);
 }
 
-// "Mod+Alt+Shift+g" from a keydown: Mod = ⌘ (or Ctrl), letters/digits by physical key
-export function comboOf(e) {
-  const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(e.code || '');
-  const key = m ? (m[1] || m[2]).toLowerCase() : e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  return [e.metaKey || e.ctrlKey ? 'Mod' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', key].filter(Boolean).join('+');
-}
-// normalizes "CmdOrCtrl+Shift+G" / "Mod+shift+g" to the comboOf form
-function normCombo(s) {
-  const parts = s.split('+');
-  const key = parts.pop();
-  const mods = new Set(parts.map((p) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol|mod|meta)$/i.test(p) ? 'Mod' : /^(alt|option)$/i.test(p) ? 'Alt' : p[0].toUpperCase() + p.slice(1).toLowerCase())));
-  return [mods.has('Mod') && 'Mod', mods.has('Alt') && 'Alt', mods.has('Shift') && 'Shift', key.length === 1 ? key.toLowerCase() : key].filter(Boolean).join('+');
-}
-// A bare key has no ⌘/Ctrl, so it is typing in a text box. Same rule as isBareKey in main.js.
-export const isBareKey = (a) => !/(^|\+)(CmdOrCtrl|CommandOrControl|Cmd|Command|Ctrl|Control|Super|Meta)(\+|$)/i.test(a);
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
 const menuItems = [];
 function sendMenu() {
   ctx.host.setFeatureMenu?.(menuItems.map(({ menu, label, accelerator, cmd, separatorBefore }) => ({ menu, label, accelerator: accelerator || null, cmd, separatorBefore: !!separatorBefore })));
+}
+
+// Shapes main.js would drop, and keys the renderer could not match, fail here instead.
+function check(def) {
+  const str = (v) => typeof v === 'string' && v.length > 0;
+  for (const m of def.menu || []) {
+    if (!str(m?.menu) || !str(m.label) || !str(m.cmd)) throw new Error(`feature ${def.id}: a menu entry needs string menu, label and cmd: ${JSON.stringify(m)}`);
+    if (m.accelerator != null && !parseAccel(m.accelerator)) throw new Error(`feature ${def.id}: unsupported accelerator "${m.accelerator}" on "${m.label}"`);
+    if (m.separatorBefore != null && typeof m.separatorBefore !== 'boolean') throw new Error(`feature ${def.id}: separatorBefore must be true or false on "${m.label}"`);
+  }
+  for (const combo of Object.keys(def.keys || {})) if (!parseAccel(combo)) throw new Error(`feature ${def.id}: unsupported key "${combo}"`);
 }
 
 function install(def) {
@@ -64,11 +62,12 @@ function install(def) {
     commands[name] = (arg) => fn(ctx, arg);
   }
   for (const name of def.noDoc || []) noDocCommands.add(name);
-  for (const [combo, cmd] of Object.entries(def.keys || {})) keyMap.set(normCombo(combo), cmd);
+  for (const [combo, cmd] of Object.entries(def.keys || {})) keyMap.set(parseAccel(combo).combo, cmd);
   for (const m of def.menu || []) {
     menuItems.push(m);
     // bare keys are only shown in the menu (main.js); the renderer handles them when not typing
-    if (m.accelerator && isBareKey(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
+    const a = m.accelerator != null && parseAccel(m.accelerator);
+    if (a?.bare) keyMap.set(a.combo, m.cmd);
   }
   if (def.css) {
     const link = document.createElement('link');
@@ -154,36 +153,54 @@ function showSidebarTab(id) {
 }
 
 // ---------- dialogs ----------
-// One dialog at a time in #modal-root (askText in app.js and modal below use this).
-// Opening one settles the one before it as cancelled (null). Focus moves into the dialog
-// and goes back where it was on close. Escape cancels; Enter in an input resolves
-// onEnter(). Keys that end an IME composition do neither.
-let openDialog = null; // close function of the dialog on screen
+// One dialog at a time in #modal-root. Every dialog goes through showDialog: askText, note
+// (app.js), modal (below), the signature dialog. Opening one settles the one before it as
+// cancelled (null). Focus moves into the dialog and goes back where it was on close.
+let openDialog = null; // { bg, close, onEnter } of the dialog on screen
+// While a dialog is open it owns the keyboard, wherever focus is (drawing on the signature
+// pad leaves it on body): Escape cancels, Enter in its input resolves onEnter(), and no key
+// reaches the app's shortcuts. Keys that end an IME composition never close it.
+window.addEventListener('keydown', (e) => {
+  const d = openDialog;
+  if (!d) return;
+  const inside = d.bg.contains(e.target);
+  if (!e.isComposing && e.keyCode !== 229) {
+    if (e.key === 'Escape' || (e.key === 'Enter' && inside && d.onEnter && e.target.tagName === 'INPUT')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return d.close(e.key === 'Escape' ? null : d.onEnter());
+    }
+  }
+  if (!inside) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 export function showDialog(bg, settle, { onEnter } = {}) {
-  openDialog?.(null);
+  openDialog?.close(null);
   const root = document.getElementById('modal-root');
   const back = document.activeElement;
   const close = (v) => {
-    if (openDialog !== close) return;
+    if (openDialog?.close !== close) return;
     openDialog = null;
     if (bg.parentNode === root) root.replaceChildren();
     if (back?.isConnected) back.focus({ preventScroll: true });
     settle(v);
   };
-  openDialog = close;
-  bg.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation(); // not the app's Escape too
-      close(null);
-    } else if (e.key === 'Enter' && onEnter && e.target.tagName === 'INPUT') {
-      e.preventDefault();
-      close(onEnter());
-    }
-  });
+  openDialog = { bg, close, onEnter };
+  // keys typed inside the dialog stop here, before the app's window handler
+  bg.addEventListener('keydown', (e) => e.stopPropagation());
   root.replaceChildren(bg);
-  (bg.querySelector('input, select, textarea') || bg.querySelector('.btn.primary') || bg.querySelector('button'))?.focus({ preventScroll: true });
+  // first field, else the primary button, else any button: the first one that really takes
+  // focus (hidden, disabled or in a disabled fieldset don't); else the dialog itself
+  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
+  for (const x of [...usable('input, select, textarea'), ...usable('.btn.primary'), ...usable('button')]) {
+    x.focus({ preventScroll: true });
+    if (document.activeElement === x) break;
+  }
+  bg.tabIndex = -1; // a click on a plain part of the dialog keeps focus in it
+  bg.style.outline = 'none';
+  if (!bg.contains(document.activeElement)) bg.focus({ preventScroll: true });
   return close;
 }
 
