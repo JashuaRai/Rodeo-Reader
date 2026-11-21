@@ -211,7 +211,8 @@ export async function textOpBoxes(page) {
   });
 }
 
-// Render a region with the glyphs of `skip` ops made invisible. Their pen
+// Render a region with the glyphs of `skip` ops made invisible (a Set of op
+// indices, or a Map of op index -> Set of its element indices). Their pen
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
 // the same text object stays exactly where it was.
 export async function renderWithout(page, { scale, rect, skip }) {
@@ -232,7 +233,9 @@ export async function renderWithout(page, { scale, rect, skip }) {
       trackText(st, stack, fn, args);
       if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
-        list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];
+        // skip as a Map(op -> Set(element index)): only those glyphs go
+        const blank = blankGlyphs(p2, args[0], st), only = skip.get?.(i);
+        list.argsArray[i] = [only ? args[0].map((g, k) => (only.has(k) ? blank[k] : g)) : blank, ...args.slice(1)];
       }
       return true;
     };
