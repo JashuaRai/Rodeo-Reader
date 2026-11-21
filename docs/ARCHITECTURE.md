@@ -336,7 +336,11 @@ Two invariants hold everything below together.
    active tab change** (`mutate` in `app.js`). Every edit runs there, one at a time, and
    so does every tab switch (`activate`), and a tab switch also waits for the queue to be
    idle first. So no queued edit ever runs while a different tab is in front than the one
-   it was made in, and its undo step always lands in its own document's history. Opening
+   it was made in, and its undo step always lands in its own document's history. The one
+   exception is deliberate: a feature edit with an explicit owner (`ctx.mutate(fn, { doc,
+   page })`) runs against that document while another tab is in front, using that
+   document's history, and touches nothing of the front tab (not its open text editor, not
+   a drag unless the drag's source or front document is the owner). Opening
    the text editor on existing text takes a checkpoint, so it is an edit too. It waits its
    turn, while the keys typed meanwhile wait in the type-ahead, and then Cancel Text can
    only roll back the text edit.
@@ -380,6 +384,24 @@ Every path that changes the active tab, the tab or page list, or a history:
 | a feature's `ctx.mutate(fn, { doc, page })` | in the queue, against that document | its owner, named by the feature | "a feature edit for a background document" |
 | `commitText` / `cancelText` | synchronous, on the editor's own checkpoint: the open was queued, and any later checkpoint commits the text first (`beforePush`) | n/a | "cancelled edit", "Cancel Text after a queued edit keeps that edit" |
 | saving | waits for the queue (`await queue`) before it freezes the snapshot | at its turn | "events of a save with an edit after its snapshot" |
+
+Closing and quitting:
+
+- The renderer reports `busy` (with a sequence number) while its edit queue is not
+  empty. A window close or quit that arrives while busy is deferred. It belongs to the
+  quit attempt that asked for it, or is a plain close. Main asks the renderer to report
+  when it is done, with a numbered question.
+- The renderer answers only when the edit queue and the tab-request chain are both
+  empty, checked again a macrotask later (finishing one item can queue another), with the
+  edited state they leave. Main ignores an answer to an older question, and asks again if
+  busy was reported after the answer.
+- Cancelling a quit attempt anywhere (a prompt's Cancel, a failed Save, Escape while
+  waiting) drops every close that attempt deferred.
+- While "Finishing edits…" shows, Escape cancels the close or quit and keeps everything
+  open. After 30 seconds a dialog offers Keep waiting or Close anyway; Close anyway goes
+  on to the usual unsaved-changes prompt for what is already in the document.
+- Edited state is per document: every tab's Edited mark and the window's flag are
+  recomputed after any edit to any document, also with an empty tab in front.
 
 Two more rules: the waiter set is woken whenever a wait ends (the queue goes idle, a drag
 ends or is dropped, a waiting drag starts or fails, a dialog closes). In test runs a check
