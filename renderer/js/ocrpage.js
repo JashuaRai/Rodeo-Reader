@@ -393,7 +393,7 @@ export async function makeup(page) {
     if (t.vis) visible.push(b);
     else (inv.chars += t.chars), inv.boxes.push(b);
   }
-  return (page._makeup = { images, visible, inv, vector: m.vector });
+  return (page._makeup = { images, visible, inv, vector: m.vector, incomplete: !!m.incomplete });
 }
 // The same from pdf.js (decrypts, but decodes the page's images): for files the
 // worker can't read.

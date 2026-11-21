@@ -479,7 +479,7 @@ async function mayLieOverImage(page, r) {
     const { makeup } = await import('./ocrpage.js');
     const m = await makeup(page);
     usedMakeup = true;
-    if (!m) return true;
+    if (!m || m.incomplete) return true; // (a form or stream it couldn't walk: the survey decides)
     return m.images.some((im) => im.x < r.x + r.w + 1 && r.x - 1 < im.x + im.w && im.y < r.y + r.h + 1 && r.y - 1 < im.y + im.h);
   } catch {
     return true;

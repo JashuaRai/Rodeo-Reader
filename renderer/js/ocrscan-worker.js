@@ -81,11 +81,11 @@ function run(s, onOp) {
 
 function streamText(doc, ref) {
   const st = doc.context.lookup(ref);
-  if (!(st instanceof PDFStream)) return '';
+  if (!(st instanceof PDFStream)) return null;
   try {
     return latin1(decodePDFRawStream(st).decode());
   } catch {
-    return '';
+    return null; // (unreadable: a join counts it as empty)
   }
 }
 
@@ -152,15 +152,17 @@ function analyze(doc, index) {
         case 'Do': {
           const name = a.find((v) => v?.name)?.name;
           const x = name && xo?.lookup(N(name));
-          if (!(x instanceof PDFStream)) break;
+          // (anything not walked makes the list incomplete: Save then surveys the page; integ)
+          if (!(x instanceof PDFStream)) { out.incomplete = true; break; }
           const sub = String(x.dict.get(N('Subtype')));
           if (sub === '/Image') image(x.dict, name);
-          else if (sub === '/Form' && depth < 3) {
+          else if (sub === '/Form' && depth >= 3) out.incomplete = true;
+          else if (sub === '/Form') {
             const fm = x.dict.lookup(N('Matrix'));
             const m = fm instanceof PDFArray && fm.size() === 6 ? fm.asArray().map((v) => v.asNumber?.() ?? 0) : [1, 0, 0, 1, 0, 0];
             const fres = x.dict.lookupMaybe(N('Resources'), PDFDict) || res;
             let fs = '';
-            try { fs = latin1(decodePDFRawStream(x).decode()); } catch {}
+            try { fs = latin1(decodePDFRawStream(x).decode()); } catch { out.incomplete = true; }
             walk(fs, fres, mul(m, st.ctm), depth + 1, form ?? name);
           }
           break;
@@ -168,7 +170,9 @@ function analyze(doc, index) {
       }
     });
   };
-  walk(refs.map((r) => streamText(doc, r)).join('\n'), page.Resources(), [1, 0, 0, 1, 0, 0], 0, null);
+  const parts = refs.map((r) => streamText(doc, r));
+  if (parts.includes(null)) out.incomplete = true;
+  walk(parts.join('\n'), page.Resources(), [1, 0, 0, 1, 0, 0], 0, null);
   return out;
 }
 
