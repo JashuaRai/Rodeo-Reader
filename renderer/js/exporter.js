@@ -3,6 +3,7 @@ import {
   PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees,
   PDFWidgetAnnotation, createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
+  PDFParser, PDFRawStream, ParseSpeeds,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
@@ -797,6 +798,23 @@ async function tagProfile(out, img, icc) {
   out.context.lookup(img.ref).dict.set(N('ColorSpace'), out.context.obj([N('ICCBased'), prof]));
 }
 
+// Memory while saving: pdf-lib copies every stream when it parses a file and
+// again when it copies a page, so a big file would be held three times over.
+// Here a source's streams are views into the file's bytes (which the document
+// keeps anyway; nothing writes stream bytes in place) and copies share them.
+async function loadShared(bytes) {
+  const parser = PDFParser.forBytesWithOptions(bytes, ParseSpeeds.Slow, false, false);
+  const bs = parser.bytes; // ByteStream: its slice() copies
+  bs.slice = (start, end) => bs.bytes.subarray(start, end);
+  return new PDFDocument(await parser.parseDocument(), true, false);
+}
+const copyClone = PDFRawStream.prototype.clone;
+let sharing = 0; // exports running (they may overlap across tabs)
+function shareStreams(on) {
+  sharing += on ? 1 : -1;
+  PDFRawStream.prototype.clone = sharing ? function (ctx) { return PDFRawStream.of(this.dict.clone(ctx), this.contents); } : copyClone;
+}
+
 // One pdf-lib document + object copier per source PDF. A single copier keeps
 // shared objects (fonts, layers, form fields) shared, and every source page is
 // mapped to its output page up front so /P, /Dest and the like point at the
@@ -804,7 +822,7 @@ async function tagProfile(out, img, icc) {
 async function sourceFor(st, doc, key) {
   if (!st.srcs.has(key)) {
     const s = doc.sources.find((x) => x.key === key);
-    const pdf = await PDFDocument.load(s.bytes, { ignoreEncryption: true, updateMetadata: false })
+    const pdf = await loadShared(s.bytes)
       .then((d) => (d.isEncrypted ? null : d))
       .catch(() => null);
     let src = null;
@@ -1472,7 +1490,15 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
-export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
+export async function exportPdf(doc, opts = {}) {
+  shareStreams(true);
+  try {
+    return await writePdf(doc, opts);
+  } finally {
+    shareStreams(false);
+  }
+}
+async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map() };
   // output page refs for every source page, before anything is copied
