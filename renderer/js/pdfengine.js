@@ -133,7 +133,9 @@ const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2
 // TJ numbers that advance the pen exactly like `glyphs` without painting.
 function blankGlyphs(pdfPage, glyphs, st) {
   const f = fontObject(pdfPage, st.font);
-  const fm = f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+  // (glyph widths are in the font's own units: 1/1000 em, or its FontMatrix's,
+  // e.g. 1/2048 for an OpenType font program, as pdf.js advances the pen)
+  const fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
   return glyphs.map((g) =>
     typeof g === 'number' ? g : g ? -((g.width || 0) * fm + ((st.tc + (g.isSpace ? st.tw : 0)) * st.dir * 1000) / st.fs) : 0,
   );
@@ -259,7 +261,7 @@ function textOpBoxesOf(p2) {
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr });
       }
     }
     boxes.shows = shows;
@@ -269,7 +271,8 @@ function textOpBoxesOf(p2) {
   });
 }
 
-// Render a region with the glyphs of `skip` ops made invisible. Their pen
+// Render a region with the glyphs of `skip` ops (a Set of op indices, or a
+// Map of op index -> the elements of its TJ array to blank) made invisible. Their pen
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
 // the same text object stays exactly where it was.
 export async function renderWithout(page, { scale, rect, skip }) {
@@ -297,7 +300,9 @@ function renderWithoutOn(p2, { scale, rect, skip }) {
       trackText(st, stack, fn, args);
       if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
-        list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];
+        // (skip may be a Map: op -> the elements of it to blank, the rest drawn)
+        const some = skip instanceof Map ? skip.get(i) : null, blank = blankGlyphs(p2, args[0], st);
+        list.argsArray[i] = [some ? args[0].map((g, k) => (some.has(k) ? blank[k] : g)) : blank, ...args.slice(1)];
       }
       return true;
     };
