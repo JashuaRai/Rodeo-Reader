@@ -58,6 +58,11 @@ export default async ({ launch }) => {
     await t.tool('move');
     const b = await snap(pi);
     same(a, b, word);
+    // the edited text is found and highlighted where it is drawn (rotated text: at its angle)
+    assert((await find(rep)) >= 1, rep + ' not found after retyping');
+    const q = await t.eval((pi) => window.__ls.search.quads(pi)[0][0], pi);
+    const ang = (Math.atan2(q[3] - q[1], q[2] - q[0]) * 180) / Math.PI;
+    assert(Math.abs(ang - (pi === 1 ? 60 : 0)) < 1.5, `${rep} highlight angle ${ang}`);
     console.log(word, '->', rep, 'same as retyping:', a.objects.length, 'object,', a.layers.length, 'patches');
   }
 

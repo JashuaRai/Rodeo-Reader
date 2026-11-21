@@ -167,6 +167,8 @@ export default async ({ launch }) => {
     return { hidden: document.getElementById('find-bar').hidden, a: c.getContext('2d').getImageData(0, 0, 1, 1).data[3] };
   }, [BOX.zebra.x + BOX.zebra.w / 2, BOX.zebra.base - 3]);
   assert(after.hidden && after.a === 0, 'Esc: ' + JSON.stringify(after));
+  // with the bar closed no painter stays registered (pages free their overlays)
+  assert(await t.eval(async () => (await import('./js/features.js')).overlayPainters.length === 0), 'painter still registered after closing');
   // reopening keeps the query, selected
   await menu('Find…');
   await t.idle(200);

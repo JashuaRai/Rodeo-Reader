@@ -476,6 +476,8 @@ function openBar({ replace = false } = {}) {
   ensureTab();
   const wasOpen = S.open;
   S.open = true;
+  // only while the bar is open: with any painter registered, every visible page keeps an overlay canvas
+  removePainter ||= ctx.addOverlayPainter(paint);
   S.ui.bar.hidden = false;
   if (replace) S.ui.rep.hidden = false;
   const input = S.ui.input;
@@ -490,7 +492,8 @@ function closeBar() {
   if (!S.open) return;
   S.open = false;
   S.ui.bar.hidden = true;
-  ctx.redrawOverlays();
+  removePainter?.(); // redraws the overlays without the highlights
+  removePainter = null;
   document.getElementById('viewport')?.focus({ preventScroll: true });
 }
 function toggleReplace() {
@@ -501,6 +504,7 @@ function toggleReplace() {
 // ---------- results list (sidebar tab) ----------
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>';
 let tabAdded = false;
+let removePainter = null;
 function ensureTab() {
   if (tabAdded) return;
   tabAdded = true;
@@ -854,7 +858,6 @@ registerFeature({
   },
   init(c) {
     ctx = c;
-    ctx.addOverlayPainter(paint);
     for (const ev of ['history', 'page-edited', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     ctx.on('pages-changed', (doc) => {
       if (!indexes.has(doc)) return;
