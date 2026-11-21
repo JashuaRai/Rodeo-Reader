@@ -7,7 +7,7 @@ import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
 import { renderRegion, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
-import { registerPageExportHook, contentOps } from '../exporter.js';
+import { registerPageExportHook, registerOwnTextFilter, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo } from '../ocrlayer.js';
 import { addResult, current, exactView, stillShows, sourceLines, pageWords, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
 
@@ -476,8 +476,13 @@ registerFeature({
         strip = !!(info && !info.inline && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const { source, ocr } = await pageText(page, R, { baked, replaced: baked ? !!R?.replaces : strip });
-      return writeOcrLayer({ ...a, lines: [...(baked ? source : []), ...ocr], strip, drop: strip ? R.drop : [] });
+      // a flattened page's own words: the exporter carries them (a.sourceText);
+      // the hook writes them only if it didn't (source still keeps OCR words off them)
+      return writeOcrLayer({ ...a, lines: [...(baked && !a.sourceText ? source : []), ...ocr], strip, drop: strip ? R.drop : [] });
     });
+    // after Redo, a flattened page carries only its painted text: the new result
+    // replaces the file's invisible layer
+    registerOwnTextFilter((page, b) => !([3, 7].includes(b.tr) && current(page)?.replaces));
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
   },
 });

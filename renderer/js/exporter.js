@@ -177,8 +177,11 @@ async function flatTextLayer(out, st, pg, page) {
     const P = (x, y) => toPdf(x, y);
     const [sx, sy] = P(...w.s), [ex, ey] = P(...w.e), [ux, uy] = P(w.s[0] + w.up[0], w.s[1] + w.up[1]);
     const len = Math.hypot(ex - sx, ey - sy), size = Math.hypot(ux - sx, uy - sy);
-    const { hex, n } = font.encode(w.text);
+    const { n } = font.encode(w.text);
     if (!n || !size) continue;
+    // (a space glyph after the word, past its end, so every reader sees the
+    // word break: as the OCR layer writes its words)
+    const { hex } = font.encode(w.text + ' ');
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
     const tm = [dx * size, dy * size, vx * size, vy * size, sx, sy].map(num).join(' ');
     ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
@@ -202,9 +205,18 @@ async function flatTextLayer(out, st, pg, page) {
 // through the glyph's whole matrix (forms included), in page units:
 // [{ text, s, e, up }] (up: one em up from s). An exact overprint (the same
 // text from the same start to the same end) is one word.
+// Features that supersede some of a page's own text there: fn(page, box) false
+// leaves that text-show (a textOpBoxes entry, with its render mode `tr`) out
+// of the carried words. (OCR's Redo: its new result replaces the file's
+// invisible layer, so that layer isn't carried.) Returns an unregister function.
+const ownTextFilters = [];
+export function registerOwnTextFilter(fn) {
+  ownTextFilters.push(fn);
+  return () => ownTextFilters.splice(ownTextFilters.indexOf(fn) >>> 0, 1);
+}
 async function sourceWords(page) {
   if (page.source.type !== 'pdf') return [];
-  const boxes = (await textOpBoxes(page)).filter((b) => b.parts && !b.annot);
+  const boxes = (await textOpBoxes(page)).filter((b) => b.parts && !b.annot && ownTextFilters.every((f) => f(page, b)));
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
