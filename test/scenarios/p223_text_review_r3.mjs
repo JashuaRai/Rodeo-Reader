@@ -107,7 +107,9 @@ export default async ({ launch }) => {
   await t.eval(async ([y]) => {
     const a = window.__ls, page = a.doc.pages[0], ws = page.workScale;
     const { maskFromRect } = await import('./js/raster.js');
-    a.applySelection(page, maskFromRect(240 * ws, (y - 10) * ws, 42 * ws, 13 * ws)); // around "Staff"
+    // around "Staff training" (the erase's patch is much larger than the selection,
+    // mostly transparent: its rectangle overlaps more than half of the lines around)
+    a.applySelection(page, maskFromRect(240 * ws, (y - 11) * ws, 95 * ws, 16 * ws));
     await a.eraseSelection();
   }, [Y(R.ragged[1].y)]);
   await t.idle();
