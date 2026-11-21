@@ -127,13 +127,17 @@ async function linesFrom(page, items, angle) {
           if (off < 0.15 * h.size || off > 0.6 * h.size) return false;
           if (!(base - 0.85 * size < h.base + 0.25 * h.size && base + 0.25 * size > h.base - 0.85 * h.size)) return false;
           // (glyphs only: pdf.js puts a whitespace item in a gap, it is no edge)
-          const em = h.size, ink = h.items.filter((o) => o.str.trim());
+          const em = h.size, ink = h.items.filter((o) => o.str.trim()), body = ink.filter((o) => !o.rise);
+          // right after a glyph of the line or a mark already attached (0.15 em, either side)
           const after = ink.some((o) => Math.abs(it.x - (o.x + o.w)) <= 0.15 * em);
+          // right before a mark already attached (the chain limit, 0.15 em)
+          const before = ink.some((o) => o.rise && Math.abs(o.x - (it.x + it.w)) <= 0.15 * em);
           // at the start of a line segment (nothing of the line ends within
-          // 1.6 em before it): the next glyph of the line within 0.6 em
+          // 1.6 em before it): the next BODY glyph within 0.6 em (a leading
+          // footnote number and a space)
           const leading = !ink.some((o) => o.x + o.w <= it.x + 0.15 * em && o.x + o.w > it.x - 1.6 * em)
-            && ink.some((o) => o.x >= it.x + it.w - 0.15 * em && o.x - (it.x + it.w) <= 0.6 * em);
-          return after || leading;
+            && body.some((o) => o.x >= it.x + it.w - 0.15 * em && o.x - (it.x + it.w) <= 0.6 * em);
+          return after || before || leading;
         });
         // two lines qualify: a raised mark belongs to the line below it (a
         // footnote number sits at the top of its own line), a lowered one to
@@ -649,37 +653,76 @@ export function wordErased(page, box, ink) {
 }
 
 // Each glyph's box and original ink (the page as the PDF draws it, at 2 px a
-// unit), kept on its line for wordErased. Horizontal lines; a turned line
-// keeps none (it is judged by isConsumed alone).
+// unit), kept on its line for wordErased. A PDF's own glyphs come with their
+// real quads from the content stream (the text matrix and each glyph's
+// advance: turned text, /Rotate pages and narrow glyphs alike); recognized
+// text (OCR) has no glyphs, its characters are spread evenly over the line.
 async function readInk(page, lines) {
-  const todo = lines.filter((l) => !l._ink && !l.angle);
+  const todo = lines.filter((l) => !l._ink);
   if (!todo.length) return;
-  const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height;
-  const g = ctxOf(c);
-  for (const ln of todo) {
-    const out = [];
-    const runs = ln.runs || [{ text: ln.text, x: ln.x, w: ln.w, size: ln.size }];
-    for (const r of runs) {
-      const ch = [...r.text], n = ch.length || 1;
-      const y0 = ln.baseline - (r.rise || 0) - (r.size || ln.size) * 0.95, y1 = ln.baseline - (r.rise || 0) + (r.size || ln.size) * 0.3;
-      const X0 = Math.max(0, Math.floor(r.x * s)), X1 = Math.min(W, Math.ceil((r.x + r.w) * s)), Y0 = Math.max(0, Math.floor(y0 * s)), Y1 = Math.min(H, Math.ceil(y1 * s));
-      if (X1 <= X0 || Y1 <= Y0) continue;
-      const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0;
-      // ink: darker than the run's paper (its lightest tenth) by 60 or more
-      const lum = [];
-      for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-      const paper = [...lum].sort((p, q) => q - p)[Math.floor(lum.length * 0.1)] ?? 255;
-      ch.forEach((cc, k) => {
-        if (!cc.trim()) return;
-        // glyphs placed evenly along the run (close enough to tell which glyphs an edit took)
-        const gx0 = r.x + (r.w * k) / n, gx1 = r.x + (r.w * (k + 1)) / n;
-        const ink = [];
-        for (let y = Y0; y < Y1; y++) for (let x = Math.max(X0, Math.floor(gx0 * s)); x < Math.min(X1, Math.ceil(gx1 * s)); x++) {
-          if (lum[(y - Y0) * rw + (x - X0)] <= paper - 60) ink.push((x + 0.5) / s, (y + 0.5) / s);
+  const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height, g = ctxOf(c);
+  // the dark pixels inside a convex quad (page units), darker than its own paper by 60
+  const inkIn = (q) => {
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    const X0 = Math.max(0, Math.floor(Math.min(...xs) * s)), X1 = Math.min(W, Math.ceil(Math.max(...xs) * s));
+    const Y0 = Math.max(0, Math.floor(Math.min(...ys) * s)), Y1 = Math.min(H, Math.ceil(Math.max(...ys) * s));
+    if (X1 <= X0 || Y1 <= Y0) return [];
+    const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0, lum = [];
+    for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    const paper = [...lum].sort((p, q2) => q2 - p)[Math.floor(lum.length * 0.1)] ?? 255;
+    const inside = (x, y) => q.every((p, i) => {
+      const n = q[(i + 1) % q.length];
+      return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) >= 0;
+    }) || q.every((p, i) => {
+      const n = q[(i + 1) % q.length];
+      return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) <= 0;
+    });
+    const ink = [];
+    for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
+      const ux = (x + 0.5) / s, uy = (y + 0.5) / s;
+      if (lum[(y - Y0) * rw + (x - X0)] <= paper - 60 && inside(ux, uy)) ink.push(ux, uy);
+    }
+    return ink;
+  };
+  const box = (q) => {
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  };
+  // the PDF's glyphs, each to the line whose frame holds its middle
+  const vector = todo.filter((l) => l.source === 'vector');
+  if (vector.length) {
+    for (const ln of vector) ln._ink = [];
+    for (const b of await textOpBoxes(page)) {
+      if (!b.parts || !b.glyph || !b.geo) continue;
+      const { m, x, y, fs, th, asc } = b.geo;
+      const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+      let pen = 0;
+      b.parts.forEach((part, k) => {
+        const u0 = x + (pen / 1000) * fs * th;
+        pen -= part;
+        if (!b.glyph[k]) return;
+        const u1 = x + (pen / 1000) * fs * th;
+        const q = [at(u0, y - 0.25 * fs), at(u1, y - 0.25 * fs), at(u1, y + Math.max(asc, 0.75) * fs), at(u0, y + Math.max(asc, 0.75) * fs)];
+        const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
+        let best = null, bd = Infinity;
+        for (const ln of vector) {
+          const f = deskew(cx, cy, ln.angle), pad = 0.3 * ln.size;
+          if (f.x < ln.x - pad || f.x > ln.x + ln.w + pad || f.y < ln.top - pad || f.y > ln.bottom + pad) continue;
+          const dist = Math.abs(f.y - (ln.top + ln.bottom) / 2);
+          if (dist < bd) (bd = dist), (best = ln);
         }
-        out.push({ box: { x: gx0, y: y0, w: gx1 - gx0, h: y1 - y0 }, ink });
+        if (best) best._ink.push({ box: box(q), ink: inkIn(q) });
       });
     }
+  }
+  for (const ln of todo.filter((l) => l.source !== 'vector')) {
+    const out = [], ch = [...ln.text], n = ch.length || 1;
+    ch.forEach((cc, k) => {
+      if (!cc.trim()) return;
+      const f0 = ln.x + (ln.w * k) / n, f1 = ln.x + (ln.w * (k + 1)) / n;
+      const q = [[f0, ln.top], [f1, ln.top], [f1, ln.bottom], [f0, ln.bottom]].map(([u, v]) => { const p = reskew(u, v, ln.angle); return [p.x, p.y]; });
+      out.push({ box: box(q), ink: inkIn(q) });
+    });
     ln._ink = out;
   }
 }

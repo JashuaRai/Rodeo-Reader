@@ -2895,6 +2895,9 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
   await openNow(() => {
     if (!app.views.get(page)) return;
+    // its turn: an earlier click may have made a text box here meanwhile:
+    // open that one, the caret at this click's point (its keys go there)
+    if (textAt()) return openTextObject(page, textAt(), req.ops, u);
     app.history.push();
     page.objects = [...page.objects, obj];
     refresh(page);

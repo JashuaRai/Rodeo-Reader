@@ -41,6 +41,11 @@ export default async ({ launch }) => {
       const miss = await wordsMatchSource(t, new URL('../../' + f, import.meta.url).pathname, page);
       assert(miss.worst === Infinity, 'a dropped word is caught: ' + JSON.stringify(miss).slice(0, 120));
       await t.eval(() => { const [n, d] = window.__kept; n.data = d; });
+      // (and sees the editor moved down 14 px)
+      await t.eval(() => (window.__ls.editor.active.el.style.translate = '0 14px'));
+      const low = await wordsMatchSource(t, new URL('../../' + f, import.meta.url).pathname, page);
+      await t.eval(() => (window.__ls.editor.active.el.style.translate = ''));
+      assert(low.worst > 5, 'a shifted editor is caught: ' + JSON.stringify(low));
     }
     const lost = await inkLost(t, page, await patchRects(t, page));
     assert(lost < 0.03, `${what}: opened, every original glyph still shown (${(lost * 100).toFixed(1)}% lost)`);
