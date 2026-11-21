@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, onScreen, release, makeup, releaseMakeup, redoInfo, shrink } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, onScreen, release, makeup, releaseMakeup, redoInfo, shrink, lineDir } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -43,7 +43,25 @@ async function plan(page, redo) {
   const rasterArea = (hit / 400) * page.width * page.height;
   if (chars >= 20 && area >= 0.02 * rasterArea && !redo && (await usableText(page, inRaster, mk.visible, rasterArea))) return { skip: 'text' };
   const big = ims.filter((im) => im.w * im.h >= 0.05 * page.width * page.height && im.scale > 0);
-  return { raster: inRaster, visible: mk.visible, native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+  return { raster: inRaster, visible: await realBoxes(page, mk.visible), native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+}
+
+// The makeup's painted-text boxes start where each text-show starts, but their length is
+// guessed (half the font size a character): pdf.js's text item that starts at the same
+// place gives the real one (its font's widths). A box with no such item keeps its guess.
+async function realBoxes(page, visible) {
+  if (!visible.length || page.source.type !== 'pdf') return visible;
+  let items;
+  try {
+    items = await sourceLines(page);
+  } catch {
+    return visible;
+  }
+  return visible.map((b) => {
+    const p = b.pts?.[0]; // (the show's start, on its descent line, as the item's bottom-left)
+    const it = p && items.find((l) => Math.hypot(l.quad[6] - p[0], l.quad[7] - p[1]) < 1.5);
+    return it ? { x: it.x, y: it.y, w: it.w, h: it.h } : b;
+  });
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images
@@ -97,7 +115,8 @@ async function grayPixels(page, s, layers) {
 function toUnits(page, res, raster, vt = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
   const overlap = (b, w) => Math.max(0, Math.min(b.x + b.w, w.x + w.w) - Math.max(b.x, w.x)) * Math.max(0, Math.min(b.y + b.h, w.y + w.h) - Math.max(b.y, w.y));
-  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && !vt.some((b) => overlap(b, w) > 0.3 * (w.w * w.h || 1));
+  // (a word goes when at least half its box lies under painted text: touching it isn't enough)
+  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && vt.reduce((a, b) => a + overlap(b, w), 0) < 0.5 * (w.w * w.h || 1);
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -302,21 +321,29 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
     at = (x, y) => toPdf(x, y);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
-    const src = (await sourceLines(page)).flatMap((l) => l.words);
-    const gone = page.layers.length ? await stillShows(page, src, [], page.layers) : [];
+    const srcLines = await sourceLines(page), src = srcLines.flatMap((l) => l.words);
+    const gone = page.layers.length ? await stillShows(page, src, [], page.layers, { dirs: srcLines.flatMap((l) => l.words.map(() => lineDir(l))) }) : [];
     own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2], has: (x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h }));
     at = (x, y) => [x, y];
     release(page);
   }
-  // a recognized word goes where none of it is, and where no word of it with the same
-  // text (case and punctuation aside) lies within two text heights: an old layer out of
-  // register with the print is that word already
-  const dup = (w) => {
+  // A recognized word is the page's own word when it lies inside it, or has its text (case
+  // and punctuation aside) within two text heights (an old layer out of register with the
+  // print). Matched one to one, closest first: an own word stands for one recognized
+  // word only, so the same word printed again beside it is still added.
+  const pairs = [];
+  for (const l of lines) for (const w of l.words) {
     const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
     const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
-    return own.some((o) => o.has(cx, cy) || (k && o.key === k && Math.hypot(o.c[0] - cx, o.c[1] - cy) <= reach));
-  };
-  return lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup(w)) }));
+    for (const o of own) {
+      const d = Math.hypot(o.c[0] - cx, o.c[1] - cy);
+      if (o.has(cx, cy) || (k && o.key === k && d <= reach)) pairs.push({ w, o, d });
+    }
+  }
+  pairs.sort((a, b) => a.d - b.d);
+  const taken = new Set(), dup = new Set();
+  for (const { w, o } of pairs) if (!dup.has(w) && !taken.has(o)) dup.add(w), taken.add(o);
+  return lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }));
 }
 const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 // inside a convex quad (corners in order)

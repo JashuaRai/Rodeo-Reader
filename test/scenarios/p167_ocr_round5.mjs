@@ -10,6 +10,9 @@
 // 4. the Redo message names the pages that kept their layer, by reason
 // 5. a text form listed in Resources but never drawn doesn't block the replacement
 // 6. pdftotext -raw keeps recognized words apart
+// Round 6: 6.1 kept and recognized words matched one to one; 6.2 vector text by its real
+// extent (a scanned word right after it stays); 6.3 the half-length rule along a sideways
+// word's own baseline
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -68,6 +71,32 @@ im, d, b5 = scan([('FRESHFORMWORD', 72, 200, 18, (0,0,0))])
 page(im, b'q /OCR Do Q\\n', {'/OCR': form(inv('STALEFORM', 72, 200, 18)), '/Unused': form(inv('UNUSEDFORM', 72, 300, 18))})
 # 6: three words on a line
 im, d, b6 = scan([('KEEP SENTENCE FOREVER', 72, 200, 20, (0,0,0))])
+page(im)
+# round 6
+# 7, 8: RIVER twice on a line and once 19 pt below; the kept layer holds only the first
+#    (7: in register, 8: 3 pt up); 9: RIVER three times on a line, the kept layer two
+riv=lambda dy: inv('RIVER', 72, 200 - dy, 18)
+for dy in (0, 3):
+    im, d, b7 = scan([('RIVER STONE RIVER', 72, 200, 18, (0,0,0)), ('RIVER', 72, 219, 18, (0,0,0))])
+    g['p%d' % (7 + (dy > 0))] = b7
+    page(im, vec('KEPTHEAD', 72, 60) + riv(dy))
+im, d, b9 = scan([('RIVER RIVER RIVER', 72, 200, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + riv(0) + b'BT 3 Tr /F1 18 Tf 1 0 0 1 %.2f %.2f Tm (RIVER) Tj ET\\n' % (72 + 2 * (b9['RIVER RIVER RIVER'][2] / 3), 792 - 200))
+# 10: vector Illini (24 pt, its advance ends near 99 pt), then scanned IN STOCK at 108 pt
+im, d, b10 = scan([('IN STOCK', 108, 400, 24, (0,0,0))])
+g['p10']=b10
+page(im, vec('Illini', 58, 400, 24))
+# 11: a sideways line (reads bottom to top): its one-letter first word erased over 40%
+#     of its length along the baseline (most of its ink)
+f11=ImageFont.truetype(BOLD, round(24*k))
+strip=Image.new('RGB', (round(400*k), round(40*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+sd.text((10*k, 30*k), 'L SIDEWAYS', font=f11, fill=(0,0,0), anchor='ls')
+l,t,r,b=sd.textbbox((10*k, 30*k), 'L', font=f11, anchor='ls')
+rot=strip.rotate(90, expand=True)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); im.paste(rot, (round(100*k), round(200*k)))
+# (rotate 90 ccw: (x, y) -> (y, strip width - x))
+SW=strip.width
+g['p11']={'L': [100 + t/k, 200 + (SW - r)/k, (b - t)/k, (r - l)/k]}
 page(im)
 out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const t = await launch(f);
@@ -143,6 +172,38 @@ out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const raw = txt(s1, 6, ['-raw']).replace(/\s+/g, ' ');
   console.log('6. -raw:', JSON.stringify(raw.trim()));
   if (!/KEEP SENTENCE FOREVER/.test(raw)) fails.push('6: -raw joins the recognized words');
+
+  // round 6.1: kept words and recognized words one to one (pages 7-9)
+  await t.eval(async () => (await window.__lsOcr.start(window.__ls.doc.pages.slice(6, 9), { redo: true })).promise);
+  // round 6.2: vector text's real extent (page 10); 6.3: a sideways word erased over 40% of its length (page 11)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[9], window.__ls.doc.pages[10]])).promise);
+  const w11 = await ws(10);
+  if (!w11.includes('L')) fails.push('6.3: OCR did not read the sideways L (test setup): ' + JSON.stringify(w11));
+  else {
+    const b = geo.p11.L; // (reads bottom to top: its first 40% is the bottom of its box)
+    await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[10], false));
+    await t.tool('lasso');
+    await t.lassoRect(10, b[0] - 2, b[1] + 0.6 * b[3], b[2] + 4, 0.4 * b[3] + 1);
+    await t.key('Backspace');
+    await t.idle(800);
+  }
+  const s6 = `${TMP}p167_6.pdf`, f6 = `${TMP}p167_6_flat.pdf`;
+  await t.save(s6);
+  await t.save(f6, true);
+  for (const [file, name] of [[s6, 'saved'], [f6, 'flattened']]) {
+    const c = [7, 8, 9].map((p) => count(txt(file, p), 'RIVER'));
+    console.log(`6.1 ${name}: RIVER on pages 7, 8, 9: ${c.join(', ')} (printed 3, 3, 3)`);
+    if (c.some((v) => v !== 3)) fails.push(`6.1: ${name}: one kept RIVER cancelled more than one recognized RIVER (${c.join(', ')})`);
+  }
+  const w10 = await ws(9), t10 = txt(s6, 10);
+  console.log(`6.2 page 10: page.ocr ${JSON.stringify(w10)} | saved ${JSON.stringify(t10.trim())}`);
+  if (!w10.includes('IN') || !w10.includes('STOCK') || w10.includes('Illini')) fails.push('6.2: the scanned IN beside vector Illini was dropped (or Illini recognized again)');
+  if (count(t10, 'Illini') !== 1 || count(t10, ' IN ') + count(t10, 'IN STOCK') < 1) fails.push('6.2: saved page 10');
+  if (w11.includes('L')) {
+    const k11 = await ws(10), t11 = txt(s6, 11, ['-raw']);
+    console.log(`6.3 sideways L, 40% of its length erased: in page.ocr ${k11.includes('L')}, saved ${JSON.stringify(t11.trim())}`);
+    if (!k11.includes('L') || !/\bL\b/.test(t11)) fails.push('6.3: a sideways word with 40% of its length erased was dropped');
+  }
 
   if (t.errors().length) fails.push(...t.errors());
   if (fails.length) throw new Error(fails.join('\n'));

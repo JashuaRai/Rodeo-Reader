@@ -149,7 +149,7 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
   if (fresh.length || boxes.length) R.raw.lines.forEach((ln, i) => ln.words.forEach((w, k) => (fresh.some((l) => touches(w, l)) || boxes.some((b) => touches(w, b))) && cand.push({ w, i, k })));
   if (!cand.length) v = view(R, R.raw.lines, []);
   else {
-    const res = await stillShows(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh, { objects: objects.length > 0, text: R.raw.lines.flatMap((l) => l.words) });
+    const res = await stillShows(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh, { objects: objects.length > 0, text: R.raw.lines.flatMap((l) => l.words), dirs: cand.map((c) => lineDir(R.raw.lines[c.i])) });
     const gone = new Set(cand.filter((_, n) => res[n]).map((c) => `${c.i}.${c.k}`));
     v = filterLines(R, (w, i, k) => gone.has(`${i}.${k}`));
   }
@@ -166,7 +166,7 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
 // word, never bring a removed one back). A word's ink is the scan's ink in its box, the
 // paper (plain or patterned) read around it, with every word in `text` (all of the
 // result's words) never paper. Returns a gone flag per word.
-export async function stillShows(page, words, base, fresh, { objects = false, text = words } = {}) {
+export async function stillShows(page, words, base, fresh, { objects = false, text = words, dirs = [] } = {}) {
   if (!words.length) return [];
   // the region: every word and the paper around it (0.3 of its height above and below),
   // at up to ~16 Mpx, on the page's pixel grid at that scale (as layers are)
@@ -220,17 +220,19 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     // (only ink that reaches across the word is its strokes: a dark mark in a faint word isn't)
     return a < 0 || b - a < 3 || right - left < 0.5 * (x1 - x0) ? r : [r[0], r[1], a, b];
   };
-  // how far the edits inside box r reach along the word (x, or y for an upright one),
-  // as a share of its length
-  const span = (r, upright) => {
+  // how far the edits inside box r reach along the word's baseline (unit direction u, its
+  // line's), as a share of the word's length along it
+  const span = (r, [ux, uy]) => {
     const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
+    const ts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => x * ux + y * uy);
+    const len = Math.max(...ts) - Math.min(...ts);
     let lo = Infinity, hi = -Infinity;
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
-      const t = upright ? y : x;
+      const t = (x + 0.5) * ux + (y + 0.5) * uy;
       lo = Math.min(lo, t);
       hi = Math.max(hi, t);
     }
-    return hi < lo ? 0 : (hi - lo + 1) / Math.max(1, upright ? y1 - y0 : x1 - x0);
+    return hi < lo ? 0 : (hi - lo + 1) / Math.max(1, len);
   };
   // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
   // cell's only; none of it is paper)
@@ -240,16 +242,24 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     for (let cy = Math.max(0, r[2]) >> 6; cy <= (Math.min(H, r[3]) - 1) >> 6; cy++) for (let cx = Math.max(0, r[0]) >> 6; cx <= (Math.min(W, r[1]) - 1) >> 6; cx++) (grid.get(cy * 1e5 + cx) || grid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(r);
   }
   const isText = (x, y) => (grid.get((y >> 6) * 1e5 + (x >> 6)) || []).some((r) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3]);
-  return words.map((w) => {
-    // gone needs both: the edits reach across at least half the word (a speck erased
-    // in a faint word, its strokes too pale to count as ink, leaves it), and its ink is
-    // under them (a thin strike-through across it leaves it)
-    if (span(px(w), w.h > 1.5 * w.w && [...w.text].length > 1) < 0.5) return false;
+  return words.map((w, n) => {
+    // gone needs both: the edits reach across at least half the word along its line (a
+    // speck erased in a faint word, its strokes too pale to count as ink, leaves it), and
+    // its ink is under them (a thin strike-through across it leaves it)
+    if (span(px(w), dirs[n] || [1, 0]) < 0.5) return false;
     const r = inkRows(px(w));
     // (the word's real ink: what differs from the paper expected there, striped or plain)
     const ex = paperInk(area, r, isText).expected || null;
     return inkGone(area, scanInk(area, r, null, undefined, ex), GONE_OCR, null, { expected: ex });
   });
+}
+
+// a line's baseline direction (unit, page units), from its quad's top edge
+export function lineDir(ln) {
+  const q = ln.quad;
+  if (!q) return [1, 0];
+  const dx = q[2] - q[0], dy = q[3] - q[1], L = Math.hypot(dx, dy);
+  return L ? [dx / L, dy / L] : [1, 0];
 }
 
 // the line cut down to `words`: its quad keeps its angle, spanning only them
