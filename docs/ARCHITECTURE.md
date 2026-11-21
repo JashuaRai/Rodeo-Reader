@@ -78,6 +78,8 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   renderer keydown path when the user is not typing in an input or the text editor.
   `Mod` is ⌘ (or Ctrl). Letters and digits match the physical key, so ⌥ combos
   work. Don't bind the same combo in both `menu` and `keys`, or it runs twice.
+  The plain tool letters (`v l m w b t s h`) belong to the tools: registering one of
+  them, in `keys` or as a single-key `menu` accelerator, throws.
 - `css: true` loads `renderer/js/features/<id>.css`.
 - `on: { event: (ctx, ...args) => ... }` and `init(ctx)`, which runs once after the app is
   ready. A feature registered later (from a test) is installed right away.
@@ -89,7 +91,7 @@ function or object, by reference.
 
 | name | what |
 | --- | --- |
-| `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView), `tabs`, `history`, `tool`, `sel`, `selObj` |
+| `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView, see "Page views"), `tabs`, `history`, `tool`, `sel`, `selObj`; `pageSelection()` (sidebar-selected pages in document order, or the current page), `goToPage(n)` (1-based) |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
 | `runCommand(name)` | run any command (built-in or feature) |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
@@ -98,7 +100,7 @@ function or object, by reference.
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
 | `toast(msg, ms)` / `fail(err)` | messages |
 | `withTabLock(fn)` | work bound to the current file; tab switches wait for it |
-| `refresh(page)` / `refreshAll()` | recompose one page / rebuild every view after an edit |
+| `refresh(page)` / `refreshAll()` | recompose one page / after an edit that may touch any page: views follow `doc.pages`, boxes follow rotations, the views on screen recompose (cheap on 1000 pages) |
 | `scrollToPage(page, smooth = true)` | scroll there and make it current |
 | `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
 | `askText(message, value, password)` | text prompt, resolves the string or null |
@@ -107,7 +109,7 @@ function or object, by reference.
 | `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
 | `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
 | `renderPanel()` | redraw the right-hand panel |
-| `redrawOverlays(page?)` | redraw the overlay of one page view, or all |
+| `redrawOverlays(page?)` | redraw the overlay of one page view, or of every visible one |
 | `addOverlayPainter(fn)` | see below, returns a remove function |
 | `addSidebarTab(def)` / `showSidebarTab(id)` | see below |
 | `on(event, fn)` | subscribe, returns an unsubscribe function |
@@ -131,11 +133,11 @@ await ctx.mutate(() => {
 | `doc-open` | doc | a file finished opening in a tab |
 | `doc-close` | doc | its tab was closed |
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
-| `page-current` | page | the current page changed (scrolling, Go to Page, tab switch) |
-| `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt) |
+| `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
+| `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt). Only for a real change: undo/redo of an object edit restores a new array with the same pages in the same order and fires nothing |
 | `history` | none | any undo checkpoint push, undo, redo, or rollback |
 | `saved` | doc, path | a save finished and the tab was marked clean |
-| `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px) |
+| `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
 | `zoom` | zoom | the zoom changed |
 | `sidebar-tab` | id | a sidebar tab was shown |
 
@@ -145,7 +147,7 @@ break another. Check `t.errors()` in your scenario to catch them.
 ## Overlay painters
 
 `ctx.addOverlayPainter(fn)`, with `fn(g, page, view)` called at the end of
-`PageView.drawOverlay` for every visible page view.
+`PageView.drawOverlay` for every visible (mounted) page view.
 
 - `g` is the overlay canvas 2D context, transformed so **one unit is one page unit**:
   the same units as `page.width` / `page.height`, object `x/y/w/h`, and
@@ -161,9 +163,31 @@ break another. Check `t.errors()` in your scenario to catch them.
   (without painters, pages with nothing to show free theirs). Off-screen views
   are released and repainted when they come back.
 
+## Page views (big documents)
+
+Every page of the active document has a `PageView` in `app.views`, but only the
+views inside the render window (viewport plus 600 px, `view.visible`) are mounted
+(`view.mounted`): their layers (`base`, `objs`, `overlay`, `handles`) are in the DOM
+and hold bitmaps. The others are empty boxes of the right size. So:
+
+- Don't keep references to `view.base` / `view.overlay` pixels of a page that isn't
+  visible; listen to `view-visible` and draw then. `ctx.redrawOverlays()` only
+  touches visible views.
+- `view.paintedAt` is the `performance.now()` of the view's last paint (0 when
+  released). Tests wait on it.
+- Page boxes and thumbnails sit in groups of 32 (`.page-chunk`, `.thumb-chunk`) with
+  `content-visibility: auto`. `offsetTop` of a `.page` is relative to its group: use
+  `getBoundingClientRect()` (or `ctx.scrollToPage`) for document positions.
+- Each tab keeps its views while in the background; switching tabs re-attaches them.
+- Renders run one at a time, nearest the middle of the viewport first. The raster
+  analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after
+  it paints, and on demand: tools await it on pointer down.
+- Thumbnails exist for every page, but only those near the visible part of the
+  sidebar hold pixels.
+
 ## Sidebar tabs
 
-`ctx.addSidebarTab({ id, title, icon, render(el) })` returns the pane element.
+`ctx.addSidebarTab({ id, title, icon, render(el), minWidth })` returns the pane element.
 
 - The thumbnails (`#thumbs`, id `thumbs`) stay the default tab. Until a second tab
   is added there is no strip and the sidebar looks as it always did.
@@ -172,8 +196,13 @@ break another. Check `t.errors()` in your scenario to catch them.
   Without one, the button shows `title`.
 - `render(el)` is called each time the tab is shown. `ctx.showSidebarTab(id)` shows
   one from code (for example, search shows its results tab on ⌘F).
-- The sidebar is 132 px wide. A feature that needs it wider sets
-  `#sidebar { width: ... }` in its CSS while its tab is shown.
+- The user sets the sidebar width by dragging its right edge (132 px by default,
+  remembered; double-click the edge for the default). A tab that needs more room
+  passes `minWidth` (px): while it is shown the sidebar is at least that wide
+  (`--side-min` on `#main`), and back at the user's width when another tab shows.
+- The thumbnails tab is also the page organizer: click selects, Shift-click a range,
+  Cmd-click toggles; dragging moves the selection; the context menu and the Page
+  menu act on `app.pageSelection()`.
 
 ## Main-process modules
 

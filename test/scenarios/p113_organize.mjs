@@ -1,0 +1,152 @@
+// Organize pages in the sidebar: click / Shift-click / Cmd-click selection, drag to
+// move the selection, rotate / delete / insert blank / insert from file / extract to
+// a new tab on the selection (context menu and Page menu commands), one undo step
+// each; then the same operations on a 961-page document, timed.
+import { makeBig } from '../gen/make_big.mjs';
+import { TMP } from '../tmp.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+export default async ({ launch }) => {
+  const root = new URL('../..', import.meta.url).pathname;
+  const file = await makeBig(TMP + 'big40.pdf', 40);
+  const t = await launch(file);
+  await t.idle();
+  // in-page helpers: thumbnail element of page index i, a click with modifiers
+  await t.eval(() => {
+    const a = window.__ls;
+    window.__th = (i) => document.querySelectorAll('#thumbs .thumb')[i];
+    window.__clickThumb = (i, mods = {}) => window.__th(i).dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
+    window.__sel = () => a.pageSelection().map((p) => a.doc.pages.indexOf(p) + 1);
+    window.__ids = () => a.doc.pages.map((p) => p.id);
+  });
+  const sel = () => t.eval(() => window.__sel());
+
+  // selection
+  await t.eval(() => window.__clickThumb(2));
+  assert((await sel()).join() === '3', 'click: ' + (await sel()));
+  assert(await t.eval(() => window.__ls.current === window.__ls.doc.pages[2]), 'click did not go to page 3');
+  await t.eval(() => window.__clickThumb(5, { shiftKey: true }));
+  assert((await sel()).join() === '3,4,5,6', 'shift-click: ' + (await sel()));
+  await t.eval(() => window.__clickThumb(4, { metaKey: true }));
+  assert((await sel()).join() === '3,4,6', 'cmd-click toggle: ' + (await sel()));
+  assert(await t.eval(() => [2, 3, 5].every((i) => window.__th(i).classList.contains('selected')) && !window.__th(4).classList.contains('selected')), 'selected classes');
+
+  // rotate the selection (Page menu command): one undo step
+  const ids0 = await t.eval(() => window.__ids());
+  await t.eval(() => window.__ls.run('rotatePage'));
+  await t.idle();
+  let rot = await t.eval(() => window.__ls.doc.pages.map((p) => p.userRotation));
+  assert(rot[2] === 90 && rot[3] === 90 && rot[5] === 90 && rot[4] === 0 && rot.filter((r) => r).length === 3, 'rotate selection: ' + rot.slice(0, 8));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  rot = await t.eval(() => window.__ls.doc.pages.map((p) => p.userRotation));
+  assert(rot.every((r) => r === 0), 'one undo un-rotates all three');
+
+  // drag the selection (grabbed by page 4) onto page 1: 3,4,6 move in front of it
+  await t.eval(() => {
+    const a = window.__ls, dt = new DataTransfer();
+    dt.setData('text/x-page', String(a.doc.pages[3].id));
+    window.__th(0).dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await t.idle();
+  let ids = await t.eval(() => window.__ids());
+  const want = [ids0[2], ids0[3], ids0[5], ids0[0], ids0[1], ids0[4], ...ids0.slice(6)];
+  assert(ids.join() === want.join(), 'drag moved: ' + ids.slice(0, 8) + ' want ' + want.slice(0, 8));
+  assert((await t.eval(() => document.querySelectorAll('#thumbs .thumb span')[0].textContent)) === '1', 'labels renumbered');
+  assert((await sel()).join() === '1,2,3', 'selection follows the moved pages: ' + (await sel()));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  assert((await t.eval(() => window.__ids())).join() === ids0.join(), 'one undo restores the order');
+
+  // context menu on a selected thumbnail: delete the selection (3 pages), undo
+  await t.eval(() => { window.__clickThumb(2); window.__clickThumb(5, { shiftKey: true }); }); // 3..6
+  const menu = async (i, label) => {
+    await t.eval(([i, label]) => {
+      const th = window.__th(i), r = th.getBoundingClientRect();
+      th.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5 }));
+      const item = [...document.querySelectorAll('.ctx-menu div')].find((d) => d.textContent.startsWith(label));
+      if (!item) throw new Error('no menu item ' + label + ' in ' + [...document.querySelectorAll('.ctx-menu div')].map((d) => d.textContent));
+      item.click();
+    }, [i, label]);
+    await t.idle();
+  };
+  await menu(3, 'Delete 4 pages');
+  assert((await t.eval(() => window.__ls.doc.pages.length)) === 36, 'delete 4 selected pages');
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  assert((await t.eval(() => window.__ids())).join() === ids0.join(), 'undo of delete');
+
+  // insert blank after the selection's last page; insert pages from a file after it
+  await t.eval(() => { window.__clickThumb(2); window.__clickThumb(3, { shiftKey: true }); }); // 3..4
+  await menu(2, 'Insert blank page after');
+  ids = await t.eval(() => window.__ids());
+  assert(ids.length === 41 && !ids0.includes(ids[4]) && ids[3] === ids0[3], 'blank after page 4: ' + ids.slice(0, 6));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), root + 'test/fixtures/invoice.pdf');
+  await t.eval(() => { window.__clickThumb(2); window.__clickThumb(3, { shiftKey: true }); });
+  await menu(2, 'Insert pages from file after');
+  ids = await t.eval(() => window.__ids());
+  const added = ids.length - 40;
+  assert(added >= 1 && ids[3] === ids0[3] && !ids0.includes(ids[4]) && ids[4 + added] === ids0[4], 'pages from file after page 4: ' + ids.slice(0, 8));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  assert((await t.eval(() => window.__ids())).join() === ids0.join(), 'undo of insert from file');
+
+  // extract the selection (pages 3-4) to a new tab; the original is untouched; the new
+  // tab keeps working after the original is closed (shared pdf.js document)
+  await t.eval(() => { window.__clickThumb(2); window.__clickThumb(3, { shiftKey: true }); });
+  await t.eval(() => window.__ls.run('extractPages'));
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc.pages.length === 2 && window.__ls.views.get(window.__ls.current)?.paintedAt);
+  const ex = await t.eval(() => ({ name: window.__ls.doc.name, n: window.__ls.doc.pages.length, rot: window.__ls.doc.pages.map((p) => p.userRotation), dirty: document.querySelector('.tab.active').classList.contains('dirty') }));
+  assert(ex.n === 2 && /pages 3-4/.test(ex.name) && ex.dirty, 'extract: ' + JSON.stringify(ex));
+  assert((await t.eval(() => window.__ls.tabs[0].doc.pages.length)) === 40, 'extract changed the original');
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle();
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(500);
+  const after = await t.eval(async () => {
+    const a = window.__ls;
+    a.setZoom(a.zoom * 1.3); // renders the extracted pages again from the shared document
+    for (let i = 0; i < 200 && !(a.views.get(a.current)?.paintedAt && a.views.get(a.current).renderedScale === a.views.get(a.current).displayScale()); i++) await new Promise((r) => setTimeout(r, 20));
+    const v = a.views.get(a.current);
+    return { tabs: a.tabs.length, painted: !!v?.paintedAt, scaleOk: Math.abs(v.renderedScale - v.displayScale()) < 1e-4 };
+  });
+  assert(after.tabs === 1 && after.painted && after.scaleOk, 'extracted tab after closing the original: ' + JSON.stringify(after));
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle();
+
+  // 961 pages: select all, rotate, undo, move 300 pages to the end, delete 500, undo; each timed
+  const big = await makeBig(TMP + 'big961v.pdf', 961, { scanEvery: 0 });
+  await t.eval((p) => window.__ls.openPath(p), big);
+  await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 961 && window.__ls.views.get(window.__ls.current)?.paintedAt, null, { timeout: 60000 });
+  await t.idle();
+  const times = await t.eval(async () => {
+    const a = window.__ls, out = {};
+    const time = async (k, fn) => {
+      const t0 = performance.now();
+      await fn();
+      await a.mutate(() => {});
+      await new Promise((r) => requestAnimationFrame(r));
+      out[k] = Math.round(performance.now() - t0);
+    };
+    await time('selectAll', () => { window.__clickThumb(0); window.__clickThumb(960, { shiftKey: true }); });
+    if (a.pageSelection().length !== 961) throw new Error('range select of 961: ' + a.pageSelection().length);
+    await time('rotate961', () => a.run('rotatePage'));
+    if (!a.doc.pages.every((p) => p.userRotation === 90)) throw new Error('not all rotated');
+    await time('undo', () => a.run('undo'));
+    await time('select300', () => { window.__clickThumb(100); window.__clickThumb(399, { shiftKey: true }); });
+    await time('move300', () => a.movePagesTo(a.pageSelection(), null));
+    if (a.doc.pages.at(-1) !== a.pageSelection().at(-1)) throw new Error('move to end');
+    await time('undoMove', () => a.run('undo'));
+    await time('select500', () => { window.__clickThumb(0); window.__clickThumb(499, { shiftKey: true }); });
+    await time('delete500', () => a.run('deletePage'));
+    if (a.doc.pages.length !== 461) throw new Error('delete 500: ' + a.doc.pages.length);
+    await time('undoDelete', () => a.run('undo'));
+    if (a.doc.pages.length !== 961) throw new Error('undo delete 500');
+    return out;
+  });
+  console.log('961-page organize ms', JSON.stringify(times));
+  for (const [k, ms] of Object.entries(times)) assert(ms < 400, `961 pages: ${k} took ${ms} ms`);
+  const errs = t.errors().filter((e) => !/Warning: /.test(e));
+  assert(!errs.length, 'console errors: ' + errs.join('\n'));
+};

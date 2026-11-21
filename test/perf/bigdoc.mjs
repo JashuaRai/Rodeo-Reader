@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { TMP } from '../tmp.mjs';
 // Big-document performance probes (W1-A budgets). Each probe takes a launched app
 // (t from driver.launch(), no file yet or the file already open) and returns numbers;
 // `check` turns numbers + budgets into a list of misses. Scenarios p110/p111 wire them up.
@@ -18,10 +21,24 @@ export const BUDGET = {
 // keeps one for saving, so a PDF costs the tab twice its size.
 export const fileHoldMB = (bytes) => (2 * bytes) / 2 ** 20;
 
+// working set (resident) per process type, plus the tab's macOS phys_footprint
+// (what Activity Monitor calls Memory: resident minus pages already handed back)
 export async function memory(t) {
-  const m = await t.app.evaluate(({ app }) => app.getAppMetrics().map((x) => ({ type: x.type, kb: x.memory.workingSetSize })));
+  const m = await t.app.evaluate(({ app }) => app.getAppMetrics().map((x) => ({ type: x.type, pid: x.pid, kb: x.memory.workingSetSize })));
   const mb = (type) => Math.round(m.filter((x) => x.type === type).reduce((a, x) => a + x.kb, 0) / 1024);
-  return { tab: mb('Tab'), gpu: mb('GPU') };
+  return { tab: mb('Tab'), gpu: mb('GPU'), tabFootprint: footprint(m.find((x) => x.type === 'Tab')?.pid) };
+}
+function footprint(pid) {
+  if (!pid) return null;
+  try {
+    const f = TMP + `fp-${pid}.json`;
+    execFileSync('/usr/bin/footprint', ['-j', f, String(pid)], { stdio: 'ignore', timeout: 20000 });
+    const mbs = Math.round(JSON.parse(readFileSync(f, 'utf8')).processes[0].footprint / 2 ** 20);
+    unlinkSync(f);
+    return mbs;
+  } catch {
+    return null;
+  }
 }
 
 // open `path` in the running app; ms until page 1 has painted
@@ -66,8 +83,10 @@ export async function scrollPass(t, jumps = 40) {
         if (v?.paintedAt >= t0 || (v?.renderedScale && v.paintedAt)) { ms = v.paintedAt >= t0 ? v.paintedAt - t0 : 0; break; }
         if (performance.now() - t0 > 10000) break;
       }
-      // let the jump's own work (neighbours, thumbnails) land before the next one
+      // let the jump's own work (neighbours, analysis) land before the next one;
+      // scan or not is known once the landing page's analysis has run
       await new Promise((r) => setTimeout(r, 120));
+      for (let i = 0; i < 100 && !page._infoDone; i++) await new Promise((r) => setTimeout(r, 20));
       const lts = window.__lt.slice(lt0).map((e) => e.ms);
       out.push({ page: a.doc.pages.indexOf(page) + 1, ms: Math.round(ms), scan: !!page.scan, longMs: Math.round(Math.max(0, ...lts)) });
     }

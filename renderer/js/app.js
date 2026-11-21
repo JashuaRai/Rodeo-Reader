@@ -432,7 +432,8 @@ const io = new IntersectionObserver(
       const v = en.target._view;
       if (app.views.get(v.page) === v) setVisible(v, en.isIntersecting);
     }
-    updateCurrentPage();
+    // layout changes (a page deleted, zoom) keep a current page that is still on screen
+    updateCurrentPage(false, true);
   },
   { root: viewport, rootMargin: '600px 0px' },
 );
@@ -984,15 +985,19 @@ function noteCurrent() {
   emit('page-current', (lastCurrent = currentPage));
 }
 // The page nearest a third of the way down the viewport is current (only the
-// views in the render window are candidates).
-function updateCurrentPage(force) {
+// views in the render window that are on screen are candidates).
+function updateCurrentPage(force, keepOnScreen = false) {
   if (!app.doc) return;
-  if (!force) {
-    const r = viewport.getBoundingClientRect();
+  const r = viewport.getBoundingClientRect();
+  const cv = keepOnScreen && app.views.get(app.current);
+  const kept = cv?.visible && ((b) => b.bottom > r.top && b.top < r.bottom)(cv.el.getBoundingClientRect());
+  if (!force && !kept) {
     const mid = r.top + r.height / 3;
     let best = null, bd = Infinity, bi = Infinity;
     for (const v of shown) {
       const b = v.el.getBoundingClientRect();
+      // right after a jump the window still holds the old views: off screen, they don't count
+      if (b.bottom <= r.top || b.top >= r.bottom) continue;
       const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
       // ties go to the earlier page, as a top-to-bottom scan would
       if (d < bd || (d === bd && b.top < bi)) (bd = d), (bi = b.top), (best = v.page);
@@ -3067,9 +3072,17 @@ function cancelDrag() {
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
-  // undo/redo can take the current page away (an inserted page); page commands act on it
-  if (!app.doc.pages.includes(app.current)) app.current = app.doc.pages[0];
-  refreshAll();
+  // undo/redo can take the current page away (an inserted page); page commands
+  // act on it. Its replacement is the page on screen, announced once.
+  const gone = !app.doc.pages.includes(app.current);
+  if (gone) holdCurrent++;
+  try {
+    if (gone) app.current = app.doc.pages[0];
+    refreshAll();
+    if (gone) updateCurrentPage();
+  } finally {
+    if (gone) holdCurrent--, noteCurrent();
+  }
   renderPanel();
 }
 // commands that run with no file open (features add theirs with `noDoc`)
