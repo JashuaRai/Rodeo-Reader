@@ -30,6 +30,24 @@ export function emit(event, ...args) {
   }
 }
 
+// page-edited per listener: a listener is skipped when it already saw this page with these
+// arrays (it read the page live during an earlier flush), so none sees one state twice
+const seenBy = new WeakMap(); // listener -> WeakMap(page -> [layers, objects])
+export function emitPageEdited(page, doc) {
+  for (const fn of listeners.get('page-edited') || []) {
+    let seen = seenBy.get(fn);
+    if (!seen) seenBy.set(fn, (seen = new WeakMap()));
+    const s = seen.get(page);
+    if (s && s[0] === page.layers && s[1] === page.objects) continue;
+    seen.set(page, [page.layers, page.objects]);
+    try {
+      fn(page, doc);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+}
+
 function on(event, fn) {
   if (!listeners.has(event)) listeners.set(event, new Set());
   listeners.get(event).add(fn);
@@ -157,6 +175,9 @@ function showSidebarTab(id) {
 // (app.js), modal (below), the signature dialog. Opening one settles the one before it as
 // cancelled (null). Focus moves into the dialog and goes back where it was on close.
 let openDialog = null; // { bg, close, onEnter } of the dialog on screen
+export const dialogOpen = () => !!openDialog;
+// the dialog's controls that can take focus, in order
+const tabbable = (bg) => [...bg.querySelectorAll('input, select, textarea, button, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
 // While a dialog is open it owns the keyboard, wherever focus is (drawing on the signature
 // pad leaves it on body): Escape cancels, Enter in its input resolves onEnter(), and no key
 // reaches the app's shortcuts. Keys that end an IME composition never close it.
@@ -164,6 +185,16 @@ window.addEventListener('keydown', (e) => {
   const d = openDialog;
   if (!d) return;
   const inside = d.bg.contains(e.target);
+  // Tab and ⇧Tab cycle inside the dialog
+  if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    const list = tabbable(d.bg);
+    if (!list.length) return d.bg.focus({ preventScroll: true });
+    const i = list.indexOf(document.activeElement);
+    const next = i < 0 ? (e.shiftKey ? list.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + list.length) % list.length;
+    return list[next].focus({ preventScroll: true });
+  }
   if (!e.isComposing && e.keyCode !== 229) {
     if (e.key === 'Escape' || (e.key === 'Enter' && inside && d.onEnter && e.target.tagName === 'INPUT')) {
       e.preventDefault();
@@ -180,14 +211,18 @@ export function showDialog(bg, settle, { onEnter } = {}) {
   openDialog?.close(null);
   const root = document.getElementById('modal-root');
   const back = document.activeElement;
+  // the app behind the dialog is inert: no focus, clicks or keys reach it
+  const behind = [...document.body.children].filter((x) => x !== root && !x.inert);
   const close = (v) => {
     if (openDialog?.close !== close) return;
     openDialog = null;
     if (bg.parentNode === root) root.replaceChildren();
+    for (const x of behind) x.inert = false;
     if (back?.isConnected) back.focus({ preventScroll: true });
     settle(v);
   };
   openDialog = { bg, close, onEnter };
+  for (const x of behind) x.inert = true;
   // keys typed inside the dialog stop here, before the app's window handler
   bg.addEventListener('keydown', (e) => e.stopPropagation());
   root.replaceChildren(bg);
