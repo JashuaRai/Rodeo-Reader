@@ -97,4 +97,54 @@ print(json.dumps(str(d['/Title']) if '/Title' in d else None))`, a) === 'Hooked 
     assert(list[0][1] < 10 && list[0][2] < 10, 'hook content shifted by the source page state: ' + JSON.stringify(list));
   });
   qpdfCheck(c);
+  await t.close();
+
+  // 4. what runs before the hooks leaves no text state behind: a text object
+  // saved as a picture (with its invisible text layer, 3 Tr / Tz) must not
+  // make a hook's label invisible; and inline image data holding " EI Q Q Q"
+  // must not fool the balancing with three q left open (pdf-lib's own q/Q
+  // wrap hides one): the label stays at x 10
+  const d2 = await PDFDocument.create();
+  const f2 = await d2.embedFont(StandardFonts.Helvetica);
+  const p2 = d2.addPage([400, 400]);
+  p2.node.set(d2.context.obj('Resources'), d2.context.obj({ Font: { F1: f2.ref } }));
+  const data = ' EI Q Q Q'; // 9 bytes of a 9 x 1 gray image
+  p2.node.set(d2.context.obj('Contents'), d2.context.register(d2.context.stream(`q 1 0 0 1 100 0 cm q 1 0 0 1 100 0 cm q BI /W 9 /H 1 /BPC 8 /CS /G ID ${data} EI`)));
+  const src2 = TMP + 'p130_inline.pdf';
+  writeFileSync(src2, await d2.save());
+  t = await launch(src2);
+  await t.eval(async () => {
+    const { registerPageExportHook } = await import('./js/exporter.js');
+    const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
+    window.__unhook = registerPageExportHook(async ({ out, pg, fontCache }) => {
+      let f = fontCache.get('test:helv');
+      if (!f) fontCache.set('test:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
+      // (raw operators, appended as they are: pdf-lib's drawText would wrap
+      // the page in q/Q itself and hide a state left behind)
+      const name = String(pg.node.newFontDictionary('LsHook', f.ref));
+      pg.node.addContentStream(out.context.register(out.context.flateStream(`BT ${name} 30 Tf 10 20 Td <${f.encodeText('LABELX').toString().slice(1, -1)}> Tj ET`)));
+    });
+    // a text object that stays a picture (emoji), with its invisible text layer
+    const { familyStyle } = await import('./js/fonts.js');
+    const { newTextObject } = await import('./js/textmodel.js');
+    const { withBox } = await import('./js/render.js');
+    const st = { ...familyStyle('Helvetica'), size: 14, color: '#000000' };
+    const p = window.__ls.doc.pages[0];
+    p.objects = [withBox({ ...newTextObject(40, 200, st), lines: [{ dx: 0, runs: [{ text: 'Picture 😀 text', style: st }] }] })];
+  });
+  const e = OUT + 'p130_inline.pdf';
+  await t.save(e);
+  qpdfCheck(e);
+  const lab = py(`import sys,json,pdfplumber,subprocess
+from PIL import Image
+q=pdfplumber.open(sys.argv[1]).pages[0]
+w=[x for x in q.extract_words() if x['text']=='LABELX']
+subprocess.run(['gs','-q','-sDEVICE=png16m','-r72','-o',sys.argv[2],sys.argv[1]],check=True)
+im=Image.open(sys.argv[2]).convert('L')
+ink=sum(1 for x in range(8,130) for y in range(400-50,400-15) if im.getpixel((x,y))<128)
+print(json.dumps({'x':round(w[0]['x0'],1) if w else None,'ink':ink}))`, e, OUT + 'p130_inline.png');
+  console.log('label', JSON.stringify(lab));
+  assert(lab.x !== null && Math.abs(lab.x - 10) < 2, 'the hook label moved: ' + JSON.stringify(lab));
+  assert(lab.ink > 200, 'the hook label paints nothing (text state left behind): ' + JSON.stringify(lab));
+  await t.eval(() => window.__unhook());
 };

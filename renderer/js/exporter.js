@@ -1767,7 +1767,8 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   if (pictured.length) {
     st.helv ||= await out.embedFont(StandardFonts.Helvetica);
     const name = String(pg.node.newFontDictionary('LsText', st.helv.ref)); // '/LsText-…'
-    draw += pictured.map((o) => textLayer(page, o, toPdf, st.helv, name)).join('');
+    // (in q/Q: its 3 Tr and Tz are text state, which outlives ET)
+    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, st.helv, name)).join('') + 'Q\n';
   }
   addContent(out, pg, draw);
 }
