@@ -101,7 +101,8 @@ function blankGlyphs(pdfPage, glyphs, st) {
 // the page content (form = -1) or of the `form`-th form XObject the page
 // content paints (-1 deeper down and in annotations). `boxes.shows[form + 1]`
 // counts those operators and `boxes.forms` the forms, so the exporter can check
-// it reads the same streams.
+// it reads the same streams. `uni` is each element's text (null for numbers)
+// and `tr` the text render mode.
 export async function textOpBoxes(page) {
   const p2 = await editPage(page);
   if (p2._lsTextOps) return p2._lsTextOps;
@@ -201,7 +202,9 @@ export async function textOpBoxes(page) {
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo });
+        // each element's text (null for TJ numbers) and the render mode (3, 7: invisible)
+        const uni = ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null;
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, uni, tr: st.tr });
       }
     }
     boxes.shows = shows;
