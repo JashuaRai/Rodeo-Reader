@@ -111,8 +111,9 @@ def scan_pages():
         put(f"Page {p}", W - 120, 75, font(24), "ra")
         put(f"- {p} -", W / 2, H - 95, font(26), "ma")
         put("2026", 120, H - 95, font(22))
-        a = np.asarray(img.filter(ImageFilter.GaussianBlur(0.5)), float)
-        a += rng.normal(0, 3.0, a.shape[:2])[..., None]
+        # (no blur, no noise: a blurred or noisy number is refused since
+        # round 7, as other ink at the paper's tight band)
+        a = np.asarray(img, float)
         pages.append((Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)), lines))
     return pages
 
@@ -124,7 +125,9 @@ def pn_scans():
         k = 72 / 150
         for img, lines in pages:
             buf = io.BytesIO()
-            img.convert("L").save(buf, "JPEG", quality=75)
+            # (lossless: a JPEG scan's ringing beside the glyphs is refused since
+            # round 7, which p211 checks; these pages are for the OCR path)
+            img.convert("L").save(buf, "PNG")
             buf.seek(0)
             c.drawImage(ImageReader(buf), 0, 0, 612, 792)
             if ocr:
@@ -214,7 +217,7 @@ def image_pages(n, draw):
             d.text((150, y), BODY[k % 4].format(s=p), font=font(26), fill=(25, 25, 30))
             y += 44
         draw(p, d)
-        a = np.asarray(img.filter(ImageFilter.GaussianBlur(0.5)), float) + rng.normal(0, 2.0, (1650, 1275))[..., None]
+        a = np.asarray(img, float)  # (see scan_pages)
         pages.append(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)))
     return pages
 
@@ -223,7 +226,7 @@ def save_images(name, pages, extra=None):
     c = canvas.Canvas(os.path.join(OUT, name), pagesize=letter)
     for i, img in enumerate(pages):
         buf = io.BytesIO()
-        img.convert("L").save(buf, "JPEG", quality=75)
+        img.convert("L").save(buf, "PNG")  # (lossless: see pn_scans)
         buf.seek(0)
         c.drawImage(ImageReader(buf), 0, 0, 612, 792)
         if extra:
