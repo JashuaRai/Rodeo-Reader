@@ -2037,8 +2037,9 @@ export default async ({ launch, OUT }) => {
     await t.eval(() => window.__ls.run('undo'));
     await t.idle();
   }
-  // two windows, each with an edit running; Quit. The newer one finishes first and its prompt
-  // is cancelled: the older window's deferred close belongs to that quit and is dropped
+  // two windows, each with an edit running; Quit. The newer one finishes first: no prompt
+  // while the older is still busy. Once both are done each asks once (Cancel): nothing closes,
+  // and nothing of that quit is left armed
   {
     const ids0 = await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.id));
     const newPage = t.app.waitForEvent('window');
@@ -2058,11 +2059,13 @@ export default async ({ launch, OUT }) => {
     await t.app.evaluate(({ app }) => app.quit());
     await t.win.waitForTimeout(400);
     same(await t.app.evaluate(() => globalThis.__asked), 0, 'quit waits for both windows');
-    await w2.evaluate(() => window.__gate()); // the newer window finishes first: its prompt, Cancel
-    for (let i = 0; i < 30 && !(await t.app.evaluate(() => globalThis.__asked)); i++) await t.win.waitForTimeout(100);
-    await t.eval(() => window.__gate()); // then the older one
+    await w2.evaluate(() => window.__gate()); // the newer window finishes first
+    await t.win.waitForTimeout(1000);
+    same(await t.app.evaluate(() => globalThis.__asked), 0, 'no prompt while the other window is busy');
+    await t.eval(() => window.__gate()); // then the older one: both ask, Cancel
+    for (let i = 0; i < 30 && (await t.app.evaluate(() => globalThis.__asked)) < 2; i++) await t.win.waitForTimeout(100);
     await t.win.waitForTimeout(1500);
-    same([await t.app.evaluate(() => globalThis.__asked), await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length >= 2)], [1, true], 'a cancelled quit drops the other window\'s deferred close');
+    same([await t.app.evaluate(() => globalThis.__asked), await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length >= 2)], [2, true], 'a cancelled quit: each window asked once, nothing closes, nothing asks later');
     await t.app.evaluate(({ BrowserWindow }, ids0) => BrowserWindow.getAllWindows().find((w) => !ids0.includes(w.id))?.destroy(), ids0);
   }
   const errs = t.errors().filter((e) => !/No password given/.test(e)); // the cancelled password prompts above
