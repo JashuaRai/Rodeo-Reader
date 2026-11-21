@@ -248,6 +248,24 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
           g.putImageData(im, 0, 0);
           p.layers = [...p.layers, { kind: 'patch', id: Math.random(), ...r, canvas: c }];
         }, [i, a.patch === 'brush' ? { x: x - 3, y: top - 3, w: w + 6, h: h + 6 } : { x: x - 3, y: top - 3, w: a.edge - x + 6, h: h + 6 }, a.patch, a.edge + 3]);
+      } else if (a.patch === 'inkexact') {
+        // (the reviewer's patch: opaque exactly where the page is darker than
+        // the blank stripes further along the row, in their colours, at 4 px/pt)
+        const P = a.stripeP || 4, off = P * Math.ceil((a.width + 8) / P);
+        await t.eval(async ([i, R, off]) => {
+          const { renderRegion } = await import('./js/pdfengine.js');
+          const p = window.__ls.doc.pages[i], s = 4;
+          const c = await renderRegion(p.pdfPage, { scale: s, rect: R });
+          const g = c.getContext('2d'), old = g.getImageData(0, 0, c.width, c.height);
+          const blank = (await renderRegion(p.pdfPage, { scale: s, rect: { ...R, x: R.x + off } })).getContext('2d').getImageData(0, 0, c.width, c.height);
+          const edit = g.createImageData(c.width, c.height);
+          for (let k = 0; k < edit.data.length; k += 4) {
+            edit.data.set(blank.data.subarray(k, k + 4), k);
+            edit.data[k + 3] = blank.data[k] - old.data[k] > 1 ? 255 : 0;
+          }
+          g.putImageData(edit, 0, 0);
+          p.layers = [...p.layers, { ...R, kind: 'patch', id: Math.random(), canvas: c }];
+        }, [i, { x: SX - 3, y: Math.round(top), w: Math.ceil(a.width + 6), h: Math.round(a.sz + 6) }, off]);
       } else if (a.patch === 'inkonly') {
         // only the word's ink, replaced by the page's own paper pattern at the
         // same phase, sampled above the word (stripes: the same column; dots:
@@ -278,7 +296,9 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
             im.data.set([src[k], src[k + 1], src[k + 2], 255], (Y * box.w + X) * 4);
           }
           g.putImageData(im, 0, 0);
-          p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x: box.x / s, y: (box.y + off) / s, w: box.w / s, h: H / s, canvas: c }];
+          // (at the scan's own resolution, as the app makes its patches there)
+          const { atSourceScale } = await import('./js/render.js');
+          p.layers = [...p.layers, atSourceScale(p, { kind: 'patch', id: Math.random(), x: box.x / s, y: (box.y + off) / s, w: box.w / s, h: H / s, canvas: c })];
         }, [i, { x, y: y - a.sz * 0.8, w, h: a.sz * 0.8 + 1.5 }, a.pattern, a.pattern === 'dots' || a.pattern === 'dots2' || a.pattern === 'diag' ? 5.5 : a.pattern === 'plain' ? 0 : 2.5]);
       } else await patch({ x, y: top, w, h }, '#2255aa');
     }
@@ -302,7 +322,10 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})${near.length ? ', lines next to it ' + (near.every(Boolean) ? 'whole' : 'damaged') : ''}`);
   }
   // rows marked poppler: where the word was, Poppler (288 dpi) shows the
-  // same blank stripes as further along the row, at the same phase (scan
+  // same blank stripes as further along the row, at the same phase, within
+  // 48 levels (Poppler draws the untouched scan itself up to 42 levels off
+  // Ghostscript and pdf.js, which a patch made from their pixels can't
+  // follow) (scan
   // layouts: on printed stripes the patch, a picture of pdf.js's stripes,
   // sits over Poppler's own drawing of them, edges a little apart)
   for (const a of rowsSpec.filter((r) => r.poppler)) for (let i = 1; i < 4; i++) {
@@ -315,8 +338,8 @@ im=Image.open('${png}.png').convert('L'); k=im.width/520
 box=[round(${SX - 2}*k),round(${SH - a.y - a.sz * 0.75}*k),round(${SX + a.width + 2}*k),round(${SH - a.y + 1}*k)]; o=round(${off}*k)
 w=im.crop(box); ref=im.crop((box[0]+o,box[1],box[2]+o,box[3]))
 d=[abs(x-y) for x,y in zip(w.get_flattened_data(),ref.get_flattened_data())]
-print(json.dumps([sum(1 for v in d if v>24),len(d),max(d)]))`).toString());
-    rows.push(`${r[0] <= 0.01 * r[1] ? 'ok  ' : 'FAIL'} ${kinds[i]}, Poppler | ${a.key}: ${r[0]} of ${r[1]} pixels differ from blank stripes (max ${r[2]})`);
+print(json.dumps([sum(1 for v in d if v>48),len(d),max(d)]))`).toString());
+    rows.push(`${r[0] <= 0.01 * r[1] ? 'ok  ' : 'FAIL'} ${kinds[i]}, Poppler | ${a.key}: ${r[0]} of ${r[1]} pixels more than 48 off blank stripes (max ${r[2]})`);
   }
   // rows marked flat: the same after a flattened export (scan layouts)
   if (rowsSpec.some((a) => a.flat)) {
@@ -365,6 +388,8 @@ const SPECIMENS3 = [
   { key: 'ILLICIT on 4 pt stripes every 9 pt, ink-only erase', poppler: true, text: 'ILLICIT', y: 550, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
   { key: 'WIDE on 4 pt stripes every 9 pt, ink-only erase', poppler: true, text: 'WIDE', y: 500, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
   { key: 'ILLICIT on 4 pt stripes every 9 pt, nothing erased', text: 'ILLICIT', y: 450, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'none', keep: 'ILLICIT', flat: true },
+  { key: 'MIDSTRIPE, exactly its darkened pixels replaced (2 pt stripes every 4 pt)', text: 'MIDSTRIPE', y: 270, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'inkexact', keep: '', poppler: true },
+  { key: 'WIDEST, exactly its darkened pixels replaced (4 pt stripes every 9 pt)', text: 'WIDEST', y: 210, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkexact', keep: '', poppler: true },
   { key: 'halftone row, ink-only erase', text: 'SHADED', y: 390, pattern: 'dots', patch: 'inkonly', keep: '', flat: true },
   { key: 'halftone row, nothing erased', text: 'TONED', y: 330, pattern: 'dots', patch: 'none', keep: 'TONED', flat: true },
 ];
