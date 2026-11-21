@@ -1,17 +1,18 @@
-// Writing a saved file in pieces (renderer/js/exporter.js writeFileInPieces),
-// so a big PDF isn't copied whole through IPC. Same rules as main.js's
-// write-file: a temp file next to the target (through a symlink: next to its
-// target), the target's permissions kept, a read-only target left alone,
-// fsync, then an atomic rename; nothing is left behind on failure or when
-// the window goes away mid-write.
+// Writing saved files: in one call (main.js's write-file, through writeWhole)
+// or in pieces (renderer/js/exporter.js fileSink), so a big PDF isn't copied
+// whole through IPC. A temp file next to the target (through a symlink: next
+// to its target), the target's permissions kept, a read-only target left
+// alone, fsync, then an atomic rename. Every way a write ends (done, failed,
+// cancelled, the window gone) releases its destination and removes its temp
+// file.
 const fs = require('node:fs');
 const path = require('node:path');
 
 // One write at a time per destination: the real path of its folder plus its
 // file name (for a symlinked file, of the file it points to, which is what
-// gets replaced), resolved once when the write starts (main.js's write-file
-// uses this too). A write waits for the one before it to finish; a chunked
-// save holds the destination from save-open to save-close.
+// gets replaced), resolved once when the write starts. A write waits for the
+// one before it to finish; a chunked save holds the destination from
+// save-open to save-close.
 const locks = new Map(); // destination -> the last write's end
 exports.destination = (p) => {
   try {
@@ -25,51 +26,116 @@ exports.destination = (p) => {
   }
   return path.join(dir, path.basename(p));
 };
-// resolves, once the destination is free, to its release()
+// resolves, once the destination is free, to its release() (safe to call twice)
 exports.lock = async (key) => {
   const before = locks.get(key);
   let release;
   const done = new Promise((r) => (release = r));
   locks.set(key, done);
   await before;
+  let held = true;
   return () => {
+    if (!held) return;
+    held = false;
     release();
     if (locks.get(key) === done) locks.delete(key);
   };
 };
 
+// Writes carry the renderer's job id (its save watchdog's): save-cancel marks
+// one cancelled, and a cancelled write stops when it gets its destination and
+// again right before it replaces the file. A write that already replaced the
+// file says so instead ('committed'), so the renderer doesn't report a save
+// that happened as failed.
+const jobs = new Map(); // job id -> 'cancelled' | 'committed' (the last 256)
+const mark = (id, state) => {
+  if (id == null) return;
+  jobs.delete(id);
+  jobs.set(id, state);
+  if (jobs.size > 256) jobs.delete(jobs.keys().next().value);
+};
+const cancelled = (id) => id != null && jobs.get(id) === 'cancelled';
+const stop = () => new Error('cancelled');
+
+// Where and how a write to `p` goes: { dest, mode }
+const target = (p) => {
+  if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('bad path');
+  if (!fs.existsSync(p)) return { dest: p, mode: null }; // a new file: the default mode (0666 minus umask)
+  const dest = fs.realpathSync(p); // through a symlink: its target, not the link
+  fs.accessSync(dest, fs.constants.W_OK); // a locked / read-only file stays untouched (EACCES)
+  return { dest, mode: fs.statSync(dest).mode & 0o7777 };
+};
+let seq = 0;
+const tmpFor = (dest) => path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.${++seq}.lasso-tmp`);
+const rm = (f) => {
+  try {
+    fs.rmSync(f, { force: true });
+  } catch {}
+};
+// fsync and close `fd`, then (unless the job was cancelled meanwhile) replace dest
+const commit = (fd, mode, tmp, dest, job) => {
+  if (mode != null) fs.fchmodSync(fd, mode); // replacing a file keeps its permissions
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  if (cancelled(job)) throw stop();
+  mark(job, 'committed');
+  fs.renameSync(tmp, dest);
+};
+
+// The whole file in one call.
+exports.writeWhole = async (p, bytes, job) => {
+  const release = await exports.lock(exports.destination(p));
+  let tmp = null, fd = null;
+  try {
+    if (cancelled(job)) throw stop();
+    const { dest, mode } = target(p);
+    tmp = tmpFor(dest);
+    fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
+    fs.writeFileSync(fd, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    const f = fd;
+    fd = null;
+    commit(f, mode, tmp, dest, job);
+    tmp = null;
+  } finally {
+    if (fd != null) try { fs.closeSync(fd); } catch {}
+    if (tmp) rm(tmp);
+    release();
+  }
+  return true;
+};
+
 exports.register = (api) => {
-  const open = new Map(); // token -> { fd, tmp, dest, mode, p, sender, release }
+  const open = new Map(); // token -> { fd, tmp, dest, mode, p, job, sender, release, gone }
   let next = 1;
-  const forget = (w) => w.sender.isDestroyed() || w.sender.removeListener('destroyed', w.gone);
+  // ends write `token` without replacing anything
   const abort = (token) => {
     const w = open.get(token);
     if (!w) return;
     open.delete(token);
-    forget(w);
-    try { fs.closeSync(w.fd); } catch {}
-    fs.rmSync(w.tmp, { force: true });
-    w.release();
-  };
-  api.handle('save-open', async (e, p) => {
-    if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('bad path');
-    const release = await exports.lock(exports.destination(p));
     try {
+      if (!w.sender.isDestroyed()) w.sender.removeListener('destroyed', w.gone);
+      if (w.fd != null) try { fs.closeSync(w.fd); } catch {}
+      rm(w.tmp);
+    } finally {
+      w.release();
+    }
+  };
+  api.handle('save-open', async (e, p, job = null) => {
+    const release = await exports.lock(exports.destination(p));
+    let tmp = null;
+    try {
+      if (cancelled(job)) throw stop();
       if (e.sender.isDestroyed()) throw new Error('window closed');
-      let dest = p, mode = null;
-      if (fs.existsSync(p)) {
-        dest = fs.realpathSync(p);
-        mode = fs.statSync(dest).mode & 0o7777;
-        fs.accessSync(dest, fs.constants.W_OK);
-      }
-      const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.${next}.lasso-tmp`);
+      const { dest, mode } = target(p);
+      tmp = tmpFor(dest);
       const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
       const token = next++;
-      const w = { fd, tmp, dest, mode, p, sender: e.sender, release, gone: () => abort(token) };
+      const w = { fd, tmp, dest, mode, p, job, sender: e.sender, release, gone: () => abort(token) };
       open.set(token, w);
       e.sender.once('destroyed', w.gone);
       return token;
     } catch (err) {
+      if (tmp) rm(tmp);
       release();
       throw err;
     }
@@ -77,8 +143,14 @@ exports.register = (api) => {
   api.handle('save-chunk', (_e, token, bytes) => {
     const w = open.get(token);
     if (!w) throw new Error('no such save');
-    const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (let off = 0; off < b.length;) off += fs.writeSync(w.fd, b, off, b.length - off);
+    try {
+      if (cancelled(w.job)) throw stop();
+      const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let off = 0; off < b.length;) off += fs.writeSync(w.fd, b, off, b.length - off);
+    } catch (err) {
+      abort(token);
+      throw err;
+    }
     return true;
   });
   api.handle('save-close', (_e, token, ok) => {
@@ -86,19 +158,22 @@ exports.register = (api) => {
     if (!w) throw new Error('no such save');
     if (!ok) return abort(token), false;
     try {
-      if (w.mode != null) fs.fchmodSync(w.fd, w.mode);
-      fs.fsyncSync(w.fd);
-      fs.closeSync(w.fd);
-      open.delete(token);
-      forget(w);
-      fs.renameSync(w.tmp, w.dest);
-    } catch (err) {
-      if (open.has(token)) abort(token);
-      else fs.rmSync(w.tmp, { force: true }), w.release();
-      throw err;
+      const fd = w.fd;
+      w.fd = null;
+      commit(fd, w.mode, w.tmp, w.dest, w.job);
+      w.tmp = null;
+    } finally {
+      abort(token); // (after a commit: only lets the destination go)
     }
-    w.release();
     api.app.addRecentDocument(w.p);
     return true;
+  });
+  // the renderer's watchdog gave up on job `id`: 'committed' when it already
+  // replaced its file, else 'cancelled' (an open chunked write of it ends now)
+  api.handle('save-cancel', (_e, id) => {
+    if (jobs.get(id) === 'committed') return 'committed';
+    mark(id, 'cancelled');
+    for (const [token, w] of open) if (w.job === id) abort(token);
+    return 'cancelled';
   });
 };

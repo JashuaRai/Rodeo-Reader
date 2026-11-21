@@ -1,12 +1,16 @@
-// One rule decides whether a glyph still shows, for printed and invisible
-// (OCR) text alike: its ink against a thin ring of paper around it, in the
-// original and on the page with the user's pixel layers drawn over it; it is
-// gone when under 30% of the original contrast remains. Each case is a line:
-// a printed word and (ocr) an invisible copy of it over it.
+// One rule decides whether a glyph still shows, for printed, invisible (OCR)
+// and typed text alike: it is gone when its own ink lies under the user's
+// pixel edits (90% of it, and nothing clearly showing outside them, for
+// printed and typed glyphs; 60% for OCR glyphs), unless the page around it
+// looks as before. Every case so far is a row of one table: the first
+// section's lines are a printed word with an invisible copy over it.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
-import { qpdfCheck } from '../pdfcheck.mjs';
+import { qpdfCheck, addPatches, appRender, gsRender, diffShare } from '../pdfcheck.mjs';
+const root = new URL('../..', import.meta.url).pathname;
+const py = (code) => execFileSync(root + 'test/.venv/bin/python', ['-c', code]);
 const assert = (c, m) => { if (!c) throw new Error(m); };
 // name, word, the edit, what must come out (per word: printed + OCR copies)
 export const CASES = [
@@ -26,7 +30,7 @@ export const CASES = [
   ['speck removed inside a letter', 'SPECKWORD', 'speck', 'stays'],
 ];
 
-export default async ({ launch, OUT }) => {
+async function basic({ launch, OUT }, rows) {
   const d = await PDFDocument.create();
   const font = await d.embedFont(StandardFonts.Helvetica);
   const p = d.addPage([612, 792]);
@@ -110,13 +114,222 @@ export default async ({ launch, OUT }) => {
     return (await (await pdf.getPage(1)).getTextContent()).items.filter((i) => i.str.trim()).map((i) => ({ s: i.str, y: i.transform[5] }));
   }, (await import('node:fs')).readFileSync(out).toString('base64'));
   const sorted = (s) => [...s.replace(/\s/g, '')].sort().join('');
-  const rows = [];
   for (const L of lines) {
     const got = items.filter((i) => Math.abs(i.y - L.y) < 3).map((i) => i.s);
     const have = sorted(got.join(''));
     const want = { gone: '', stays: L.word + L.word, half: 'COVERCOVER', first: 'SECOND', tint: 'TINTKEEPTINTKEEP' }[CASES.find((c) => c[1] === L.word)[3]];
-    rows.push(`${have === sorted(want) ? 'ok  ' : 'FAIL'} ${L.name}: ${JSON.stringify(got)}`);
+    rows.push(`${have === sorted(want) ? 'ok  ' : 'FAIL'} printed + OCR copy | ${L.name}: ${JSON.stringify(got)}`);
   }
+  await t.close();
+}
+
+// pdf.js's text of saved file `out`, page n (1-based): [str, x, y] per item
+const items = (t, out, pages) => t.eval(async ([b64, pages]) => {
+  const { openPdf } = await import('./js/pdfengine.js');
+  const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+  return Promise.all(pages.map(async (n) => (await (await pdf.getPage(n)).getTextContent()).items.filter((i) => i.str.trim()).map((i) => [i.str, i.transform[4], i.transform[5]])));
+}, [readFileSync(out).toString('base64'), pages]);
+
+// The review's specimens, each edited the same way on four pages: printed
+// text, a scan of it with an invisible OCR layer, that in a form drawn once,
+// and in a form drawn twice (only the first use edited: the second keeps
+// every word).
+const SH = 720, SX = 18;
+const SPECIMENS = [
+  { key: '48 pt bold WI, the I covered', text: 'WI', font: 'B', size: 48, y: 650, patch: 'last', keep: 'W' },
+  { key: 'tight 26 pt bold WWI, the I covered', text: 'WWI', font: 'B', size: 26, y: 590, patch: 'last', tc: -1.5, keep: 'WW' },
+  { key: 'light gray text erased', text: 'PALE', gray: 0.94, y: 540, patch: 'tight', keep: '' },
+  { key: '6 pt SMALL, the second half covered', text: 'SMALL', size: 6, y: 505, patch: 'secondhalf', keep: 'SM' },
+  { key: 'text on a tinted box erased with its tint', text: 'TINT', gray: 0.54, bg: 0.6, y: 470, patch: 'tight', keep: '' },
+  { key: 'word replaced by the stripe pattern around it', text: 'CHECK', bg: 0.7, y: 430, patch: 'pattern', keep: '' },
+  { key: 'underlined word erased, the rule kept', text: 'LINED', y: 380, patch: 'tight', rule: true, keep: '' },
+  { key: 'word under two patches that together cover it', text: 'DOUBLE', y: 337, patch: 'two', keep: '' },
+  { key: 'dark patch just above a word', text: 'NEAR', y: 294, patch: 'above', keep: 'NEAR' },
+  { key: 'speck erased inside a letter', text: 'SPECK', y: 250, patch: 'speck', keep: 'SPECK' },
+  { key: 'second half of a word covered', text: 'HALFWORD', y: 202, patch: 'secondhalf', keep: 'HALF' },
+  { key: 'blue fill', text: 'COLOR', y: 154, patch: 'color', keep: '' },
+  { key: 'textured fill', text: 'TEXTURE', y: 108, patch: 'texture', keep: '' },
+  { key: 'OCR text over blank paper, second half covered', text: 'BLANK', y: 57, patch: 'secondhalf', blank: true, keep: 'BL' },
+];
+async function specimens({ launch, OUT }, rows) {
+  const d = await PDFDocument.create();
+  const F = await d.embedFont(StandardFonts.Helvetica), B = await d.embedFont(StandardFonts.HelveticaBold);
+  const fonts = { F, B };
+  const spec = (ocr) => SPECIMENS.map((a) => {
+    const sz = a.size || 20, f = a.font || 'F', g = a.gray || 0;
+    const cap = a.patch === 'last' ? 'I' : a.patch === 'secondhalf' ? a.text.slice(Math.floor(a.text.length / 2)) : '';
+    const adv = (str) => fonts[f].widthOfTextAtSize(str, sz) + (a.tc || 0) * str.length;
+    const word = `q ${g} g BT /${f} ${sz} Tf ${a.tc || 0} Tc ${ocr || a.blank ? 3 : 0} Tr ${SX} ${a.y} Td (${a.text}) Tj ET Q\n`;
+    let bg = '';
+    if (a.bg) bg += `${a.bg} g ${SX - 4} ${a.y - 4} 174 ${sz + 7} re f\n`;
+    if (a.patch === 'pattern') for (let i = SX - 4; i < SX + 170; i += 4) bg += `0.91 g ${i + 1} ${a.y - 4} 1 ${sz + 7} re f\n`;
+    if (a.rule) bg += `0 g ${SX - 4} ${a.y - 2} 174 3 re f\n`;
+    return { ...a, sz, paint: ocr ? word : bg + word, edge: SX + adv(a.text.slice(0, a.text.length - cap.length)), width: adv(a.text) };
+  });
+  const res = (xo = {}) => d.context.obj({ Font: { F: F.ref, B: B.ref }, XObject: xo });
+  const page = (content, xo) => {
+    const p = d.addPage([520, SH]);
+    p.node.set(PDFName.of('Resources'), res(xo));
+    p.node.set(PDFName.of('Contents'), d.context.register(d.context.flateStream(content)));
+  };
+  const rowsSpec = spec(false);
+  const vector = rowsSpec.filter((a) => !a.blank).map((a) => a.paint).join('');
+  page(vector);
+  // the scan: the printed specimens at 288 dpi
+  const r = await PDFDocument.create();
+  const rF = await r.embedFont(StandardFonts.Helvetica), rB = await r.embedFont(StandardFonts.HelveticaBold);
+  const rp = r.addPage([240, SH]);
+  rp.node.set(PDFName.of('Resources'), r.context.obj({ Font: { F: rF.ref, B: rB.ref } }));
+  rp.node.set(PDFName.of('Contents'), r.context.register(r.context.flateStream(vector)));
+  writeFileSync(TMP + 'p153_scan.pdf', await r.save());
+  const png = gsRender(TMP + 'p153_scan.pdf', 1, 288, TMP + 'p153_scan.png');
+  const img = await d.embedPng(readFileSync(png));
+  const ocr = spec(true).map((a) => a.paint).join('');
+  const paintImage = `q 240 0 0 ${SH} 0 0 cm /Im Do Q\n`;
+  page(paintImage + ocr, { Im: img.ref });
+  const form = d.context.register(d.context.flateStream(paintImage + ocr, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 240, SH], Resources: res({ Im: img.ref }) }));
+  page('/Scan Do\n', { Scan: form });
+  page('/Scan Do\nq 1 0 0 1 245 0 cm /Scan Do Q\n', { Scan: form });
+  const src = TMP + 'p153_specimens.pdf';
+  writeFileSync(src, await d.save());
+
+  const t = await launch(src);
+  for (let i = 0; i < 4; i++) {
+    for (const a of rowsSpec) {
+      if (a.blank && i === 0) continue;
+      const y = SH - a.y, x = SX - 2, w = a.width + 4, h = a.sz + 5, top = y - a.sz - 2;
+      const patch = (r, c) => addPatches(t, i, [r], c);
+      if (a.patch === 'last' || a.patch === 'secondhalf') await patch({ x: a.edge + (a.patch === 'last' ? 0 : 0.2), y: top, w: SX + w - a.edge, h });
+      else if (a.patch === 'above') await patch({ x, y: y - a.sz * 0.718 - 5, w, h: 4 }, '#111111');
+      else if (a.patch === 'speck') await patch({ x: SX + 8, y: y - 10, w: 1.5, h: 1.5 });
+      // (an underlined word: down to the rule's upper edge, the rule left whole)
+      else if (a.patch === 'tight') await patch({ x, y: y - a.sz * 0.75 - 0.5, w, h: a.sz * 0.75 - (a.rule ? 0.5 : -1.8) }, a.bg ? '#999999' : '#ffffff');
+      else if (a.patch === 'two') await patch({ x, y: top, w: w * 0.53, h }), await patch({ x: x + w * 0.48, y: top, w: w * 0.52, h });
+      else if (a.patch === 'texture' || a.patch === 'pattern') {
+        await t.eval(([i, r, a]) => {
+          const p = window.__ls.doc.pages[i], c = document.createElement('canvas');
+          c.width = Math.round(r.w * 4);
+          c.height = Math.round(r.h * 4);
+          const g = c.getContext('2d');
+          g.fillStyle = a.patch === 'pattern' ? '#b3b3b3' : '#ddddda';
+          g.fillRect(0, 0, c.width, c.height);
+          g.fillStyle = a.patch === 'pattern' ? '#e8e8e8' : '#b3b3b1';
+          if (a.patch === 'pattern') for (let px = 18 - 3; px < 18 + a.width + 4; px += 4) g.fillRect((px - r.x) * 4, 0, 4, c.height);
+          else for (let yy = 0; yy < c.height; yy += 4) for (let xx = (yy * 7) % 13; xx < c.width; xx += 13) g.fillRect(xx, yy, 3, 2);
+          p.layers = [...p.layers, { kind: 'patch', id: Math.random(), ...r, canvas: c }];
+        }, [i, { x, y: a.patch === 'pattern' ? y - a.sz * 0.76 : top, w, h: a.patch === 'pattern' ? a.sz * 0.76 + 1 : h }, a]);
+      } else await patch({ x, y: top, w, h }, '#2255aa');
+    }
+  }
+  await t.idle();
+  const screens = [];
+  for (let i = 0; i < 4; i++) screens.push(await appRender(t, i, 2, `${TMP}p153_screen${i}.png`));
+  const out = OUT + 'p153_specimens.pdf';
+  await t.eval((p) => window.__ls.writeDoc(p), out);
+  qpdfCheck(out);
+  const text = await items(t, out, [1, 2, 3, 4]);
+  const kinds = ['printed', 'scan + OCR', 'OCR in a form', 'OCR in a reused form, edited use'];
+  for (const a of rowsSpec) for (let i = 0; i < 4; i++) {
+    if (a.blank && i === 0) continue;
+    const line = text[i].filter((j) => Math.abs(j[2] - a.y) < 2);
+    const got = line.filter((j) => j[1] < 240).map((j) => j[0]).join('').replace(/\s/g, '');
+    const other = line.filter((j) => j[1] >= 240).map((j) => j[0]).join('').replace(/\s/g, '');
+    const ok = got === a.keep && (i < 3 || other === a.text);
+    rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})`);
+  }
+  // what shows is what the screen showed (the underline's rule included)
+  for (let i = 0; i < 4; i++) {
+    const [moved] = diffShare(screens[i], gsRender(out, i + 1, 144, `${TMP}p153_saved${i}.png`), 48);
+    rows.push(`${moved < 0.002 ? 'ok  ' : 'FAIL'} ${kinds[i]} | saved page looks like the screen: ${(moved * 100).toFixed(3)}% differs`);
+  }
+  await t.close();
+}
+
+// A scanned word at five ink levels with an OCR copy, a black patch just
+// above it: the word stays whole (the patch's pixels never touch its ink).
+async function neighbor({ launch, OUT }, rows) {
+  const d = await PDFDocument.create(), font = await d.embedFont(StandardFonts.Helvetica);
+  const levels = [110, 130, 150, 170, 190];
+  py(`from PIL import Image, ImageDraw, ImageFont
+for i,g in enumerate([110,130,150,170,190]):
+  p=Image.new('RGB',(400,300),'white'); d=ImageDraw.Draw(p)
+  f=ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf',32)
+  d.text((60,90),'NEIGHBOR',font=f,fill=(g,g,g),anchor='ls'); d.text((60,175),'INVISIBLE',font=f,fill='black',anchor='ls')
+  p.save('${TMP}p153_tone'+str(i)+'.png')`);
+  for (let i = 0; i < 5; i++) {
+    const img = await d.embedPng(readFileSync(`${TMP}p153_tone${i}.png`));
+    const p = d.addPage([400, 300]);
+    p.node.set(PDFName.of('Resources'), d.context.obj({ Font: { F: font.ref }, XObject: { I: img.ref } }));
+    p.node.set(PDFName.of('Contents'), d.context.register(d.context.flateStream('q 400 0 0 300 0 0 cm /I Do Q\nBT 3 Tr /F 32 Tf 60 210 Td (NEIGHBOR) Tj ET\nBT 3 Tr /F 32 Tf 60 125 Td (INVISIBLE) Tj ET')));
+  }
+  const src = TMP + 'p153_neighbor.pdf';
+  writeFileSync(src, await d.save());
+  const t = await launch(src);
+  for (let i = 0; i < 5; i++) await addPatches(t, i, [{ x: 45, y: 54, w: 200, h: 12 }], '#000000');
+  const out = OUT + 'p153_neighbor.pdf';
+  await t.eval((p) => window.__ls.writeDoc(p), out);
+  const text = await items(t, out, [1, 2, 3, 4, 5]);
+  for (let i = 0; i < 5; i++) {
+    const words = text[i].map((j) => j[0].trim());
+    const ok = JSON.stringify(words) === '["NEIGHBOR","INVISIBLE"]';
+    rows.push(`${ok ? 'ok  ' : 'FAIL'} scan + OCR | black patch just above a word, ink level ${levels[i]}: ${JSON.stringify(words)}`);
+  }
+  await t.close();
+}
+
+// Á whose letter is under an erase and whose accent still shows above it: it stays
+async function accent({ launch, OUT }, rows) {
+  const t = await launch('test/fixtures/struct_accent.pdf');
+  await addPatches(t, 0, [{ x: 38, y: 171, w: 40, h: 40 }]);
+  const out = OUT + 'p153_accent.pdf';
+  await t.save(out);
+  const got = (await items(t, out, [1]))[0].map((j) => j[0]).join('');
+  rows.push(`${/\u00c1/.test(got) ? 'ok  ' : 'FAIL'} printed | letter under an erase, its accent above it: ${JSON.stringify(got)}`);
+  await t.close();
+}
+
+// typed text in a flattened export, images over some letters
+async function typed({ launch, OUT }, rows) {
+  const t = await launch('test/fixtures/word_letter.pdf');
+  const cases = [['WI', 48, true, 0, 'W'], ['WWI', 26, true, -1.5, 'WW'], ['SMALL', 6, false, 0, 'SM']];
+  await t.eval(async (cases) => {
+    const pg = window.__ls.doc.pages[0];
+    const { familyStyle } = await import('./js/fonts.js');
+    const { newTextObject } = await import('./js/textmodel.js');
+    const { layoutText, runWidth, withBox } = await import('./js/render.js');
+    pg.objects = [];
+    cases.forEach(([text, size, bold, spacing, keep], k) => {
+      const st = { ...familyStyle('Helvetica', bold), size, spacing, color: '#000' };
+      const placed = withBox({ ...newTextObject(330, 560 + k * 70, st), lines: [{ dx: 0, runs: [{ text, style: st }] }] });
+      pg.objects = [...pg.objects, placed];
+      const line = layoutText(placed).lines[0], r = line.runs[0];
+      const edge = line.x + r.x + runWidth({ ...r, text: keep });
+      const c = document.createElement('canvas');
+      c.width = 200;
+      c.height = 200;
+      const g = c.getContext('2d');
+      g.fillStyle = 'white';
+      g.fillRect(0, 0, 200, 200);
+      window.__ls.addImageObject(c, runWidth(r) - runWidth({ ...r, text: keep }) + 4, size * 1.4, { page: pg, x: edge + 0.2, y: line.baseline - size * 1.1 });
+    });
+  }, cases);
+  await t.idle();
+  const out = OUT + 'p153_typed_flat.pdf';
+  await t.save(out, true);
+  // (each case's line: its items, top to bottom as the cases were placed)
+  const lines = new Map();
+  for (const j of (await items(t, out, [1]))[0]) if (j[1] > 300) lines.set(Math.round(j[2]), (lines.get(Math.round(j[2])) || '') + j[0].replace(/\s/g, ''));
+  const byY = [...lines].sort((a, b) => b[0] - a[0]).map((l) => l[1]);
+  for (const [k, [word, size, , , keep]] of cases.entries()) {
+    const got = byY[k] ?? '';
+    rows.push(`${got === keep ? 'ok  ' : 'FAIL'} typed, flattened | ${size} pt ${word}, covered letters under an image: ${JSON.stringify(got)} (want ${JSON.stringify(keep)})`);
+  }
+  await t.close();
+}
+
+export default async (ctx) => {
+  const rows = [];
+  for (const section of [basic, specimens, neighbor, accent, typed]) await section(ctx, rows);
   console.log(rows.join('\n'));
   assert(rows.every((r) => r.startsWith('ok')), rows.filter((r) => !r.startsWith('ok')).length + ' case(s) wrong');
 };

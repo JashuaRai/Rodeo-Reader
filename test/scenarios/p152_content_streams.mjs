@@ -6,7 +6,8 @@
 // `/ABC % comment` + newline + `Do`; an erased word whose operator is split
 // between two streams (not rewritten: reported with its count); a Flate
 // inline image whose compressed bytes hold " EI zzzzz Q Q Q Q " (a hook's
-// output stays where the hook put it).
+// output stays where the hook put it); a form invoked as `q /Fm` in one
+// stream and `Do Q` in the next (not rewritten: reported).
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -35,6 +36,9 @@ export default async ({ launch, OUT }) => {
   // 4. a Flate inline image holding an EI look-alike and Q bytes, with q left open
   const img = deflateSync(Buffer.from(' EI zzzzz Q Q Q Q ' + 'x'.repeat(14)), { level: 0 });
   page(['q 1 0 0 1 100 0 cm q 32 0 0 1 0 0 cm BI /W 32 /H 1 /BPC 8 /CS /G /F /Fl ID ' + img.toString('latin1') + ' EI Q BT /F1 20 Tf 20 600 Td (ORIGINAL) Tj ET']);
+  // 5. a form invocation split between two streams
+  const split = d.context.register(d.context.flateStream('BT /F1 24 Tf 40 600 Td (SPLITFORM) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res() }));
+  page(['q /Fm\n', 'Do Q\n'], { Fm: split });
   const src = TMP + 'p152_streams.pdf';
   writeFileSync(src, await d.save());
 
@@ -42,6 +46,7 @@ export default async ({ launch, OUT }) => {
   await addPatches(t, 0, [{ x: 92, y: 792 - 500 - 22, w: 180, h: 32 }]);
   await addPatches(t, 1, [{ x: 62, y: 792 - 130 - 8, w: 180, h: 46 }]);
   await addPatches(t, 2, [{ x: 66, y: 792 - 600 - 22, w: 160, h: 32 }]);
+  await addPatches(t, 4, [{ x: 34, y: 792 - 600 - 24, w: 160, h: 36 }]);
   await t.eval(async () => {
     const { registerPageExportHook } = await import('./js/exporter.js');
     const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
@@ -77,6 +82,10 @@ print(json.dumps([c.read_bytes().decode('latin1') for c in cs]))`, out);
   }, (await import('node:fs')).readFileSync(out).toString('base64'));
   assert(pj3.includes('KEEPTHREE') && pj3.includes('SPLITWORD'), 'page 3 (pdf.js): ' + pj3);
   assert(warnings.some((w) => /9 erased characters/.test(w)), 'no warning for the split erased word: ' + JSON.stringify(warnings));
+  // 5. the split form invocation is left alone (its form keeps its text), and said
+  const t5 = pageText(out, 5);
+  assert(t5.includes('SPLITFORM'), 'page 5: the split form invocation was rewritten: ' + JSON.stringify(t5));
+  assert(warnings.filter((w) => /9 erased characters/.test(w)).length === 2, 'no warning for the split form invocation: ' + JSON.stringify(warnings));
   // 4. the hook's text is where the hook put it (pdf.js and Poppler)
   // (Poppler's word boxes: pdfminer misreads this inline image in the source already)
   const poppler = (file) => Object.fromEntries([...execFileSync('pdftotext', ['-f', '4', '-l', '4', '-bbox', file, '-']).toString().matchAll(/xMin="([\d.]+)"[^>]*>([^<]+)</g)].map((m) => [m[2], Math.round(+m[1])]));

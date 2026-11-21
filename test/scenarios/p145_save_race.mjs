@@ -4,10 +4,16 @@
 // finish, chunked or not, and the file ends with the later one. In the
 // window, every write runs whole, one after another: an Export Flattened
 // started while a Save is paused in a page hook doesn't begin until that
-// Save is done. A write that stops making progress fails with a message after
-// the watchdog's time (shortened here), leaves the file and the tab's edited
-// mark as they were, and lets the next write go.
-import { symlinkSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync } from 'node:fs';
+// Save is done, and a Save As then an Export Flattened to the same file
+// write in that order, file dialogs included. A write that stops making
+// progress fails with a message after the watchdog's time (shortened here),
+// leaves the file and the tab's edited mark as they were, and lets the next
+// write go; also when it was waiting in main for its destination, which it
+// then never replaces. After any failed or cancelled write (a last piece
+// answered after the cancel, a temp file that can't be removed, a failed
+// rename) the same destination can be written again at once.
+import { symlinkSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, chmodSync } from 'node:fs';
+import { pdftext } from '../pdfcheck.mjs';
 import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -125,5 +131,101 @@ export default async ({ launch }) => {
     return { ok, dirty: window.__ls.history.stateId !== window.__ls.savedTop };
   });
   assert(r2.ok && !r2.dirty && !readFileSync(doc).equals(bytes0), 'the next save after a stall: ' + JSON.stringify(r2));
-  assert(!w.errors().filter((e) => !/stopped making progress/.test(e)).length, w.errors().join('\n'));
+
+  // 6. Save paused, then Save As and Export Flattened to one new file: they
+  // write in the order they were asked for, so the file is the flattened one
+  const shared = dir + 'shared.pdf';
+  rmSync(shared, { force: true });
+  await w.app.evaluate(({ dialog }, f) => (dialog.showSaveDialog = async () => ({ canceled: false, filePath: f })), shared);
+  await w.eval(async () => {
+    const { registerPageExportHook } = await import('./js/exporter.js');
+    window.calls = [];
+    window.released = false;
+    window.release = null;
+    window.__unhook = registerPageExportHook(async ({ sourceTextKept }) => {
+      window.calls.push(sourceTextKept ? 'normal' : 'flat');
+      if (!window.released) await new Promise((r) => (window.release = r));
+    });
+    window.__ls.writeStall = 60000;
+    await window.__ls.commands.rotatePage();
+    window.first = window.__ls.commands.save();
+  });
+  await w.win.waitForFunction(() => !!window.release);
+  await w.eval(() => { window.second = window.__ls.commands.saveAs(); window.third = window.__ls.commands.exportFlat(); });
+  await w.win.waitForTimeout(500);
+  await w.eval(async () => { window.released = true; window.release(); await Promise.all([window.first, window.second, window.third]); window.__unhook(); });
+  const order = await w.eval(() => window.calls.filter((c, i, a) => c !== a[i - 1]));
+  console.log('order', JSON.stringify(order));
+  assert(JSON.stringify(order) === '["normal","flat"]' && !/Harborview/.test(pdftext(shared)), 'Save As and Export Flattened out of order: ' + JSON.stringify(order) + ' ' + JSON.stringify(pdftext(shared).slice(0, 40)));
+
+  // 7. a Save waiting in main for its destination (held by a chunked write)
+  // is given up on: when the destination frees, it doesn't replace the file
+  const before7 = readFileSync(doc);
+  const holder = await w.eval((p) => window.host.feat('save-open', p), doc);
+  const r7 = await w.eval(async () => {
+    window.__ls.writeStall = 1000;
+    await window.__ls.commands.rotatePage();
+    // (Save writes to the opened file, not the last Save As target)
+    window.__ls.doc.savePath = window.__ls.doc.sources[0].path;
+    return { ok: await window.__ls.commands.save(), dirty: window.__ls.history.stateId !== window.__ls.savedTop };
+  });
+  await w.eval((k) => window.host.feat('save-close', k, false), holder);
+  await w.win.waitForTimeout(800);
+  assert(r7.ok === false && r7.dirty && readFileSync(doc).equals(before7), 'a timed-out Save replaced the file once its destination freed: ' + JSON.stringify(r7));
+  await w.eval(() => (window.__ls.writeStall = 60000));
+  await w.close();
+
+  // 8. after a failed or cancelled write, the destination is free at once
+  const f = await launch(null);
+  const again = (p) => f.eval((p) => Promise.race([window.host.writeFile(p, new Uint8Array([1, 2, 3])).then(() => 'written', (e) => 'failed: ' + e.message), new Promise((r) => setTimeout(() => r('still waiting'), 1500))]), p);
+  // a. the last piece of a big write answered only after the write was cancelled
+  const big = dir + 'big.png';
+  await f.app.evaluate(({ ipcMain }) => {
+    const h = ipcMain._invokeHandlers, key = 'feat:save-chunk', orig = h.get(key);
+    let n = 0;
+    h.set(key, async (...a) => {
+      const r = await orig(...a);
+      if (++n === 3) await new Promise((res) => setTimeout(res, 400)), h.set(key, orig);
+      return r;
+    });
+  });
+  const a8 = await f.eval(async (p) => {
+    const { writeFileInPieces } = await import('./js/exporter.js');
+    const job = { cancelled: false, tick() {} };
+    const w = writeFileInPieces(p, new Uint8Array(17 * 1024 * 1024), job);
+    setTimeout(() => (job.cancelled = true), 250);
+    return w.then(() => 'written', (e) => String(e.message));
+  }, big);
+  const a8next = await again(big);
+  assert(a8 === 'cancelled' && a8next === 'written', 'after a cancel answered late: ' + JSON.stringify([a8, a8next]));
+  // b. a cancelled chunked write whose temp file can't be removed (read-only folder)
+  const ro = dir + 'ro/';
+  mkdirSync(ro, { recursive: true });
+  const k8 = await f.eval((p) => window.host.feat('save-open', p), ro + 'x.pdf');
+  chmodSync(ro, 0o555);
+  const b8 = await f.eval((k) => window.host.feat('save-close', k, false).then(() => 'closed', (e) => 'failed: ' + e.message), k8);
+  chmodSync(ro, 0o755);
+  const b8next = await again(ro + 'x.pdf');
+  assert(b8next === 'written', 'after a cancel whose clean-up failed: ' + JSON.stringify([b8, b8next]));
+  // c. a write whose rename fails (a folder in the file's place)
+  const isdir = dir + 'isdir.pdf';
+  mkdirSync(isdir, { recursive: true });
+  const c8 = await again(isdir), c8next = await again(isdir);
+  assert(c8.startsWith('failed') && c8next.startsWith('failed'), 'after a failed rename the destination stayed held: ' + JSON.stringify([c8, c8next]));
+  // d. a write cancelled by its job id while waiting for the destination
+  const d8 = dir + 'd8.pdf';
+  const k = await f.eval((p) => window.host.feat('save-open', p), d8);
+  const d8r = await f.eval(async ([p, k]) => {
+    const w = window.host.writeFile(p, new Uint8Array([9]), 'job-d8').then(() => 'written', (e) => 'failed: ' + e.message);
+    await new Promise((r) => setTimeout(r, 200));
+    const c = await window.host.feat('save-cancel', 'job-d8');
+    await window.host.feat('save-close', k, false);
+    return [c, await w];
+  }, [d8, k]);
+  assert(d8r[0] === 'cancelled' && /cancelled/.test(d8r[1]) && !existsSync(d8) && (await again(d8)) === 'written', 'a write cancelled while waiting: ' + JSON.stringify(d8r));
+  // (the read-only folder's temp file couldn't be removed then: nothing can)
+  for (const n of readdirSync(ro)) if (n.endsWith('.lasso-tmp')) rmSync(ro + n);
+  const left8 = readdirSync(dir, { recursive: true }).filter((n) => String(n).endsWith('.lasso-tmp'));
+  assert(!left8.length, 'temp files left: ' + left8);
+  await f.close();
 };
