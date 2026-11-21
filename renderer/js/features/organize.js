@@ -218,6 +218,7 @@ async function renderCell(c) {
 
 // ---------- selection ----------
 function setSel(pages, a = anchor, f = focus) {
+  closeMenu(); // (a menu opened for other pages, or another cursor, never outlives the change)
   sel = new Set(pages);
   anchor = a;
   focus = f;
@@ -282,18 +283,19 @@ function need() {
   return pages;
 }
 const act = {
-  rotate: async (deg) => {
-    const pages = need();
+  // (`pages`: the ones a menu was opened for, those still in the document; else the selection)
+  rotate: async (deg, list = null) => {
+    const pages = list ? list.filter(inDoc) : need();
     if (pages.length) await ops.rotatePages(pages, deg), showResult(pages);
   },
-  delete: async () => {
-    const pages = need();
+  delete: async (list = null) => {
+    const pages = list ? list.filter(inDoc) : need();
     if (!pages.length) return;
     await ops.deletePages(pages);
     if (doc && !pages.some(inDoc)) setSel([], null, null); // (refused: every page; the selection stays)
   },
-  extract: async () => {
-    const pages = need();
+  extract: async (list = null) => {
+    const pages = list ? list.filter(inDoc) : need();
     if (pages.length) await ops.extractPages(pages);
   },
   // move `pages` into gap g (0..n)
@@ -362,14 +364,16 @@ function menu(x, y, items) {
 function pageMenu(e, p) {
   e.preventDefault();
   if (!sel.has(p)) setSel([p], p, p);
-  const n = ordered().length, s = n > 1 ? `${n} pages` : 'page';
+  // its items act on the pages it was opened for (and the gap after them), whatever happens next
+  const pages = ordered(), after = act.afterSel();
+  const n = pages.length, s = n > 1 ? `${n} pages` : 'page';
   menu(e.clientX, e.clientY, [
-    [`Rotate ${s} right`, () => act.rotate(90)],
-    [`Rotate ${s} left`, () => act.rotate(270)],
-    ['Insert blank page after', () => act.blank(act.afterSel())],
-    ['Insert pages from file after…', () => act.files(act.afterSel())],
-    [`Extract ${s} to a new tab`, () => act.extract()],
-    [`Delete ${s}`, () => act.delete()],
+    [`Rotate ${s} right`, () => act.rotate(90, pages)],
+    [`Rotate ${s} left`, () => act.rotate(270, pages)],
+    ['Insert blank page after', () => act.blank(after)],
+    ['Insert pages from file after…', () => act.files(after)],
+    [`Extract ${s} to a new tab`, () => act.extract(pages)],
+    [`Delete ${s}`, () => act.delete(pages)],
   ]);
 }
 function gapMenu(x, y, g) {

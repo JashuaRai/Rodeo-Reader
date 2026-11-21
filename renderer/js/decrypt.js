@@ -144,7 +144,7 @@ function saslPrep(str) {
   }
   return out.normalize('NFKC');
 }
-const latin1 = (s) => new Uint8Array([...s].map((c) => c.charCodeAt(0) & 255));
+const latin1 = (s) => Uint8Array.from({ length: s.length }, (_, i) => s.charCodeAt(i) & 255); // (per UTF-16 code unit, as pdf.js)
 // pdf.js utf8PasswordToBytes: the string read as UTF-8 bytes if it is that, then Latin-1
 const pdfjsUtf8 = (s) => { try { s = decodeURIComponent(escape(s)); } catch {} return latin1(s); };
 const utf8 = (s) => new TextEncoder().encode(s);
