@@ -35,6 +35,13 @@ export default async ({ launch }) => {
     const wm = await wordsMatchSource(t, new URL('../../' + f, import.meta.url).pathname, page);
     console.log(`${what}: ${wm.words} words, largest start difference ${wm.worst.toFixed(2)} (${wm.at})`);
     assert(wm.worst <= 0.25, `${what}: opened, every word starts where it did in the PDF: ${JSON.stringify(wm)}`);
+    if (what === 'justified Times') {
+      // (the check sees a missing word: drop the last one, then cancel)
+      await t.eval(() => { const ed = window.__ls.editor.active.el, w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT); let n, last; while ((n = w.nextNode())) if (n.data.trim()) last = n; window.__kept = [last, last.data]; const i = last.data.trimEnd().lastIndexOf(' '); last.data = last.data.slice(0, i + 1); });
+      const miss = await wordsMatchSource(t, new URL('../../' + f, import.meta.url).pathname, page);
+      assert(miss.worst === Infinity, 'a dropped word is caught: ' + JSON.stringify(miss).slice(0, 120));
+      await t.eval(() => { const [n, d] = window.__kept; n.data = d; });
+    }
     const lost = await inkLost(t, page, await patchRects(t, page));
     assert(lost < 0.03, `${what}: opened, every original glyph still shown (${(lost * 100).toFixed(1)}% lost)`);
     await t.key('Escape');

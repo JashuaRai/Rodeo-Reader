@@ -1868,7 +1868,19 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       return r;
     }
   };
-  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops));
+  // the click's own keys at a point that holds no editable text any more (an
+  // earlier click's edit moved its text away, or the line there is erased):
+  // a new text box there, as on empty paper; keys are never dropped
+  const newBoxHere = async () => {
+    const base = app.lastTextStyle || defaultTextStyle(page);
+    const { obj } = await newTextLike(page, u.x, u.y, base);
+    app.history.push();
+    page.objects = [...page.objects, obj];
+    refresh(page);
+    editor.open(page, app.views.get(page), obj, { fresh: true });
+    flushTypeAhead(req.ops);
+  };
+  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops, u));
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = live() && hitLine(page, model, u.x, u.y);
@@ -1887,8 +1899,9 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     // back, and the paragraph never reaches past it)
     let refused = false;
     await openNow(async () => {
-      if (textAt()) return openTextObject(page, textAt(), req.ops);
+      if (textAt()) return openTextObject(page, textAt(), req.ops, u);
       const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
+      if (!lines && req.ops.length) return newBoxHere();
       if (!lines) return (refused = !!at || isConsumed(page, ln) || erasedPart(page, ln)), 'none';
       if (!holds(lines)) return 'none';
       app.history.push();
@@ -2329,12 +2342,17 @@ function defaultTextStyle(page) {
 // Its checkpoint is an edit: it waits for earlier edits (the keys typed meanwhile wait in
 // the type-ahead), so Cancel Text only ever rolls back the text edit itself.
 // (in the queue) the editor on a text object as it is now
-function openTextObject(page, o, ops) {
+function openTextObject(page, o, ops, at = null) {
   const cur = o && page.objects.find((x) => x.id === o.id);
   if (!cur || !app.views.get(page)) return;
   app.history.push();
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
+  // the caret where the click was (its keys go there)
+  if (at) {
+    const c = unitsToClient(app.views.get(page), at.x, at.y), r = document.caretRangeFromPoint?.(c.x, c.y);
+    if (r && editor.active.el.contains(r.startContainer)) getSelection().collapse(r.startContainer, r.startOffset);
+  }
   flushTypeAhead(ops);
 }
 function editTextObject(page, o) {

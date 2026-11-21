@@ -219,13 +219,17 @@ print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom']] for w in p.extract_wo
     }
     return out;
   });
-  // each editor word against the source word with the same text nearest to it
+  // the source paragraph: the PDF's words inside the opened box, in reading
+  // order; one editor word for each, same count, same order, same text
+  const box = await t.eval(() => { const o = window.__ls.editor.active.obj; return { x: o.x, y: o.y, w: o.w, h: o.h }; });
+  const para = src.filter(([, x0, top, bottom]) => (top + bottom) / 2 > box.y - 1 && (top + bottom) / 2 < box.y + box.h + 1 && x0 > box.x - 2 && x0 < box.x + box.w + 2)
+    .sort((p, q) => (Math.abs(p[2] - q[2]) > 2 ? p[2] - q[2] : p[1] - q[1]));
+  const a = para.map((w) => w[0]).join(' '), b = ed.map((w) => w.text).join(' ');
+  if (para.length !== ed.length || a !== b) return { worst: Infinity, at: `words differ: ${para.length} in the PDF, ${ed.length} in the editor`, words: ed.length, pdf: a, editor: b };
   let worst = 0, at = null;
-  for (const e of ed) {
-    const cands = src.filter(([text, , top, bottom]) => text === e.text && e.y > top - 2 && e.y < bottom + 2);
-    if (!cands.length) return { worst: Infinity, at: e.text + ' (not in the source)' };
-    const d = Math.min(...cands.map(([, x0]) => Math.abs(x0 - e.x)));
+  ed.forEach((e, i) => {
+    const d = Math.abs(para[i][1] - e.x);
     if (d > worst) (worst = d), (at = e.text);
-  }
+  });
   return { worst, at, words: ed.length };
 }

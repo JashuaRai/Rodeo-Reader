@@ -113,36 +113,35 @@ async function linesFrom(page, items, angle) {
     b.base = hb;
     b.size = big;
   }
+  // (each item on its own: the 0.15 em limit holds at every link of a chain,
+  // so one gap over it ends the chain; a mark slightly overlapping the glyph
+  // before it is attached too)
   for (let changed = true; changed; ) {
     changed = false;
     for (const b of bands) {
-      if (!b.items.length) continue;
-      const items = [...b.items].sort((p, q) => p.x - q.x);
-      // runs of adjacent items in this band
-      const runs = [];
-      for (const it of items.filter((x) => x.str.trim())) {
-        const r = runs.at(-1);
-        if (r && it.x - r.x1 < 0.3 * it.size) (r.items.push(it), (r.x1 = Math.max(r.x1, it.x + it.w)));
-        else runs.push({ items: [it], x0: it.x, x1: it.x + it.w });
-      }
-      for (const run of runs) {
-        const size = Math.max(...run.items.map((it) => it.size)), base = run.items[0].base;
-        const host = bands.find((h) => {
+      for (const it of b.items.filter((x) => x.str.trim())) {
+        const base = it.base, size = it.size;
+        const hosts = bands.filter((h) => {
           if (h === b || !h.items.length || size > 0.85 * h.size) return false;
           const off = Math.abs(h.base - base);
           if (off < 0.15 * h.size || off > 0.6 * h.size) return false;
           if (!(base - 0.85 * size < h.base + 0.25 * h.size && base + 0.25 * size > h.base - 0.85 * h.size)) return false;
           // (glyphs only: pdf.js puts a whitespace item in a gap, it is no edge)
-          const em = h.size, ink = h.items.filter((o) => o.str.trim()), first = Math.min(...ink.map((o) => o.x));
-          const after = ink.some((o) => run.x0 - (o.x + o.w) >= -0.1 * em && run.x0 - (o.x + o.w) <= 0.15 * em);
-          const leading = run.x1 <= first + 0.1 * em && first - run.x1 <= 0.6 * em;
+          const em = h.size, ink = h.items.filter((o) => o.str.trim());
+          const after = ink.some((o) => Math.abs(it.x - (o.x + o.w)) <= 0.15 * em);
+          // at the start of a line segment (nothing of the line ends within
+          // 1.6 em before it): the next glyph of the line within 0.6 em
+          const leading = !ink.some((o) => o.x + o.w <= it.x + 0.15 * em && o.x + o.w > it.x - 1.6 * em)
+            && ink.some((o) => o.x >= it.x + it.w - 0.15 * em && o.x - (it.x + it.w) <= 0.6 * em);
           return after || leading;
         });
+        // two lines qualify: a raised mark belongs to the line below it (a
+        // footnote number sits at the top of its own line), a lowered one to
+        // the line above
+        const host = hosts.sort((p, q) => (base < p.base ? 0 : 1) - (base < q.base ? 0 : 1))[0];
         if (!host) continue;
-        for (const it of run.items) {
-          b.items.splice(b.items.indexOf(it), 1);
-          host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
-        }
+        b.items.splice(b.items.indexOf(it), 1);
+        host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
         changed = true;
       }
     }
@@ -520,7 +519,11 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
 // sees the same lines (the same identities) while it loads.
 export function textModelFor(app, page, opts = {}) {
   page._tmBusy = (page._tmBusy || 0) + 1;
-  const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(() => getTextModel(app, page, opts)).finally(() => page._tmBusy--);
+  const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(async () => {
+    const m = await getTextModel(app, page, opts);
+    await readInk(page, m.lines); // (each line's glyph ink, for wordErased)
+    return m;
+  }).finally(() => page._tmBusy--);
   page._tmChain = run;
   return run;
 }
@@ -583,34 +586,80 @@ export function linesBox(lines) {
 // bring that word back. Words are placed evenly along each run (close enough
 // to tell which words a patch took).
 export function erasedPart(page, ln) {
-  const b = pageBox(ln);
+  if (!ln._ink) return false; // (read with the model: textModelFor)
+  return ln._ink.some((g) => wordErased(page, g.box, g.ink));
+}
+
+// The one rule for "the user erased this text" (the export branch removes
+// text from the saved file by the same rule: point this at its function when
+// the two are joined). `box` is a word's or glyph's box (page units), `ink`
+// the dark pixels of the original render inside it, as page-unit x, y pairs
+// on a half-unit grid. It is erased when at least 60% of that ink lies under
+// the user's pixel edits (their patches, and placed images) where their
+// combined alpha is at least 0.5, or within one pixel of such a spot.
+export function wordErased(page, box, ink) {
+  if (!ink.length) return false;
   const covers = [...page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas), ...page.objects.filter((o) => o.kind === 'image')]
-    .filter((c) => c.x < b.x + b.w && b.x < c.x + c.w && c.y < b.y + b.h && b.y < c.y + c.h);
+    .filter((c) => c.x < box.x + box.w + 1 && box.x - 1 < c.x + c.w && c.y < box.y + box.h + 1 && box.y - 1 < c.y + c.h);
   if (!covers.length) return false;
-  const painted = (px, py) => covers.some((c) => {
-    if (px < c.x || px > c.x + c.w || py < c.y || py > c.y + c.h) return false;
-    if (c.kind !== 'patch') return true;
-    let d = patchPixels.get(c.canvas);
-    if (!d) patchPixels.set(c.canvas, (d = ctxOf(c.canvas).getImageData(0, 0, c.canvas.width, c.canvas.height).data));
-    const X = Math.min(c.canvas.width - 1, Math.floor(((px - c.x) / c.w) * c.canvas.width)), Y = Math.min(c.canvas.height - 1, Math.floor(((py - c.y) / c.h) * c.canvas.height));
-    return d[(Y * c.canvas.width + X) * 4 + 3] > 128;
-  });
-  const runs = ln.runs || [{ text: ln.text, x: ln.x, w: ln.w }];
-  const top = ln.top + 0.25 * (ln.bottom - ln.top), bot = ln.bottom - 0.3 * (ln.bottom - ln.top);
-  for (const r of runs) {
-    const n = r.text.length;
-    for (const m of r.text.matchAll(/\S+/g)) {
-      const x0 = r.x + (r.w * m.index) / n, x1 = r.x + (r.w * (m.index + m[0].length)) / n;
-      let hit = 0, all = 0;
-      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
-        const p = reskew(x0 + ((i + 0.5) / 4) * (x1 - x0), top + (j / 2) * (bot - top), ln.angle);
-        all++;
-        if (painted(p.x, p.y)) hit++;
-      }
-      if (hit / all >= 0.4) return true;
+  // combined alpha of the edits at a page point: 1 - prod(1 - a)
+  const alpha = (px, py) => {
+    let keep = 1;
+    for (const c of covers) {
+      if (px < c.x || px >= c.x + c.w || py < c.y || py >= c.y + c.h) continue;
+      if (c.kind !== 'patch') return 1;
+      let d = patchPixels.get(c.canvas);
+      if (!d) patchPixels.set(c.canvas, (d = ctxOf(c.canvas).getImageData(0, 0, c.canvas.width, c.canvas.height).data));
+      const X = Math.min(c.canvas.width - 1, Math.floor(((px - c.x) / c.w) * c.canvas.width)), Y = Math.min(c.canvas.height - 1, Math.floor(((py - c.y) / c.h) * c.canvas.height));
+      keep *= 1 - d[(Y * c.canvas.width + X) * 4 + 3] / 255;
     }
+    return 1 - keep;
+  };
+  const px = 0.5; // the ink grid
+  let gone = 0;
+  for (let i = 0; i < ink.length; i += 2) {
+    const x = ink[i], y = ink[i + 1];
+    let under = alpha(x, y) >= 0.5;
+    for (let dy = -px; !under && dy <= px; dy += px) for (let dx = -px; !under && dx <= px; dx += px) under = alpha(x + dx, y + dy) >= 0.5;
+    if (under) gone++;
   }
-  return false;
+  return gone / (ink.length / 2) >= 0.6;
+}
+
+// Each glyph's box and original ink (the page as the PDF draws it, at 2 px a
+// unit), kept on its line for wordErased. Horizontal lines; a turned line
+// keeps none (it is judged by isConsumed alone).
+async function readInk(page, lines) {
+  const todo = lines.filter((l) => !l._ink && !l.angle);
+  if (!todo.length) return;
+  const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height;
+  const g = ctxOf(c);
+  for (const ln of todo) {
+    const out = [];
+    const runs = ln.runs || [{ text: ln.text, x: ln.x, w: ln.w, size: ln.size }];
+    for (const r of runs) {
+      const ch = [...r.text], n = ch.length || 1;
+      const y0 = ln.baseline - (r.rise || 0) - (r.size || ln.size) * 0.95, y1 = ln.baseline - (r.rise || 0) + (r.size || ln.size) * 0.3;
+      const X0 = Math.max(0, Math.floor(r.x * s)), X1 = Math.min(W, Math.ceil((r.x + r.w) * s)), Y0 = Math.max(0, Math.floor(y0 * s)), Y1 = Math.min(H, Math.ceil(y1 * s));
+      if (X1 <= X0 || Y1 <= Y0) continue;
+      const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0;
+      // ink: darker than the run's paper (its lightest tenth) by 60 or more
+      const lum = [];
+      for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      const paper = [...lum].sort((p, q) => q - p)[Math.floor(lum.length * 0.1)] ?? 255;
+      ch.forEach((cc, k) => {
+        if (!cc.trim()) return;
+        // glyphs placed evenly along the run (close enough to tell which glyphs an edit took)
+        const gx0 = r.x + (r.w * k) / n, gx1 = r.x + (r.w * (k + 1)) / n;
+        const ink = [];
+        for (let y = Y0; y < Y1; y++) for (let x = Math.max(X0, Math.floor(gx0 * s)); x < Math.min(X1, Math.ceil(gx1 * s)); x++) {
+          if (lum[(y - Y0) * rw + (x - X0)] <= paper - 60) ink.push((x + 0.5) / s, (y + 0.5) / s);
+        }
+        out.push({ box: { x: gx0, y: y0, w: gx1 - gx0, h: y1 - y0 }, ink });
+      });
+    }
+    ln._ink = out;
+  }
 }
 
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
