@@ -3375,9 +3375,11 @@ async function extractPages(pages) {
     const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
     nd.sources = doc.sources.filter((s) => keys.has(s.key));
     const history = new History(nd, onHistory);
-    history.beforePush = () => editor.isOpen && commitText();
+    history.beforePush = () => editor.isOpen && app.doc === nd && commitText(); // (as loadDocument: only this document's editor)
     // savedTop -1: never saved, so closing it asks first
     const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+    // added here, in the slot, not in a later tab request: a close of the original asked
+    // for meanwhile then sees this tab share its reader and keeps it
     tabs.push(t);
     renderTabs();
     return t;
