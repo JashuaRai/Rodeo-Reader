@@ -13,6 +13,9 @@ export async function launch(file, { userData = TMP + 'profile', timeout = 30000
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked
+  // the app's own temp folders go in this checkout's folder too (s25 counts them)
+  env.TMPDIR = TMP + 'sys/';
+  mkdirSync(env.TMPDIR, { recursive: true });
   const args = ['.'];
   if (userData) args.push(`--user-data-dir=${userData}`);
   if (file) args.push(file.startsWith('/') ? file : root + file);
