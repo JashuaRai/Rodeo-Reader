@@ -13,9 +13,12 @@
 // flattened page a typed word goes beside the nearest printed word on its
 // baseline: in its phrase before the printed line below, each in its own
 // blank of a printed line (Pay John before Friday please), with the right
-// column's line it starts, not the left's. On a vector page (typed text is
-// real text) a normal Save writes date, typed before Due left of it, as
-// Due date.
+// column's line it starts, not the left's; a typed line with no printed
+// word on its baseline after the printed line above it. On a vector page
+// (typed text is real text) a normal Save keeps the order typed (date, then
+// Due left of it, reads date Due in Poppler's file order; flattened, Due
+// date), and the painting order with it: an image over an italic word's
+// overhang still covers it.
 // pdftotext (default, -raw, -layout), pdfminer, pdf.js and PDFKit; the 30°
 // line in Poppler's -raw order only (its other modes split angled text into
 // pieces, a real font's too).
@@ -65,6 +68,14 @@ export default async ({ launch, OUT }) => {
   const p5 = s.addPage([500, 500]);
   p5.drawText('Vector page', { x: 35, y: 60, font: sf, size: 14 });
   const dueX = 100 - sw(' ') - sw('Due');
+  // page 6: a vector page, 72 pt italic Proof, an opaque image over its
+  // overhanging f, then a label typed elsewhere
+  s.addPage([500, 500]).drawText('Vector page', { x: 35, y: 30, font: sf, size: 14 });
+  // page 7: printed lines at 55 and 105 from the top, a typed line between
+  const p7 = s.addPage([500, 500]);
+  p7.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  p7.drawText('First printed line', { x: 35, y: 445, font: sf, size: 14 });
+  p7.drawText('Third printed line', { x: 35, y: 395, font: sf, size: 14 });
   const src = TMP + 'p159_source.pdf';
   writeFileSync(src, await s.save());
   const t = await launch(src);
@@ -116,6 +127,23 @@ export default async ({ launch, OUT }) => {
     put(3, 'Urgent', urgent, 416);
     put(4, 'date', 100, 300);
     put(4, 'Due', dueX, 300);
+    put(6, 'Second typed line', 35, 420);
+    // page 6: Proof, then a yellow image over its f, then Earlier label
+    const { cssFont } = await import('./js/fonts.js');
+    const q6 = window.__ls.doc.pages[5], it = { ...familyStyle('Times New Roman', false, true), size: 72, color: '#000' };
+    const proof = withBox({ ...newTextObject(120, 0, it), lines: [{ dx: 0, runs: [{ text: 'Proof', style: it }] }] });
+    proof.y += 137 - layoutText(proof).lines[0].baseline;
+    const P = withBox(proof), c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 736;
+    c.getContext('2d').fillStyle = '#ffdb00';
+    c.getContext('2d').fillRect(0, 0, 128, 736);
+    const ix = P.x + P.w + 2;
+    q6.objects.push(P, { kind: 'image', id: crypto.randomUUID(), x: ix, y: 55, w: 16, h: 92, canvas: c });
+    const lab = withBox({ ...newTextObject(35, 0, r), lines: [{ dx: 0, runs: [{ text: 'Earlier label', style: r }] }] });
+    lab.y += 60 - layoutText(lab).lines[0].baseline;
+    q6.objects.push(withBox(lab));
+    window.__p159img = ix;
   }, [printedEnd, blanks, urgent, dueX]);
   await t.idle();
   // (mixed sizes and the angled line: not in Poppler's default and -layout
@@ -159,8 +187,10 @@ print(json.dumps(extract_text(sys.argv[1])))`, out).split('\n').map((l) => l.rep
     // word in its own blank on page 3; on page 4 with the right column's
     // line, not the left's); page 5, a vector page, in both outputs: date
     // typed before Due reads Due date
-    for (const [n, phrase, lineOnly] of [[2, 'Printed total Footnote', 'Printed total'], [3, 'Pay John before Friday please', 'Pay John before Friday please'], [4, 'Urgent response needed', 'Urgent response needed'], [5, 'Due date', 'Due date']]) {
-      if (n < 5 && !fl) continue;
+    // (page 5 in a normal Save: in the order typed, date Due, in Poppler's
+    // file order; page 7 flattened: the typed line between the printed ones)
+    for (const [n, phrase, lineOnly] of [[2, 'Printed total Footnote', 'Printed total'], [3, 'Pay John before Friday please', 'Pay John before Friday please'], [4, 'Urgent response needed', 'Urgent response needed'], [5, fl ? 'Due date' : 'date Due', 'Due date'], [7, 'First printed line Second typed line Third printed line', 'Second typed line']]) {
+      if (n !== 5 && !fl) continue;
       const page = {
         'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', String(n), '-l', String(n), out, '-']).toString()),
         pdfminer: py(`import sys,json
@@ -177,11 +207,32 @@ print(json.dumps(extract_text(sys.argv[1],page_numbers=[int(sys.argv[2])-1])))`,
       };
       console.log(name, 'page', n, JSON.stringify(page));
       for (const [reader, text] of Object.entries(page)) {
+        if (!fl && reader !== 'pdftotext -raw') continue;
         const ok = Array.isArray(text) ? text.includes(lineOnly) : text.includes(phrase);
         if (!ok) bad.push(`${name} page ${n}, ${reader}: not "${Array.isArray(text) ? lineOnly : phrase}"`);
       }
     }
   }
+  // page 6, normal Save: the image still covers the italic f's overhang,
+  // as the app shows it (typed objects are painted in the order made)
+  const ink = await t.eval(async (b64) => {
+    const { openPdf, renderRegion } = await import('./js/pdfengine.js');
+    const { renderComposite } = await import('./js/render.js');
+    const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const scale = 8, x = window.__p159img, rect = { x: Math.ceil(x * scale + 2) / scale, y: 60, w: 10, h: 80 };
+    const saved = await renderRegion(await pdf.getPage(6), { scale, rect });
+    const shown = await renderComposite(window.__ls.doc.pages[5], scale);
+    const dark = (c, x, y, w, h) => {
+      const d = c.getContext('2d').getImageData(x, y, w, h).data;
+      let n = 0;
+      for (let p = 0; p < d.length; p += 4) if (d[p] < 110 && d[p + 1] < 110) n++;
+      return n;
+    };
+    await pdf.loadingTask.destroy();
+    return { shown: dark(shown, rect.x * scale, rect.y * scale, saved.width, saved.height), saved: dark(saved, 0, 0, saved.width, saved.height) };
+  }, readFileSync(OUT + 'p159_normal.pdf').toString('base64'));
+  console.log('page 6 image interior, dark pixels', JSON.stringify(ink));
+  if (ink.saved !== ink.shown) bad.push(`normal page 6: ${ink.saved} dark pixels inside the image, the app shows ${ink.shown}`);
   console.log(bad.join('\n') || 'every phrase with its spaces, in every reader');
   assert(!bad.length, bad.length + ' phrase(s) misread');
   assert(!t.errors().length, t.errors().join('\n'));

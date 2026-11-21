@@ -2132,7 +2132,8 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
 // text in reading order: the typed words by line (a baseline, in its own
 // direction, whatever object each word is in, along it, lines top to
 // bottom), each word beside the nearest of the page's own words on its
-// baseline, on the side it lies (else at the end). A space
+// baseline, on the side it lies; a line with none of them after the last
+// word of their nearest line above it (or before their first). A space
 // glyph goes over the gap between two words of a line: within an object's
 // line where only whitespace stands between them; between objects, or a
 // typed word and the page's own, whenever the next goes on along the same
@@ -2173,7 +2174,17 @@ function textLayerOps(words, font, fontName, own = []) {
   const seq = [...own], tail = [];
   for (const L of lines) for (const w of L) {
     const on = own.filter((p) => sameLine(p, w));
-    if (!on.length) { tail.push(w); continue; }
+    if (!on.length) {
+      // (a line with none of them: after the last word of the nearest line
+      // of theirs above it, or before their first; none that way up: last)
+      const up = own.filter((p) => dot(p.dir, w.dir) > 0.999);
+      if (!up.length) { tail.push(w); continue; }
+      const near = up.filter((p) => p.b > w.b).reduce((m, p) => (!m || p.b < m.b ? p : m), null);
+      let i = near ? Math.max(...seq.map((q, k) => (q.src && sameLine(q, near) ? k : -1))) + 1 : seq.indexOf(up[0]);
+      while (seq[i] && !seq[i].src && (seq[i].b > w.b || (sameLine(seq[i], w) && seq[i].a < w.a))) i++;
+      seq.splice(i, 0, w);
+      continue;
+    }
     const gap = (p) => (p.a < w.a ? dot([w.s[0] - p.e[0], w.s[1] - p.e[1]], w.dir) : dot([p.s[0] - w.e[0], p.s[1] - w.e[1]], w.dir));
     const p = on.reduce((m, q) => (Math.abs(gap(q)) < Math.abs(gap(m)) ? q : m));
     let i = seq.indexOf(p);
@@ -3177,37 +3188,6 @@ function pixelRuns(m, w, h) {
   return out;
 }
 
-// Typed text saved as real text, in reading order (first baselines top to
-// bottom, then left to right) rather than the order it was made in, so a
-// reader that follows the file reads date typed before Due left of it as
-// "Due date": only when that changes nothing visible, when none of them is
-// turned and none overlaps another or anything drawn after the first of
-// them; else `overlays` as they are.
-function readingOrder(overlays) {
-  const slots = overlays.map((ov, i) => (ov.real ? i : -1)).filter((i) => i >= 0);
-  if (slots.length < 2) return overlays;
-  // (text by its lines: from a size above each baseline to 0.3 of one below,
-  // along its width; anything else by its bounds)
-  const box = (ov) => {
-    if (ov.obj?.kind !== 'text' || (ov.obj.rot || 0) % 360) return [ov.rect];
-    return layoutText(ov.obj).lines.filter((l) => l.runs.some((r) => r.text?.trim())).map((l) => {
-      const z = Math.max(...l.runs.map((r) => r.style.size));
-      return { x: l.x, y: l.baseline - z, w: l.width, h: 1.3 * z };
-    });
-  };
-  const hit = (A, B) => A.some((a) => B.some((b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h));
-  const rest = overlays.slice(slots[0]).map((ov) => [ov, box(ov)]);
-  if (!slots.every((i) => !((overlays[i].obj.rot || 0) % 360) && rest.every(([ov, b]) => ov === overlays[i] || !hit(rest.find(([o]) => o === overlays[i])[1], b)))) return overlays;
-  const key = (ov) => {
-    const ln = layoutText(ov.obj).lines.find((l) => l.runs.some((r) => r.text?.trim()));
-    return ln ? [ln.baseline, ln.x, Math.max(...ln.runs.map((r) => r.style.size))] : [ov.rect.y, ov.rect.x, 0];
-  };
-  const sorted = slots.map((i) => [overlays[i], key(overlays[i])]).sort(([, a], [, b]) => (Math.abs(a[0] - b[0]) < 0.1 * Math.max(a[2], b[2]) ? a[1] - b[1] : a[0] - b[0]));
-  const out = [...overlays];
-  slots.forEach((i, k) => (out[i] = sorted[k][0]));
-  return out;
-}
-
 // The page's edits in stacking order, in one content stream: real text as its
 // operators (unless one of its fonts failed), everything else as images, and
 // an invisible Helvetica text layer over text drawn as a picture.
@@ -3217,7 +3197,6 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   // (a vector page needs no ring: what an erase covers is taken out of it,
   // and a ring would only redraw its neighbours as pictures)
   const scan = overlays.some((ov) => ov.layer) && mayHaveRaster(out, pg);
-  overlays = readingOrder(overlays);
   for (const ov of overlays) {
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
     const { canvas, rect: r, clip } = ov.real ? objectRaster(ov.obj, page) : ov.layer && scan ? await ringed(page, ov.layer) : ov;
