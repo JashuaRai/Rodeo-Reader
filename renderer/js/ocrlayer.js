@@ -262,16 +262,26 @@ function contentText(out, pg) {
     return null;
   }
 }
-// how many text-show operators the page's own content has (null: can't read it)
-export function pageShows(out, pg) {
+// The page's own content as Save sees it: how many text-shows, how often each XObject is
+// drawn, whether there's an inline image (null: can't read it)
+export function pageInfo(out, pg) {
   const s = contentText(out, pg);
-  return s == null ? null : contentOps(s).filter((o) => SHOWS.has(o.op)).length;
+  if (s == null) return null;
+  const ops = contentOps(s), dos = new Map();
+  for (const o of ops) {
+    if (o.op !== 'Do') continue;
+    const name = /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(s.slice(o.start, o.end))?.[1];
+    if (name) dos.set(name, (dos.get(name) || 0) + 1);
+  }
+  return { shows: ops.filter((o) => SHOWS.has(o.op)).length, dos, inline: ops.some((o) => o.op === 'BI' || o.op === 'ID') };
 }
 
 // Make room for ours: returns false when the content can't be read (nothing is written).
-// With `strip`, the page's text-show operators are dropped whole (callers check that
-// all of them are invisible and in this content); every other operator stays as it is.
-function prepare(out, pg, strip) {
+// With `strip` (Redo, checked by the caller), the page's text-show operators and the
+// `Do` of each form in `drop` go whole; every other operator stays as it is. Content
+// with an inline image is wrapped for the worst case (its data can hold bytes that look
+// like q and Q): one q for every Q, and as many Q after as there are q.
+function prepare(out, pg, strip, drop = []) {
   const ctx = out.context;
   let s = contentText(out, pg);
   if (s == null) return false;
@@ -280,33 +290,39 @@ function prepare(out, pg, strip) {
   if (strip) {
     const parts = [];
     let last = 0;
-    for (const o of ops) if (SHOWS.has(o.op)) parts.push(s.slice(last, o.start)), (last = o.end);
+    for (const o of ops) {
+      const gone = SHOWS.has(o.op) || (o.op === 'Do' && drop.includes(/\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(s.slice(o.start, o.end))?.[1]));
+      if (gone) parts.push(s.slice(last, o.start)), (last = o.end);
+    }
     parts.push(s.slice(last));
     s = parts.join('');
     ops = contentOps(s);
     list = [ctx.register(ctx.flateStream(bytesOf(s)))];
   }
   let depth = 0, low = 0, inText = false;
+  const inline = ops.some((o) => o.op === 'BI' || o.op === 'ID');
+  const qs = ops.filter((o) => o.op === 'q').length, Qs = ops.filter((o) => o.op === 'Q').length;
   for (const o of ops) {
     if (o.op === 'q') depth++;
     else if (o.op === 'Q') low = Math.min(low, --depth);
     else if (o.op === 'BT') inText = true;
     else if (o.op === 'ET') inText = false;
   }
-  const lead = 1 - low; // q's ahead of the content: never all popped by it
+  const lead = inline ? 1 + Qs : 1 - low; // q's ahead of the content: never all popped by it
+  const tail = inline ? lead + qs : lead + depth;
   const before = ctx.register(ctx.flateStream('q\n'.repeat(lead)));
-  const after = ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(lead + depth)}`));
+  const after = ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(tail)}`));
   pg.node.set(PDFName.of('Contents'), ctx.obj([before, ...list, after]));
   return true;
 }
 
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
-// (invisible) text-shows go first.
-export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip = false }) {
+// (invisible) text-shows and the `Do` of the forms in `drop` go first.
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip = false, drop = [] }) {
   const has = lines.some((l) => l.words.length);
   if (!has && !strip) return;
-  if (!prepare(out, pg, strip) || !has) return;
+  if (!prepare(out, pg, strip, drop) || !has) return;
   let font = fontCache.get('lasso-ocr');
   if (!font) fontCache.set('lasso-ocr', (font = glyphlessFont(out)));
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));

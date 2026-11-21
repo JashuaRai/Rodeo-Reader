@@ -5,6 +5,7 @@
 // worker (features/ocr.js).
 //   { type: 'open', key, bytes }                -> { id, ok }
 //   { type: 'page', key, index, id }            -> { id, page } (PDF user space, see `analyze`)
+//   { type: 'redo', key, index, id }             -> { id, info } (see redoInfo)
 //   { type: 'close', key }
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 
@@ -171,6 +172,75 @@ function analyze(doc, index) {
   return out;
 }
 
+// What Redo needs to know to replace a page's old invisible layer (features/ocr.js
+// replaceable): the page's own content (decoded, joined), whether it has inline images,
+// and for each form XObject its content draws: how often, whether it holds only
+// invisible text (no painting, a `3 Tr` before every show) and its show count, and
+// whether anything else in the file refers to the same form (another page's resources,
+// a form's, or this page's twice).
+const PAINT = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'S', 's', 'sh', 'Do', 'BI', 'm', 'l', 'c', 'v', 'y', 'h', 're', 'n', 'W', 'W*', 'd0', 'd1']);
+const SHOW_OPS = new Set(['Tj', 'TJ', "'", '"']);
+const TEXT_OK = new Set(['BT', 'ET', 'Tf', 'Tr', 'Tm', 'Td', 'TD', 'T*', 'TL', 'Tc', 'Tw', 'Tz', 'Ts', 'q', 'Q', 'cm', 'gs', 'BMC', 'BDC', 'EMC', 'MP', 'DP', 'g', 'G', 'rg', 'RG', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN', 'ri', 'i', 'w', 'J', 'j', 'M', 'd', ...SHOW_OPS]);
+let refUse = null; // doc -> Map(ref string -> count of XObject entries pointing at it)
+function uses(doc) {
+  if (refUse?.doc === doc) return refUse;
+  const map = new Map(), seen = new Set();
+  const visit = (res) => {
+    const xo = res?.lookupMaybe?.(N('XObject'), PDFDict);
+    if (!xo || seen.has(xo)) return;
+    seen.add(xo);
+    for (const [, v] of xo.entries()) {
+      map.set(String(v), (map.get(String(v)) || 0) + 1);
+      const f = doc.context.lookup(v);
+      if (f instanceof PDFStream && String(f.dict.get(N('Subtype'))) === '/Form') visit(f.dict.lookupMaybe(N('Resources'), PDFDict));
+    }
+  };
+  const shared = new Map(); // a Resources dictionary several pages use (inherited)
+  for (const p of doc.getPages()) {
+    const r = p.node.Resources();
+    shared.set(r, (shared.get(r) || 0) + 1);
+    visit(r);
+  }
+  refUse = { doc, map, shared };
+  return refUse;
+}
+function redoInfo(doc, index) {
+  const page = doc.getPage(index).node;
+  const contents = page.get(N('Contents'));
+  const refs = contents instanceof PDFArray ? contents.asArray() : doc.context.lookup(contents) instanceof PDFArray ? doc.context.lookup(contents).asArray() : contents ? [contents] : [];
+  const content = refs.map((r) => streamText(doc, r)).join('\n');
+  let inline = false, shows = 0;
+  const dos = new Map();
+  run(content, (op, a) => {
+    if (op === 'BI') inline = true;
+    else if (SHOW_OPS.has(op)) shows++;
+    else if (op === 'Do') {
+      const name = a.find((v) => v?.name)?.name;
+      if (name) dos.set(name, (dos.get(name) || 0) + 1);
+    }
+  });
+  const xo = page.Resources()?.lookupMaybe(N('XObject'), PDFDict);
+  const forms = {};
+  for (const [name, n] of dos) {
+    const ref = xo?.get(N(name));
+    const f = doc.context.lookup(ref);
+    if (!(f instanceof PDFStream) || String(f.dict.get(N('Subtype'))) !== '/Form') continue;
+    let fs = '', ok = true, fshows = 0, tr = null;
+    try { fs = latin1(decodePDFRawStream(f).decode()); } catch { ok = false; }
+    const trs = [];
+    run(fs, (op, a) => {
+      if (!TEXT_OK.has(op)) ok = false;
+      if (op === 'q') trs.push(tr);
+      else if (op === 'Q') tr = trs.length ? trs.pop() : tr;
+      else if (op === 'Tr') tr = a.filter((v) => typeof v === 'number').at(-1) ?? null;
+      else if (SHOW_OPS.has(op)) fshows++, tr !== 3 && (ok = false);
+    });
+    const u = uses(doc);
+    forms[name] = { draws: n, shows: fshows, invisibleOnly: ok, elsewhere: (u.map.get(String(ref)) || 0) > 1 || (u.shared.get(page.Resources()) || 0) > 1 };
+  }
+  return { content, inline, shows, forms };
+}
+
 self.onmessage = async (e) => {
   const m = e.data;
   try {
@@ -189,6 +259,8 @@ self.onmessage = async (e) => {
       docs.set(m.key, Promise.resolve(doc));
       // (an encrypted file's streams can't be read here: the caller asks pdf.js instead)
       self.postMessage({ id: m.id, ok: true, encrypted: doc.isEncrypted });
+    } else if (m.type === 'redo') {
+      self.postMessage({ id: m.id, info: redoInfo(await docs.get(m.key), m.index) });
     } else if (m.type === 'page') {
       self.postMessage({ id: m.id, page: analyze(await docs.get(m.key), m.index) });
     } else if (m.type === 'close') docs.delete(m.key);

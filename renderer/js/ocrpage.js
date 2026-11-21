@@ -11,7 +11,7 @@
 //   words whose ink they cover (inkHidden). Results live while some state the undo
 //   history can still reach has their pixels.
 import { Page } from './model.js';
-import { renderRegion, textContent, baseViewport } from './pdfengine.js';
+import { renderRegion, textContent, baseViewport, fontObject, OPS } from './pdfengine.js';
 import { drawLayers, drawObject, paintBounds } from './render.js';
 import { makeCanvas } from './raster.js';
 
@@ -19,9 +19,9 @@ let ids = 0;
 
 // `reachable`: the layer arrays of every state the page's undo history can reach (the
 // current one included); results none of them can show again are let go
-export function addResult(page, raw, layers, { redo = false, replaces = false, shows = null, reachable = null } = {}) {
+export function addResult(page, raw, layers, { redo = false, replaces = false, shows = null, drop = [], reachable = null } = {}) {
   const base = new Set(layers);
-  const R = { id: ++ids, raw, base, redo, replaces, shows, views: new WeakMap(), prov: new WeakMap() };
+  const R = { id: ++ids, raw, base, redo, replaces, shows, drop, views: new WeakMap(), prov: new WeakMap() };
   const same = (r) => r.base.size === base.size && [...r.base].every((l) => base.has(l));
   let rs = [...(page._ocr?.results || []).filter((r) => !same(r)), R];
   if (reachable) {
@@ -49,17 +49,19 @@ const slot = (map, layers) => {
   return m;
 };
 
-// `page.ocr`: the exact view once computed for these layers and objects, else a
-// provisional one that drops every word a fresh layer paints over at all, or an
-// object covers (never keeps hidden text).
+// `page.ocr`: the exact view once computed for these layers, else a provisional one
+// that drops every word a fresh layer paints over at all (never keeps removed text).
+// Objects placed on top (images, signatures, text boxes, a dropped piece) don't remove
+// words: see "What removes text" in docs/ARCHITECTURE.md.
+const NO_OBJECTS = [];
 Object.defineProperty(Page.prototype, 'ocr', {
   configurable: true,
   get() {
     const R = current(this);
     if (!R) return undefined;
-    const layers = this.layers, objects = this.objects || [];
-    let v = slot(R.views, layers).get(objects) || slot(R.prov, layers).get(objects);
-    if (!v) slot(R.prov, layers).set(objects, (v = provisional(R, layers, objects)));
+    const layers = this.layers;
+    let v = slot(R.views, layers).get(NO_OBJECTS) || R.prov.get(layers);
+    if (!v) R.prov.set(layers, (v = provisional(R, layers)));
     return v;
   },
   set(v) {
@@ -114,15 +116,15 @@ function paintsIn(l, w) {
   }
   return false;
 }
-function provisional(R, layers, objects) {
-  const fresh = freshOf(R, layers), boxes = objects.map(paintBounds);
-  if (!fresh.length && !boxes.length) return view(R, R.raw.lines, []);
-  return filterLines(R, (w) => fresh.some((l) => touches(w, l) && paintsIn(l, w)) || boxes.some((b) => touches(w, b)));
+function provisional(R, layers) {
+  const fresh = freshOf(R, layers);
+  if (!fresh.length) return view(R, R.raw.lines, []);
+  return filterLines(R, (w) => fresh.some((l) => touches(w, l) && paintsIn(l, w)));
 }
 
-// The exact view of R under `layers` and `objects` (cached): words whose own ink fresh
-// layers or objects hide go.
-export async function exactView(page, R, layers = page.layers, objects = page.objects || []) {
+// The exact view of R under `layers` (cached): words whose original ink fresh layers
+// hide go. `objects` too, for a flattened file only (it bakes them into the picture).
+export async function exactView(page, R, layers = page.layers, objects = NO_OBJECTS) {
   let v = slot(R.views, layers).get(objects);
   if (v) return v;
   const fresh = freshOf(R, layers), boxes = objects.map(paintBounds);
@@ -138,17 +140,14 @@ export async function exactView(page, R, layers = page.layers, objects = page.ob
   return v;
 }
 
-// For each box in `boxes` (page units): is its ink hidden by `fresh` layers and then
-// `objects` (drawn over them, as on screen and in the saved page), over the page's
-// pixels with `base` layers? The exporter's rule for invisible text
-// (hiddenGlyphs, same thresholds): ink is what differs from the dominant colour around
-// the box in the pixels it was read from; it's hidden when under 15% of that ink still
-// shows, or, with no ink in it, when the cover hides 90% of the box. An ink pixel shows
-// while, with the fresh layers drawn, it still stands out from that colour (judged on
-// the result, not on the layers' alpha: an erase that paints paper over exactly the
-// ink, a magic-wand mask partly transparent once resampled, hides it; a layer that
-// repaints the same ink doesn't), and no object paints over it at half opacity or
-// more (an opaque image or a new text run hides it, a translucent highlight doesn't).
+// For each box in `boxes` (page units): is its ink gone once `fresh` layers (and, for
+// a flattened file, `objects`) are drawn over the page's pixels with `base` layers?
+// The exporter's thresholds for invisible text (hiddenGlyphs): the box's ink is what
+// differs from the dominant colour around it in the pixels it was read from; the word
+// is gone when under 15% of that ink still shows, or, with no ink in its box, when the
+// cover hides 90% of it. An ink pixel "still shows" only while it still looks like the
+// original ink: paper painted over it, a patch of anything else (an image the remove
+// brush baked into pixels), all hide it, whatever their alpha after resampling.
 export async function inkHidden(page, boxes, base, fresh, objects = []) {
   if (!boxes.length) return [];
   const pad = Math.max(2, Math.max(...boxes.map((b) => Math.min(b.w, b.h))) * 0.6);
@@ -179,14 +178,8 @@ export async function inkHidden(page, boxes, base, fresh, objects = []) {
     for (const o of objs) drawObject(ctx, o, s);
     ctx.restore();
   };
-  draw(g, fresh, []);
+  draw(g, fresh, objects);
   const now = g.getImageData(0, 0, W, H).data;
-  // the objects' own paint (an image, a text run, a signature) over the words
-  const oc = makeCanvas(W, H);
-  const og = oc.getContext('2d', { willReadFrequently: true });
-  draw(og, [], objects);
-  const over = og.getImageData(0, 0, W, H).data;
-  oc.width = oc.height = 0;
   const ac = makeCanvas(W, H);
   const ag = ac.getContext('2d', { willReadFrequently: true });
   draw(ag, fresh, objects);
@@ -221,15 +214,16 @@ export async function inkHidden(page, boxes, base, fresh, objects = []) {
     const span = Math.min(b.w, b.h), e = span * 0.5;
     const win = px({ x0: b.x - e, x1: b.x + b.w + e, y0: b.y - e, y1: b.y + b.h + e });
     const was = ground(img, ...win);
+    // (the original ink pixel, within twice the paper's noise, at least 40 levels)
+    const tol = Math.max(40, 2 * was.thr);
+    const same = (i) => Math.max(Math.abs(now[i] - img[i]), Math.abs(now[i + 1] - img[i + 1]), Math.abs(now[i + 2] - img[i + 2])) <= tol;
     const [gx0, gx1, gy0, gy1] = px({ x0: b.x, x1: b.x + b.w, y0: b.y, y1: b.y + b.h });
     let all = 0, cov = 0, ink = 0, shown = 0;
     for (let y = gy0; y < gy1; y++) for (let x = gx0; x < gx1; x++) {
       const i = (y * W + x) * 4;
       all++;
       if (alpha[i + 3] === 255) cov++;
-      // ink still shows: it stands out from the paper with the layers drawn, and no
-      // object paints over it at half opacity or more
-      if (was.dist(i) > was.thr) ink++, was.dist(i, now) > was.thr && over[i + 3] < 128 && shown++;
+      if (was.dist(i) > was.thr) ink++, same(i) && shown++;
     }
     if (ink < Math.max(4, 0.01 * all)) return all > 0 && cov >= 0.9 * all;
     return shown < Math.max(3, 0.15 * ink);
@@ -285,6 +279,89 @@ export async function sourceLines(page) {
   return out;
 }
 
+// The page's own words with their real glyph positions and whether they're painted,
+// from pdf.js's operator list (unicode and advance of every glyph, the text state and
+// the CTM, forms included, annotations not): OCR-shaped lines in page units, one per
+// text-show, each { ..., vis }. For the text of flattened pages, where every glyph must
+// land where it's drawn.
+export async function pageWords(page) {
+  if (page.source.type !== 'pdf') return [];
+  const pp = page.pdfPage, O = OPS;
+  const ol = await pp.getOperatorList();
+  const vp = baseViewport(pp);
+  const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+  let st = { ctm: [1, 0, 0, 1, 0, 0], tr: 0, font: null, fs: 1, tc: 0, tw: 0, th: 1, rise: 0, tl: 0 };
+  const stack = [];
+  let tm = [1, 0, 0, 1, 0, 0], tlm = tm, annots = 0;
+  const lines = [];
+  for (let i = 0; i < ol.fnArray.length; i++) {
+    const fn = ol.fnArray[i], a = ol.argsArray[i];
+    if (fn === O.beginAnnotation) annots++;
+    else if (fn === O.endAnnotation) annots--;
+    if (annots) continue;
+    if (fn === O.save) stack.push({ ...st });
+    else if (fn === O.restore) st = stack.pop() || st;
+    else if (fn === O.paintFormXObjectBegin) stack.push({ ...st }), a?.[0]?.length === 6 && (st = { ...st, ctm: mul(a[0], st.ctm) });
+    else if (fn === O.paintFormXObjectEnd) st = stack.pop() || st;
+    else if (fn === O.transform) st = { ...st, ctm: mul(a, st.ctm) };
+    else if (fn === O.setFont) st = { ...st, font: a[0], fs: a[1] || 1 };
+    else if (fn === O.setTextRenderingMode) st = { ...st, tr: a[0] };
+    else if (fn === O.setCharSpacing) st = { ...st, tc: a[0] };
+    else if (fn === O.setWordSpacing) st = { ...st, tw: a[0] };
+    else if (fn === O.setHScale) st = { ...st, th: a[0] / 100 };
+    else if (fn === O.setTextRise) st = { ...st, rise: a[0] };
+    else if (fn === O.setLeading) st = { ...st, tl: a[0] };
+    else if (fn === O.beginText) tm = tlm = [1, 0, 0, 1, 0, 0];
+    else if (fn === O.setTextMatrix) tm = tlm = [...(a[0]?.length === 6 ? a[0] : a)];
+    else if (fn === O.moveText || fn === O.setLeadingMoveText) {
+      if (fn === O.setLeadingMoveText) st = { ...st, tl: -a[1] };
+      tm = tlm = mul([1, 0, 0, 1, a[0], a[1]], tlm);
+    } else if (fn === O.nextLine) tm = tlm = mul([1, 0, 0, 1, 0, -st.tl], tlm);
+    else if (fn === O.showText && Array.isArray(a?.[0])) {
+      const f = fontObject(pp, st.font);
+      if (f?.vertical) continue;
+      const fm = f?.fontMatrix?.[0] || 0.001, asc = f?.ascent || 0.8, desc = f?.descent || -0.2;
+      const m = mul(tm, st.ctm);
+      const P = (x, y) => vp.convertToViewportPoint(...[m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+      const top = asc * st.fs + st.rise, bot = desc * st.fs + st.rise;
+      const box = (x0, x1) => {
+        const pts = [P(x0, top), P(x1, top), P(x1, bot), P(x0, bot)];
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), pts };
+      };
+      let pen = 0, start = null, txt = '', end = 0;
+      const words = [];
+      const flush = () => {
+        if (txt) words.push({ text: txt, ...box(start, end) });
+        (txt = ''), (start = null);
+      };
+      for (const g of a[0]) {
+        if (typeof g === 'number') {
+          pen -= (g / 1000) * st.fs * st.th;
+          continue;
+        }
+        if (!g) continue;
+        const adv = ((g.width || 0) * fm * st.fs + st.tc + (g.isSpace ? st.tw : 0)) * st.th;
+        if (g.isSpace || !g.unicode?.trim()) flush();
+        else {
+          if (start == null) start = pen;
+          txt += g.unicode;
+          end = pen + adv;
+        }
+        pen += adv;
+      }
+      flush();
+      tm = mul([1, 0, 0, 1, pen, 0], tm);
+      if (!words.length) continue;
+      const lb = box(Math.min(...words.map((w) => 0)), pen);
+      for (const w of words) delete w.pts;
+      const [tl, tr, br, bl] = lb.pts;
+      lines.push({ text: words.map((w) => w.text).join(' '), x: lb.x, y: lb.y, w: lb.w, h: lb.h, quad: [...tl, ...tr, ...br, ...bl], words, vis: st.tr !== 3 && st.tr !== 7 });
+    }
+  }
+  return lines;
+}
+
 // pdf.js keeps a page's decoded images until cleanup(); pages off screen let theirs go
 export const onScreen = new Set();
 export function release(page) {
@@ -336,6 +413,14 @@ export function releaseMakeup() {
   for (const c of calls.values()) c.reject(new Error('cancelled'));
   calls.clear();
   opened.clear();
+}
+
+// what Redo needs to know about the page's own content (ocrscan-worker.js redoInfo),
+// or null when the worker can't read the file
+export async function redoInfo(page) {
+  if (page.source.type !== 'pdf') return null;
+  if ((await openSource(page).catch(() => ({ encrypted: true }))).encrypted) return null;
+  return (await call({ type: 'redo', key: page.source.key, index: page.index })).info;
 }
 
 export async function makeup(page) {

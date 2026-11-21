@@ -2,8 +2,8 @@
 // show is invisible and in the page's own content (removed with a real tokenizer,
 // nothing else touched); other pages keep it and the user is told. The layer runs
 // from the page's initial graphics state whatever the content leaves behind (excess
-// Q). Words under an opaque object (a placed image) are not saved. A flattened Redo
-// page carries only the new result.
+// Q). Words under an object placed on top stay in a normal Save and go in a flattened
+// one. A flattened Redo page carries the new result and the page's visible text.
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -18,12 +18,15 @@ function fixture() {
   py(`import sys,json,pikepdf
 src=pikepdf.open(sys.argv[1]); out=pikepdf.new()
 F=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica)
+s0=src.pages[0]
+C0=b''.join(x.read_bytes() for x in s0.Contents) if isinstance(s0.Contents, pikepdf.Array) else s0.Contents.read_bytes()
 def page(extra, forms=None):
+    # each page: the scan content plus its extra, and Resources of its own
     out.pages.append(src.pages[0]); p=out.pages[-1]
-    c=b''.join(x.read_bytes() for x in p.Contents) if isinstance(p.Contents, pikepdf.Array) else p.Contents.read_bytes()
-    p.Contents=out.make_stream(c+b'\\n'+extra)
-    p.Resources.Font=pikepdf.Dictionary(F1=F)
-    if forms: p.Resources.XObject.update(forms)
+    p.Contents=out.make_stream(C0+b'\\n'+extra)
+    xo=pikepdf.Dictionary({k: v for k, v in p.Resources.XObject.items()})
+    if forms: xo.update(forms)
+    p.Resources=pikepdf.Dictionary(XObject=xo, Font=pikepdf.Dictionary(F1=F))
 # 1: an old invisible layer of stale words only (Redo replaces it); 2: old invisible
 # words, then 0 % comment / Tr and a visible word (keeps); 3: an invisible show then a
 # visible word on the same line (keeps; the visible word must not move)
@@ -88,7 +91,12 @@ export default async ({ launch }) => {
     const fw = words(flat, p);
     if (fw.some((w) => /^STALE|^DEEP/.test(w.text))) throw new Error(`flattened page ${p}: stale words carried over`);
   }
-  // an opaque image object placed over a line: its words are saved neither way
+  // ...but the page's visible text, still visible, comes over (Redo replaces the old
+  // invisible layer, not the page's real text)
+  if (!words(flat, 2).some((w) => w.text === 'VISIBLEWORD') || !words(flat, 3).some((w) => /MOVEME/.test(w.text))) throw new Error('flattened Redo lost the visible text');
+  // an opaque image object placed over a line (docs/ARCHITECTURE.md "What removes text"):
+  // things placed on top don't remove text in page.ocr or a normal Save; a flattened
+  // file bakes them in, so there the covered words are gone
   const covered = await t.eval(async () => {
     const p = window.__ls.doc.pages[0], ln = p.ocr.lines[5];
     const { makeCanvas } = await import('./js/raster.js');
@@ -100,12 +108,14 @@ export default async ({ launch }) => {
   });
   await t.idle();
   console.log('image placed over a line of', covered.words.length, 'words; still in page.ocr:', covered.view);
-  if (covered.view) throw new Error('page.ocr keeps words under an opaque image');
+  if (covered.view !== covered.words.length) throw new Error('an object placed on top removed words from page.ocr');
   for (const [file, flatten] of [[`${TMP}p161_obj.pdf`, false], [`${TMP}p161_obj_flat.pdf`, true]]) {
     await t.save(file, flatten);
     const ws = words(file, 1);
     const left = covered.words.filter((w) => ws.some((x) => x.text === w.text && near(x, w)));
-    if (left.length) throw new Error(`${flatten ? 'flattened' : 'saved'}: words under the image survive: ${left.map((w) => w.text).join(' ')}`);
+    console.log(`${flatten ? 'flattened' : 'saved'}: ${left.length} of ${covered.words.length} covered words in the text`);
+    if (flatten && left.length) throw new Error(`flattened: words under the image survive: ${left.map((w) => w.text).join(' ')}`);
+    if (!flatten && left.length !== covered.words.length) throw new Error('normal Save dropped words under an object');
   }
   if (t.errors().length) throw new Error(t.errors().join('\n'));
 };

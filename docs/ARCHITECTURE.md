@@ -462,6 +462,28 @@ Other renderer files: `pdfengine.js` (pdf.js open), `model.js` (`Doc`, `Page`,
 lines, font matching), `texteditor.js` (the inline editor), `exporter.js` (saving PDF
 and images), `fonts.js`, `raster.js` (masks, inpaint), `signature.js`.
 
+## What removes text
+
+One rule for every kind of text (the file's own, visible or invisible, and recognized
+words), used by `page.ocr`, search and Save:
+
+- Pixel edits remove text: the eraser and fills, the remove brush, cutting or moving a
+  region away with the lasso or marquee (the layers these make). A word whose original ink
+  no longer shows after those edits is gone, from `page.ocr` and from the saved text.
+- Things placed on top don't, in a normal Save: an inserted image, a signature, a text box,
+  a lifted piece dropped over other text. They are separate objects the user can still move
+  away, and the words under them stay in the text.
+- Export Flattened PDF bakes everything into the picture, so there a word under an object
+  is gone too: its text layer is judged on the final picture, objects included.
+- Once an object is baked into a layer (the remove brush over an image does this) it is
+  pixels, and the pixel rule applies: the test is whether the word's original ink still
+  shows, not whether something contrasting is painted where it was.
+
+"Still shows" uses the exporter's thresholds for invisible text (hiddenGlyphs): a word's
+ink is what differs from the dominant colour around it in the pixels it was read from, and
+the word is gone when under 15% of that ink still looks like the original ink, or, with no
+ink in its box, when the cover hides 90% of it.
+
 ## Document OCR (`page.ocr`, `ocr-page`)
 
 Owned by W1-C: `renderer/js/features/ocr.js` (the feature and its runs),
@@ -496,16 +518,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   update (so a Save's frozen page copy keeps the results it was frozen with). Each result
   remembers the layers the page had when its pixels were read. The getter returns the
   newest result whose layers are all still on the page (undo/redo switch to the result
-  read from those pixels, or to none), minus the words that cover hides: layers added
-  since, and the page's objects. A word is hidden by the exporter's thresholds for
-  invisible text (hiddenGlyphs): under 15% of its ink still shows, or, with no ink in its
-  box, the cover hides 90% of it. An ink pixel shows while, with the new layers drawn, it
-  still stands out from the paper colour around the word (so an erase that paints paper
-  over exactly the ink, a magic-wand mask, hides it) and no object paints over it at half
-  opacity or more (an opaque image or a new text run hides it, a translucent highlight
-  doesn't). Until that exact view is computed (async, right after the edit) the getter
-  returns a provisional one that drops every word a new layer paints over at all or an
-  object's bounds touch. The same set of words is always the same object.
+  read from those pixels, or to none), minus the words that layers added since remove (see
+  "What removes text"). Until that exact view is computed (async, right after the edit)
+  the getter returns a provisional one that drops every word a new layer paints over at
+  all. The same set of words is always the same object.
 - Results live as long as some state the undo history can still reach has their pixels.
 - When a lasso move drags a region, the words it carried are dropped at the old place
   and not added at the new one.
@@ -531,15 +547,21 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   codes to themselves and gives characters past the BMP codes from the surrogate range).
   The page's content isn't rewritten: the page gets a new /Contents array of enough `q`,
   its own streams, `ET` if it left a text object open and the matching `Q`, then ours, so
-  ours starts from the initial graphics state whatever the content leaves behind. Where
-  the source's text is kept (`sourceTextKept`), OCR adds only words outside the text the
-  file already has there. Flattened and raster-fallback pages carry the page's own words
-  over too, minus hidden ones; a Redo result is all such a page gets.
+  ours starts from the initial graphics state whatever the content leaves behind (with an
+  inline image, whose data can hold bytes that look like operators, for the worst case).
+  Where the source's text is kept (`sourceTextKept`), OCR adds only words outside the text
+  the file already has there. Flattened and raster-fallback pages carry the page's own
+  words over too, placed by their glyphs (pdf.js's operator list), minus those the
+  picture no longer shows; after Redo, only its painted text (the new result replaces the
+  old invisible layer).
 - Redo replaces the file's old layer only on pages where every text-show is invisible
-  (render mode 3, as pdf.js reads the page) and all of them are in the page's own content
-  (not in forms), and Save's tokenizer (`contentOps`) counts the same text-shows: those
-  operators go whole, everything else stays byte for byte. Other pages keep their layer
-  (new words only where it has none); the end-of-run message says how many and why.
+  (render mode 3, as pdf.js reads the page), each in the page's own content or in a form
+  the content draws directly that holds invisible text only, no painting, is drawn once on
+  that page and is used nowhere else (the usual OCRmyPDF layer); the page has no inline
+  image; and the tokenizer (`contentOps`) counts the same shows and `Do`s, when checked
+  and again at Save. Then those shows and that form's one `Do` go, whole; everything else
+  stays byte for byte. Other pages keep their layer (new words only where it has none);
+  the end-of-run message says how many and why.
 - Commands: `ocr.recognize` (dialog, or `{ from, to, redo }`), `ocr.page`, `ocr.stop`.
   Main: `feat:ocr-recognize`, `feat:ocr-cancel`, `feat:ocr-info`, `feat:ocr-warm`
   (main/ocr.js: a pool of `lsocr --serve 1` helpers, one page each; work belongs to the
