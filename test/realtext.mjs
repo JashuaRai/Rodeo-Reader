@@ -192,3 +192,14 @@ export function pdfkitCheck(pdf, expect = {}, minInk = {}) {
   }
   return res;
 }
+// Page `page` (1-based) of the file rendered by PDFKit / CoreGraphics
+// (Preview's engine) at `dpi` to a PNG; compiled once per checkout like
+// pdfkitCheck.
+export function pdfkitRender(pdf, page, dpi, png) {
+  const src = new URL('./pdfkit_render.swift', import.meta.url).pathname;
+  const hash = createHash('sha1').update(readFileSync(src)).digest('hex').slice(0, 8);
+  const bin = `${TMP}pdfkit_render_${hash}`;
+  if (!existsSync(bin)) execFileSync('swiftc', ['-O', src, '-o', bin], { stdio: 'pipe' });
+  execFileSync(bin, [pdf, String(page), String(dpi), png]);
+  return png;
+}

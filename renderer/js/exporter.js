@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -3000,15 +3000,99 @@ async function embedOverlay(out, canvas) {
   return img.ref;
 }
 
+// A pixel layer as saved over a page with pictures in it (a scan): what
+// covers (alpha of at least 0.5) and a ring of 1 pt around it, opaque, in the
+// colour the app shows there (the page and the layers up to this one). A
+// viewer samples the page and the layer a little apart (Poppler, by up to
+// half a pixel at any size; any viewer below the layer's resolution, where
+// a pixel of the view spans several of the layer's): the ring makes what it
+// shows at the layer's edge the page itself, never the ink the layer covers
+// (1 pt: a pixel at 100%). A rule or a letter in the ring is redrawn as
+// itself, within that half pixel; what the page paints as vectors there
+// (and no picture covers), and the ring's width around it, is left to the
+// page, drawn exactly. Pixels that
+// only tint (a highlight) stay as they are. The canvas grows by the ring (within the page).
+// { canvas, rect }.
+const PICTURE_OPS = new Set(['paintImageXObject', 'paintInlineImageXObject', 'paintInlineImageXObjectGroup', 'paintImageXObjectRepeat', 'paintImageMaskXObject', 'paintImageMaskXObjectGroup', 'paintImageMaskXObjectRepeat', 'paintSolidColorImageMask'].map((k) => OPS[k]).filter((v) => v != null));
+async function ringed(page, l) {
+  const c0 = l.canvas, w0 = c0.width, h0 = c0.height, s = w0 / l.w;
+  const k = Math.max(1, Math.ceil(s / (page.ptPerUnit || 1) - 1e-6));
+  // (the ring on the layer's own pixel grid, up to the page's edges)
+  const room = (u) => Math.max(0, Math.min(k, Math.floor(u * s + 1e-6)));
+  const ox = room(l.x), oy = room(l.y), w = w0 + ox + room(page.width - l.x - l.w), h = h0 + oy + room(page.height - l.y - l.h);
+  const rect = { x: l.x - ox / s, y: l.y - oy / s, w: w / s, h: h / s };
+  const own = makeCanvas(w, h);
+  ctxOf(own).drawImage(c0, ox, oy);
+  const d = ctxOf(own).getImageData(0, 0, w, h).data;
+  // (what covers, grown by the ring: a box filter on row and column runs)
+  const cov = new Uint8Array(w * h);
+  let any = false;
+  for (let p = 0; p < w * h; p++) if (d[p * 4 + 3] >= 128) (cov[p] = 1), (any = true);
+  if (!any) return { canvas: c0, rect: l };
+  const grow = (src, along) => {
+    const out = new Uint8Array(w * h), n = along ? w : h, m = along ? h : w;
+    for (let j = 0; j < m; j++) {
+      let last = -1e9;
+      const at = (i) => (along ? j * w + i : i * w + j);
+      for (let i = 0; i < n; i++) if (src[at(i)]) last = i; else if (i - last <= k) out[at(i)] = 1;
+      last = 1e9;
+      for (let i = n - 1; i >= 0; i--) if (src[at(i)]) (last = i), (out[at(i)] = 1); else if (last - i <= k) out[at(i)] = 1;
+    }
+    return out;
+  };
+  const ring = grow(grow(cov, true), false);
+  // the app's picture there: the page and the layers up to this one
+  const upto = page.layers.slice(0, page.layers.indexOf(l) + 1);
+  const view = Object.create(page, { layers: { value: upto.length ? upto : [l] } });
+  let comp, vector = null;
+  if (page.source.type === 'pdf') {
+    comp = await renderRegion(page.pdfPage, { scale: s, rect });
+    // (what the page paints as vectors, not under a picture, stays its own:
+    // where the page without its pictures looks the same and isn't blank)
+    const v = await renderRegion(page.pdfPage, { scale: s, rect, filter: (i, list) => !PICTURE_OPS.has(list.fnArray[i]) });
+    // (and the ring's width around that: another viewer edges a vector
+    // shape its own way, and opaque paper beside it would trim that edge)
+    const a = ctxOf(comp).getImageData(0, 0, comp.width, comp.height).data, b = ctxOf(v).getImageData(0, 0, v.width, v.height).data;
+    const vec = new Uint8Array(w * h);
+    for (let y = 0; y < Math.min(h, comp.height); y++) for (let x = 0; x < Math.min(w, comp.width); x++) {
+      const i = (y * comp.width + x) * 4;
+      if (maxDiff(a, b, i) <= SAME && Math.min(b[i], b[i + 1], b[i + 2]) < 255 - SAME) vec[y * w + x] = 1;
+    }
+    const near = grow(grow(vec, true), false);
+    vector = (x, y) => near[y * w + x] === 1;
+    const g = ctxOf(comp);
+    g.save();
+    g.translate(-rect.x * s, -rect.y * s);
+    drawLayers(g, view, s);
+    g.restore();
+  } else comp = await areaRegion(view, rect, s);
+  const cd = ctxOf(comp).getImageData(0, 0, Math.min(w, comp.width), Math.min(h, comp.height));
+  const im = new ImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x, i = p * 4;
+    if (ring[p] && !cov[p] && vector?.(x, y)) im.data.set(d.subarray(i, i + 4), i);
+    else if (ring[p] && x < cd.width && y < cd.height) {
+      const j = (y * cd.width + x) * 4;
+      im.data.set([cd.data[j], cd.data[j + 1], cd.data[j + 2], 255], i);
+    } else if (!ring[p]) im.data.set(d.subarray(i, i + 4), i);
+  }
+  const out = makeCanvas(w, h);
+  ctxOf(out).putImageData(im, 0, 0);
+  return { canvas: out, rect };
+}
+
 // The page's edits in stacking order, in one content stream: real text as its
 // operators (unless one of its fonts failed), everything else as images, and
 // an invisible Helvetica text layer over text drawn as a picture.
 async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed) {
   let draw = '';
   const pictured = [];
+  // (a vector page needs no ring: what an erase covers is taken out of it,
+  // and a ring would only redraw its neighbours as pictures)
+  const scan = overlays.some((ov) => ov.layer) && mayHaveRaster(out, pg);
   for (const ov of overlays) {
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
-    const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
+    const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov.layer && scan ? await ringed(page, ov.layer) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
     const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
     // size from transformed corners too, so /UserUnit and rotation scale right
@@ -3175,7 +3259,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     }
     if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
-      ...layers.map((l) => ({ rect: l, canvas: l.canvas })),
+      ...layers.map((l) => ({ rect: l, canvas: l.canvas, layer: l })),
       ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), obj: o, real: texts.get(o) } : { ...objectRaster(o, page), obj: o })),
     ];
     if (src) {
