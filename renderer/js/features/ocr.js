@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo } from '../ocrlayer.js';
-import { addResult, current, exactView, inkHidden, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, wordCells, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -282,15 +282,41 @@ async function pageText(page, R, { baked = false, replaced = false } = {}) {
   // (positions only matter where source words get written: a flattened page)
   const all = baked ? await pageWords(page) : await sourceLines(page);
   const src = all.filter((l) => l.vis !== false || !replaced);
-  const words = src.flatMap((l) => l.words);
-  const hidden = page.layers.length || cover?.length ? await inkHidden(page, words, [], page.layers, cover || []) : [];
-  const gone = new Set(words.filter((_, n) => hidden[n]));
   const seen = new Set();
-  const source = src.map((l) => ({ ...l, words: l.words.filter((w) => {
-    if (gone.has(w)) return false;
+  const once = (w) => {
     const k = `${w.text}@${w.x.toFixed(1)},${w.y.toFixed(1)},${w.w.toFixed(1)}`; // (an exact overprint once)
     return !seen.has(k) && seen.add(k);
-  }) })).filter((l) => l.words.length);
+  };
+  let source;
+  if (baked) {
+    // the file's own text glyph by glyph ("What removes text"), judged even with no edit
+    // (text the file itself hides stays hidden): runs of glyphs that still show are the
+    // carried words, each on its own baseline
+    const items = src.flatMap((l) => l.words.map((w) => ({ cells: w.glyphs, unit: 'glyph', painted: l.vis !== false, w, l })));
+    const res = await stillShows(page, items, [], page.layers, cover || []);
+    const byLine = new Map();
+    items.forEach((it, n) => {
+      let run = [];
+      const out = byLine.get(it.l) || byLine.set(it.l, []).get(it.l);
+      const end = () => {
+        if (!run.length) return;
+        const a = run[0], z = run.at(-1);
+        const x = Math.min(...run.map((q) => q.x)), y = Math.min(...run.map((q) => q.y));
+        const w = { text: run.map((q) => q.ch).join(''), x, y, w: Math.max(...run.map((q) => q.x + q.w)) - x, h: Math.max(...run.map((q) => q.y + q.h)) - y, base: { ...a.base, x1: z.base.x1, y1: z.base.y1 } };
+        if (once(w)) out.push(w);
+        run = [];
+      };
+      it.cells.forEach((q, j) => (res[n][j] ? end() : run.push(q)));
+      end();
+    });
+    source = src.map((l) => ({ ...l, words: byLine.get(l) || [] })).filter((l) => l.words.length);
+  } else {
+    // a copy keeps the file's text minus what pixel edits removed (the exporter's job):
+    // recognized words go only where none of it is
+    const items = src.flatMap((l) => l.words.map((w) => ({ cells: wordCells(w), unit: 'word', w })));
+    const res = page.layers.length ? await stillShows(page, items, [], page.layers) : items.map(() => [false]);
+    source = [{ words: items.filter((_, n) => !res[n][0]).map((it) => it.w).filter(once) }];
+  }
   const there = source.flatMap((l) => l.words);
   const inside = (w) => there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
   release(page);

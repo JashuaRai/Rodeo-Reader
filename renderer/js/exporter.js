@@ -2053,7 +2053,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
+        st.outPages.push({ pg: await flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);

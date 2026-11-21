@@ -1,159 +1,13 @@
 // The saved OCR text layer: invisible (Tr 3) text placed word by word over the
-// page's OCR results, in a glyphless Type0 font. Its codes are UTF-16 units with an
-// identity ToUnicode map, so any BMP character (names, accents) copies and searches
-// exactly; characters past the BMP get codes from the surrogate range (unused by
-// the BMP map) that ToUnicode maps to their surrogate pairs. Every glyph is 1 em
-// wide and the font spans -0.2..0.8 em, so a word's box is set by its size (the
-// line height) and Tz.
-import { PDFString, PDFName, PDFArray, PDFRawStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+// page's OCR results, in the export's glyphless font (glyphless.js: UTF-16 codes with
+// an identity ToUnicode map, characters past the BMP mapped to their surrogate pairs,
+// every glyph 1 em wide, the font spanning -0.2..0.8 em), so a word's box is set by its
+// size (the line height) and Tz.
+import { PDFName, PDFArray, PDFRawStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { contentOps } from './exporter.js';
+import { glyphlessFont } from './glyphless.js';
 
 const num = (v) => String(+v.toFixed(3));
-
-// A minimal TrueType font: two empty glyphs, 1000 units wide, ascent 800, descent 200.
-function glyphlessTtf() {
-  const be = (n, bytes) => Array.from({ length: bytes }, (_, i) => (n >>> ((bytes - 1 - i) * 8)) & 255);
-  const u16 = (n) => be(n & 0xffff, 2), u32 = (n) => be(n >>> 0, 4);
-  const nameStr = 'LassoOCR';
-  const utf16 = [...nameStr].flatMap((c) => u16(c.charCodeAt(0)));
-  const names = [1, 2, 4, 6].map((id) => ({ id, s: id === 2 ? [...'Regular'].flatMap((c) => u16(c.charCodeAt(0))) : utf16 }));
-  let off = 0;
-  const nameRecs = names.flatMap((n) => {
-    const r = [...u16(3), ...u16(1), ...u16(0x409), ...u16(n.id), ...u16(n.s.length), ...u16(off)];
-    off += n.s.length;
-    return r;
-  });
-  const tables = {
-    'OS/2': [
-      ...u16(3), ...u16(500), ...u16(400), ...u16(5), ...u16(0), // version, avgCharWidth, weight, width, fsType
-      ...u16(650), ...u16(700), ...u16(0), ...u16(140), ...u16(650), ...u16(700), ...u16(0), ...u16(480), // sub/superscript
-      ...u16(50), ...u16(250), ...u16(0), // strikeout size/pos, family class
-      ...new Array(10).fill(0), // panose
-      ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...[..."NONE"].map((c) => c.charCodeAt(0)),
-      ...u16(0x40), ...u16(32), ...u16(32), // fsSelection REGULAR, first/last char
-      ...u16(800), ...u16(0xffff & -200), ...u16(0), ...u16(800), ...u16(200), // typo asc/desc/gap, win asc/desc
-      ...u32(1), ...u32(0), ...u16(700), ...u16(700), ...u16(0), ...u16(32), ...u16(0),
-    ],
-    cmap: [...u16(0), ...u16(1), ...u16(3), ...u16(1), ...u32(12),
-      // format 4: space -> glyph 1, plus the closing 0xFFFF segment
-      ...u16(4), ...u16(32), ...u16(0), ...u16(4), ...u16(4), ...u16(1), ...u16(0),
-      ...u16(32), ...u16(0xffff), ...u16(0), ...u16(32), ...u16(0xffff), ...u16(0xffff & -31), ...u16(1), ...u16(0), ...u16(0)],
-    glyf: [0, 0, 0, 0],
-    head: [...u32(0x10000), ...u32(0x10000), ...u32(0), ...u32(0x5f0f3cf5), ...u16(0x000b), ...u16(1000),
-      ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u16(0), ...u16(0xffff & -200), ...u16(1000), ...u16(800),
-      ...u16(0), ...u16(3), ...u16(2), ...u16(0), ...u16(0)],
-    hhea: [...u32(0x10000), ...u16(800), ...u16(0xffff & -200), ...u16(0), ...u16(1000), ...u16(0), ...u16(0), ...u16(1000),
-      ...u16(1), ...u16(0), ...u16(0), 0, 0, 0, 0, 0, 0, 0, 0, ...u16(0), ...u16(2)],
-    hmtx: [...u16(1000), ...u16(0), ...u16(1000), ...u16(0)],
-    loca: [...u16(0), ...u16(0), ...u16(0)],
-    maxp: [...u32(0x10000), ...u16(2), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u16(2), ...new Array(16).fill(0)],
-    name: [...u16(0), ...u16(names.length), ...u16(6 + names.length * 12), ...nameRecs, ...names.flatMap((n) => n.s)],
-    post: [...u32(0x30000), ...u32(0), ...u16(0xffff & -100), ...u16(50), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u32(0)],
-  };
-  const tags = Object.keys(tables).sort();
-  const sum = (b) => {
-    let s = 0;
-    for (let i = 0; i < b.length; i += 4) s = (s + ((b[i] << 24) | ((b[i + 1] || 0) << 16) | ((b[i + 2] || 0) << 8) | (b[i + 3] || 0))) >>> 0;
-    return s;
-  };
-  const n = tags.length;
-  let p = 12 + 16 * n;
-  const dir = [], body = [];
-  for (const tag of tags) {
-    const t = tables[tag];
-    dir.push(...[...tag].map((c) => c.charCodeAt(0)), ...u32(sum(t)), ...u32(p), ...u32(t.length));
-    const padded = [...t, ...new Array((4 - (t.length % 4)) % 4).fill(0)];
-    body.push(...padded);
-    p += padded.length;
-  }
-  const es = Math.floor(Math.log2(n));
-  const bytes = new Uint8Array([...u32(0x10000), ...u16(n), ...u16(16 * 2 ** es), ...u16(es), ...u16(16 * n - 16 * 2 ** es), ...dir, ...body]);
-  // head.checkSumAdjustment
-  const headAt = 12 + 16 * tags.indexOf('head');
-  const ho = (bytes[headAt + 8] << 24) | (bytes[headAt + 9] << 16) | (bytes[headAt + 10] << 8) | bytes[headAt + 11];
-  bytes.set(u32((0xb1b0afba - sum(bytes)) >>> 0), ho + 8);
-  return bytes;
-}
-
-// BMP codes map to themselves; `supp` (code -> code point) adds the characters past it
-function toUnicodeCMap(supp = new Map()) {
-  const hex = (v, n = 2) => v.toString(16).padStart(n, '0').toUpperCase();
-  const ranges = [];
-  for (let hi = 0; hi < 256; hi++) if (hi < 0xd8 || hi > 0xdf) ranges.push(`<${hex(hi)}00> <${hex(hi)}FF> <${hex(hi)}00>`);
-  const chars = [...supp].map(([code, cp]) => {
-    const v = cp - 0x10000;
-    return `<${hex(code, 4)}> <${hex(0xd800 + (v >> 10), 4)}${hex(0xdc00 + (v & 0x3ff), 4)}>`;
-  });
-  let blocks = '';
-  for (let i = 0; i < ranges.length; i += 100) {
-    const b = ranges.slice(i, i + 100);
-    blocks += `${b.length} beginbfrange\n${b.join('\n')}\nendbfrange\n`;
-  }
-  for (let i = 0; i < chars.length; i += 100) {
-    const b = chars.slice(i, i + 100);
-    blocks += `${b.length} beginbfchar\n${b.join('\n')}\nendbfchar\n`;
-  }
-  return `/CIDInit /ProcSet findresource begin
-12 dict begin
-begincmap
-/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
-/CMapName /Adobe-Identity-UCS def
-/CMapType 2 def
-1 begincodespacerange
-<0000> <FFFF>
-endcodespacerange
-${blocks}endcmap
-CMapName currentdict /CMap defineresource pop
-end
-end
-`;
-}
-
-// The font for one saved file: { ref, toUni (ref, rewritten as `supp` grows), supp }
-function glyphlessFont(out) {
-  const c = out.context;
-  const ttf = glyphlessTtf();
-  const file = c.flateStream(ttf, { Length1: ttf.length });
-  const desc = c.obj({
-    Type: 'FontDescriptor', FontName: 'LassoOCR', Flags: 4, FontBBox: [0, -200, 1000, 800], ItalicAngle: 0,
-    Ascent: 800, Descent: -200, CapHeight: 700, StemV: 80, FontFile2: c.register(file),
-  });
-  const gids = new Uint8Array(131072);
-  for (let i = 1; i < gids.length; i += 2) gids[i] = 1; // every code -> glyph 1
-  const cid = c.obj({
-    Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'LassoOCR',
-    CIDSystemInfo: c.obj({ Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 }),
-    FontDescriptor: c.register(desc), DW: 1000, CIDToGIDMap: c.register(c.flateStream(gids)),
-  });
-  const toUni = c.register(c.flateStream(toUnicodeCMap()));
-  const ref = c.register(c.obj({
-    Type: 'Font', Subtype: 'Type0', BaseFont: 'LassoOCR', Encoding: 'Identity-H',
-    DescendantFonts: [c.register(cid)], ToUnicode: toUni,
-  }));
-  return { ref, toUni, supp: new Map(), codes: new Map(), grew: false };
-}
-
-// a string as codes (hex) for `font`: BMP characters as themselves, others as a
-// code from the surrogate range (2048 of them per file; past that U+FFFD)
-function encode(s, font) {
-  let h = '', n = 0;
-  for (const ch of s) {
-    let cp = ch.codePointAt(0);
-    if (cp > 0xffff) {
-      let code = font.codes.get(cp);
-      if (code == null && font.codes.size < 2048) {
-        code = 0xd800 + font.codes.size;
-        font.codes.set(cp, code);
-        font.supp.set(code, cp);
-        font.grew = true;
-      }
-      cp = code ?? 0xfffd;
-    } else if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
-    h += cp.toString(16).padStart(4, '0');
-    n++;
-  }
-  return { hex: `<${h}>`, n };
-}
 
 // The length-weighted median direction of the lines (radians, y down).
 function mainAngle(lines) {
@@ -191,7 +45,7 @@ export function ocrOps(ocr, toPdf, fontName, font) {
     // glyph fills the gap to the next word so every reader sees a word break
     const placed = [];
     for (const w of ln.words) {
-      const { hex, n } = encode(w.text, font);
+      const { hex, n } = font.encode(w.text);
       if (!n) continue;
       let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span, size = H;
       if (w.base) {
@@ -240,12 +94,12 @@ export function ocrOps(ocr, toPdf, fontName, font) {
 }
 
 // ---------- the page's own content ----------
-// The OCR stream must start from the page's initial graphics state whatever the page's
-// content leaves behind (an unmatched q, extra Q, a cm after the last Q, an open BT).
-// The content itself isn't rewritten: the page gets a new /Contents array (never a
-// shared one) of [enough q] + its own streams + [ET if left open, the matching Q] +
-// ours. "Enough" counts the deepest unmatched Q the content has, so its excess Q
-// only ever pop our own q, never the initial state.
+// The exporter hands each page with its own /Contents array and content that leaves a
+// clean graphics state, so the layer is simply appended. Redo's removal of the old layer
+// follows the exporter's rule for content: streams are never restructured; an edit
+// changes bytes only inside the stream holding the operator, by token span (contentOps),
+// and that stream is replaced by an edited copy (a stream shared with another page is
+// never written into).
 const latin1 = (b) => {
   let s = '';
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
@@ -255,94 +109,94 @@ const bytesOf = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
 function contentList(out, pg) {
-  const ctx = out.context;
   const refs = pg.node.get(PDFName.of('Contents'));
-  const arr = ctx.lookup(refs);
+  const arr = out.context.lookup(refs);
   return arr instanceof PDFArray ? arr.asArray() : refs ? [refs] : [];
 }
-// the page content as one string, or null if a stream can't be decoded
-function contentText(out, pg) {
+// each content stream's text (null: one can't be decoded)
+function streams(out, pg) {
   try {
     return contentList(out, pg).map((r) => {
       const st = out.context.lookup(r);
-      // (streams the exporter itself added this time are pdf-lib's own, not parsed raw ones)
-      return latin1(st instanceof PDFRawStream ? decodePDFRawStream(st).decode() : st.getUnencodedContents());
-    }).join('\n');
+      // (streams the exporter itself added are pdf-lib's own, not parsed raw ones)
+      return { ref: r, s: latin1(st instanceof PDFRawStream ? decodePDFRawStream(st).decode() : st.getUnencodedContents()) };
+    });
   } catch {
     return null;
   }
 }
-// The page's own content as Save sees it: how many text-shows, how often each XObject is
-// drawn, whether there's an inline image (null: can't read it)
 // the XObject name of a Do operator's source span, comments between them allowed (the
 // worker's tokenizer, which decides eligibility, reads them the same way)
 const doName = (src) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(src.replace(/%[^\r\n]*/g, ' '))?.[1];
+
+// The page's own content as Save sees it, stream by stream: how many text-shows, how
+// often each XObject is drawn, whether there's an inline image (null: can't read it)
 export function pageInfo(out, pg) {
-  const s = contentText(out, pg);
-  if (s == null) return null;
-  const ops = contentOps(s), dos = new Map();
-  for (const o of ops) {
-    if (o.op !== 'Do') continue;
-    const name = doName(s.slice(o.start, o.end));
-    if (name) dos.set(name, (dos.get(name) || 0) + 1);
+  const list = streams(out, pg);
+  if (!list) return null;
+  let shows = 0, inline = false;
+  const dos = new Map();
+  for (const { s } of list) {
+    for (const o of contentOps(s)) {
+      if (SHOWS.has(o.op)) shows++;
+      else if (o.op === 'BI' || o.op === 'ID') inline = true;
+      else if (o.op === 'Do') {
+        const name = doName(s.slice(o.start, o.end));
+        if (name) dos.set(name, (dos.get(name) || 0) + 1);
+      }
+    }
   }
-  return { shows: ops.filter((o) => SHOWS.has(o.op)).length, dos, inline: ops.some((o) => o.op === 'BI' || o.op === 'ID') };
+  return { shows, dos, inline };
 }
 
-// Make room for ours: returns false when the content can't be read (nothing is written).
-// With `strip` (Redo, checked by the caller), the page's text-show operators and the
-// `Do` of each form in `drop` go whole; every other operator stays as it is. Content
-// with an inline image is wrapped for the worst case (its data can hold bytes that look
-// like q and Q): one q for every Q, and as many Q after as there are q.
-function prepare(out, pg, strip, drop = []) {
+// Redo (checked by the caller): drop the page's text-show operators and the Do of each
+// form in `drop`, whole, in the stream that holds each; everything else stays as it is
+function strip(out, pg, drop) {
+  const list = streams(out, pg);
+  if (!list) return;
   const ctx = out.context;
-  let s = contentText(out, pg);
-  if (s == null) return false;
-  let ops = contentOps(s);
-  let list = contentList(out, pg);
-  if (strip) {
+  const refs = list.map(({ ref, s }) => {
     const parts = [];
     let last = 0;
-    for (const o of ops) {
-      const gone = SHOWS.has(o.op) || (o.op === 'Do' && drop.includes(doName(s.slice(o.start, o.end))));
-      if (gone) parts.push(s.slice(last, o.start)), (last = o.end);
+    for (const o of contentOps(s)) {
+      if (SHOWS.has(o.op) || (o.op === 'Do' && drop.includes(doName(s.slice(o.start, o.end))))) parts.push(s.slice(last, o.start)), (last = o.end);
     }
+    if (!parts.length) return ref;
     parts.push(s.slice(last));
-    s = parts.join('');
-    ops = contentOps(s);
-    list = [ctx.register(ctx.flateStream(bytesOf(s)))];
-  }
-  let depth = 0, low = 0, inText = false;
-  const inline = ops.some((o) => o.op === 'BI' || o.op === 'ID');
-  const qs = ops.filter((o) => o.op === 'q').length, Qs = ops.filter((o) => o.op === 'Q').length;
-  for (const o of ops) {
-    if (o.op === 'q') depth++;
-    else if (o.op === 'Q') low = Math.min(low, --depth);
-    else if (o.op === 'BT') inText = true;
-    else if (o.op === 'ET') inText = false;
-  }
-  const lead = inline ? 1 + Qs : 1 - low; // q's ahead of the content: never all popped by it
-  const tail = inline ? lead + qs : lead + depth;
-  const before = ctx.register(ctx.flateStream('q\n'.repeat(lead)));
-  const after = ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(tail)}`));
-  pg.node.set(PDFName.of('Contents'), ctx.obj([before, ...list, after]));
-  return true;
+    return ctx.register(ctx.flateStream(bytesOf(parts.join(''))));
+  });
+  pg.node.set(PDFName.of('Contents'), ctx.obj(refs));
 }
 
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
 // (invisible) text-shows and the `Do` of the forms in `drop` go first.
-export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip = false, drop = [] }) {
-  const has = lines.some((l) => l.words.length);
-  if (!has && !strip) return;
-  if (!prepare(out, pg, strip, drop) || !has) return;
-  let font = fontCache.get('lasso-ocr');
-  if (!font) fontCache.set('lasso-ocr', (font = glyphlessFont(out)));
+// Our stream must start from the page's initial graphics state whatever the content
+// leaves behind: an excess Q (more restores than saves) still pops it. Read with the
+// exporter's tokenizer, the content gets q streams ahead (one more than its deepest
+// excess Q) and the matching Q (and an ET for a text object left open) after it: streams
+// added around it, none of it changed.
+function isolate(out, pg) {
+  const list = streams(out, pg);
+  if (!list) return;
+  let depth = 0, low = 0, inText = false;
+  for (const { s } of list) for (const o of contentOps(s)) {
+    if (o.op === 'q') depth++;
+    else if (o.op === 'Q') low = Math.min(low, --depth);
+    else if (o.op === 'BT') inText = true;
+    else if (o.op === 'ET') inText = false;
+  }
+  if (!low && !depth && !inText) return;
+  const ctx = out.context, lead = 1 - low;
+  pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n'.repeat(lead))), ...list.map((x) => x.ref), ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(lead + depth)}`))]));
+}
+
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [] }) {
+  if (redo) strip(out, pg, drop);
+  if (!lines.some((l) => l.words.length)) return;
+  isolate(out, pg);
+  const font = glyphlessFont(out, fontCache);
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
   const ops = ocrOps({ lines }, toPdf, name, font);
   if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
-  if (font.grew) {
-    out.context.assign(font.toUni, out.context.flateStream(toUnicodeCMap(font.supp)));
-    font.grew = false;
-  }
 }

@@ -49,7 +49,7 @@ export default async ({ launch }) => {
     const { makeCanvas } = await import('./js/raster.js');
     const c = makeCanvas(80, 50), g = c.getContext('2d');
     g.fillStyle = '#204080'; g.fillRect(0, 0, 80, 50);
-    ls.features.addImageObject(c, w.w + 12, w.h + 12, { page: p, x: w.x - 6, y: w.y - 6 });
+    await ls.features.addImageObject(c, w.w + 12, w.h + 12, { page: p, x: w.x - 6, y: w.y - 6 });
     await new Promise((r) => setTimeout(r, 300));
     const under = p.ocr.lines.some((l) => l.words.some((x) => x.text === w.text && Math.abs(x.x - w.x) < 1));
     return { w: { text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }, under };

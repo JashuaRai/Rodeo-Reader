@@ -102,7 +102,7 @@ export default async ({ launch }) => {
     const { makeCanvas } = await import('./js/raster.js');
     const c = makeCanvas(200, 40), g = c.getContext('2d');
     g.fillStyle = '#204080'; g.fillRect(0, 0, 200, 40);
-    window.__ls.features.addImageObject(c, ln.w + 6, ln.h + 6, { page: p, x: ln.x - 3, y: ln.y - 3 });
+    await window.__ls.features.addImageObject(c, ln.w + 6, ln.h + 6, { page: p, x: ln.x - 3, y: ln.y - 3 });
     await new Promise((r) => setTimeout(r, 400));
     return { words: ln.words.map((w) => ({ text: w.text, x: w.x, y: w.y, w: w.w, h: w.h })), view: p.ocr.lines.flatMap((l) => l.words).filter((w) => ln.words.includes(w)).length };
   });
