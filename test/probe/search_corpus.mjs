@@ -6,7 +6,7 @@ const t = await launch(file, { timeout: 300000 });
 await t.idle(1500);
 // retained heap: precise, after a full GC (CDP)
 const cdp = await t.win.context().newCDPSession(t.win);
-const heap = async () => { await cdp.send('HeapProfiler.collectGarbage'); return (await cdp.send('Runtime.getHeapUsage')).usedSize; };
+const heap = async () => { await cdp.send('HeapProfiler.collectGarbage'); await cdp.send('HeapProfiler.collectGarbage'); const h = await cdp.send('Runtime.getHeapUsage'); return h.usedSize + (h.backingStorageSize || 0) + (h.embedderHeapUsedSize || 0); }; // V8 + backing stores + embedder
 const before = await heap();
 const r = await t.eval(async (word) => {
   const ls = window.__ls;

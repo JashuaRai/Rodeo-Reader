@@ -154,7 +154,12 @@ export class Builder {
   done() {
     this.bound();
     while (this.out.length && this.out[this.out.length - 1] === BOUND) this.pop();
-    return { text: this.out.join(''), seg: Int32Array.from(this.seg), off: Int32Array.from(this.off), len: Int32Array.from(this.len), marker: this.junk };
+    // compact: offsets fit 16 bits on ordinary pages; a span is at most 255 characters
+    // (ponytail: a longer whitespace run's span is cut short there, which only
+    // shortens a highlight over blank space)
+    const maxOff = this.off.reduce((a, b) => (b > a ? b : a), 0);
+    const len = Uint8Array.from(this.len, (n) => Math.min(255, n));
+    return { text: this.out.join(''), seg: Int32Array.from(this.seg), off: maxOff < 65536 ? Uint16Array.from(this.off) : Int32Array.from(this.off), len, marker: this.junk };
   }
 }
 

@@ -88,6 +88,43 @@ export default async ({ launch }) => {
     assert(s.total === 1, 'committed text not found');
   }
 
+  if (on(4)) {
+    // 4. a pointer-down waiting for the edit queue, a search arriving meanwhile:
+    // no scroll, so the drag starts on the page the user pressed on
+    await t.eval(() => window.__ls.run('search.find'));
+    await t.win.fill('#find-q', '');
+    await t.idle(200);
+    await t.tool('marquee');
+    await toPage0();
+    const y0 = await top();
+    const a = await t.pt(0, 300, 300), b = await t.pt(0, 420, 380);
+    await t.win.mouse.move(a.x, a.y);
+    await t.eval(() => {
+      window.__ls.features.mutate(() => new Promise((r) => (window.__unblock = r))); // an edit holds the queue
+      const i = document.getElementById('find-q');
+      i.focus();
+      i.value = 'Ocelot';
+      i.dispatchEvent(new Event('input'));
+    });
+    await t.win.mouse.down();
+    await t.win.waitForTimeout(500); // the search runs and finds page 3
+    const held = { top: await top(), total: (await state()).total };
+    await t.eval(() => window.__unblock());
+    await t.win.waitForTimeout(150);
+    await t.win.mouse.move(b.x, b.y, { steps: 4 });
+    const dragPage = await t.eval(() => (window.__ls.drag ? window.__ls.doc.pages.indexOf(window.__ls.drag.page || window.__ls.drag.start?.page || window.__ls.drag.view?.page) : null));
+    await t.win.mouse.up();
+    await t.idle(500);
+    const selPage = await t.eval(() => (window.__ls.sel ? window.__ls.doc.pages.indexOf(window.__ls.sel.page) : null));
+    console.log('4.', JSON.stringify({ y0, held, dragPage, selPage, pageAfter: (await current()) + 1 }));
+    assert(held.total === 1, 'setup: the search ran');
+    assert(held.top === y0, 'the view jumped while a gesture waited');
+    assert(selPage === 0, 'the drag landed on another page: ' + selPage);
+    assert((await current()) === 2, 'the match was not revealed after the drag');
+    await t.eval(() => window.__ls.run('deselect'));
+    await t.tool('move');
+  }
+
   const errs = t.errors();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
   console.log('p179 ok');

@@ -301,13 +301,14 @@ function setCur(cur, reveal) {
 
 const centerOf = (q) => ({ x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 });
 // Revealing a match on its own (while typing, as results come in) waits while
-// something else owns the interaction (a drag, a dialog, the text editor) and
+// something else owns the interaction (ctx.interactionBusy: a drag, a gesture
+// waiting for the edit queue, a dialog, the text editor) and
 // is dropped when Find closes. Stepping (Enter, ⌘G, a results row) reveals at
 // once; runCommand already refuses commands during drags and dialogs. The open
 // editor is left alone: its text isn't in the page model until it's
 // committed, and the index picks it up then (page-edited).
 let revealTimer = 0;
-const busyElsewhere = () => !!(ctx.app.drag || dialogOpen() || ctx.app.editor?.isOpen);
+const busyElsewhere = () => (ctx.interactionBusy ? ctx.interactionBusy() : !!(ctx.app.drag || dialogOpen() || ctx.app.editor?.isOpen));
 function autoReveal() {
   clearTimeout(revealTimer);
   revealTimer = 0;

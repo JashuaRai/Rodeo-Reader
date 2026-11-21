@@ -178,7 +178,10 @@ function objQuad(o, lay, li, ri, xa, xb) {
 //    boundaries, each column read top to bottom. Column boundaries come from
 //    the page: x positions where parts of two or more lines start after white
 //    space, and gaps much wider than the line's word spacing. This finds the
-//    wraps inside a column of a multi-column page and inside a table cell.
+//    wraps inside a column of a multi-column page and inside a table cell;
+// 3. content order (only where it differs from row order): items in the
+//    order the PDF draws them, which is how pdftotext-style tools read a page
+//    (form values drawn before their labels, fields drawn out of place).
 // Visual lines are items whose heights overlap (by 40% of the smaller), so
 // raised and lowered runs (superscripts, subscripts, mixed sizes) join the
 // line they sit on. Between two items of a line goes a space when the gap is
@@ -210,14 +213,67 @@ export function readingOrders(raw) {
   }
   const rank = new Int32Array(raw.n).fill(raw.n);
   let r = 0;
+  const lineOf = new Int32Array(raw.n).fill(-1);
+  let ln = 0;
   for (const { f, items } of groups.values()) {
     const { lines, columns } = layoutGroup(raw, f, items);
     rows.push(lines);
-    for (const L of lines) for (const x of L) rank[x.i] = r++;
+    for (const L of lines) {
+      for (const x of L) (rank[x.i] = r++), (lineOf[x.i] = ln);
+      ln++;
+    }
     cols.push(...columns);
   }
   for (const v of vertical) (rows.push(v), (rank[v[0][0].i] = r++));
-  return { rows, cols, rank };
+  // Column order and content order repeat row order's text inside every run
+  // they share with it; what they add is where they join text row order
+  // doesn't. So only a window around each such join is kept (about 40
+  // characters of whole items on each side), or the whole order when that's
+  // smaller.
+  const len = (x) => raw.str[x.i].length;
+  const windowed = (seq) => {
+    // seq: lines of { i, space }; joins: between consecutive entries not adjacent in row order
+    const flat = [];
+    seq.forEach((line, li) => line.forEach((x, k) => flat.push({ ...x, wrap: li > 0 && k === 0 })));
+    const blocks = [];
+    let full = 0, win = 0;
+    for (const x of flat) full += len(x);
+    for (let k = 1; k < flat.length; k++) {
+      if (rank[flat[k].i] === rank[flat[k - 1].i] + 1) continue;
+      let a = k - 1, b = k, ca = len(flat[a]), cb = len(flat[b]);
+      while (a > 0 && ca < 40) ca += len(flat[--a]);
+      while (b < flat.length - 1 && cb < 40) cb += len(flat[++b]);
+      const lines = [];
+      for (let j = a; j <= b; j++) {
+        const x = flat[j];
+        if (j === a || x.wrap || (j === k && lineOf[x.i] !== lineOf[flat[j - 1].i])) lines.push([{ i: x.i, space: false }]);
+        else lines[lines.length - 1].push({ i: x.i, space: x.space });
+      }
+      blocks.push(lines);
+      win += ca + cb;
+    }
+    return win < full ? blocks : [seq];
+  };
+  const extra = [];
+  for (const col of cols) extra.push(...windowed(col));
+  // 3. content order: the PDF's own drawing order (what pdftotext-style tools
+  // read); a new visual line is a wrap
+  const content = [];
+  let prev = -1, line = null;
+  for (let i = 0; i < raw.n; i++) {
+    if (lineOf[i] < 0) continue;
+    if (!line || lineOf[i] !== lineOf[prev]) content.push((line = []));
+    const gap = line.length ? gapAlong(raw, prev, i) : 0;
+    line.push({ i, space: line.length > 0 && (gap > 0.15 * emOf(raw, i) || !!(raw.flags[prev] & 4)) });
+    prev = i;
+  }
+  extra.push(...windowed(content));
+  return { rows, extra, rank, ncols: cols.length };
+}
+// gap along the baseline from the end of item p to the start of item i
+function gapAlong(raw, p, i) {
+  const g = raw.geo, f = frameOf(raw, p);
+  return g[i * G + 4] * f.ux + g[i * G + 5] * f.uy - (g[p * G + 4] * f.ux + g[p * G + 5] * f.uy + g[p * G + 6]);
 }
 
 function layoutGroup(raw, f, idx) {
@@ -327,7 +383,7 @@ export function buildEntry(page, raw) {
   const test = consumedTest(page);
   const itemBoxes = [];
   // 1. the page's own text, minus what edits consumed, in both reading orders
-  const orders = nItems ? readingOrders(raw) : { rows: [], cols: [], rank: new Int32Array(0) };
+  const orders = nItems ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
   const skips = new Map(); // item -> skip(off) for its consumed characters
   const skipOf = (i) => {
     if (!test) return null;
@@ -351,7 +407,7 @@ export function buildEntry(page, raw) {
     b.bound();
   };
   for (const lines of orders.rows) emit(lines);
-  for (const col of orders.cols) emit(col);
+  for (const lines of orders.extra) emit(lines);
   // letter-spaced runs, joined
   for (let i = 0; i < nItems; i++) {
     for (const m of raw.str[i].matchAll(SPACED)) {
