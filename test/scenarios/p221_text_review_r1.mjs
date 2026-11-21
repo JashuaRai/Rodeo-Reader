@@ -184,9 +184,10 @@ export default async ({ launch }) => {
   const pdf = TMP + 'p221.pdf';
   const warnings = await t.eval((p) => window.__ls.writeDoc(p), pdf);
   assert(warnings.some((w) => /past the edge of page 6/.test(w)), 'the save warns: ' + JSON.stringify(warnings));
-  // (a text extractor keeps to the page's box: read the page's content itself)
-  execFileSync('qpdf', ['--qdf', '--object-streams=disable', pdf, TMP + 'p221q.pdf']);
-  const text = (await import('node:fs')).readFileSync(TMP + 'p221q.pdf', 'latin1');
+  // (every character of page 6, off the page's box too, through its fonts' ToUnicode:
+  // the text is real text in an embedded font now, glyph codes in the content; integ)
+  const py = new URL('../.venv/bin/python', import.meta.url).pathname;
+  const text = execFileSync(py, ['-c', "import sys,pdfplumber\nwith pdfplumber.open(sys.argv[1]) as pdf: print(''.join(c['text'] for c in pdf.pages[5].chars))", pdf], { encoding: 'utf8' });
   const missing = words.split(' ').filter((w) => !text.includes(w));
   assert(!missing.length, 'the file keeps every word, also past the edge: missing ' + missing.join(' '));
   await t.close();

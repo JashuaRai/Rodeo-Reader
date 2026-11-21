@@ -177,7 +177,9 @@ export default async ({ launch, OUT }) => {
   const raw2 = execFileSync('pdftotext', ['-f', '2', '-l', '2', '-raw', out, '-']).toString();
   assert(raw2.includes('FORM MATRIX WORD') && raw2.replace(/\s/g, '').includes('ROTATEDWORDSTWO'), 'page 2 in pdftotext: ' + JSON.stringify(raw2));
   // a page whose new OCR replaces its old invisible layer: printed words only
-  await t.eval(() => { window.__ls.doc.pages[4].ocrReplacesLayer = true; });
+  // (an own property: in the app, c-ocr defines page.ocrReplacesLayer as a read-only getter
+  // on Page.prototype, from Recognize Text's results; integ)
+  await t.eval(() => { Object.defineProperty(window.__ls.doc.pages[4], 'ocrReplacesLayer', { value: true, writable: true, enumerable: true, configurable: true }); });
   const out2 = OUT + 'p157_flat_redo.pdf';
   await t.save(out2, true);
   const p5 = execFileSync('pdftotext', ['-f', '5', '-l', '5', '-raw', out2, '-']).toString();
