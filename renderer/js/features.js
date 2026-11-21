@@ -30,14 +30,16 @@ export function emit(event, ...args) {
   }
 }
 
-// page-edited per listener: a listener is skipped when it already saw this page with these
-// arrays (it read the page live during an earlier flush), so none sees one state twice
+// page-edited, decided per subscriber: told whenever the page's arrays differ from what
+// that subscriber last saw (`base`, the page before its first change, if it never saw it).
+// So no subscriber gets one state twice in a row, and each one's last event is the final
+// state, whatever other subscribers do to the page in between.
 const seenBy = new WeakMap(); // listener -> WeakMap(page -> [layers, objects])
-export function emitPageEdited(page, doc) {
+export function emitPageEdited(page, doc, base) {
   for (const fn of listeners.get('page-edited') || []) {
     let seen = seenBy.get(fn);
     if (!seen) seenBy.set(fn, (seen = new WeakMap()));
-    const s = seen.get(page);
+    const s = seen.get(page) || base;
     if (s && s[0] === page.layers && s[1] === page.objects) continue;
     seen.set(page, [page.layers, page.objects]);
     try {
@@ -51,7 +53,10 @@ export function emitPageEdited(page, doc) {
 function on(event, fn) {
   if (!listeners.has(event)) listeners.set(event, new Set());
   listeners.get(event).add(fn);
-  return () => listeners.get(event).delete(fn);
+  return () => {
+    listeners.get(event).delete(fn);
+    seenBy.delete(fn);
+  };
 }
 
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
@@ -176,8 +181,9 @@ function showSidebarTab(id) {
 // cancelled (null). Focus moves into the dialog and goes back where it was on close.
 let openDialog = null; // { bg, close, onEnter } of the dialog on screen
 export const dialogOpen = () => !!openDialog;
-// the dialog's controls that can take focus, in order
-const tabbable = (bg) => [...bg.querySelectorAll('input, select, textarea, button, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
+// the dialog's controls in tab order: not tabindex=-1, disabled, hidden or inert
+const tabbable = (bg) => [...bg.querySelectorAll('input, select, textarea, button, a[href], [tabindex], [contenteditable]')]
+  .filter((x) => x.tabIndex >= 0 && !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true }));
 // While a dialog is open it owns the keyboard, wherever focus is (drawing on the signature
 // pad leaves it on body): Escape cancels, Enter in its input resolves onEnter(), and no key
 // reaches the app's shortcuts. Keys that end an IME composition never close it.
@@ -190,10 +196,15 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const list = tabbable(d.bg);
-    if (!list.length) return d.bg.focus({ preventScroll: true });
     const i = list.indexOf(document.activeElement);
-    const next = i < 0 ? (e.shiftKey ? list.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + list.length) % list.length;
-    return list[next].focus({ preventScroll: true });
+    const step = e.shiftKey ? -1 : 1;
+    // the next control that really takes focus, wrapping around
+    for (let k = 1; k <= list.length; k++) {
+      const x = list[(((i < 0 ? (e.shiftKey ? 0 : -1) : i) + step * k) % list.length + list.length) % list.length];
+      x.focus({ preventScroll: true });
+      if (document.activeElement === x) return;
+    }
+    return d.bg.focus({ preventScroll: true });
   }
   if (!e.isComposing && e.keyCode !== 229) {
     if (e.key === 'Escape' || (e.key === 'Enter' && inside && d.onEnter && e.target.tagName === 'INPUT')) {
@@ -208,6 +219,7 @@ window.addEventListener('keydown', (e) => {
   }
 }, true);
 export function showDialog(bg, settle, { onEnter } = {}) {
+  ctx?._beforeDialog?.(); // a live drag is cancelled (put back) first
   openDialog?.close(null);
   const root = document.getElementById('modal-root');
   const back = document.activeElement;
@@ -228,7 +240,7 @@ export function showDialog(bg, settle, { onEnter } = {}) {
   root.replaceChildren(bg);
   // first field, else the primary button, else any button: the first one that really takes
   // focus (hidden, disabled or in a disabled fieldset don't); else the dialog itself
-  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
+  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => x.tabIndex >= 0 && !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true }));
   for (const x of [...usable('input, select, textarea'), ...usable('.btn.primary'), ...usable('button')]) {
     x.focus({ preventScroll: true });
     if (document.activeElement === x) break;
