@@ -204,7 +204,7 @@ function start(ctx, pages, { redo = false } = {}) {
     ctx.toast('Text recognition is already running.');
     return job;
   }
-  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, failed: [], cancelled: false, t0: performance.now() };
+  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, failed: [], cancelled: false, t0: performance.now(), renderMs: 0, waitMs: 0, visionMs: 0 };
   job = j;
   showStatus(ctx);
   j.promise = run(ctx, j, pages, redo).then(
@@ -243,10 +243,16 @@ async function onePage(ctx, j, page, redo) {
   const px = await oneRender(async () => {
     if (j.cancelled) return null;
     await breathe();
-    return grayPixels(page, s, layers);
+    const t0 = performance.now();
+    const px = await grayPixels(page, s, layers);
+    j.renderMs += performance.now() - t0;
+    return px;
   });
   if (!px) return;
+  const t1 = performance.now();
   const res = await ctx.host.feat('ocr-recognize', { job: j.id, ...px });
+  j.waitMs += performance.now() - t1; // queue + Vision + IPC
+  j.visionMs += res.ms;
   if (j.cancelled || !j.doc.pages.includes(page)) return;
   const r = { raw: { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, base: new Set(layers), hadText: p.hadText };
   store.set(page, r);
@@ -292,7 +298,22 @@ function showStatus(ctx) {
 }
 
 // ---------- the range dialog ----------
+// start the helpers (and Vision's models) with a line of text
+function warm(ctx) {
+  const c = makeCanvas(600, 80);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 600, 80);
+  g.fillStyle = '#000';
+  g.font = '32px Helvetica';
+  g.fillText('Recognize text 0123', 20, 52);
+  const d = g.getImageData(0, 0, 600, 80).data, gray = new Uint8Array(600 * 80);
+  for (let j = 0; j < gray.length; j++) gray[j] = d[j * 4];
+  return ctx.host.feat('ocr-warm', { w: 600, h: 80, gray });
+}
+
 async function askRange(ctx) {
+  warm(ctx);
   const n = ctx.app.doc.pages.length;
   const cur = ctx.app.doc.pages.indexOf(ctx.app.current) + 1;
   const body = document.createElement('div');
@@ -365,6 +386,6 @@ registerFeature({
       // a page that already had a text layer keeps it, and gets no second one
       if (r && !r.hadText) return writeOcrLayer({ ...a, ocr: viewOf(a.page, r) });
     });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan }; // tests
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx) }; // tests, probes
   },
 });

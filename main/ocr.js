@@ -5,6 +5,7 @@
 // renderer: host.feat('ocr-recognize', { job, w, h, gray, fast }) -> { width, height, lines, ms }
 //           host.feat('ocr-cancel', job)   drops that job's queued pages (they reject 'cancelled')
 //           host.feat('ocr-info')          -> { procs }
+//           host.feat('ocr-warm')          starts the helpers ahead of a job
 const { spawn } = require('child_process');
 const os = require('os');
 
@@ -12,8 +13,8 @@ const IDLE_MS = 60000; // helpers quit after a minute without work (each holds V
 const PAGE_MS = 90000; // a page that takes longer kills its helper and fails
 
 exports.register = (api) => {
-  // ponytail: cores - 4 leaves the renderer, pdf.js and the user's other apps room; LP_OCR_PROCS overrides
-  const size = Math.max(1, Number(process.env.LP_OCR_PROCS) || Math.min(8, os.cpus().length - 4));
+  // cores - 2 (8 on a 10-core M1 Max) leaves the renderer and pdf.js room; LP_OCR_PROCS overrides
+  const size = Math.max(1, Number(process.env.LP_OCR_PROCS) || Math.min(8, os.cpus().length - 2));
   const helpers = [];
   const queue = []; // { job, req, data, resolve, reject }
 
@@ -85,5 +86,18 @@ exports.register = (api) => {
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].job === job) queue.splice(i, 1)[0].reject(new Error('cancelled'));
   });
   api.handle('ocr-info', () => ({ procs: size, running: helpers.length }));
+  // start the pool and load Vision's models (about a second each) while the user
+  // is still in the Recognize Text dialog
+  // (`img`: a small gray image with a line of text; a blank one skips recognition)
+  api.handle('ocr-warm', (_e, { w, h, gray }) => {
+    const data = Buffer.from(gray.buffer, gray.byteOffset, gray.byteLength);
+    while (helpers.length < size) {
+      const x = spawnHelper();
+      x.task = { resolve() {}, reject() {} };
+      x.timer = setTimeout(() => x.proc.kill(), PAGE_MS);
+      x.proc.stdin.write(JSON.stringify({ id: 0, w, h, n: data.length }) + '\n');
+      x.proc.stdin.write(data);
+    }
+  });
   api.app.on('will-quit', () => helpers.forEach((h) => h.proc.kill()));
 };
