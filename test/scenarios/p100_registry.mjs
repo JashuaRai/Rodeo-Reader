@@ -185,6 +185,40 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   same([await t.eval(() => document.getElementById('p100find').value), await histState()], ['', h0], 'menu Undo while typing in a field');
   await t.eval(() => document.getElementById('p100find').remove());
+  // a feature's contenteditable field, outside a dialog and inside one: Undo, Paste, Copy are the field's
+  await t.eval(() => { const d = document.createElement('div'); d.id = 'p100edit'; d.contentEditable = 'true'; d.style.minWidth = '40px'; document.getElementById('titlebar').appendChild(d); d.focus(); });
+  await t.win.keyboard.type('abc');
+  await clickMenu('Edit', 'Undo');
+  await t.idle();
+  same([await t.eval(() => document.getElementById('p100edit').textContent), await histState()], ['', h0], 'menu Undo in a contenteditable field');
+  const objs0 = await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.length).join());
+  await t.eval(() => (window.__ls.testClip = { text: 'Q' }));
+  await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.paste()); // what the native Paste role does
+  await t.idle();
+  same([await t.eval(() => document.getElementById('p100edit').textContent), await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.length).join())], ['Q', objs0], 'menu Paste in a contenteditable field');
+  await t.eval(() => { const d = document.getElementById('p100edit'); getSelection().selectAllChildren(d); });
+  await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy());
+  await t.idle();
+  same(await t.eval(() => window.__ls.testClip?.text), 'Q', 'menu Copy in a contenteditable field');
+  await t.eval(() => document.getElementById('p100edit').remove());
+  await t.eval(() => { window.__ls.features.modal({ title: 'Editable', body: '<div data-ce contenteditable="true" style="min-height:20px"></div>' }).then((v) => (window.__mres = v)); });
+  await t.eval(() => document.querySelector('#modal-root [data-ce]').focus());
+  await t.win.keyboard.type('xyz');
+  await clickMenu('Edit', 'Undo');
+  await t.idle();
+  same([await t.eval(() => document.querySelector('#modal-root [data-ce]').textContent), await histState()], ['', h0], 'menu Undo in a contenteditable field in a dialog');
+  await t.win.keyboard.press('Escape');
+  // tab order skips tabindex=-1, inert and disabled controls
+  await t.eval(() => { window.__ls.features.modal({ title: 'Order', body: '<input data-n="a"><input data-n="skip" tabindex="-1"><div inert><button data-n="inert">x</button></div><button data-n="off" disabled>y</button><input data-n="b">' }).then((v) => (window.__mres = v)); });
+  const nameOf = () => t.eval(() => document.activeElement.dataset.n || document.activeElement.textContent);
+  const seq = [await nameOf()];
+  for (let i = 0; i < 4; i++) {
+    await t.win.keyboard.press('Tab');
+    seq.push(await nameOf());
+  }
+  same(seq, ['a', 'b', 'Cancel', 'OK', 'a'], 'tab order with tabindex=-1, inert and disabled controls');
+  await t.win.keyboard.press('Escape');
+  await t.win.waitForTimeout(100);
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   // drawing on the signature pad leaves focus outside any field: Escape still closes the
@@ -462,6 +496,34 @@ export default async ({ launch, OUT }) => {
   for (let i = 1; i < second.length; i++) assert(second[i] !== second[i - 1], 'the second listener saw one state twice: ' + JSON.stringify(second));
   same(second.at(-1), await t.eval((i) => window.__sig(window.__ls.doc.pages[i]), blank), 'the second listener\'s last event is the final state');
   await opCheck('undo the inline test', () => t.eval(() => window.__ls.run('undo')));
+  // three listeners: the first changes the page, the second watches, the third changes it
+  // back. The second's last event is still the final state.
+  await opCheck('change, watch, change back', () => t.eval((i) => {
+    const ls = window.__ls, p = ls.doc.pages[i];
+    let a = false, c = false;
+    window.__mid = [];
+    const offs = [
+      ls.features.on('page-edited', (q) => {
+        if (q !== p || a) return;
+        a = true;
+        window.__orig = q.objects;
+        q.objects = [...q.objects, { kind: 'image', id: 'p100-b', x: 5, y: 5, w: 4, h: 4, rot: 0, opacity: 1, canvas: document.createElement('canvas') }];
+      }),
+      ls.features.on('page-edited', (q) => q === p && window.__mid.push(window.__sig(q))),
+      ls.features.on('page-edited', (q) => {
+        if (q !== p || c) return;
+        c = true;
+        q.objects = window.__orig;
+      }),
+    ];
+    setTimeout(() => offs.forEach((off) => off()), 500);
+    ls.history.push();
+    p.objects = [...p.objects, { kind: 'image', id: 'p100-a', x: 5, y: 5, w: 4, h: 4, rot: 0, opacity: 1, canvas: document.createElement('canvas') }];
+  }, blank));
+  const mid = await t.eval(() => window.__mid);
+  for (let i = 1; i < mid.length; i++) assert(mid[i] !== mid[i - 1], 'the watching listener saw one state twice: ' + JSON.stringify(mid));
+  same(mid.at(-1), await t.eval((i) => window.__sig(window.__ls.doc.pages[i]), blank), 'the watching listener\'s last event is the final state');
+  await opCheck('undo the three-listener test', () => t.eval(() => window.__ls.run('undo')));
   // nothing holds an event back: within one macrotask of a change, while the editor is open,
   // during a drag (above), while a guarded job or busy() is still running
   const within = (setup) => t.eval(async ([i, setup]) => {
@@ -654,6 +716,201 @@ export default async ({ launch, OUT }) => {
   await events();
   await t.eval(() => window.__pe.splice(0));
 
+  // a gesture waits for earlier edits: hold the edit queue with a feature edit on a gate
+  const hold = (edit) => t.eval(([i, edit]) => {
+    const ls = window.__ls;
+    ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => {
+      if (!edit) return;
+      const p = ls.doc.pages[i];
+      ls.features.history().push();
+      p.objects = [...p.objects, { kind: 'image', id: 'p100-held', x: 5, y: 5, w: 4, h: 4, rot: 0, opacity: 1, canvas: document.createElement('canvas') }];
+    }));
+  }, [dp, edit]);
+  const release = () => t.eval(() => window.__gate());
+  const stroke = async (y, up = true) => {
+    await t.move(dp, 380, y);
+    await t.win.mouse.down();
+    await t.move(dp, 420, y);
+    await t.move(dp, 460, y);
+    if (up) await t.win.mouse.up();
+  };
+  await t.tool('heal');
+  {
+    // two fast strokes while an edit is running: both land, in order, one undo step each
+    const before = await st(dp);
+    const layers0 = await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp);
+    await hold(false);
+    await stroke(480);
+    await stroke(510);
+    same(await t.eval(() => window.__ls._held().gestures), 2, 'strokes made while an edit runs wait');
+    await release();
+    await t.idle();
+    const after = await st(dp);
+    same([after.undo - before.undo, (await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp)) >= layers0 + 2], [2, true], 'two fast strokes both landed');
+    // Escape during the second stroke (the first still waiting): the first lands, the second never does
+    await hold(false);
+    await stroke(540);
+    await stroke(570, false);
+    await t.win.keyboard.press('Escape');
+    await t.win.mouse.up();
+    await release();
+    await t.idle();
+    const after2 = await st(dp);
+    // (a stroke over an object also bakes it into a layer, so count undo steps, not layers)
+    same([after2.undo - after.undo, (await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp)) > layers0 + 2], [1, true], 'Escape during the second stroke: the first landed, alone');
+  }
+  {
+    // an earlier feature edit still running, a lift drag, Escape: the edit stays, the lift goes
+    await t.eval(() => window.__ls.selectObject(null));
+    await t.tool('marquee');
+    await t.drag(dp, [[100, 300], [180, 380]]);
+    const before = await st(dp);
+    await hold(true);
+    await t.move(dp, 140, 340);
+    await t.win.mouse.down();
+    await t.move(dp, 160, 360);
+    await t.move(dp, 180, 380);
+    await release();
+    await t.win.waitForFunction(([i, n]) => window.__ls.history.undoStack.length > n + 1 && window.__ls.doc.pages[i].objects.some((o) => o.fromSelection) && !window.__ls.pending && !!window.__ls.drag, [dp, before.undo]);
+    await t.win.keyboard.press('Escape');
+    await t.idle();
+    await endMouse(false);
+    const after = await st(dp);
+    same([after.undo - before.undo, await t.eval((i) => window.__ls.doc.pages[i].objects.some((o) => o.id === 'p100-held'), dp), after.sel], [1, true, true], 'Escape after an earlier edit: the edit stays');
+  }
+  // undo / redo during a drag only cancel it, like Escape (the redo branch stays)
+  const sqId = await addSquareOn(dp, 600, 100); // a square to drag: press at (640, 140)
+  await t.idle();
+  await t.eval(() => window.__ls.selectObject(null));
+  await t.tool('move');
+  {
+    await t.eval((i) => window.__ls.features.mutate(() => { const ls = window.__ls, p = ls.doc.pages[i]; ls.features.history().push(); p.objects = [...p.objects]; }), dp);
+    await t.idle();
+    await t.eval(() => window.__ls.run('undo'));
+    await t.idle();
+    const before = await st(dp);
+    assert(before.redo >= 1, 'no redo branch to keep');
+    await t.move(dp, 640, 140);
+    await t.win.keyboard.down('Alt');
+    await t.win.mouse.down();
+    await t.move(dp, 660, 160);
+    await t.move(dp, 680, 180);
+    await clickMenu('Edit', 'Redo');
+    await t.idle();
+    same([await dragOn(), await st(dp)], [false, before], 'native Redo during an ⌥-drag only cancels it');
+    await endMouse(true);
+    same(await st(dp), before, 'and the mouse-up after it');
+    await t.eval(() => window.__ls.run('redo'));
+    await t.idle();
+    same((await st(dp)).redo, before.redo - 1, 'the kept redo branch still redoes');
+    const b3 = await st(dp);
+    await t.move(dp, 640, 140);
+    await t.win.mouse.down();
+    await t.move(dp, 660, 160);
+    await t.move(dp, 680, 180);
+    await clickMenu('Edit', 'Undo');
+    await t.idle();
+    same([await dragOn(), await st(dp)], [false, b3], 'native Undo during a move only cancels it');
+    await endMouse(false);
+  }
+  // other pointers: a second pointer's hover, release or cancel leaves the drag alone
+  {
+    await t.move(dp, 640, 140);
+    await t.win.mouse.down();
+    await t.move(dp, 660, 160);
+    const u0 = (await st(dp)).undo;
+    await t.eval(() => {
+      const v = document.getElementById('viewport');
+      for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) v.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 2, buttons: 0, clientX: 10, clientY: 10, pointerType: 'pen' }));
+    });
+    await t.idle();
+    assert(await dragOn(), 'another pointer ended the drag');
+    await t.move(dp, 680, 180);
+    await endMouse(false);
+    same((await st(dp)).undo - u0, 1, 'the drag still committed once');
+  }
+  // a plain click keeps no gesture snapshot (it would keep a closed document alive)
+  await t.click(dp, 600, 300);
+  same(await t.eval(() => window.__ls._held()), { from: false, drag: false, gestures: 0, edits: 0 }, 'state held after a plain click');
+  // an external open during a drag or a dialog waits; the drag commits into its own document
+  const openExternal = (name) => t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), new URL('../fixtures/' + name, import.meta.url).pathname);
+  {
+    const docName = await t.eval(() => window.__ls.doc.name);
+    const before = await st(dp);
+    await t.move(dp, 640, 140);
+    await t.win.mouse.down();
+    await t.move(dp, 660, 160);
+    await openExternal('rotated.pdf');
+    await t.win.waitForTimeout(800);
+    same([await t.eval(() => window.__ls.doc.name), await dragOn()], [docName, true], 'an external open during a drag waits');
+    await t.move(dp, 680, 180);
+    await t.win.mouse.up();
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'rotated.pdf', null, { timeout: 15000 });
+    await t.idle();
+    await t.eval(() => window.__ls.run('closeTab'));
+    await t.win.waitForFunction((n) => window.__ls.doc?.name === n, docName);
+    await t.idle();
+    const after = await st(dp);
+    same([after.undo - before.undo, after.objs], [1, before.objs], 'the drag committed into its own document');
+    // a Go to Page prompt open: the open waits until it closes
+    await t.eval(() => window.__ls.run('page.goto'));
+    await t.win.waitForSelector('#modal-root [data-in]');
+    await openExternal('rotated.pdf');
+    await t.win.waitForTimeout(800);
+    same(await t.eval(() => window.__ls.doc.name), docName, 'an external open under a dialog waits');
+    await t.win.click('#modal-root [data-x]');
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'rotated.pdf', null, { timeout: 15000 });
+    await t.idle();
+    await t.eval(() => window.__ls.run('closeTab'));
+    await t.win.waitForFunction((n) => window.__ls.doc?.name === n, docName);
+    await t.idle();
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+  }
+  // the rest of the table (docs/ARCHITECTURE.md "Drags and dialogs")
+  const midDrag = async (name, act, check) => {
+    await t.tool('move');
+    const before = await st(dp);
+    // the square's center now (earlier drags moved it)
+    const [cx, cy] = await t.eval(([i, id]) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.id === id); return [o.x + o.w / 2, o.y + o.h / 2]; }, [dp, sqId]);
+    await t.move(dp, cx, cy);
+    await t.win.mouse.down();
+    await t.move(dp, cx + 20, cy + 20);
+    assert(await dragOn(), name + ': no drag');
+    await act();
+    await t.idle();
+    await check(before);
+    await endMouse(false);
+  };
+  await midDrag('save-and-close (the close prompt\'s Save) cancels the drag, then runs', () => t.eval(() => {
+    window.__sac = 0;
+    window.__ls.commands['save-and-close'] = () => window.__sac++; // stub: the real one saves and closes the window
+    window.__ls.run('save-and-close');
+  }), async (before) => same([await dragOn(), await t.eval(() => window.__sac), await st(dp)], [false, 1, before], 'save-and-close during a drag'));
+  await midDrag('a feature adds an image during a drag', () => t.eval((i) => window.__ls.features.addImageObject(document.createElement('canvas'), 10, 10, { page: window.__ls.doc.pages[i], x: 20, y: 20 }), dp), async (before) => {
+    const after = await st(dp);
+    same([await dragOn(), after.objs, after.undo], [false, before.objs + 1, before.undo + 1], 'addImageObject during a drag');
+  });
+  await midDrag('a dialog opens during a drag', () => t.eval(() => { window.__ls.features.askText('Feature question'); }), async (before) => {
+    same([await dragOn(), await modalOpen(), await st(dp)], [false, 1, before], 'a dialog opening during a drag');
+    await t.win.keyboard.press('Escape');
+  });
+  await midDrag('zoom (⌘-wheel) during a drag is harmless', async () => {
+    await t.win.keyboard.down('Meta');
+    await t.win.mouse.wheel(0, -100);
+    await t.win.keyboard.up('Meta');
+  }, async () => assert(await dragOn(), 'zoom ended the drag'));
+  await t.eval(() => window.__ls.run('zoomFit'));
+  await t.idle();
+  // a feature edit while a dialog is open goes ahead; the dialog stays
+  await t.eval(() => { window.__ls.features.modal({ title: 'Open' }); });
+  await t.eval((i) => window.__ls.features.mutate(() => { const ls = window.__ls, p = ls.doc.pages[i]; ls.features.history().push(); p.objects = [...p.objects, { kind: 'image', id: 'p100-under', x: 5, y: 5, w: 4, h: 4, rot: 0, opacity: 1, canvas: document.createElement('canvas') }]; }), dp);
+  await t.win.waitForTimeout(100);
+  same([await modalOpen(), await t.eval((i) => window.__ls.doc.pages[i].objects.some((o) => o.id === 'p100-under'), dp)], [1, true], 'a feature edit under a dialog');
+  await t.win.keyboard.press('Escape');
+  await t.idle();
+  await t.tool('move');
+
   // a page copied into a plain object still has layers and objects (not the store)
   same(await t.eval(() => { const p = window.__ls.doc.pages[0], c = { ...p }; return [Object.keys(p).filter((k) => /layers|objects/.test(k)), Object.keys(c).filter((k) => /layers|objects/.test(k)), c.objects === p.objects, c.layers === p.layers]; }), [['layers', 'objects'], ['layers', 'objects'], true, true], 'page copies');
 
@@ -742,6 +999,55 @@ export default async ({ launch, OUT }) => {
   await t.win.waitForFunction(() => window.__ls.doc?.name === 'word_letter.pdf');
   await t.idle();
   same(await t.eval(() => { const ls = window.__ls, h = ls.history, p = ls.doc.pages[0]; return [window.__sig(p), h.undoStack.length, h.redoStack.length, h.stateId, !!ls.sel]; }), src, 'source tab after cancelling a carry into another tab');
+  same(await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isDocumentEdited()), false, 'window still marked edited after the carry was cancelled (both tabs clean)');
+  // the same carry, ended by the native Undo instead: only the drag is undone, never the
+  // other tab's history
+  const srcState = () => t.eval(() => { const ls = window.__ls, h = ls.history, p = ls.doc.pages[0]; return [window.__sig(p), h.undoStack.length, h.redoStack.length, h.stateId, !!ls.sel]; });
+  const carryToOther = async () => {
+    await t.move(0, 440, 130);
+    await t.win.mouse.down();
+    await t.move(0, 450, 140);
+    await t.move(0, 470, 150);
+    await t.win.waitForFunction(() => window.__ls.history.undoStack.length > 0 && !window.__ls.pending);
+    await t.win.mouse.move(tabEl.x, tabEl.y, { steps: 5 });
+    await t.win.waitForFunction(() => window.__ls.doc?.name !== 'word_letter.pdf', null, { timeout: 5000 });
+  };
+  const src2 = await srcState();
+  await carryToOther();
+  const other = await t.eval(() => [window.__ls.history.undoStack.length, window.__ls.history.redoStack.length]);
+  assert(other[0] > 0, 'the other tab has nothing to undo');
+  await clickMenu('Edit', 'Undo');
+  await t.idle();
+  same([await dragOn(), await t.eval(() => [window.__ls.history.undoStack.length, window.__ls.history.redoStack.length])], [false, other], 'native Undo during a carry: the other tab untouched');
+  await t.win.mouse.up();
+  await t.idle();
+  await t.eval(() => window.__ls.run('nextTab'));
+  await t.win.waitForFunction(() => window.__ls.doc?.name === 'word_letter.pdf');
+  await t.idle();
+  same(await srcState(), src2, 'native Undo during a carry: the source tab restored');
+  // tab switches during a drag: by keyboard and by another pointer, refused
+  {
+    await t.move(0, 440, 130);
+    await t.win.mouse.down();
+    await t.move(0, 450, 140);
+    await t.move(0, 470, 150);
+    await t.win.waitForFunction(() => window.__ls.history.undoStack.length > 0 && !window.__ls.pending && !!window.__ls.drag);
+    await t.win.keyboard.press('Control+Tab');
+    await t.eval(() => { const el = [...document.querySelectorAll('#tabs .tab')].find((x) => x._tab?.doc && x._tab.doc.name !== 'word_letter.pdf'); el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2, pointerType: 'pen' })); });
+    await t.idle();
+    same([await t.eval(() => window.__ls.doc.name), await dragOn()], ['word_letter.pdf', true], 'tab switches during a drag');
+    await t.win.keyboard.press('Escape');
+    await t.idle();
+    await t.win.mouse.up();
+    await t.idle();
+    same(await srcState(), src2, 'after the refused tab switches');
+  }
+  // a tab click under a dialog does nothing (the tab strip is inert)
+  await t.eval(() => { window.__ls.features.modal({ title: 'Modal' }); });
+  await t.win.mouse.click(tabEl.x, tabEl.y);
+  await t.idle();
+  // (the click lands on the dialog's backdrop, which cancels the dialog; the tab never sees it)
+  same([await t.eval(() => window.__ls.doc.name), await modalOpen(), await t.eval(() => document.getElementById('titlebar').inert)], ['word_letter.pdf', 0, false], 'a tab click under a dialog');
   await t.eval(() => window.__ls.run('deselect'));
   assert(await t.eval(() => window.__ls.history.undoStack.length === 0), 'word_letter tab not clean before closing');
   await t.tool('move');
