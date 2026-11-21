@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -714,7 +714,10 @@ function wrapping(s) {
   // hex or ASCII85 data at the ~> in a string, other data at an EI followed by
   // content; read as content, that is a string and an unknown operator)
   const end = ops.unreadable != null ? '\n(~>) EI\n' : '';
-  return { head, tail: end + (text ? '\nET' : '') + '\nEMC'.repeat(marked) + '\nEX'.repeat(compat) + '\nQ'.repeat(depth - low + 1) + '\n' };
+  const close = (text ? '\nET' : '') + '\nEMC'.repeat(marked) + '\nEX'.repeat(compat) + '\nQ'.repeat(depth - low + 1) + '\n';
+  // (unreadable: also the tail without that end, should a viewer read the
+  // page differently with it: settleUnreadable)
+  return { head, tail: end + close, ...(end ? { unreadable: true, plainTail: close } : {}) };
 }
 
 // A page's content as a viewer reads it: its streams' bytes back to back
@@ -1403,8 +1406,9 @@ async function rewriteContent(out, pg, page, st) {
   if (ops.unreadable != null) {
     // image data that can't be read to its end: nothing after it can be
     // placed, so nothing on the page is rewritten (said once per save)
-    const { head, tail } = wrapping(s);
-    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(head)), ...streams.map((x) => x.ref), ctx.register(ctx.flateStream(tail))]));
+    const w = wrapping(s), tailRef = ctx.register(ctx.stream(w.tail));
+    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.stream(w.head)), ...streams.map((x) => x.ref), tailRef]));
+    unreadableTails.set(pg.node, { ref: tailRef, tails: [w.tail, w.plainTail], original: streams.map((x) => x.ref) });
     balancedPages.add(pg.node);
     st?.unreadable.add(page);
     return removed;
@@ -1607,20 +1611,57 @@ function balanceContent(out, pg, before = contentRefs(pg)) {
   if (balancedPages.has(pg.node)) return;
   const ctx = out.context;
   const added = contentRefs(pg).filter((r) => !before.includes(r));
-  let head = 'q\n', tail = '\nQ\n', list = before;
+  let w = { head: 'q\n', tail: '\nQ\n' }, list = before;
   try {
     list = before.filter((r) => ctx.lookup(r) instanceof PDFStream);
     const bytes = list.map((r) => ctx.lookup(r).contents);
     const hit = bytes[0] && wrappings.get(bytes[0]);
-    if (hit && hit.bytes.length === bytes.length && hit.bytes.every((b, i) => b === bytes[i])) ({ head, tail } = hit);
+    if (hit && hit.bytes.length === bytes.length && hit.bytes.every((b, i) => b === bytes[i])) w = hit.w;
     else {
-      ({ head, tail } = wrapping(list.map((r) => contentText(ctx.lookup(r))).join('')));
-      if (bytes[0]) wrappings.set(bytes[0], { bytes, head, tail });
+      w = wrapping(list.map((r) => contentText(ctx.lookup(r))).join(''));
+      if (bytes[0]) wrappings.set(bytes[0], { bytes, w });
     }
   } catch {} // unreadable: the q ... Q wrap alone
   // (a few bytes each: not compressed, which would cost a deflate state per page)
-  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.stream(head)), ...list, ctx.register(ctx.stream(tail)), ...added]));
+  const tailRef = ctx.register(ctx.stream(w.tail));
+  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.stream(w.head)), ...list, tailRef, ...added]));
+  if (w.unreadable) unreadableTails.set(pg.node, { ref: tailRef, tails: [w.tail, w.plainTail], original: before });
   balancedPages.add(pg.node);
+}
+// Pages whose content has image data that can't be read: the tail stream
+// that closes it, the tails to try (with and without the end for a viewer
+// still reading image data), and the page's own streams.
+const unreadableTails = new WeakMap();
+// Such a page must look in pdf.js as the app shows it: the first tail with
+// which it does is kept (true); with neither, false.
+async function settleUnreadable(out, pg, page) {
+  const u = unreadableTails.get(pg.node);
+  if (!u) return true;
+  for (const text of u.tails) {
+    out.context.assign(u.ref, out.context.stream(text));
+    if (await looksAsShown(out, pg, page)) return true;
+  }
+  return false;
+}
+// pg, as pdf.js renders it alone, against the app's own picture of page (at
+// 1 px per unit; a rotated or scaled page isn't compared: false)
+async function looksAsShown(out, pg, page) {
+  if (page.userRotation || page.ptPerUnit !== 1) return false;
+  const mini = await PDFDocument.create();
+  const [cp] = await mini.copyPages(out, [out.getPages().indexOf(pg)]);
+  mini.addPage(cp);
+  const pdf = await openPdf(await mini.save());
+  try {
+    const a = await renderRegion(await pdf.getPage(1), { scale: 1 });
+    const b = await renderComposite(page, 1);
+    if (a.width !== b.width || a.height !== b.height) return false;
+    const A = pixelsOf(a, a.width, a.height), B = pixelsOf(b, b.width, b.height);
+    let n = 0;
+    for (let i = 0; i < A.length; i += 4) if (maxDiff(A, B, i) > 64) n++;
+    return n <= 0.002 * (A.length / 4);
+  } finally {
+    pdf.destroy?.();
+  }
 }
 // (a page's wrapping is worked out once per set of source streams, kept by
 // the first one's bytes, which saves share: a second save decodes nothing)
@@ -2786,8 +2827,23 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
   }
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
+  // pages with image data that can't be read, rewritten for their edits:
+  // they must still look as the app shows them in pdf.js, else they are
+  // saved flattened (picture and text layer), which keeps their edits
+  const flattened = new Set(), untouched = new Set();
+  for (const e of st.outPages) {
+    if (!unreadableTails.has(e.pg.node) || (await settleUnreadable(out, e.pg, e.page))) continue;
+    const i = out.getPages().indexOf(e.pg);
+    const f = await flatTextLayer(out, st, await flatPage(out, e.page, 300), e.page);
+    out.removePage(out.getPageCount() - 1);
+    out.removePage(i);
+    out.insertPage(i, f.pg);
+    Object.assign(e, { pg: f.pg, kept: false, toPdf: flatToPdf(e.page), sourceText: f.words });
+    flattened.add(e.page);
+  }
   if (pageHooks.length) {
-    for (const { pg, page, kept, toPdf, sourceText = null } of st.outPages) {
+    for (const e of st.outPages) {
+      const { pg, page, kept, toPdf, sourceText = null } = e;
       await st.breathe();
       // (balanced only when a hook writes to it: its output then starts from
       // the page's own starting state)
@@ -2795,10 +2851,24 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText }), onProgress?.();
       const after = contentRefs(pg);
       // (a hook that replaced the page's own streams has its own reasons: left as it made it)
-      if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) balanceContent(out, pg, before);
+      if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) {
+        balanceContent(out, pg, before);
+        // (image data that can't be read: if with the hooks' output it no
+        // longer looks the same in pdf.js, that output is left out: the page
+        // is as before the hooks, its own content if they were all it had)
+        if (unreadableTails.has(pg.node) && !(await settleUnreadable(out, pg, page))) {
+          const u = unreadableTails.get(pg.node);
+          const own = before.every((r) => u.original.includes(r));
+          pg.node.set(N('Contents'), out.context.obj(own ? u.original : before));
+          if (!own) await settleUnreadable(out, pg, page);
+          untouched.add(page);
+        }
+      }
     }
   }
   if (st.unreadable.size) st.warnings.push(`${st.unreadable.size} page${st.unreadable.size === 1 ? ' has' : 's have'} image data that couldn't be read; ${st.unreadable.size === 1 ? 'its' : 'their'} original text was left unchanged.`);
+  if (flattened.size) st.warnings.push(`${flattened.size} page${flattened.size === 1 ? '' : 's'} with image data that couldn't be read ${flattened.size === 1 ? 'was' : 'were'} saved as ${flattened.size === 1 ? 'a picture' : 'pictures'} to keep ${flattened.size === 1 ? 'its' : 'their'} edits.`);
+  if (untouched.size) st.warnings.push(`Page numbers and other additions were left out of ${untouched.size} page${untouched.size === 1 ? '' : 's'} with image data that couldn't be read, so ${untouched.size === 1 ? 'it looks' : 'they look'} as before.`);
   finishGlyphless(out, st.fontCache);
   // the source documents aren't needed any more: let them go before the
   // file's bytes are made
