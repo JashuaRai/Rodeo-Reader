@@ -312,8 +312,10 @@ export async function rasterPlan(page, c) {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
   // the footprint, measured from the patch itself: its opaque pixels, one
   // more all round as Save writes an erase patch (on the patch's own grid),
-  // on the analysis grid, grown by what a viewer's resampling reaches (two
-  // pixels: a pixel of a coarser render spans parts of two)
+  // on the analysis grid, grown by what a viewer's resampling reaches: a
+  // render at 100 dpi (the coarsest checked) has pixels spanning
+  // s * 72 / 100 analysis pixels and its filter reaches a neighbour, so
+  // ceil(s * 72 / 100) + 1 (4 at 216 and 300 dpi, 3 at 150)
   const plan = { kind: 'raster', u, px, s, fill };
   const patch = await patchFor(page, plan);
   if (!patch) return { why: 'no ink' };
@@ -333,7 +335,7 @@ export async function rasterPlan(page, c) {
     const X0 = Math.floor((x * PW) / w), X1 = Math.min(PW - 1, Math.floor(((x + 1) * PW - 1) / w)), Y0 = Math.floor((y * PH) / h), Y1 = Math.min(PH - 1, Math.floor(((y + 1) * PH - 1) / h));
     for (let Y = Y0; Y <= Y1; Y++) for (let X = X0; X <= X1; X++) if (painted[Y * PW + X]) onGrid[y * w + x] = 255;
   }
-  const foot = dilate(onGrid, w, h, 2);
+  const foot = dilate(onGrid, w, h, Math.ceil((s * 72) / 100) + 1);
   // (the footprint must lie in the zone, where the paper has been checked)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (foot[y * w + x] && !inR(Z, x, y)) return refuse('foot-out-of-zone');
   // other ink: any run of pixels off the paper outside the glyphs that
