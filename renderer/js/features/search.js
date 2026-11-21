@@ -184,7 +184,10 @@ function flushQuery() {
   return true;
 }
 
-function runSearch() {
+// quiet: rebuild the results and pick the current match without moving the view
+// (coming back to the tab; integ)
+function runSearch(quiet = false) {
+  S.quiet = quiet;
   clearTimeout(inputTimer);
   inputTimer = 0;
   const doc = ctx.app.doc;
@@ -613,7 +616,7 @@ function flush() {
     if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
       const prev = S.cur?.page;
       S.cur = identify(cur);
-      autoReveal();
+      if (!S.quiet) autoReveal();
       if (S.open) {
         if (prev && prev !== cur.page) ctx.redrawOverlays(prev);
         ctx.redrawOverlays(cur.page);
@@ -912,7 +915,7 @@ registerFeature({
     // results (and the list) of the one before go; its index catches up either way
     ctx.on('tab-switch', () => {
       if (ctx.app.doc && indexes.get(ctx.app.doc)) indexes.get(ctx.app.doc).sweep();
-      if (S.open && ctx.app.doc) return runSearch();
+      if (S.open && ctx.app.doc) return runSearch(true); // (the view stays where the tab left it)
       if (!ctx.app.doc && S.ui.bar) closeBar();
       if (S.doc && S.doc !== ctx.app.doc) {
         S.doc = null;
