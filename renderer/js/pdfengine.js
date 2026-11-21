@@ -51,35 +51,55 @@ export async function renderRegion(pdfPage, { scale, rect, filter, record = fals
 // ---------- edit renders ----------
 // Edits render from a private second copy of the document so swapping an op's
 // arguments can never race with on-screen rendering. Renders run one at a time.
-const editDocs = new WeakMap();
+const editDocs = new WeakMap(); // pdf -> { doc: Promise, users, drop }
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
-export async function editPage(page) {
+// A page of the edit copy, held until release(): the copy is only closed when
+// nobody holds it (an export's clean-up while a read or render is still
+// getting its page waits for that to finish).
+export async function acquireEdit(page) {
   const pdf = page.source.pdf;
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes));
-  const doc2 = await editDocs.get(pdf);
-  return doc2.getPage(page.index + 1);
+  let e = editDocs.get(pdf);
+  if (!e) editDocs.set(pdf, (e = { doc: openPdf(page.source.bytes), users: 0, drop: false }));
+  e.users++;
+  e.drop = false;
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    if (--e.users === 0 && e.drop) closeEdit(pdf, e);
+  };
+  try {
+    return { p2: await (await e.doc).getPage(page.index + 1), release };
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+function closeEdit(pdf, e) {
+  if (editDocs.get(pdf) === e) editDocs.delete(pdf);
+  e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
 }
 
-// Is there an edit copy of `pdf`, free its caches, or let it go (each after
-// the renders queued before it): an export cleans up after itself, so saving
-// leaves no second parse of the file and no decoded images behind.
+// Is there an edit copy of `pdf`, free its caches, or let it go: an export
+// cleans up after itself, so saving leaves no second parse of the file and no
+// decoded images behind; both wait while anyone holds the copy.
 export const hasEditDoc = (pdf) => editDocs.has(pdf);
 // Free what renders cached in the edit copy (decoded images, operator lists).
 export function cleanEditDoc(pdf) {
+  const e = editDocs.get(pdf);
+  if (!e || e.users) return Promise.resolve();
   return serial(async () => {
-    const d = editDocs.get(pdf);
-    if (d) await (await d).cleanup();
+    if (!e.users) await (await e.doc).cleanup().catch(() => {});
   });
 }
 export function dropEditDoc(pdf) {
-  return serial(async () => {
-    const d = editDocs.get(pdf);
-    if (!d) return;
-    editDocs.delete(pdf);
-    await (await d).loadingTask?.destroy?.();
-  });
+  const e = editDocs.get(pdf);
+  if (!e) return Promise.resolve();
+  if (e.users) e.drop = true; // (closed by the last release)
+  else closeEdit(pdf, e);
+  return Promise.resolve();
 }
 
 // Text state that decides how far a showText op moves the pen.
@@ -123,8 +143,15 @@ function blankGlyphs(pdfPage, glyphs, st) {
 // counts those operators and `boxes.forms` the forms, so the exporter can check
 // it reads the same streams.
 export async function textOpBoxes(page) {
-  const p2 = await editPage(page);
-  if (p2._lsTextOps) return p2._lsTextOps;
+  const { p2, release } = await acquireEdit(page);
+  try {
+    if (p2._lsTextOps) return p2._lsTextOps;
+    return await textOpBoxesOf(p2);
+  } finally {
+    release();
+  }
+}
+function textOpBoxesOf(p2) {
   return serial(async () => {
     const vp = baseViewport(p2);
     // Indices must be those of the render's own operator list: that's what the
@@ -237,7 +264,14 @@ export async function textOpBoxes(page) {
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
 // the same text object stays exactly where it was.
 export async function renderWithout(page, { scale, rect, skip }) {
-  const p2 = await editPage(page);
+  const { p2, release } = await acquireEdit(page);
+  try {
+    return await renderWithoutOn(p2, { scale, rect, skip });
+  } finally {
+    release();
+  }
+}
+function renderWithoutOn(p2, { scale, rect, skip }) {
   return serial(async () => {
     const swapped = new Map();
     let ol = null;
