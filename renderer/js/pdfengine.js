@@ -6,7 +6,14 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 
-export async function openPdf(bytes) {
+// accurate: decode JPEGs with the browser's decoder (WebCodecs ImageDecoder),
+// within 1/255 of libjpeg; pdf.js's own decoder differs by up to ~100/255 at
+// colour edges of 4:2:0 JPEGs (p118). The accurate one keeps native memory that
+// neither GC, cleanup() nor destroying the document gives back (~2.5 MB per scan
+// page render; ~0.6 GB per pass over a 500-page scan packet), so the document on
+// screen uses pdf.js's decoder, and render.js renders the pixels that end up in
+// edits and exports from a separate accurate document (renderAccurate).
+export async function openPdf(bytes, { accurate = false } = {}) {
   return pdfjsLib.getDocument({
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
@@ -16,11 +23,7 @@ export async function openPdf(bytes) {
     fontExtraProperties: true,
     isEvalSupported: false,
     enableXfa: false,
-    // pdf.js decodes JPEGs with WebCodecs ImageDecoder when it can; on 500-page
-    // scan packets that keeps ~0.6 GB of native memory per scroll through the file
-    // that neither GC nor cleanup() gives back (W1-A, test/perf). Its own decoder
-    // does not.
-    isImageDecoderSupported: false,
+    isImageDecoderSupported: accurate,
   }).promise;
 }
 
@@ -111,7 +114,8 @@ const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
 export async function editPage(page) {
   const pdf = page.source.pdf;
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes));
+  // accurate: its renders (renderWithout) are combined with renderPristine pixels
+  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { accurate: true }));
   const doc2 = await editDocs.get(pdf);
   return doc2.getPage(page.index + 1);
 }

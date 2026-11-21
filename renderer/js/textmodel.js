@@ -2,7 +2,7 @@
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, editPage, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
-import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle } from './render.js';
+import { workRegion, renderPristine, renderAccurate, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
 import { keepAnchor } from './texteditor.js';
@@ -268,7 +268,7 @@ async function splitAtOps(page, band) {
 async function visibleOnly(page, lines) {
   const s = 1;
   const full = await renderPristine(page, s);
-  const none = await renderRegion(page.pdfPage, { scale: s, filter: (i, ol) => ol.fnArray[i] !== OPS.showText });
+  const none = await renderAccurate(page, { scale: s, filter: (i, ol) => ol.fnArray[i] !== OPS.showText }); // same decoder as renderPristine (W1-A)
   const W = full.width, H = full.height;
   const a = ctxOf(full).getImageData(0, 0, W, H).data;
   const b = ctxOf(none).getImageData(0, 0, W, H).data;
