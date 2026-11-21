@@ -121,7 +121,7 @@ print(json.dumps([str(t.Subtype), str(t.Encoding), '/ToUnicode' in t, str(d.Subt
 
   // erase a paragraph region on page 1 (lasso + Delete): its words don't get saved, undo brings them back
   const before = await t.eval(() => window.__ls.doc.pages[0].ocr.lines.length);
-  await t.eval(() => window.__ls.scrollToPage?.(window.__ls.doc.pages[0], false));
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
   await t.idle();
   await t.tool('lasso');
   const L = ocr[0].lines[3];
