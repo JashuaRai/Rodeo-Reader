@@ -6,7 +6,7 @@
 //
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
-import { Util, textOpBoxes, editPage, renderRegion, OPS } from '../pdfengine.js';
+import { Util, textOpBoxes, acquireEdit, renderRegion, OPS } from '../pdfengine.js';
 import { layoutText } from '../render.js';
 import { measure, fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
@@ -638,8 +638,16 @@ export function dropPositions(page) {
 
 // A placing that settles after its page's entry was replaced (the page left
 // the view, or Find closed) gives back the PDF-side data it made right away.
+// (the edit copy is held while it reads: an export's clean-up waits for it)
 async function placeGlyphs(page, raw, c) {
-  const p2 = await editPage(page);
+  const { p2, release } = await acquireEdit(page);
+  try {
+    return await placeGlyphsOn(page, raw, c, p2);
+  } finally {
+    release();
+  }
+}
+async function placeGlyphsOn(page, raw, c, p2) {
   const mine = !p2._lsTextOps;
   if (mine) made.set(page, p2);
   const stale = () => {

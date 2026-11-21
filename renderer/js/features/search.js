@@ -762,7 +762,7 @@ let tabAdded = false;
 function ensureTab() {
   if (tabAdded) return;
   tabAdded = true;
-  const pane = ctx.addSidebarTab({ id: 'search', title: 'Search results', icon: SEARCH_ICON, render: () => renderList() });
+  const pane = ctx.addSidebarTab({ id: 'search', title: 'Search results', icon: SEARCH_ICON, minWidth: 280, render: () => renderList() });
   pane.innerHTML = '<div class="sr-head"></div><div class="sr-space"></div>';
   S.ui.list = pane;
   pane.addEventListener('scroll', () => drawRows());

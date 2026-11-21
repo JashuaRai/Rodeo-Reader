@@ -196,7 +196,7 @@ export default async ({ launch }) => {
     // 4d, 4e. a hit in a text object and one in an OCR word (a stub on page 6), a box with a hit typed above each
     S = await setup(launch, [[4, 220, 'quill one quill two']], 'quill', 4, F, () => {
       const p = window.__ls.doc.pages[5], at = (text, x) => ({ text, x, y: 300, w: 26, h: 12 });
-      p.ocr = { lines: [{ x: 72, y: 300, w: 120, h: 12, text: 'quill ocr quill stub', words: [at('quill', 72), at('ocr', 102), at('quill', 132), at('stub', 162)] }] };
+      p.ocr = { lines: [{ x: 72, y: 300, w: 120, h: 12, quad: [72, 300, 192, 300, 192, 312, 72, 312], text: 'quill ocr quill stub', words: [at('quill', 72), at('ocr', 102), at('quill', 132), at('stub', 162)] }] };
       window.__ls.features.refresh(p);
     });
     await S.select(4, 1);

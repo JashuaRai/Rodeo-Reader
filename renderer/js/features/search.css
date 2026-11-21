@@ -14,8 +14,7 @@
 .fb:hover { background: var(--panel-2); color: var(--text); }
 .fb.on { background: var(--accent-2); color: #fff; }
 
-/* results list (sidebar tab). ponytail: the sidebar widens itself while this tab shows */
-#sidebar:has(> .side-pane[data-side="search"]:not([hidden])) { width: 280px; }
+/* results list (sidebar tab; addSidebarTab minWidth widens the sidebar while it shows) */
 .side-pane[data-side="search"] { padding: 0 !important; position: relative; }
 .sr-head { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 8px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); }
 .sr-space { position: relative; }
