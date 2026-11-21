@@ -44,7 +44,7 @@ registerFeature({
     ctx.addOverlayPainter((g, page, view) => {
       if (page !== ctx.app.current) return;
       g.strokeStyle = 'rgba(47,111,224,.8)';
-      g.lineWidth = 2 / view.overlay.width * page.width; // 2 canvas pixels, in page units
+      g.lineWidth = 2 / ctx.app.zoom; // 2 CSS pixels, in page units
       g.strokeRect(4, 4, page.width - 8, page.height - 8);
     });
     ctx.addSidebarTab({ id: 'pagecount', title: 'Count', icon: 'text', render: (el) => (el.textContent = `${ctx.app.doc?.pages.length ?? 0} pages`) });
@@ -60,20 +60,37 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
 
 - `id` (required, unique).
 - `commands: { name: (ctx, arg) => ... }`. Merged into the app's command table, so
-  `ctx.runCommand('name')`, menu items and `data-cmd="name"` buttons all work.
+  `ctx.runCommand('name', arg)`, menu items and `data-cmd="name"` buttons all work.
   A name that already exists throws. Use a `feature.verb` name. The command runs
   through `guard` (errors toast, `app.pending` counts it). `arg` is whatever the caller
-  passed: nothing from menus and keys, the button element from panel `data-pcmd`
-  buttons, a value from your own `runCommand` call.
+  passed: nothing from menus, keys and `data-cmd` buttons, the button element from panel
+  `data-pcmd` buttons, the value from a `ctx.runCommand(name, arg)` call
+  (`ctx.runCommand('page.goto', 2)` goes to page 2 without asking).
 - `noDoc: ['name']`. Commands that run with no document open. Every other
   command is dropped when no file is open.
 - `menu: [{ menu, label, accelerator, cmd, separatorBefore }]`. `menu` is a top-level
-  label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name).
-  An unknown label makes a new top-level menu placed before `Window`. Items are
-  appended at the end of the menu. The renderer sends the whole list to main once
-  at startup (`host.setFeatureMenu`), and main rebuilds the application menu.
-  Single-key accelerators (`'K'`) are shown but not registered, like the tool keys,
-  and the renderer handles them as keys (not while typing).
+  label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name,
+  `Lasso Pro`). An unknown label makes a new top-level menu placed before `Window`.
+  Items are appended at the end of the menu, except in the app menu, where they go in
+  their own group after About (Electron's default app menu items stay). The renderer
+  sends the whole list to main at startup and again when a feature registers later
+  (`host.setFeatureMenu`), and main rebuilds the application menu.
+  - Main validates the list: an array of plain objects with non-empty string `menu`,
+    `label` and `cmd`, an optional string `accelerator` and an optional boolean
+    `separatorBefore`. Other entries are dropped, a non-array is ignored, and the list
+    is kept only once a menu built from it is in place.
+  - Clicking a feature entry only sends `cmd` to the document window's renderer, where
+    it runs through `runCommand`. Nothing runs in the main process, and nothing happens
+    when the focused window is not a document window (the tutorial). This holds for a
+    built-in name like `closeTab` too.
+  - Bare keys: an accelerator without ⌘/Ctrl (`'K'`, `'4'`, `'Shift+K'`, `'Alt+K'`,
+    `'Backspace'`) is typing in a text box, so the renderer handles it, only when the
+    user is not typing in an input or the text editor (`isBareKey`, the same rule in
+    `main.js` and `features.js`). The menu shows it but never registers it: on macOS,
+    where Electron ignores `registerAccelerator: false`, the key goes in the label
+    (`Count Mode  K`) with no native key equivalent; on Windows and Linux it is an
+    unregistered accelerator. The built-in tool keys and Backspace follow the same rule.
+    Accelerators with ⌘/Ctrl are native menu shortcuts.
 - `keys: { 'Mod+Alt+Shift+k': 'commandName' | (ctx, keyEvent) => ... }`. Handled in the
   renderer keydown path when the user is not typing in an input or the text editor.
   `Mod` is ⌘ (or Ctrl). Letters and digits match the physical key, so ⌥ combos
@@ -93,7 +110,7 @@ function or object, by reference.
 | --- | --- |
 | `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView, see "Page views"), `tabs`, `history`, `tool`, `sel`, `selObj`; `pageSelection()` (sidebar-selected pages in document order, or the current page), `goToPage(n)` (1-based) |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
-| `runCommand(name)` | run any command (built-in or feature) |
+| `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
 | `mutate(fn)` | run a document edit in the one-at-a-time edit queue |
 | `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
@@ -103,8 +120,13 @@ function or object, by reference.
 | `refresh(page)` / `refreshAll()` | recompose one page / after an edit that may touch any page: views follow `doc.pages`, boxes follow rotations, the views on screen recompose (cheap on 1000 pages) |
 | `scrollToPage(page, smooth = true)` | scroll there and make it current |
 | `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
-| `askText(message, value, password)` | text prompt, resolves the string or null |
+| `askText(message, value, password)` | text prompt, resolves the string (OK, Enter) or null (Cancel, Escape) |
 | `modal({ title, body, buttons, width })` | dialog in the signature dialog's style; resolves the clicked button's `value`, null on backdrop / Escape |
+
+`askText` and `modal` share one dialog helper (`showDialog` in `features.js`): one dialog
+at a time, and opening one resolves the one on screen as cancelled (null). Focus moves
+into the dialog (its input, else the primary button) and goes back to where it was when
+the dialog closes. Enter and Escape that end an IME composition don't close it.
 | `history()` | the active `History` (`ctx.history().push()` before mutating, inside `mutate`) |
 | `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
 | `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
@@ -135,14 +157,35 @@ await ctx.mutate(() => {
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
 | `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
 | `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt). Only for a real change: undo/redo of an object edit restores a new array with the same pages in the same order and fires nothing |
-| `history` | none | any undo checkpoint push, undo, redo, or rollback |
-| `saved` | doc, path | a save finished and the tab was marked clean |
+| `history` | none | a checkpoint was taken (`history.push()`, **before** the edit changes anything), or an undo, redo or rollback (`revertLast`) restored a checkpoint (**after** the restore) |
+| `page-edited` | page, doc | a page's `objects` or `layers` changed, after the change is complete: any edit (text commit, move, erase, paste, a feature's `mutate`), undo and redo |
+| `saved` | doc, path | the checkpoint frozen for the write is on disk at `path` |
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
-| `zoom` | zoom | the zoom changed |
+| `zoom` | zoom | the zoom changed (setting the same zoom again fires nothing; a tab switch fires it) |
 | `sidebar-tab` | id | a sidebar tab was shown |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
 break another. Check `t.errors()` in your scenario to catch them.
+
+`history` versus `page-edited`. Because `history` fires at the checkpoint, before the
+edit, a listener that reads the page on `history` sees the old content. Opening the text
+editor on an existing object takes a checkpoint (`history`) and changes nothing yet; the
+commit (`commitText`) brings `page-edited` with the new text. A cancelled or unchanged text
+edit rolls the checkpoint back: `history` fires again and the page never changed, so no
+`page-edited`. To keep something in step with page content (a search index, OCR state),
+listen to `page-edited`.
+
+- `page-edited` comes from the `Page.objects` / `Page.layers` setters (`model.js`): those
+  arrays are replaced on every change, never mutated in place. It fires a microtask after
+  the assignment, once per changed page per task, and only for pages in an open tab
+  (`doc` is that tab's document). An edit that sets `layers` and then `objects` gives
+  one event.
+- An undo or redo gives `history` first, then `page-edited` for each page whose content
+  changed. Adding, removing or moving pages is `pages-changed`, not `page-edited`.
+
+`saved` does not mean the tab is clean. The save writes a frozen copy of the document as
+it was when the save started and marks that checkpoint clean. An edit made while the
+file is being written keeps the tab dirty.
 
 ## Overlay painters
 
@@ -154,8 +197,17 @@ break another. Check `t.errors()` in your scenario to catch them.
   `window.__ls.toClient(pageIndex, x, y)`. The origin is the top-left of the
   unrotated page, y points down. Page rotation (`page.userRotation`) is applied by
   CSS on the whole page, so don't rotate yourself.
-- The canvas has `view.overlay.width / page.width` device pixels per page unit.
-  For a hairline, use `lineWidth = page.width / view.overlay.width`.
+- The transform is `setTransform(s, 0, 0, s, 0, 0)` with
+  `s = min(app.zoom * devicePixelRatio, 6000 / max(page.width, page.height))`
+  (`overlayCtx` in `app.js`). The backing canvas is `round(page.width * s)` by
+  `round(page.height * s)`, so `view.overlay.width / page.width` is only close to `s`
+  (the rounding is computed after `s`). Read the real value with `g.getTransform().a`.
+- CSS stretches the canvas over the page, `page.width * app.zoom` CSS pixels wide. Below
+  the 6000 px cap one backing pixel is about one device pixel. Above it (zoomed far in on
+  a big page) one backing pixel covers `app.zoom * devicePixelRatio / s` device pixels, so
+  a one-backing-pixel line gets thicker on screen. For a line that looks the same at every
+  zoom, give it a width in CSS pixels: `lineWidth = 1 / ctx.app.zoom` is one CSS pixel.
+  The thinnest line possible is `1 / g.getTransform().a`, one backing pixel.
 - The overlay is cleared before each draw, and `g.save()` / `g.restore()` wrap each
   painter. Draw only what you need; it redraws on selection ants (every 180 ms while a
   selection exists), zoom, tool changes and `ctx.redrawOverlays()`.
