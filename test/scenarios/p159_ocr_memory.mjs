@@ -43,12 +43,22 @@ export default async ({ launch }) => {
   // a decoded 300 dpi letter page is ~33 MB: keeping them would add gigabytes
   if (m100 - m20 > 200 * MB) throw new Error(`memory after grew ${((m100 - m20) / MB).toFixed(0)} MB over 80 more pages`);
   if (r2.peak - r1.peak > 300 * MB) throw new Error(`the run's peak grew ${((r2.peak - r1.peak) / MB).toFixed(0)} MB from 20 to 100 pages`);
-  // closing the tab leaves no page of it in the feature's bookkeeping
-  const before = await t.eval(() => window.__lsOcr.onScreen.size);
+  // nothing holds the pages OCR read once it is done (pdfengine.js page holds;
+  // integ: replaces the feature's own on-screen set), and closing the tab frees them all
+  const held = () => t.eval(async () => {
+    const { pageHeld } = await import('./js/pdfengine.js');
+    return window.__ls.doc.pages.filter((p) => p.pdfPage && pageHeld(p.pdfPage)).length;
+  });
+  const before = await held(), shown = await t.eval(() => [...window.__ls.views.values()].filter((v) => v.mounted || v.unhold).length);
+  const pps = await t.eval(() => { window.__pps = window.__ls.doc.pages.map((p) => p.pdfPage); return window.__pps.length; });
   // (the results make the tab Edited: count them saved, so closing doesn't ask)
   await t.eval(() => { const d = window.__ls.doc; d.sideSaved = d.sideChanges; window.__ls.run('closeTab'); });
   await t.idle();
-  const after = await t.eval(() => window.__lsOcr.onScreen.size);
-  console.log('pages counted on screen: open', before, '-> tab closed', after);
-  if (!before || after) throw new Error('a closed tab still holds pages');
+  const after = await t.eval(async () => {
+    const { pageHeld } = await import('./js/pdfengine.js');
+    return window.__pps.filter((pp) => pp && pageHeld(pp)).length;
+  });
+  console.log(`pages held: open ${before} (${shown} views mounted, ${pps} pages) -> tab closed ${after}`);
+  if (before > shown + 2) throw new Error(`OCR left ${before} pages held (${shown} views mounted)`);
+  if (after) throw new Error('a closed tab still holds pages');
 };

@@ -11,7 +11,7 @@
 //   words whose ink they cover (stillShows). Results live while some state the undo
 //   history can still reach has their pixels.
 import { Page } from './model.js';
-import { renderRegion, textContent, baseViewport, fontObject, OPS } from './pdfengine.js';
+import { renderRegion, textContent, baseViewport, fontObject, OPS, withPage } from './pdfengine.js';
 import { drawLayers, drawObject, paintBounds } from './render.js';
 import { editedArea, scanInk, inkGone, GONE_OCR, GONE_PRINTED } from './exporter.js';
 import { makeCanvas } from './raster.js';
@@ -266,7 +266,7 @@ export async function sourceLines(page) {
 export async function pageWords(page) {
   if (page.source.type !== 'pdf') return [];
   const pp = page.pdfPage, O = OPS;
-  const ol = await pp.getOperatorList();
+  const ol = await withPage(pp, () => pp.getOperatorList());
   const vp = baseViewport(pp);
   const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
   let st = { ctm: [1, 0, 0, 1, 0, 0], tr: 0, font: null, fs: 1, tc: 0, tw: 0, th: 1, rise: 0, tl: 0 };
@@ -360,11 +360,6 @@ export async function pageWords(page) {
   return lines;
 }
 
-// pdf.js keeps a page's decoded images until cleanup(); pages off screen let theirs go
-export const onScreen = new Set();
-export function release(page) {
-  if (page.source.type === 'pdf' && !onScreen.has(page)) page.pdfPage?.cleanup?.();
-}
 
 // ---------- what a page is made of (ocrscan-worker.js) ----------
 // page._makeup = { images: [{ x, y, w, h, scale (px per unit), px: [w, h], bpc, mask,
@@ -466,6 +461,5 @@ async function renderedMakeup(page) {
     inv.chars += it.str.replace(/\s+/g, '').length;
   }
   const images = (page.images || []).map((im) => ({ ...(im.vis || im), scale: im.scale, px: null, filters: [], axis: false }));
-  release(page);
   return { images, visible, inv, vector: (page.vectorInk?.share || 0) > 0, rendered: true };
 }

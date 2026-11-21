@@ -5,11 +5,11 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
+import { renderRegion, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, pageWords, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -143,8 +143,9 @@ async function run(ctx, j, pages, redo) {
   for (const page of pages) {
     while (inflight.size >= procs + 2) await Promise.race(inflight);
     if (j.cancelled) break;
-    const p = onePage(ctx, j, page, redo)
-      .finally(() => release(page))
+    // (held while it is read, so its renders and operator list are decoded
+    // once; released after, so a page range is freed page by page)
+    const p = withPage(page.pdfPage, () => onePage(ctx, j, page, redo))
       .catch((e) => !j.cancelled && j.failed.push({ page: j.doc.pages.indexOf(page) + 1, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
       .finally(() => {
         j.done++;
@@ -227,7 +228,7 @@ async function replaceable(page) {
   if (page.source.type !== 'pdf') return { ok: false, why: 'unsure' };
   let ol;
   try {
-    ol = await page.pdfPage.getOperatorList(); // (the read just rendered it: cached)
+    ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList()); // (during a read it is held: cached)
   } catch {
     return { ok: false, why: 'unsure' };
   }
@@ -319,7 +320,6 @@ async function pageText(page, R, { baked = false, replaced = false } = {}) {
   }
   const there = source.flatMap((l) => l.words);
   const inside = (w) => there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
-  release(page);
   return { source, ocr: ocrLines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w)) })) };
 }
 
@@ -348,7 +348,6 @@ async function publish(page) {
   const layers = page.layers, R = current(page);
   const v = R ? await exactView(page, R, layers) : undefined;
   if (page.layers !== layers) return; // edited meanwhile: that edit's own publish follows
-  release(page);
   if ((v?.sig ?? null) === (published.get(page) ?? null)) return;
   published.set(page, v?.sig ?? null);
   emit('ocr-page', page);
@@ -464,11 +463,6 @@ registerFeature({
     ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
     // words dropped by an edit (or brought back by undo/redo): tell search
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
-    ctx.on('view-visible', (page) => onScreen.add(page));
-    ctx.on('view-hidden', (page) => onScreen.delete(page));
-    // views are rebuilt on a tab switch and go with a closed tab
-    ctx.on('tab-switch', () => onScreen.clear());
-    ctx.on('doc-close', (doc) => doc.pages.forEach((p) => onScreen.delete(p)));
     // Save: the page's words (pageText), written as the invisible layer
     registerPageExportHook(async (a) => {
       const { out, pg, page, sourceTextKept } = a;
@@ -484,6 +478,6 @@ registerFeature({
       const { source, ocr } = await pageText(page, R, { baked, replaced: baked ? !!R?.replaces : strip });
       return writeOcrLayer({ ...a, lines: [...(baked ? source : []), ...ocr], strip, drop: strip ? R.drop : [] });
     });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, onScreen, releaseMakeup, replaceable }; // tests, probes
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
   },
 });
