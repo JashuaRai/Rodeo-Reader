@@ -332,33 +332,111 @@ function inlineImageEnd(s, i, dict) {
       const k = eiAfter(start + Math.ceil((w * comps * bpc) / 8) * h);
       if (k >= 0) return k;
     }
-  } else if (/^\/(Fl|FlateDecode)$|^\[\s*\/(Fl|FlateDecode)\s*\]$/.test(filter)) {
-    // Flate: inflate it to learn how many bytes the data really takes
-    // (zlib: a 2-byte header, the deflate data, a 4-byte checksum)
-    const c0 = s.charCodeAt(start), c1 = s.charCodeAt(start + 1);
-    if ((c0 & 15) === 8 && ((c0 << 8) | c1) % 31 === 0) {
-      const lim = Math.min(n, start + 2 + 16 * 1024 * 1024);
-      const raw = new Uint8Array(lim - start - 2);
-      for (let k = 0; k < raw.length; k++) raw[k] = s.charCodeAt(start + 2 + k);
-      try {
-        inflateRaw(raw, new Uint8Array(65536)); // (output past the buffer is dropped; only the count matters)
-        const k = eiAfter(start + 2 + inflateRaw.consumed + 4);
-        if (k >= 0) return k;
-      } catch {}
-    }
   } else {
-    const marker = /DCT/.test(filter) ? '\xff\xd9' : /A85|ASCII85/.test(filter) ? '~>' : /AHx|ASCIIHex/.test(filter) ? '>' : null;
-    if (marker) {
-      const m = s.indexOf(marker, start);
-      const k = m >= 0 ? eiAfter(m + marker.length) : -1;
+    // a chain is decoded outermost first: the first filter's own end marker
+    // says where the data ends
+    const first = filter.match(/\/([A-Za-z0-9]+)/)?.[1];
+    const parms = /\/(?:DP|DecodeParms)(?![A-Za-z])\s*\[?\s*(<<(?:[^<>]|<<[^<>]*>>)*>>|null)?/.exec(dict)?.[1] || '';
+    const early = /\/EarlyChange\s+0\b/.test(parms) ? 0 : 1;
+    const end = filteredEnd(s, start, FILTERS[first] || first, early);
+    if (end >= 0) {
+      const k = eiAfter(end);
       if (k >= 0) return k;
     }
   }
+  // (CCITT fax data, or data that doesn't decode: where the next EI reads on as content)
   for (let k = s.indexOf('EI', start); k >= 0; k = s.indexOf('EI', k + 1)) {
     if (!ws(s.charCodeAt(k - 1)) || (k + 2 < n && !ws(s.charCodeAt(k + 2)))) continue;
     if (readsAsContent(s, k + 2)) return k;
   }
   return n;
+}
+
+const FILTERS = { AHx: 'ASCIIHexDecode', A85: 'ASCII85Decode', LZW: 'LZWDecode', Fl: 'FlateDecode', RL: 'RunLengthDecode', CCF: 'CCITTFaxDecode', DCT: 'DCTDecode' };
+// Where data of filter `name` that starts at s[start] ends (the index after
+// its last byte), by the filter's own end: -1 when it doesn't decode, or the
+// filter has no end of its own (CCITT fax).
+function filteredEnd(s, start, name, early = 1) {
+  const n = s.length, at = (k) => s.charCodeAt(k);
+  if (name === 'ASCIIHexDecode') {
+    const k = s.indexOf('>', start);
+    return k < 0 ? -1 : k + 1;
+  }
+  if (name === 'ASCII85Decode') {
+    const k = s.indexOf('~>', start);
+    return k < 0 ? -1 : k + 2;
+  }
+  if (name === 'RunLengthDecode') {
+    // length byte: 0-127 copies the next n+1 bytes, 129-255 repeats the next one, 128 ends
+    for (let k = start; k < n;) {
+      const L = at(k);
+      if (L === 128) return k + 1;
+      k += L < 128 ? L + 2 : 2;
+    }
+    return -1;
+  }
+  if (name === 'LZWDecode') {
+    // codes MSB first, 9 to 12 bits wide; 256 clears the table, 257 ends
+    let bit = start * 8, width = 9, next = 258, prev = false;
+    const read = () => {
+      let v = 0;
+      for (let i = 0; i < width; i++, bit++) {
+        const k = bit >> 3;
+        if (k >= n) return -1;
+        v = (v << 1) | ((at(k) >> (7 - (bit & 7))) & 1);
+      }
+      return v;
+    };
+    for (;;) {
+      const code = read();
+      if (code < 0) return -1;
+      if (code === 257) return (bit + 7) >> 3;
+      if (code === 256) {
+        width = 9;
+        next = 258;
+        prev = false;
+        continue;
+      }
+      if (code > next) return -1; // not LZW data
+      if (prev && next < 4096) next++;
+      prev = true;
+      if (next + early >= 1 << width && width < 12) width++;
+    }
+  }
+  if (name === 'DCTDecode') {
+    // JPEG: segments by their lengths; after a scan header, entropy-coded
+    // data up to the next marker (FF then neither 00 nor a restart marker)
+    if (at(start) !== 0xff || at(start + 1) !== 0xd8) return -1;
+    for (let k = start + 2; k + 1 < n;) {
+      if (at(k) !== 0xff) return -1;
+      while (k < n && at(k) === 0xff) k++;
+      const m = at(k++);
+      if (m === 0xd9) return k;
+      if ((m >= 0xd0 && m <= 0xd7) || m === 0x01) continue;
+      const len = (at(k) << 8) | at(k + 1);
+      if (len < 2) return -1;
+      k += len;
+      if (m === 0xda) {
+        while (k + 1 < n && !(at(k) === 0xff && at(k + 1) !== 0 && !(at(k + 1) >= 0xd0 && at(k + 1) <= 0xd7))) k++;
+      }
+    }
+    return -1;
+  }
+  if (name === 'FlateDecode') {
+    // zlib: a 2-byte header, the deflate data (inflated here to learn how
+    // many bytes it takes), a 4-byte checksum
+    const c0 = at(start), c1 = at(start + 1);
+    if ((c0 & 15) !== 8 || ((c0 << 8) | c1) % 31 !== 0) return -1;
+    const raw = new Uint8Array(Math.min(n, start + 2 + 16 * 1024 * 1024) - start - 2);
+    for (let k = 0; k < raw.length; k++) raw[k] = at(start + 2 + k);
+    try {
+      inflateRaw(raw, new Uint8Array(65536)); // (output past the buffer is dropped; only the count matters)
+      return start + 2 + inflateRaw.consumed + 4;
+    } catch {
+      return -1;
+    }
+  }
+  return -1;
 }
 
 // Does what follows `i` read as content (as pdf.js checks after an EI): text,
@@ -881,14 +959,15 @@ async function rewriteContent(out, pg, page, st) {
     if (!xo) pageRes.set(N('XObject'), (xo = ctx.obj({})));
     for (const e of top) {
       const t = doName(s, e.op);
-      if (t) pageEdits.push({ start: t.start, end: t.end, text: '/' + freshName(xo, t.name, clones.get(e.k)), form: e.k });
+      if (t) pageEdits.push({ start: t.start, end: t.end, text: '/' + freshName(xo, t.name, clones.get(e.k)), form: e.k, op: e.op });
     }
   }
   const per = streams.map(() => []);
   const done = [];
   for (const ed of pageEdits) {
-    const i = streamOf(ed.start);
-    if (streamOf(ed.end - 1) !== i) continue; // (split between streams: not rewritten, reported)
+    // (an operator split between streams, operands included: not rewritten, reported)
+    const i = streamOf(ed.op ? ed.op.start : ed.start);
+    if (streamOf(ed.end - 1) !== i || (ed.op && streamOf(ed.op.end - 1) !== i)) continue;
     per[i].push({ ...ed, start: ed.start - at[i], end: ed.end - at[i] });
     done.push(ed);
   }
