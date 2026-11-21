@@ -169,7 +169,9 @@ export async function textOpBoxes(page) {
         else if (fn === OPS.paintFormXObjectBegin) {
           stack.push({ ...st });
           st = { ...st, depth: st.depth + 1 };
-          if (st.depth === 1 && !annots) shows.push(0), (st.form = shows.length - 2);
+          // forms painted by the page (depth 1) and by those (depth 2) are
+          // numbered in painting order, so Save can rewrite private copies
+          if (st.depth <= 2 && !annots) shows.push(0), (st.form = shows.length - 2);
           if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
@@ -193,7 +195,7 @@ export async function textOpBoxes(page) {
           else if (k === 'ML') st = { ...st, ml: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
-        const ord = !annots && st.depth <= 1 ? shows[st.form + 1]++ : -1;
+        const ord = !annots && st.depth <= 2 ? shows[st.form + 1]++ : -1;
         const f = fontObject(p2, ts.font);
         const fs = ts.fs * ts.dir;
         // text space -> page units at the start of this op, and the pen advance
@@ -221,7 +223,7 @@ export async function textOpBoxes(page) {
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots });
       }
     }
     boxes.shows = shows;

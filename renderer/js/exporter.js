@@ -189,7 +189,7 @@ function contentOps(s) {
   const ops = [];
   const n = s.length;
   const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
-  let i = 0, start = -1;
+  let i = 0, start = -1, bi = -1;
   while (i < n) {
     const c = s.charCodeAt(i);
     if (ws(c)) { i++; continue; }
@@ -211,17 +211,82 @@ function contentOps(s) {
     const tok = s.slice(i, j);
     i = j;
     if (tok[0] === '/' || /^[+\-.\d]/.test(tok) || tok === 'true' || tok === 'false' || tok === 'null') continue;
+    if (tok === 'BI') bi = i;
     ops.push({ op: tok, start, end: i });
     start = -1;
-    if (tok === 'ID') {
-      // inline image data runs to whitespace + EI
-      const m = /\sEI(?=\s|$)/g;
-      m.lastIndex = i + 1;
-      const r = m.exec(s);
-      i = r ? r.index + 1 : n;
-    }
+    if (tok === 'ID') i = inlineImageEnd(s, i, bi >= 0 ? s.slice(bi, i - 2) : '');
   }
   return ops;
+}
+
+// Where an inline image's data ends (the index of its EI), given the text
+// after BI and ID's end: the exact size of unfiltered data, the filter's own
+// end marker (DCT, ASCII85, ASCIIHex), else the first whitespace + EI that is
+// followed by text, not binary (as pdf.js decides).
+function inlineImageEnd(s, i, dict) {
+  const n = s.length, start = i + 1; // (one white-space after ID)
+  const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
+  const val = (...keys) => {
+    for (const k of keys) {
+      const m = new RegExp('/' + k + '(?![A-Za-z])\\s*(\\[[^\\]]*\\]|/[^\\s/\\[\\]()<>]+|[\\d.]+|true|false)').exec(dict);
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const eiAfter = (k) => {
+    while (k < n && ws(s.charCodeAt(k))) k++;
+    return s.startsWith('EI', k) ? k : -1;
+  };
+  const filter = val('F', 'Filter');
+  if (!filter) {
+    const w = +val('W', 'Width'), h = +val('H', 'Height'), mask = val('IM', 'ImageMask') === 'true';
+    const bpc = mask ? 1 : +(val('BPC', 'BitsPerComponent') || 8);
+    const cs = val('CS', 'ColorSpace') || '';
+    const comps = mask ? 1 : /^\/(G|DeviceGray|CalGray)$/.test(cs) || /^\[\s*\/(I|Indexed)\b/.test(cs) ? 1 : /^\/(RGB|DeviceRGB|CalRGB)$/.test(cs) ? 3 : /^\/(CMYK|DeviceCMYK)$/.test(cs) ? 4 : 0;
+    if (w > 0 && h > 0 && bpc > 0 && comps) {
+      const k = eiAfter(start + Math.ceil((w * comps * bpc) / 8) * h);
+      if (k >= 0) return k;
+    }
+  } else {
+    const marker = /DCT/.test(filter) ? '\xff\xd9' : /A85|ASCII85/.test(filter) ? '~>' : /AHx|ASCIIHex/.test(filter) ? '>' : null;
+    if (marker) {
+      const m = s.indexOf(marker, start);
+      const k = m >= 0 ? eiAfter(m + marker.length) : -1;
+      if (k >= 0) return k;
+    }
+  }
+  for (let k = s.indexOf('EI', start); k >= 0; k = s.indexOf('EI', k + 1)) {
+    if (!ws(s.charCodeAt(k - 1)) || (k + 2 < n && !ws(s.charCodeAt(k + 2)))) continue;
+    // what follows must read as content, not binary
+    let ok = true;
+    for (let j = k + 2; j < Math.min(n, k + 42); j++) {
+      const c = s.charCodeAt(j);
+      if (c > 0x7e || (c < 0x20 && !ws(c))) { ok = false; break; }
+    }
+    if (ok) return k;
+  }
+  return n;
+}
+
+// The q depth a content stream leaves open, and whether it ends inside BT.
+function openState(s) {
+  let depth = 0, inText = false;
+  for (const o of contentOps(s)) {
+    if (o.op === 'q') depth++;
+    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
+    else if (o.op === 'BT') inText = true;
+    else if (o.op === 'ET') inText = false;
+  }
+  return { depth, inText };
+}
+
+// A page's content as a viewer reads it: its streams' bytes back to back
+// (pdf.js adds nothing between them, so a token split across two streams
+// reads as one, and must here too). Throws if a stream can't be decoded.
+function pageContent(ctx, pg) {
+  const refs = pg.node.get(N('Contents'));
+  const list = (refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : []).filter((r) => ctx.lookup(r) instanceof PDFStream);
+  return { list, s: list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('') };
 }
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
@@ -481,7 +546,7 @@ function blankShows(s, ops, remove, expect, gone = null) {
     }
     parts.push(s.slice(last, o.start), rep);
     last = o.end;
-    if (typeof adv === 'number') gone?.add(k - 1);
+    gone?.add(k - 1, typeof adv === 'number');
   }
   parts.push(s.slice(last));
   return parts.join('');
@@ -571,76 +636,146 @@ function keepGlyphs(src, op, { keep, blanks }) {
 // live there); those forms get a copy private to this page.
 // Returns the operator indices (as textOpBoxes numbers them) of the text-show
 // operators it removed whole.
-async function rewriteContent(out, pg, page) {
+async function rewriteContent(out, pg, page, st) {
   const ctx = out.context;
   const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance or {keep, blanks})
-  const removed = new Set();
+  const removed = new Set(), applied = new Set();
   const opAt = new Map(); // `${form}|${ordinal}` -> op index
-  const goneIn = (f) => ({ add: (k) => opAt.has(`${f}|${k}`) && removed.add(opAt.get(`${f}|${k}`)) });
+  const goneIn = (f) => ({
+    add: (k, whole) => {
+      applied.add(`${f}|${k}`);
+      if (whole && opAt.has(`${f}|${k}`)) removed.add(opAt.get(`${f}|${k}`));
+    },
+  });
+  const glyphsOf = (v, b) => (typeof v === 'number' ? b.glyph.filter(Boolean).length : v.keep.filter((x) => !x).length);
+  const boxOf = new Map();
+  let lost = 0; // hidden glyphs Save can't take out of the file's text
   let boxes = null;
   if (page.layers.length) {
     boxes = await textOpBoxes(page);
     for (const b of boxes) {
-      const hidden = b.ord >= 0 && b.adv != null && (await hiddenByLayers(page, b));
+      if (b.adv == null || b.annot || !b.parts) continue;
+      const hidden = await hiddenByLayers(page, b);
       if (!hidden) continue;
+      const v = hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) };
+      if (b.ord < 0) { lost += glyphsOf(v, b); continue; } // (forms nested deeper than two levels)
       if (!remove.has(b.form)) remove.set(b.form, new Map());
       // all of it: one pen advance; some glyphs: which to keep, and each one's advance
-      remove.get(b.form).set(b.ord, hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) });
+      remove.get(b.form).set(b.ord, v);
       opAt.set(`${b.form}|${b.ord}`, b.op);
+      boxOf.set(`${b.form}|${b.ord}`, b);
     }
   }
-  let s;
+  const tell = () => {
+    // what couldn't be taken out is said, never kept silently
+    for (const [f, rm] of remove) for (const [k, v] of rm) if (!applied.has(`${f}|${k}`)) lost += glyphsOf(v, boxOf.get(`${f}|${k}`));
+    if (lost) st?.warnings.push(`${lost} erased character${lost === 1 ? ' is' : 's are'} in content Save couldn't rewrite (deeply nested or unreadable); hidden on the page, but still in its text.`);
+  };
+  let pc;
   try {
-    const refs = pg.node.get(N('Contents'));
-    const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
-    s = list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n');
+    pc = pageContent(ctx, pg);
   } catch {
     // unsupported filter: leave the content alone, isolate it with q/Q
     const refs = pg.node.get(N('Contents'));
     const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
     pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream('\nQ\n'))]));
+    tell();
     return removed;
   }
+  const { list, s } = pc;
   const ops = contentOps(s);
-  let depth = 0, inText = false;
-  for (const o of ops) {
-    if (o.op === 'q') depth++;
-    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
-    else if (o.op === 'BT') inText = true;
-    else if (o.op === 'ET') inText = false;
-  }
-  const body = blankShows(s, ops, remove.get(-1), boxes?.shows[0], goneIn(-1));
-  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + body + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
-  balancedPages.add(pg.node);
-
-  // forms painted by the page content, in order, as pdf.js numbered them
-  if (![...remove.keys()].some((f) => f >= 0)) return removed;
-  const res = pg.node.Resources();
-  const xo = res?.lookupMaybe(N('XObject'), PDFDict);
-  const forms = ops
-    .filter((o) => o.op === 'Do')
-    .map((o) => uncomment(s.slice(o.start, o.end)).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1])
-    .filter((name) => name && ctx.lookup(xo?.get(N(name))) instanceof PDFStream && xo.lookup(N(name)).dict.get(N('Subtype')) === N('Form'));
-  if (forms.length !== boxes.forms) return removed;
-  const xo2 = xo.clone(ctx);
-  for (const [f, rm] of remove) {
-    const name = forms[f];
-    if (f < 0 || forms.indexOf(name) !== forms.lastIndexOf(name)) continue; // painted twice: leave it
-    const src = xo.lookup(N(name));
-    let fs;
-    try {
-      fs = latin1(decodePDFRawStream(src).decode());
-    } catch {
-      continue;
+  // forms painted by the page and by those forms, in pdf.js's painting order
+  const pageRes = pg.node.Resources();
+  const tree = [];
+  formTree(ctx, s, ops, pageRes, 1, -1, tree);
+  // (when they don't line up with what pdf.js painted, no form is rewritten,
+  // and what they lose is reported)
+  const formsOk = !boxes || tree.length === boxes.forms;
+  const need = new Set(formsOk ? [...remove.keys()].filter((f) => f >= 0) : []);
+  for (const k of [...need]) for (let p = tree[k]?.parent; p >= 0; p = tree[p].parent) need.add(p);
+  // a private copy of each form that loses text (and of its parent), so other
+  // uses of it, here or on other pages, stay as they are
+  const clones = new Map();
+  for (const e of [...tree].reverse()) {
+    if (!need.has(e.k) || e.content == null) continue;
+    const kids = tree.filter((c) => c.parent === e.k && clones.has(c.k));
+    const renames = new Map();
+    let res2 = null;
+    if (kids.length) {
+      const res = e.stream.dict.lookupMaybe(N('Resources'), PDFDict) || e.res;
+      res2 = res.clone(ctx);
+      const xo2 = res.lookupMaybe(N('XObject'), PDFDict).clone(ctx);
+      res2.set(N('XObject'), xo2);
+      for (const c of kids) renames.set(c.op, freshName(xo2, c.name, clones.get(c.k)));
     }
-    const copy = ctx.flateStream(bytesOf(blankShows(fs, contentOps(fs), rm, boxes.shows[f + 1], goneIn(f))));
-    for (const [k, v] of src.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
-    xo2.set(N(name), ctx.register(copy));
+    const cs = renameDo(e.content, e.ops, renames);
+    const copy = ctx.flateStream(bytesOf(blankShows(cs, contentOps(cs), remove.get(e.k), boxes.shows[e.k + 1], goneIn(e.k))));
+    for (const [k, v] of e.stream.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
+    if (res2) copy.dict.set(N('Resources'), res2);
+    clones.set(e.k, ctx.register(copy));
   }
-  const res2 = res.clone(ctx);
-  res2.set(N('XObject'), xo2);
-  pg.node.set(N('Resources'), res2);
+  const pageRenames = new Map();
+  const top = tree.filter((e) => e.depth === 1 && clones.has(e.k));
+  if (top.length) {
+    let xo = pageRes.lookupMaybe(N('XObject'), PDFDict);
+    if (!xo) pageRes.set(N('XObject'), (xo = ctx.obj({})));
+    for (const e of top) pageRenames.set(e.op, freshName(xo, e.name, clones.get(e.k)));
+  }
+  const { depth, inText } = openState(s);
+  const tail = (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n';
+  if (pageRenames.size || remove.get(-1)?.size) {
+    const s2 = renameDo(s, ops, pageRenames);
+    const body = blankShows(s2, contentOps(s2), remove.get(-1), boxes?.shows[0], goneIn(-1));
+    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + body + tail)))]));
+  } else {
+    // nothing of the page's own content changes: its bytes stay as they are
+    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream(tail))]));
+  }
+  balancedPages.add(pg.node);
+  tell();
   return removed;
+}
+
+// The form XObjects content `s` paints (with Do, operators `ops`), and those
+// the depth-1 ones paint, depth first, as pdf.js paints and numbers them:
+// { k, parent, depth, name, op (the Do), res (where the name lives), stream,
+//   content, ops } (content and ops of depth-1 forms; null if unreadable).
+function formTree(ctx, s, ops, res, depth, parent, out) {
+  const xo = res?.lookupMaybe(N('XObject'), PDFDict);
+  for (const o of ops) {
+    if (o.op !== 'Do') continue;
+    const name = uncomment(s.slice(o.start, o.end)).match(/\/([^\s/[\]()<>{}%]+)\s*Do$/)?.[1];
+    const stream = name && ctx.lookup(xo?.get(N(name)));
+    if (!(stream instanceof PDFStream) || stream.dict.get(N('Subtype')) !== N('Form')) continue;
+    const e = { k: out.length, parent, depth, name, op: o, res, stream, content: null, ops: null };
+    out.push(e);
+    try {
+      e.content = latin1(decodePDFRawStream(stream).decode());
+      e.ops = contentOps(e.content);
+    } catch {}
+    if (depth === 1 && e.ops) formTree(ctx, e.content, e.ops, stream.dict.lookupMaybe(N('Resources'), PDFDict) || res, 2, e.k, out);
+  }
+}
+
+// A new name in XObject dictionary `xo` for `ref` (based on `base`).
+function freshName(xo, base, ref) {
+  let i = 1;
+  while (xo.get(N(`${base}_ls${i}`))) i++;
+  xo.set(N(`${base}_ls${i}`), ref);
+  return `${base}_ls${i}`;
+}
+
+// Content `s` with the Do operators in `renames` (op -> name) painting that name.
+function renameDo(s, ops, renames) {
+  if (!renames.size) return s;
+  let out = '', last = 0;
+  for (const o of ops) {
+    if (!renames.has(o)) continue;
+    const src = s.slice(o.start, o.end);
+    out += s.slice(last, o.start) + src.replace(/\/[^\s/[\]()<>{}%]+(\s*Do)$/, `/${renames.get(o)}$1`);
+    last = o.end;
+  }
+  return out + s.slice(last);
 }
 
 // A patch from a text edit adds nothing but bytes when nothing at all is under
@@ -706,47 +841,6 @@ export function registerPageExportHook(fn) {
 // Pages whose content is known to leave the graphics state as it found it.
 const balancedPages = new WeakSet();
 
-// Depth of q (unmatched by Q) a content stream leaves, and whether it leaves a
-// text object open. Skips strings, comments and inline image data.
-function openState(s) {
-  let depth = 0, inText = false, i = 0;
-  const n = s.length;
-  const isWs = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
-  const isDelim = (c) => '()<>[]{}/%'.includes(String.fromCharCode(c));
-  while (i < n) {
-    const c = s.charCodeAt(i);
-    if (isWs(c)) { i++; continue; }
-    if (c === 37) { while (i < n && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) i++; continue; } // %
-    if (c === 40) { // ( string )
-      let d = 1;
-      for (i++; i < n && d; i++) {
-        const k = s.charCodeAt(i);
-        if (k === 92) i++;
-        else if (k === 40) d++;
-        else if (k === 41) d--;
-      }
-      continue;
-    }
-    if (c === 60 && s.charCodeAt(i + 1) !== 60) { i = s.indexOf('>', i) + 1 || n; continue; } // <hex>
-    if (isDelim(c)) { i++; if (c === 47) while (i < n && !isWs(s.charCodeAt(i)) && !isDelim(s.charCodeAt(i))) i++; continue; }
-    let j = i;
-    while (j < n && !isWs(s.charCodeAt(j)) && !isDelim(s.charCodeAt(j))) j++;
-    const tok = s.slice(i, j);
-    i = j;
-    if (tok === 'q') depth++;
-    else if (tok === 'Q') depth = Math.max(0, depth - 1);
-    else if (tok === 'BT') inText = true;
-    else if (tok === 'ET') inText = false;
-    else if (tok === 'ID') { // inline image data runs to whitespace EI whitespace
-      const m = /\sEI(?=[\s]|$)/g;
-      m.lastIndex = i + 1;
-      const r = m.exec(s);
-      i = r ? r.index + 3 : n;
-    }
-  }
-  return { depth, inText };
-}
-
 // Make pg's content end in the graphics state it started with: wrap it in
 // q ... Q, closing whatever q or text object it leaves open. The source
 // streams are kept as they are (only read, to count).
@@ -754,10 +848,12 @@ function balanceContent(out, pg) {
   if (balancedPages.has(pg.node)) return;
   const ctx = out.context;
   const refs = pg.node.get(N('Contents'));
-  const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
+  let list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
   let tail = '\nQ\n';
   try {
-    const { depth, inText } = openState(list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n'));
+    const c = pageContent(ctx, pg);
+    list = c.list;
+    const { depth, inText } = openState(c.s);
     tail = (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n';
   } catch {} // unreadable: the q ... Q wrap alone
   pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream(tail))]));
@@ -1772,7 +1868,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     // (first: it decodes the page's own content, before anything adds resources)
     let layers = page.layers;
     if (src) {
-      const removed = await rewriteContent(out, pg, page);
+      const removed = await rewriteContent(out, pg, page, st);
       addContent(out, pg, baked);
       const keep = [];
       for (const l of layers) if (!(await redundantPatch(page, l, removed, pg, toPdf, src))) keep.push(l);
