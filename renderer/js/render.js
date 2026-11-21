@@ -896,8 +896,10 @@ export function drawObjects(ctx, page, scale, { except } = {}) {
 }
 
 // Base + patches (+ objects) at `scale`.
-export async function renderComposite(page, scale, { objects = true } = {}) {
-  const base = await renderPristine(page, scale);
+// `cache: false` renders without touching the pristine cache (thumbnails, so
+// they never push the views' bitmaps out of it).
+export async function renderComposite(page, scale, { objects = true, cache = true } = {}) {
+  const base = cache || page.source.type !== 'pdf' ? await renderPristine(page, scale) : await renderRegion(page.pdfPage, { scale });
   const c = makeCanvas(base.width, base.height);
   const ctx = ctxOf(c);
   ctx.drawImage(base, 0, 0);

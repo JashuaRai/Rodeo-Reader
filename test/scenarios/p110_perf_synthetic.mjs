@@ -1,0 +1,11 @@
+// W1-A budgets on a synthetic 600-page document (two vector pages to one scan page),
+// so the budgets are checked on every machine, corpus or not. See test/perf/.
+import { makeBig } from '../gen/make_big.mjs';
+import { TMP } from '../tmp.mjs';
+import { runBudgets } from '../perf/run_budgets.mjs';
+export default async ({ launch }) => {
+  const file = await makeBig(TMP + 'big600.pdf', 600);
+  const root = new URL('../..', import.meta.url).pathname;
+  const { misses } = await runBudgets(launch, file, { small: root + 'test/fixtures/invoice.pdf', label: 'synthetic600' });
+  if (misses.length) throw new Error('budget missed:\n' + misses.join('\n'));
+};

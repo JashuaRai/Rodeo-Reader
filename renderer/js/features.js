@@ -48,6 +48,13 @@ function normCombo(s) {
   return [mods.has('Mod') && 'Mod', mods.has('Alt') && 'Alt', mods.has('Shift') && 'Shift', key.length === 1 ? key.toLowerCase() : key].filter(Boolean).join('+');
 }
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
+// the built-in single-letter tool keys (app.js TOOL_KEYS) stay the tools'
+const TOOL_LETTERS = new Set(['v', 'l', 'm', 'w', 'b', 't', 's', 'h']);
+function claimKey(id, combo, cmd) {
+  const k = normCombo(combo);
+  if (TOOL_LETTERS.has(k)) throw new Error(`feature ${id}: key ${combo} is a tool key`);
+  keyMap.set(k, cmd);
+}
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
 const menuItems = [];
@@ -62,11 +69,11 @@ function install(def) {
     commands[name] = (arg) => fn(ctx, arg);
   }
   for (const name of def.noDoc || []) noDocCommands.add(name);
-  for (const [combo, cmd] of Object.entries(def.keys || {})) keyMap.set(normCombo(combo), cmd);
+  for (const [combo, cmd] of Object.entries(def.keys || {})) claimKey(def.id, combo, cmd);
   for (const m of def.menu || []) {
     menuItems.push(m);
     // single-key accelerators are shown but not registered (main.js); the renderer handles them
-    if (m.accelerator && /^[A-Za-z0-9]$/.test(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
+    if (m.accelerator && /^[A-Za-z0-9]$/.test(m.accelerator)) claimKey(def.id, m.accelerator, m.cmd);
   }
   if (def.css) {
     const link = document.createElement('link');
@@ -107,7 +114,7 @@ export function startFeatures(c) {
 // #thumbs is the default tab. The strip appears once a second tab is added.
 const sideTabs = [];
 let activeSide = 'thumbs';
-function addSidebarTab({ id, title, icon, render }) {
+function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
   if (!sideTabs.length) {
     const thumbs = document.getElementById('thumbs');
     const bar = document.createElement('div');
@@ -125,7 +132,7 @@ function addSidebarTab({ id, title, icon, render }) {
   pane.dataset.side = id;
   pane.hidden = true;
   document.getElementById('sidebar').appendChild(pane);
-  const t = { id, title, icon, el: pane, render };
+  const t = { id, title, icon, el: pane, render, minWidth };
   sideTabs.push(t);
   tabButton(t);
   return pane;
@@ -147,6 +154,8 @@ function showSidebarTab(id) {
   activeSide = id;
   for (const x of sideTabs) x.el.hidden = x !== t;
   for (const b of document.querySelectorAll('#side-strip .side-tab')) b.classList.toggle('active', b.dataset.side === id);
+  // the sidebar is at least as wide as the shown tab asks (app.js owns the width)
+  document.getElementById('main')?.style.setProperty('--side-min', (t.minWidth || 0) + 'px');
   t.render?.(t.el);
   emit('sidebar-tab', id);
 }

@@ -5,7 +5,7 @@ import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
+import { renderPristine, renderComposite, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
 import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey } from './features.js';
+import { startFeatures, emit, overlayPainters, featureKey, registerFeature } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -38,7 +38,7 @@ const app = {
   selObj: null, // {page, id}
   clip: null,
   drag: null,
-  current: null, // current page
+  // current: the current page (an accessor, see noteCurrent)
   pointer: null, // {page, x, y}
   signatures: [],
   activeSig: null,
@@ -102,36 +102,70 @@ const guard = (fn) => (...a) => {
 };
 
 // ---------- page views ----------
+// Every page has a PageView, but only views inside the render window (viewport
+// plus 600 px) are mounted: their layers are in the DOM and hold bitmaps. The
+// rest are empty boxes of the right size, so a 1000-page file costs a 5-page one.
 class PageView {
   constructor(page) {
     this.page = page;
     this.el = el('div', 'page');
     this.inner = el('div', 'inner');
     this.base = el('canvas', 'base');
+    this.base.width = this.base.height = 1;
     this.objs = el('div', 'objs');
     this.overlay = el('canvas', 'overlay');
+    this.overlay.width = this.overlay.height = 1;
     this.handles = el('div', 'handles');
     this.inner.append(this.base, this.objs, this.overlay, this.handles);
-    this.el.append(this.inner);
     this.el._view = this;
     this.objEls = new Map();
     this.renderedScale = 0;
     this.token = 0;
     this.pristine = null;
+    this.visible = false; // in the render window (see setVisible)
+    this.mounted = false;
+    this.paintedAt = 0; // performance.now() of the last compose (tests, probes)
+    this.size = '';
   }
   get W() { return this.page.width * app.zoom; }
   get H() { return this.page.height * app.zoom; }
+  // box size only (cheap, every page); the layers too when mounted
   layout() {
     const r = this.page.userRotation, W = this.W, H = this.H;
     const swap = r % 180 !== 0;
-    this.el.style.width = (swap ? H : W) + 'px';
-    this.el.style.height = (swap ? W : H) + 'px';
+    const size = `${swap ? H : W}x${swap ? W : H}`;
+    this.bw = swap ? H : W;
+    this.bh = swap ? W : H;
+    if (size !== this.size) {
+      this.size = size;
+      this.el.style.width = (swap ? H : W) + 'px';
+      this.el.style.height = (swap ? W : H) + 'px';
+    }
+    if (!this.mounted) return;
     this.inner.style.width = W + 'px';
     this.inner.style.height = H + 'px';
     this.inner.style.transform = { 0: '', 90: `translate(${H}px,0) rotate(90deg)`, 180: `translate(${W}px,${H}px) rotate(180deg)`, 270: `translate(0,${W}px) rotate(270deg)` }[r];
     this.positionObjects();
     this.drawHandles();
     this.drawOverlay();
+  }
+  mount() {
+    if (this.mounted) return;
+    this.mounted = true;
+    this.el.append(this.inner);
+    this.layout();
+  }
+  // Out of the render window: drop the bitmaps and the layers. A view with the
+  // text editor open keeps its layers (the editor lives in them).
+  unmount() {
+    this.release();
+    if (!this.mounted || editor.active?.page === this.page) return;
+    this.mounted = false;
+    for (const rec of this.objEls.values()) rec.el.remove();
+    this.objEls.clear();
+    this.handles.innerHTML = '';
+    this.selBox = null;
+    this.inner.remove();
   }
   toUnits(cx, cy) {
     const rect = this.el.getBoundingClientRect();
@@ -148,22 +182,25 @@ class PageView {
     return Math.min(app.zoom * dpr(), DISPLAY_CAP / Math.max(this.page.width, this.page.height));
   }
   async ensureRendered() {
+    if (!this.visible) return;
+    this.mount();
     const s = this.displayScale();
     if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
     const t = ++this.token;
     const pr = await renderPristine(this.page, s);
-    await rasterInfo(this.page);
-    if (t !== this.token) return;
+    if (t !== this.token || !this.visible) return;
     this.pristine = pr;
     this.renderedScale = s;
     this.compose();
     this.syncObjects();
+    wantInfo(this.page);
   }
   // Far off-screen: drop the bitmaps (they re-render when scrolled back).
   release() {
     this.token++;
     this.pristine = null;
     this.renderedScale = 0;
+    this.paintedAt = 0;
     this.base.width = this.base.height = 1;
     this.overlay.width = this.overlay.height = 1;
   }
@@ -177,8 +214,10 @@ class PageView {
     const ctx = c.getContext('2d');
     ctx.drawImage(this.pristine, 0, 0);
     drawLayers(ctx, this.page, this.renderedScale);
+    this.paintedAt = performance.now();
   }
   syncObjects() {
+    if (!this.mounted) return;
     const s = this.displayScale();
     const seen = new Set();
     for (const o of this.page.objects) {
@@ -226,7 +265,9 @@ class PageView {
     if (rec) rec.el.style.transform = css;
   }
   drawHandles() {
+    if (!this.mounted) return;
     this.handles.innerHTML = '';
+    this.selBox = null;
     const so = app.selObj;
     if (!so || so.page !== this.page || editor.active?.obj.id === so.id) return;
     const o = this.page.objects.find((x) => x.id === so.id);
@@ -266,7 +307,7 @@ class PageView {
       this._dirtyOverlay = false;
       return;
     }
-    if (!this.visible && !mine) return;
+    if ((!this.visible || !this.mounted) && !mine) return;
     const { ctx, s } = this.overlayCtx();
     this._dirtyOverlay = false;
     if (hasSel) {
@@ -345,44 +386,237 @@ setInterval(() => {
 
 const viewport = $('#viewport');
 const pagesEl = $('#pages');
+const thumbsEl = $('#thumbs');
+
+// Per document: its views, the box that holds them in #pages, the thumbnail
+// list, and the pages array they were last built for. Kept while the tab is in
+// the background, so switching back doesn't rebuild 1000 views.
+const docUI = new WeakMap();
+function uiOf(doc) {
+  let u = docUI.get(doc);
+  if (!u) {
+    u = { views: new Map(), box: el('div', 'doc-pages'), thumbBox: el('div', 'thumb-list'), built: null, observed: false, sel: new Set(), anchor: null };
+    docUI.set(doc, u);
+  }
+  return u;
+}
+
+// The one place a view enters or leaves the render window. Every view-visible
+// is followed by exactly one view-hidden (scrolled away, page removed, tab
+// switched or closed) before the next view-visible of that page.
+const shown = new Set(); // visible views of the active document
+function setVisible(v, on) {
+  if (v.visible === on) return;
+  v.visible = on;
+  if (on) {
+    shown.add(v);
+    v.mount();
+    wantRender(v);
+    emit('view-visible', v.page, v);
+  } else {
+    shown.delete(v);
+    renderWant.delete(v);
+    v.unmount();
+    released(v.page);
+    emit('view-hidden', v.page, v);
+  }
+}
 const io = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
       const v = en.target._view;
-      v.visible = en.isIntersecting;
-      if (en.isIntersecting) v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()).catch(fail);
-      else v.release();
-      emit(en.isIntersecting ? 'view-visible' : 'view-hidden', v.page, v);
+      if (app.views.get(v.page) === v) setVisible(v, en.isIntersecting);
     }
     updateCurrentPage();
   },
   { root: viewport, rootMargin: '600px 0px' },
 );
 
-const lastPages = new WeakMap(); // doc -> pages array the views were last built for
-function buildViews() {
-  const prev = lastPages.get(app.doc);
-  lastPages.set(app.doc, app.doc.pages);
-  if (prev && prev !== app.doc.pages) queueMicrotask(() => emit('pages-changed', app.doc));
-  const keep = new Set(app.doc.pages);
-  for (const [p, v] of app.views) {
-    if (!keep.has(p)) {
-      io.unobserve(v.el);
-      v.el.remove();
-      app.views.delete(p);
+// Renders run one at a time, the page nearest the middle of the viewport first,
+// so after a jump the page you land on paints before its neighbours.
+const renderWant = new Set();
+let renderBusy = false;
+function wantRender(v) {
+  renderWant.add(v);
+  if (!renderBusy) queueMicrotask(pumpRender);
+}
+function nextRender() {
+  const r = viewport.getBoundingClientRect(), mid = r.top + r.height / 2;
+  let best = null, bd = Infinity;
+  for (const v of renderWant) {
+    if (!v.visible || app.views.get(v.page) !== v) {
+      renderWant.delete(v);
+      continue;
     }
+    const b = v.el.getBoundingClientRect();
+    const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
+    if (d < bd) (bd = d), (best = v);
   }
-  for (const p of app.doc.pages) {
-    let v = app.views.get(p);
+  renderWant.delete(best);
+  return best;
+}
+async function pumpRender() {
+  if (renderBusy) return;
+  renderBusy = true;
+  try {
+    for (let v; (v = nextRender()); ) {
+      // a render that never answers (its file closed) mustn't stall every other page
+      await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => setTimeout(r, 15000))]).catch(fail);
+    }
+  } finally {
+    renderBusy = false;
+  }
+  pumpIdle();
+}
+
+// After the renders: the raster analysis of shown pages (work scale, scan or
+// not; tools need it, painting doesn't), then thumbnails. One step at a time.
+const infoWant = new Set();
+function wantInfo(page) {
+  if (!page._infoDone) infoWant.add(page);
+}
+let idleBusy = false;
+async function pumpIdle() {
+  if (idleBusy) return;
+  idleBusy = true;
+  try {
+    while (!renderBusy && !renderWant.size) {
+      const page = infoWant.values().next().value;
+      if (page) {
+        infoWant.delete(page);
+        await rasterInfo(page).catch(() => {});
+        page._infoDone = true;
+        continue;
+      }
+      const th = nextThumb();
+      if (!th) break;
+      await renderThumb(th).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  } finally {
+    idleBusy = false;
+  }
+}
+
+// pdf.js keeps a page's decoded images and operator lists until told to clean
+// up; pages that left the window long ago are told (the last 16 are kept warm).
+const warm = [];
+function released(page) {
+  if (page.source.type !== 'pdf') return;
+  const i = warm.indexOf(page);
+  if (i >= 0) warm.splice(i, 1);
+  warm.push(page);
+  while (warm.length > 16) {
+    const p = warm.shift();
+    if ([...shown].some((v) => v.page === p) || (p._raster && !p._infoDone)) continue;
+    p.pdfPage?.cleanup();
+  }
+}
+
+// Views exist for every page; this makes them match doc.pages (new pages get a
+// view and a thumbnail, removed ones lose theirs, the order follows the array).
+function buildViews() {
+  const doc = app.doc, u = uiOf(doc), pages = doc.pages;
+  if (u.built === pages) return;
+  const prev = u.built;
+  u.built = pages;
+  // a new array with the same pages in the same order (undo of a text edit) changes nothing
+  if (prev && prev.length === pages.length && prev.every((p, i) => p === pages[i])) return;
+  if (prev) queueMicrotask(() => emit('pages-changed', doc));
+  const keep = new Set(pages);
+  for (const [p, v] of u.views) {
+    if (keep.has(p)) continue;
+    setVisible(v, false);
+    io.unobserve(v.el);
+    const th = thumbState.get(p);
+    if (th) tio.unobserve(th.el), releaseThumb(th);
+    u.views.delete(p);
+    u.sel.delete(p);
+  }
+  const els = new Array(pages.length), thumbs = new Array(pages.length);
+  pages.forEach((p, i) => {
+    let v = u.views.get(p);
     if (!v) {
       v = new PageView(p);
-      app.views.set(p, v);
-      io.observe(v.el);
+      u.views.set(p, v);
+      if (u.observed) io.observe(v.el);
     }
     v.layout();
-    pagesEl.appendChild(v.el);
+    els[i] = v.el;
+    const th = thumbOf(p);
+    if (u.observed && !th.observed) tio.observe(th.el), (th.observed = true);
+    th.label.textContent = String(i + 1);
+    thumbs[i] = th.el;
+  });
+  u.box.replaceChildren(...chunked(els, 'page-chunk'));
+  u.thumbBox.replaceChildren(...chunked(thumbs, 'thumb-chunk'));
+  if (u.anchor && !keep.has(u.anchor)) u.anchor = null;
+  sizeChunks();
+  updatePageBox();
+}
+// Boxes in groups of 32 with content-visibility: auto, so Chrome skips the
+// groups that are off screen. Without that, every pointer event after any DOM
+// change walks all 1000 page and thumbnail boxes (0.3 ms per event at 600 pages).
+// A skipped group is as big as its contain-intrinsic-size, which is set to its
+// exact size here (in the gap and padding geometry of styles.css).
+const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margins
+function sizeChunks() {
+  const u = app.doc && uiOf(app.doc);
+  if (!u) return;
+  for (const c of u.box.children) {
+    let w = 0, h = 0;
+    for (const e of c.children) (w = Math.max(w, e._view.bw)), (h += e._view.bh);
+    c.style.containIntrinsicSize = `${w}px ${h + PAGE_GAP * (c.children.length - 1)}px`;
   }
-  buildThumbs();
+  for (const c of u.thumbBox.children) {
+    let h = 0;
+    for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
+    c.style.containIntrinsicSize = `auto ${h}px`;
+  }
+}
+function chunked(els, cls) {
+  const out = [];
+  for (let i = 0; i < els.length; i += 32) {
+    const c = el('div', cls);
+    c.append(...els.slice(i, i + 32));
+    out.push(c);
+  }
+  return out;
+}
+// Attach / detach the active document's views (tab switches).
+function attachDoc() {
+  const u = uiOf(app.doc);
+  app.views = u.views;
+  pagesEl.replaceChildren(u.box);
+  thumbsEl.replaceChildren(u.thumbBox);
+  buildViews();
+}
+function observeDoc() {
+  const u = uiOf(app.doc);
+  if (u.observed) return;
+  u.observed = true;
+  for (const v of u.views.values()) io.observe(v.el);
+  for (const p of app.doc.pages) {
+    const th = thumbOf(p);
+    tio.observe(th.el);
+    th.observed = true;
+  }
+}
+function detachDoc() {
+  for (const v of [...shown]) setVisible(v, false);
+  if (!app.doc) return;
+  const u = uiOf(app.doc);
+  u.observed = false;
+  for (const v of u.views.values()) io.unobserve(v.el);
+  for (const p of app.doc.pages) {
+    const th = thumbState.get(p);
+    if (!th) continue;
+    tio.unobserve(th.el);
+    th.observed = false;
+    releaseThumb(th);
+  }
+  u.box.remove();
+  u.thumbBox.remove();
 }
 
 function refresh(page) {
@@ -393,9 +627,14 @@ function refresh(page) {
   v.drawOverlay();
   scheduleThumb(page);
 }
+// After an edit that may touch any page (undo, page operations): views follow
+// doc.pages, boxes follow rotations, and the views on screen recompose.
 function refreshAll() {
   buildViews();
-  for (const v of app.views.values()) {
+  for (const v of app.views.values()) v.layout();
+  for (const p of app.doc.pages) sizeThumb(thumbOf(p));
+  sizeChunks();
+  for (const v of shown) {
     v.compose();
     v.syncObjects();
     v._dirtyOverlay = true;
@@ -405,96 +644,209 @@ function refreshAll() {
 }
 
 // ---------- thumbnails ----------
-const thumbsEl = $('#thumbs');
+// One small box per page; only the thumbnails near the visible part of the
+// sidebar hold pixels. A view already on screen is downscaled instead of
+// rendering the page again.
+const THUMB_PX = 192, THUMB_W = 96;
 const thumbState = new WeakMap(); // page -> thumb; entries go away with closed files
-let thumbQueue = new Set();
-let thumbTimer = null;
-function buildThumbs() {
-  thumbsEl.innerHTML = '';
-  app.doc.pages.forEach((p, i) => {
-    let t = thumbState.get(p);
-    if (!t) {
-      t = { el: el('div', 'thumb'), canvas: el('canvas'), label: el('span'), sig: null };
-      t.el.append(t.canvas, t.label);
-      t.el.draggable = true;
-      t.el.addEventListener('click', () => scrollToPage(p));
-      t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
-      t.el.addEventListener('dragstart', (e) => {
-        e.dataTransfer.setData('text/x-page', String(p.id));
-        e.dataTransfer.effectAllowed = 'move';
-      });
-      t.el.addEventListener('dragover', (e) => {
-        if (e.dataTransfer.types.includes('text/x-page')) {
-          e.preventDefault();
-          t.el.classList.add('drop-before');
-        }
-      });
-      t.el.addEventListener('dragleave', () => t.el.classList.remove('drop-before'));
-      t.el.addEventListener('drop', (e) => {
-        t.el.classList.remove('drop-before');
-        const id = +e.dataTransfer.getData('text/x-page');
-        const from = app.doc.pages.find((x) => x.id === id);
-        if (!from || from === p) return;
-        e.preventDefault();
-        mutate(() => {
-          if (!app.doc?.pages.includes(from) || !app.doc.pages.includes(p)) return;
-          app.history.push();
-          const pages = app.doc.pages.filter((x) => x !== from);
-          pages.splice(pages.indexOf(p), 0, from);
-          app.doc.pages = pages;
-          refreshAll();
-        }).catch(fail);
-      });
-      thumbState.set(p, t);
+const thumbWant = new Set();
+const tio = new IntersectionObserver(
+  (entries) => {
+    for (const en of entries) {
+      const th = en.target._thumb;
+      th.visible = en.isIntersecting;
+      if (th.visible) thumbWant.add(th);
+      else releaseThumb(th);
     }
-    t.label.textContent = String(i + 1);
-    t.el.classList.toggle('current', p === app.current);
-    thumbsEl.appendChild(t.el);
-    scheduleThumb(p);
+    pumpIdle();
+  },
+  { root: thumbsEl, rootMargin: '300px 0px' },
+);
+function thumbOf(p) {
+  let t = thumbState.get(p);
+  if (t) return sizeThumb(t);
+  t = { page: p, el: el('div', 'thumb'), canvas: el('canvas'), label: el('span'), sig: null, visible: false, observed: false };
+  t.el._thumb = t;
+  t.canvas.width = t.canvas.height = 1;
+  t.el.append(t.canvas, t.label);
+  t.el.draggable = true;
+  t.el.classList.toggle('current', p === app.current);
+  t.el.addEventListener('click', (e) => thumbClick(e, p));
+  t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
+  t.el.addEventListener('dragstart', (e) => thumbDragStart(e, p));
+  t.el.addEventListener('dragover', (e) => {
+    if (e.dataTransfer.types.includes('text/x-page')) {
+      e.preventDefault();
+      t.el.classList.add('drop-before');
+    }
   });
+  t.el.addEventListener('dragleave', () => t.el.classList.remove('drop-before'));
+  t.el.addEventListener('drop', (e) => {
+    t.el.classList.remove('drop-before');
+    thumbDrop(e, p);
+  });
+  thumbState.set(p, t);
+  return sizeThumb(t);
 }
+function sizeThumb(t) {
+  const p = t.page, swap = p.userRotation % 180 !== 0;
+  t.h = Math.round((THUMB_W * (swap ? p.width : p.height)) / (swap ? p.height : p.width));
+  if (t.canvas.style.height !== t.h + 'px') t.canvas.style.height = t.h + 'px';
+  return t;
+}
+function releaseThumb(t) {
+  thumbWant.delete(t);
+  t.sig = null;
+  if (t.canvas.width > 1) t.canvas.width = t.canvas.height = 1;
+}
+let thumbTimer = 0;
 function scheduleThumb(p) {
-  thumbQueue.add(p);
+  const t = thumbState.get(p);
+  if (!t) return;
+  sizeThumb(t);
+  if (!t.visible) return void (t.sig = null);
+  thumbWant.add(t);
   clearTimeout(thumbTimer);
-  thumbTimer = setTimeout(async () => {
-    const q = [...thumbQueue];
-    thumbQueue = new Set();
-    for (const page of q) {
-      const t = thumbState.get(page);
-      if (!t) continue;
-      const sig = [page.layers, page.objects, page.userRotation];
-      if (t.sig && t.sig.every((v, i) => v === sig[i])) continue;
-      t.sig = sig;
-      const s = 192 / Math.max(page.width, page.height);
-      let c = await renderComposite(page, s).catch(() => null);
-      if (!c) continue;
-      if (page.userRotation) {
-        const r = makeCanvas(page.userRotation % 180 ? c.height : c.width, page.userRotation % 180 ? c.width : c.height);
-        const rc = r.getContext('2d');
-        rc.translate(r.width / 2, r.height / 2);
-        rc.rotate((page.userRotation * Math.PI) / 180);
-        rc.drawImage(c, -c.width / 2, -c.height / 2);
-        c = r;
-      }
-      t.canvas.width = c.width;
-      t.canvas.height = c.height;
-      t.canvas.getContext('2d').drawImage(c, 0, 0);
-    }
-  }, 350);
+  thumbTimer = setTimeout(pumpIdle, 350);
 }
+function nextThumb() {
+  for (const t of thumbWant) {
+    thumbWant.delete(t);
+    if (t.visible && app.views.has(t.page)) return t;
+  }
+  return null;
+}
+async function renderThumb(t) {
+  const page = t.page;
+  const sig = [page.layers, page.objects, page.userRotation];
+  const same = (a) => a && a.every((x, i) => x === sig[i]);
+  if (same(t.sig)) return;
+  const s = THUMB_PX / Math.max(page.width, page.height);
+  const v = app.views.get(page);
+  let c;
+  if (v?.pristine && v.mounted) {
+    // the view's composed bitmap, downscaled, plus the objects
+    c = makeCanvas(Math.max(1, Math.round(page.width * s)), Math.max(1, Math.round(page.height * s)));
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(v.base, 0, 0, c.width, c.height);
+    drawObjects(ctx, page, s);
+  } else c = await renderComposite(page, s, { cache: false }).catch(() => null);
+  // scrolled away or edited meanwhile: drop it (it's queued again if needed)
+  if (!c || !t.visible || !same([page.layers, page.objects, page.userRotation])) return;
+  if (page.userRotation) {
+    const r = makeCanvas(page.userRotation % 180 ? c.height : c.width, page.userRotation % 180 ? c.width : c.height);
+    const rc = r.getContext('2d');
+    rc.translate(r.width / 2, r.height / 2);
+    rc.rotate((page.userRotation * Math.PI) / 180);
+    rc.drawImage(c, -c.width / 2, -c.height / 2);
+    c = r;
+  }
+  t.canvas.width = c.width;
+  t.canvas.height = c.height;
+  t.canvas.getContext('2d').drawImage(c, 0, 0);
+  t.sig = sig;
+}
+
+// ---------- sidebar width ----------
+// Drag the sidebar's right edge; the width is remembered. A sidebar tab can ask
+// for more room while it shows (addSidebarTab minWidth sets --side-min).
+const mainEl = $('#main'), sideGrip = $('#side-grip');
+const SIDE_MIN = 100, SIDE_MAX = 520;
+function setSideWidth(w, remember = false) {
+  w = Math.round(clamp(w, SIDE_MIN, SIDE_MAX));
+  mainEl.style.setProperty('--side-w', w + 'px');
+  if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
+  return w;
+}
+app.setSideWidth = setSideWidth;
+try { const w = +localStorage.getItem('sideWidth'); if (w) setSideWidth(w); } catch {}
+sideGrip.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const side = sideGrip.previousElementSibling;
+  const x0 = e.clientX, w0 = side.getBoundingClientRect().width;
+  sideGrip.setPointerCapture?.(e.pointerId);
+  const move = (ev) => setSideWidth(w0 + ev.clientX - x0);
+  const up = (ev) => {
+    sideGrip.removeEventListener('pointermove', move);
+    sideGrip.removeEventListener('pointerup', up);
+    setSideWidth(w0 + ev.clientX - x0, true);
+  };
+  sideGrip.addEventListener('pointermove', move);
+  sideGrip.addEventListener('pointerup', up);
+});
+sideGrip.addEventListener('dblclick', () => setSideWidth(132, true));
+
+// ---------- page selection (sidebar) ----------
+// Click selects a thumbnail, Shift-click a range from the last click, Cmd-click
+// toggles one. Page commands act on the selection, or on the current page when
+// nothing is selected. A click in the document clears it.
+function pageSelection() {
+  const u = app.doc && uiOf(app.doc);
+  if (!u) return [];
+  const sel = u.sel.size ? app.doc.pages.filter((p) => u.sel.has(p)) : [];
+  return sel.length ? sel : app.current ? [app.current] : [];
+}
+app.pageSelection = pageSelection;
+function setPageSel(pages, anchor) {
+  const u = uiOf(app.doc);
+  for (const p of u.sel) thumbState.get(p)?.el.classList.remove('selected');
+  u.sel = new Set(pages);
+  for (const p of u.sel) thumbState.get(p)?.el.classList.add('selected');
+  if (anchor !== undefined) u.anchor = anchor;
+}
+app.setPageSelection = (pages) => setPageSel(pages, pages.at(-1) || null);
+function thumbClick(e, p) {
+  if (!app.doc?.pages.includes(p)) return;
+  const u = uiOf(app.doc);
+  if (e.shiftKey && u.anchor && app.doc.pages.includes(u.anchor)) {
+    const i = app.doc.pages.indexOf(u.anchor), j = app.doc.pages.indexOf(p);
+    setPageSel(app.doc.pages.slice(Math.min(i, j), Math.max(i, j) + 1));
+  } else if (e.metaKey || e.ctrlKey) {
+    const s = new Set(u.sel);
+    if (s.has(p)) s.delete(p);
+    else s.add(p);
+    setPageSel(s, p);
+  } else setPageSel([p], p);
+  scrollToPage(p, false);
+}
+function thumbDragStart(e, p) {
+  if (!uiOf(app.doc).sel.has(p)) setPageSel([p], p);
+  e.dataTransfer.setData('text/x-page', String(p.id));
+  e.dataTransfer.effectAllowed = 'move';
+}
+// Drop before `target` (null: at the end). The dragged page brings the whole
+// selection when it is part of it.
+function thumbDrop(e, target) {
+  const id = +e.dataTransfer.getData('text/x-page');
+  const from = app.doc?.pages.find((x) => x.id === id);
+  if (!from || from === target) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const u = uiOf(app.doc);
+  const moving = u.sel.has(from) ? app.doc.pages.filter((p) => u.sel.has(p)) : [from];
+  movePagesTo(moving, target).catch(fail);
+}
+thumbsEl.addEventListener('dragover', (e) => e.dataTransfer.types.includes('text/x-page') && e.preventDefault());
+thumbsEl.addEventListener('drop', (e) => !e.target.closest('.thumb') && thumbDrop(e, null));
 
 function pageMenu(e, page) {
   e.preventDefault();
   closeMenu();
+  if (!uiOf(app.doc).sel.has(page)) setPageSel([page], page);
+  const pages = pageSelection();
+  const n = pages.length, s = n > 1 ? `${n} pages` : 'page';
   const m = el('div', 'ctx-menu');
   Object.assign(m.style, { position: 'fixed', left: e.clientX + 'px', top: e.clientY + 'px', background: '#2c2d32', border: '1px solid #3a3c42', borderRadius: '8px', padding: '4px', zIndex: 70, minWidth: '170px' });
   const items = [
-    ['Rotate right', () => rotatePage(page, 90)],
-    ['Rotate left', () => rotatePage(page, 270)],
-    ['Insert blank page after', () => insertBlank(page)],
-    ['Move up', () => movePage(page, -1)],
-    ['Move down', () => movePage(page, 1)],
-    ['Delete page', () => deletePage(page)],
+    [`Rotate ${s} right`, () => rotatePages(pages, 90)],
+    [`Rotate ${s} left`, () => rotatePages(pages, 270)],
+    ['Insert blank page after', () => insertBlank(pages.at(-1))],
+    ['Insert pages from file after…', () => addPagesFromFile(pages.at(-1))],
+    [`Extract ${s} to a new tab`, () => extractPages(pages)],
+    ...(n === 1 ? [['Move up', () => movePage(page, -1)], ['Move down', () => movePage(page, 1)]] : []),
+    [`Delete ${s}`, () => deletePages(pages)],
   ];
   for (const [label, fn] of items) {
     const b = el('div');
@@ -517,7 +869,9 @@ function closeMenu(e) {
 }
 
 // ---------- zoom & scrolling ----------
-function setZoom(z, anchor) {
+// `now`: a zoom command (button, menu, key) repaints at once; wheel and pinch
+// zooming waits until it settles.
+function setZoom(z, anchor, now = false) {
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
   let pin = null;
@@ -532,6 +886,7 @@ function setZoom(z, anchor) {
   }
   app.zoom = z;
   for (const v of app.views.values()) v.layout();
+  sizeChunks();
   editor.updateZoom();
   if (pin) {
     // keep the same page point under the anchor
@@ -543,9 +898,11 @@ function setZoom(z, anchor) {
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   emit('zoom', z);
   clearTimeout(setZoom.t);
-  setZoom.t = setTimeout(() => {
-    for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
-  }, 140);
+  const repaint = () => {
+    for (const v of shown) wantRender(v);
+  };
+  if (now) repaint();
+  else setZoom.t = setTimeout(repaint, 140);
 }
 function unitsToClient(v, ux, uy, rect = v.el.getBoundingClientRect()) {
   const z = app.zoom, W = v.W, H = v.H;
@@ -567,43 +924,61 @@ function fitZoom() {
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
 function zoomFit() {
-  setZoom(fitZoom());
+  setZoom(fitZoom(), null, true);
   if (app.current) scrollToPage(app.current, false);
 }
 function viewFromPoint(x, y) {
   const e = document.elementFromPoint(x, y)?.closest?.('.page');
   return e?._view || null;
 }
+// Smooth only for short hops: a smooth scroll across 900 pages would mount and
+// render every page on the way.
 function scrollToPage(p, smooth = true) {
   const v = app.views.get(p);
   if (!v) return;
-  viewport.scrollTo({ top: v.el.offsetTop - 24, behavior: smooth ? 'smooth' : 'auto' });
+  // (offsetTop is relative to the page's group, see chunked)
+  const top = v.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop - 24;
+  const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
+  viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'auto' });
   app.current = p;
   updateCurrentPage(true);
 }
-let lastCurrent = null;
+
+// The current page: every assignment goes through here, and listeners hear
+// once per real change (null included). showTab holds the news until it's done.
+let currentPage = null, lastCurrent = null, holdCurrent = 0;
+Object.defineProperty(app, 'current', {
+  enumerable: true,
+  get: () => currentPage,
+  set(p) {
+    currentPage = p || null;
+    if (!holdCurrent) noteCurrent();
+  },
+});
+function noteCurrent() {
+  updatePageBox();
+  if (currentPage === lastCurrent) return;
+  thumbState.get(lastCurrent)?.el.classList.remove('current');
+  thumbState.get(currentPage)?.el.classList.add('current');
+  emit('page-current', (lastCurrent = currentPage));
+}
+// The page nearest a third of the way down the viewport is current (only the
+// views in the render window are candidates).
 function updateCurrentPage(force) {
   if (!app.doc) return;
   if (!force) {
     const r = viewport.getBoundingClientRect();
     const mid = r.top + r.height / 3;
-    let best = null, bd = Infinity;
-    for (const p of app.doc.pages) {
-      const v = app.views.get(p);
-      if (!v) continue;
+    let best = null, bd = Infinity, bi = Infinity;
+    for (const v of shown) {
       const b = v.el.getBoundingClientRect();
       const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
-      if (d < bd) {
-        bd = d;
-        best = p;
-      }
+      // ties go to the earlier page, as a top-to-bottom scan would
+      if (d < bd || (d === bd && b.top < bi)) (bd = d), (bi = b.top), (best = v.page);
     }
     if (best) app.current = best;
   }
-  if (app.current !== lastCurrent) emit('page-current', (lastCurrent = app.current));
-  const idx = app.doc.pages.indexOf(app.current);
-  $('#status-page').textContent = `Page ${idx + 1} of ${app.doc.pages.length}`;
-  for (const p of app.doc.pages) thumbState.get(p)?.el.classList.toggle('current', p === app.current);
+  noteCurrent();
 }
 viewport.addEventListener('scroll', () => updateCurrentPage());
 viewport.addEventListener(
@@ -618,11 +993,70 @@ viewport.addEventListener(
   { passive: false },
 );
 
+// ---------- page navigation ----------
+// The page box in the status bar: "212 / 455"; type a number and Enter to go.
+const pageBox = $('#page-box'), pageCount = $('#page-count');
+let boxShown = '';
+function updatePageBox() {
+  const n = app.doc?.pages.length || 0;
+  $('#status-page').hidden = !n;
+  if (!n) return;
+  const i = app.doc.pages.indexOf(app.current) + 1;
+  const key = i + '/' + n;
+  if (key === boxShown) return;
+  boxShown = key;
+  if (document.activeElement !== pageBox) pageBox.value = String(i);
+  pageBox.style.width = String(n).length + 1 + 'ch';
+  pageCount.textContent = `/ ${n}`;
+}
+function goToPage(i) {
+  if (!app.doc) return false;
+  const n = app.doc.pages.length;
+  i = Math.round(Number(i));
+  if (!Number.isFinite(i) || i < 1 || i > n) return false;
+  scrollToPage(app.doc.pages[i - 1], false);
+  return true;
+}
+app.goToPage = goToPage;
+app.scrollToPage = scrollToPage;
+app.setZoom = (z) => setZoom(z, null, true); // test hook: a zoom command to any level
+pageBox.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (!goToPage(pageBox.value)) toast(`No page ${pageBox.value}. This file has ${app.doc?.pages.length || 0} pages.`);
+    boxShown = '';
+    pageBox.blur();
+    updatePageBox();
+  } else if (e.key === 'Escape') {
+    boxShown = '';
+    pageBox.blur();
+    updatePageBox();
+  }
+});
+pageBox.addEventListener('focus', () => pageBox.select());
+pageBox.addEventListener('blur', () => ((boxShown = ''), updatePageBox()));
+// Home/End, PageUp/PageDown, ⌘↑/⌘↓ (keyboard handler)
+function navKey(e) {
+  if (!app.doc) return false;
+  const n = app.doc.pages.length, i = app.doc.pages.indexOf(app.current);
+  const mod = e.metaKey || e.ctrlKey;
+  let to = null;
+  if (e.key === 'Home' || (mod && e.key === 'ArrowUp')) to = 0;
+  else if (e.key === 'End' || (mod && e.key === 'ArrowDown')) to = n - 1;
+  else if (e.key === 'PageDown' && !mod) to = Math.min(n - 1, i + 1);
+  else if (e.key === 'PageUp' && !mod) to = Math.max(0, i - 1);
+  if (to == null) return false;
+  e.preventDefault();
+  goToPage(to + 1);
+  return true;
+}
+
 // ---------- documents ----------
 async function openPath(path) {
   const f = await busy('Opening ' + path.split('/').pop() + '…', () => host.loadFile(path));
   await loadDocument(f);
 }
+app.openPath = (path) => guard(openPath)(path); // test hook
 
 async function pdfPagesFrom(bytes, key) {
   let pdf;
@@ -635,14 +1069,16 @@ async function pdfPagesFrom(bytes, key) {
       pdf = await (await import('../vendor/pdf.mjs')).getDocument({ data: bytes.slice(), password: pw, fontExtraProperties: true, isEvalSupported: false }).promise;
     } else throw e;
   }
-  const pages = [];
-  for (let i = 0; i < pdf.numPages; i++) {
-    const pp = await pdf.getPage(i + 1);
+  // all page requests at once: the worker answers them back to back instead of
+  // one round trip per page
+  const source = { type: 'pdf', pdf, key };
+  const pps = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1)));
+  const pages = pps.map((pp, i) => {
     const vp = pp.getViewport({ scale: 1 });
-    const page = new Page({ source: { type: 'pdf', pdf, key }, index: i, width: vp.width, height: vp.height });
+    const page = new Page({ source: { ...source }, index: i, width: vp.width, height: vp.height });
     page.pdfPage = pp;
-    pages.push(page);
-  }
+    return page;
+  });
   return { pdf, pages };
 }
 
@@ -654,7 +1090,9 @@ async function imageFromBytes(bytes, mime) {
 }
 
 async function pagesFromFile(f, doc) {
-  const bytes = new Uint8Array(f.bytes); // own zero-offset copy (IPC views can be offset)
+  // own zero-offset bytes (IPC views can be offset); a whole-buffer view is used as is
+  const whole = f.bytes instanceof Uint8Array && f.bytes.byteOffset === 0 && f.bytes.byteLength === f.bytes.buffer.byteLength;
+  const bytes = whole ? f.bytes : new Uint8Array(f.bytes);
   if (f.kind === 'pdf') {
     const key = 'src' + uid();
     const { pdf, pages } = await pdfPagesFrom(bytes, key);
@@ -706,44 +1144,39 @@ function showTab(t) {
   if (editor.isOpen) commitText();
   if (app.drag && !app.drag.carry) cancelDrag();
   stashTab();
-  for (const v of app.views.values()) {
-    io.unobserve(v.el);
-    v.release();
-    v.el.remove();
+  holdCurrent++;
+  try {
+    detachDoc();
+    app.pointer = null;
+    removeGhost();
+    activeTab = t || null;
+    for (const k of TAB_STATE) app[k] = t ? t[k] : null;
+    $('#empty').hidden = !!t?.doc;
+    if (!t?.doc) {
+      // no file, or an empty "new tab": the start screen (open or drop a file)
+      app.views = new Map();
+      $('#doc-title').textContent = 'Lasso Pro';
+      host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
+      renderTabs();
+      renderPanel();
+    } else {
+      if (app.selObj && !getObj()) app.selObj = null;
+      attachDoc();
+      app.zoom = 0;
+      setZoom(t.zoom || fitZoom(), null, true);
+      if (t.scroll) {
+        viewport.scrollLeft = t.scroll.l;
+        viewport.scrollTop = t.scroll.t;
+      }
+      observeDoc();
+      updateCurrentPage(true);
+      updateTitle();
+      setTool(app.tool);
+    }
+  } finally {
+    holdCurrent--;
   }
-  app.views = new Map();
-  app.pointer = null;
-  removeGhost();
-  activeTab = t || null;
-  for (const k of TAB_STATE) app[k] = t ? t[k] : null;
-  $('#empty').hidden = !!t?.doc;
-  if (!t?.doc) {
-    // no file, or an empty "new tab": the start screen (open or drop a file)
-    thumbsEl.innerHTML = '';
-    $('#status-page').textContent = '';
-    $('#doc-title').textContent = 'Lasso Pro';
-    host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
-    renderTabs();
-    renderPanel();
-    emit('tab-switch', activeTab);
-    return;
-  }
-  if (app.selObj && !getObj()) app.selObj = null;
-  buildViews();
-  if (!t.zoom) {
-    app.zoom = 0;
-    setZoom(fitZoom());
-  } else {
-    app.zoom = 0;
-    setZoom(t.zoom);
-  }
-  if (t.scroll) {
-    viewport.scrollLeft = t.scroll.l;
-    viewport.scrollTop = t.scroll.t;
-  }
-  updateCurrentPage(true);
-  updateTitle();
-  setTool(app.tool);
+  noteCurrent();
   emit('tab-switch', activeTab);
 }
 // Work bound to the current file (saving, OCR, importing, pasting) holds the
@@ -795,7 +1228,7 @@ async function textToolDown(e, hit, opts) {
     endTypeAhead();
   }
 }
-function addPagesFromFile() { return withTabLock(addPagesFromFileNow); }
+function addPagesFromFile(after) { return withTabLock(() => addPagesFromFileNow(after)); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
 function exportFlat() { return withTabLock(exportFlatNow); }
@@ -875,7 +1308,8 @@ async function closeTabNow(t) {
   if (t.doc) emit('doc-close', t.doc);
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
-  for (const src of t.doc?.sources || []) src.pdf?.loadingTask?.destroy?.();
+  const inUse = new Set(tabs.flatMap((x) => x.doc?.sources.map((s) => s.pdf) || []));
+  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.();
   return true;
 }
 function cycleTab(step) {
@@ -994,7 +1428,7 @@ function setTool(t) {
   $('#status-hint').textContent = HINTS[t] || '';
   if (t !== 'sign') removeGhost();
   if (t === 'sign' && !app.activeSig && app.signatures.length) app.activeSig = app.signatures[0];
-  for (const v of app.views.values()) {
+  for (const v of shown) {
     v._dirtyOverlay = true;
     v.drawOverlay();
   }
@@ -1040,7 +1474,11 @@ async function onPointerDown(e) {
     return;
   }
   app.current = hit.page;
+  if (uiOf(app.doc).sel.size) setPageSel([], null); // a click in the document ends the sidebar selection
   viewport.focus({ preventScroll: true });
+  // tools work at the page's work scale, which the raster analysis settles
+  // (already done for any page that has been on screen a moment)
+  if (!hit.page._infoDone) await rasterInfo(hit.page);
   const handle = e.target.dataset?.h;
   if (handle && app.selObj) return startHandleDrag(e, hit, handle);
   switch (app.tool) {
@@ -2237,21 +2675,36 @@ async function insertImageFileNow() {
 // Page edits go through the edit queue like every other edit, so each is its
 // own Undo step. By the time one runs, its page may be gone (undone, other tab).
 const pageOp = (fn) => (page, ...a) => mutate(() => app.doc?.pages.includes(page) && fn(page, ...a));
-const rotatePage = pageOp((page, deg) => {
+// the same for a list of pages: the ones still in the document, in document order
+const pagesOp = (fn) => (pages, ...a) =>
+  mutate(() => {
+    if (!app.doc) return;
+    const set = new Set(pages);
+    const live = app.doc.pages.filter((p) => set.has(p));
+    return live.length && fn(live, ...a);
+  });
+const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
-  page.userRotation = (page.userRotation + deg) % 360;
-  app.views.get(page)?.layout();
-  scheduleThumb(page);
+  for (const page of pages) {
+    page.userRotation = (page.userRotation + deg) % 360;
+    app.views.get(page)?.layout();
+    scheduleThumb(page);
+  }
+  sizeChunks();
 });
-const deletePage = pageOp((page) => {
-  if (app.doc.pages.length < 2) return toast("Can't delete the only page.");
+const rotatePage = (page, deg) => rotatePages([page], deg);
+const deletePages = pagesOp((pages) => {
+  if (pages.length >= app.doc.pages.length) return toast(pages.length > 1 ? "Can't delete every page." : "Can't delete the only page.");
   app.history.push();
-  app.doc.pages = app.doc.pages.filter((p) => p !== page);
-  if (app.current === page) app.current = app.doc.pages[0];
-  if (app.sel?.page === page) app.sel = null;
-  if (app.selObj?.page === page) app.selObj = null;
+  const gone = new Set(pages);
+  const i = app.doc.pages.indexOf(pages[0]);
+  app.doc.pages = app.doc.pages.filter((p) => !gone.has(p));
+  if (gone.has(app.current)) app.current = app.doc.pages[Math.min(i, app.doc.pages.length - 1)];
+  if (gone.has(app.sel?.page)) app.sel = null;
+  if (gone.has(app.selObj?.page)) app.selObj = null;
   refreshAll();
 });
+const deletePage = (page) => deletePages([page]);
 const movePage = pageOp((page, dir) => {
   const i = app.doc.pages.indexOf(page), j = i + dir;
   if (j < 0 || j >= app.doc.pages.length) return;
@@ -2261,6 +2714,21 @@ const movePage = pageOp((page, dir) => {
   app.doc.pages = pages;
   refreshAll();
 });
+// move `pages` (in document order) in front of `before` (null: to the end)
+const movePagesTo = (pages, before) =>
+  mutate(() => {
+    if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
+    const moving = new Set(pages);
+    if (moving.has(before)) return;
+    const rest = app.doc.pages.filter((p) => !moving.has(p));
+    const at = before ? rest.indexOf(before) : rest.length;
+    const next = [...rest.slice(0, at), ...pages, ...rest.slice(at)];
+    if (next.every((p, i) => p === app.doc.pages[i])) return;
+    app.history.push();
+    app.doc.pages = next;
+    refreshAll();
+  });
+app.movePagesTo = movePagesTo;
 const insertBlank = pageOp((ref) => {
   app.history.push();
   const p = new Page({ source: { type: 'blank' }, width: ref.source.type === 'image' ? 612 : ref.width, height: ref.source.type === 'image' ? 792 : ref.height });
@@ -2270,7 +2738,40 @@ const insertBlank = pageOp((ref) => {
   refreshAll();
   scrollToPage(p);
 });
-async function addPagesFromFileNow() {
+// A copy of a page for another document: same source, same edits, its own id.
+function copyPage(p) {
+  const n = new Page({ source: p.source, index: p.index, width: p.width, height: p.height });
+  for (const k of ['layers', 'objects', 'userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale']) n[k] = p[k];
+  if (p._infoDone || p.source.type !== 'pdf') {
+    for (const k of ['images', 'vectorText', 'vectorInk', 'scan', 'scanScale']) if (k in p) n[k] = p[k];
+    n._infoDone = !!p._infoDone;
+    if (p._infoDone) n._raster = Promise.resolve(n);
+  }
+  return n;
+}
+// Extract pages to a new tab (an unsaved PDF; the original is unchanged).
+async function extractPages(pages) {
+  const doc = app.doc;
+  const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
+  if (!live.length) return;
+  const nd = new Doc();
+  const first = doc.pages.indexOf(live[0]) + 1, last = doc.pages.indexOf(live.at(-1)) + 1;
+  nd.name = `${baseName()} (${live.length > 1 ? `pages ${first}-${last}` : `page ${first}`}).pdf`;
+  nd.kind = 'pdf';
+  nd.pages = live.map(copyPage);
+  const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
+  nd.sources = doc.sources.filter((s) => keys.has(s.key));
+  const history = new History(nd, onHistory);
+  history.beforePush = () => editor.isOpen && commitText();
+  // savedTop -1: never saved, so closing it asks first
+  const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+  tabs.push(t);
+  renderTabs();
+  await activate(t);
+  emit('doc-open', nd);
+  toast(`Extracted ${live.length} page${live.length > 1 ? 's' : ''} to a new tab.`);
+}
+async function addPagesFromFileNow(after = app.current) {
   const paths = await host.openDialog({ multi: true });
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
@@ -2278,8 +2779,10 @@ async function addPagesFromFileNow() {
     await mutate(() => {
       app.history.push();
       const all = app.doc.pages.slice();
-      all.splice(all.indexOf(app.current) + 1, 0, ...pages);
+      const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
+      all.splice(at + 1, 0, ...pages);
       app.doc.pages = all;
+      after = pages.at(-1);
       refreshAll();
     });
     toast(`Added ${pages.length} page${pages.length > 1 ? 's' : ''}.`);
@@ -2511,16 +3014,18 @@ const commands = {
     clearSelection();
     selectObject(null);
   },
-  zoomIn: () => setZoom(app.zoom * 1.25),
-  zoomOut: () => setZoom(app.zoom / 1.25),
+  zoomIn: () => setZoom(app.zoom * 1.25, null, true),
+  zoomOut: () => setZoom(app.zoom / 1.25, null, true),
   zoomFit,
-  zoom100: () => setZoom(1),
+  zoom100: () => setZoom(1, null, true),
   signature: () => setTool('sign'),
   insertImage: insertImageFile,
-  addPages: addPagesFromFile,
-  rotatePage: () => app.current && rotatePage(app.current, 90),
-  deletePage: () => app.current && deletePage(app.current),
-  blankPage: () => app.current && insertBlank(app.current),
+  addPages: () => addPagesFromFile(pageSelection().at(-1)),
+  rotatePage: () => rotatePages(pageSelection(), 90),
+  rotatePageLeft: () => rotatePages(pageSelection(), 270),
+  deletePage: () => deletePages(pageSelection()),
+  blankPage: () => app.current && insertBlank(pageSelection().at(-1)),
+  extractPages: () => extractPages(pageSelection()),
   tutorial: () => host.openTutorial(),
 };
 app.commands = commands;
@@ -2529,7 +3034,7 @@ function cancelDrag() {
   if (!app.drag) return;
   app.drag = null;
   removeCarryGhost();
-  for (const v of app.views.values()) {
+  for (const v of shown) {
     for (const rec of v.objEls.values()) rec.el.style.transform = '';
     if (v.selBox) v.selBox.style.translate = '';
     v._dirtyOverlay = true;
@@ -2543,7 +3048,6 @@ function afterHistory() {
   // undo/redo can take the current page away (an inserted page); page commands act on it
   if (!app.doc.pages.includes(app.current)) app.current = app.doc.pages[0];
   refreshAll();
-  for (const p of app.doc.pages) app.views.get(p)?.layout();
   renderPanel();
 }
 // commands that run with no file open (features add theirs with `noDoc`)
@@ -2605,6 +3109,7 @@ window.addEventListener('keydown', (e) => {
   // Text still loading ("Reading text…", "Matching the font…"): a typed
   // letter must not switch tools out from under it.
   if (busyCount && TOOL_KEYS[k]) return e.preventDefault();
+  if (!e.altKey && !e.shiftKey && navKey(e)) return;
   if (e.key === ' ' && !app.spaceDown) {
     app.spaceDown = true;
     viewport.classList.add('panning');
@@ -2625,6 +3130,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    if (uiOf(app.doc).sel.size) setPageSel([], null);
     if (app.tool === 'sign') setTool('move');
     clearSelection();
     selectObject(null);
@@ -2975,7 +3481,7 @@ function askText(message, value = '', password = false) {
 }
 
 window.addEventListener('resize', () => {
-  if (app.doc) for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
+  if (app.doc) for (const v of shown) wantRender(v);
 });
 
 applyIcons();
@@ -2992,9 +3498,18 @@ const featureCtx = {
   getTextModel, newTextObject, newTextLike, editTextObject, commitText, addImageObject,
   history: () => app.history,
   redrawOverlays(page) {
-    for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
+    for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
   },
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
 startFeatures(featureCtx);
+// Page menu items beyond main.js's (they act on the sidebar selection)
+registerFeature({
+  id: 'pages',
+  menu: [
+    { menu: 'Page', label: 'Rotate Page Left', cmd: 'rotatePageLeft' },
+    { menu: 'Page', label: 'Insert Pages from File…', cmd: 'addPages' },
+    { menu: 'Page', label: 'Extract Pages to New Tab', cmd: 'extractPages', separatorBefore: true },
+  ],
+});

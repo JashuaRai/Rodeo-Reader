@@ -1,0 +1,119 @@
+// Runs every W1-A budget against one file and returns { numbers, misses }.
+// A miss is re-measured once before it counts (the machine is shared).
+import { statSync } from 'node:fs';
+import { BUDGET as B, fileHoldMB, memory, openTimed, scrollPass, thumbPass, editCosts, tabSwitch, zoomCost, median } from './bigdoc.mjs';
+
+export async function runBudgets(launch, file, { small, label = file.split('/').pop(), editPage = 399, log = console.log } = {}) {
+  const size = statSync(file).size;
+  const huge = size > 100 * 2 ** 20;
+  const misses = [];
+  const num = { file: label, MB: Math.round(size / 2 ** 20) };
+  const miss = (what, got, limit) => misses.push(`${label}: ${what} ${got} > ${limit}`);
+  // retry(fn, bad): measure, and once more if the first result misses; keep the better one
+  const retry = async (fn, bad) => {
+    const a = await fn();
+    if (!bad(a)) return a;
+    const b = await fn();
+    return bad(b) ? a : b;
+  };
+
+  // open to first paint (fresh app each time)
+  const openLimit = huge ? B.openMsHuge : B.openMs;
+  let t = null;
+  num.openMs = await retry(async () => {
+    if (t) await t.close();
+    t = await launch(undefined, { dpr: 2 });
+    return openTimed(t, file);
+  }, (ms) => ms > openLimit);
+  if (num.openMs > openLimit) miss('open ms', num.openMs, openLimit);
+  const pages = await t.eval(() => window.__ls.doc.pages.length);
+  num.pages = pages;
+
+  // memory after 5 s idle
+  await t.win.waitForTimeout(5000);
+  num.idle = await memory(t);
+  const tabLimit = Math.round(B.idleTabMB + fileHoldMB(size));
+  if (num.idle.tab > tabLimit) miss('idle tab MB', num.idle.tab, tabLimit);
+  if (num.idle.gpu > B.idleGpuMB) miss('idle GPU MB', num.idle.gpu, B.idleGpuMB);
+
+  // first to last page in 40 jumps, twice (the second pass is the leak check)
+  const pass = async () => {
+    const jumps = await scrollPass(t, 40);
+    await t.win.waitForTimeout(1500);
+    return { jumps, mem: await memory(t) };
+  };
+  const p1 = await pass();
+  const p2 = await pass();
+  const worst = (js, scan) => Math.max(0, ...js.filter((j) => j.scan === scan).map((j) => j.ms));
+  const evalPass = (p) => ({ vector: worst(p.jumps, false), scan: worst(p.jumps, true), longMs: Math.max(...p.jumps.map((j) => j.longMs)) });
+  let s1 = evalPass(p1), s2 = evalPass(p2);
+  const badScroll = (s) => s.vector > B.landVectorMs || s.scan > B.landScanMs || s.longMs > B.longTaskMs;
+  if (badScroll(s1) && badScroll(s2)) {
+    // a third pass decides (load spikes from other test runs land on single jumps)
+    const p3 = await pass();
+    s2 = evalPass(p3);
+    s1 = s2;
+  }
+  const best = badScroll(s1) ? s2 : s1;
+  num.scroll = { ...best, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
+  if (best.vector > B.landVectorMs) miss('vector landing ms', best.vector, B.landVectorMs);
+  if (best.scan > B.landScanMs) miss('scan landing ms', best.scan, B.landScanMs);
+  if (best.longMs > B.longTaskMs) miss('scroll long task ms', best.longMs, B.longTaskMs);
+  if (p2.mem.tab > B.scrollTabMB) miss('tab MB after scrolling', p2.mem.tab, B.scrollTabMB);
+  if (p2.mem.tab - p1.mem.tab > B.leakMB) miss('tab growth on 2nd pass MB', p2.mem.tab - p1.mem.tab, B.leakMB);
+
+  // thumbnail sidebar end to end
+  num.thumbs = await retry(() => thumbPass(t, 40), (r) => r.longMs > B.longTaskMs);
+  if (num.thumbs.longMs > B.longTaskMs) miss('thumb scroll long task ms', num.thumbs.longMs, B.longTaskMs);
+  if (num.thumbs.kept > B.thumbsKept) miss('thumbnails kept', num.thumbs.kept, B.thumbsKept);
+  if (!num.thumbs.painted) miss('thumbnails painted on screen', 0, 'none');
+
+  // zoom on the big document
+  await t.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[Math.min(10, window.__ls.doc.pages.length - 1)], false));
+  await t.win.waitForTimeout(500);
+  num.zoomMs = await retry(async () => median(await zoomCost(t, 3)), (ms) => ms > B.zoomMs);
+  if (num.zoomMs > B.zoomMs) miss('zoom repaint ms', num.zoomMs, B.zoomMs);
+  await t.eval(() => window.__ls.run('zoomFit'));
+
+  // tab switch big <-> small
+  if (small) {
+    await t.eval((p) => window.__ls.openPath(p), small);
+    await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.views.get(window.__ls.current)?.paintedAt);
+    await t.win.waitForTimeout(800);
+    const sw = await retry(async () => (await tabSwitch(t, 0, 1, 3)).map((x) => x.ms), (xs) => Math.max(...xs) > B.tabSwitchMs);
+    num.tabSwitchMs = Math.max(...sw);
+    if (num.tabSwitchMs > B.tabSwitchMs) miss('tab switch ms', num.tabSwitchMs, B.tabSwitchMs);
+    await t.eval(() => window.__ls.showTab(0));
+    await t.win.waitForTimeout(500);
+  }
+
+  // edit costs on page ~400; the same pages cut down to a 5-page document are
+  // measured first, so the big run is the one with the longer undo history
+  const at = Math.min(editPage, pages - 1);
+  await t.eval((at) => {
+    const a = window.__ls;
+    window.__allPages = a.doc.pages;
+    a.doc.pages = a.doc.pages.slice(at - 4, at + 1);
+    a.current = a.doc.pages[4];
+    a.features.refreshAll();
+  }, at);
+  await t.win.waitForTimeout(1500);
+  const smallDoc = await editCosts(t, 4);
+  await t.eval(() => {
+    const a = window.__ls;
+    a.doc.pages = window.__allPages;
+    a.features.refreshAll();
+  });
+  await t.win.waitForTimeout(1500);
+  const big = await editCosts(t, at);
+  num.edit = { big, small: smallDoc };
+  for (const k of Object.keys(big)) {
+    if (big[k] == null || smallDoc[k] == null) continue;
+    const limit = smallDoc[k] * B.editRatio + B.editSlackMs;
+    if (big[k] > limit) miss(`edit ${k} ms (small ${smallDoc[k]})`, big[k], Math.round(limit * 10) / 10);
+  }
+  num.errors = t.errors();
+  await t.close();
+  log(JSON.stringify(num));
+  return { num, misses };
+}
