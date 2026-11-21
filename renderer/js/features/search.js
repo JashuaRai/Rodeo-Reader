@@ -329,8 +329,9 @@ function step(dir) {
 // touching the changed middle it becomes that middle; prefix and suffix are
 // taken both ways round, prefix first and suffix first, and the one keeping
 // the hit in unchanged text wins: they differ when repeated text sits at the
-// edit; if both keep it, prefix first, except when the change undoes the last
-// mapped one: then back to the hit it came from). The new selection is
+// edit; if both keep it: back to the hit it came from when the change undoes
+// the last mapped one, else the one starting in the hit's own source, else
+// prefix first). The new selection is
 // the hit with that range, else one overlapping it, else the first hit at or
 // after it in document order (this page's later hits, then following pages),
 // else the last hit before it.
@@ -366,7 +367,17 @@ function reconcileCur(e, m) {
   // undoing the last mapped change: back to the hit it was mapped from (both
   // splits can keep it then, and text alone can't tell which was meant)
   const back = lastMap && lastMap.a === b && lastMap.b === a && lastMap.to[0] === r[0] && lastMap.to[1] === r[1] ? lastMap.from : null;
-  const mapped = back || c1 || c2 || [p1, lb - q1];
+  // otherwise, if both keep it, the one starting in the same source (text
+  // object line, PDF item, OCR word, span) as the hit did
+  const src = (E, D, d) => {
+    const sg = D.seg[d];
+    if (sg == null || sg < 0) return null;
+    if (sg < E.nItems) return 'p' + sg;
+    const x = E.extra[sg - E.nItems];
+    return x.kind === 'obj' ? 'o' + x.o.id + ':' + x.li : x.kind === 'ocr' ? 'w' + x.x + ',' + x.y : 's' + x.quad.join(',');
+  };
+  const own = (c) => src(e, B, c[0]) === src(old, A, r[0]);
+  const mapped = back || (c1 && c2 && !own(c1) && own(c2) ? c2 : c1 || c2) || [p1, lb - q1];
   let equal = -1, over = -1, after = -1;
   lastMap = null;
   for (let j = 0; j < m.length; j += 2) {
