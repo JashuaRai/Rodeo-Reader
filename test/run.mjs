@@ -14,8 +14,12 @@ const args = process.argv.slice(2);
 let shard = null;
 const si = args.indexOf('--shard');
 if (si >= 0) {
-  const [i, n] = args.splice(si, 2)[1].split('/').map(Number);
-  if (!(n >= 1 && i >= 1 && i <= n)) throw new Error('--shard i/n with 1 <= i <= n');
+  const m = /^(\d+)\/(\d+)$/.exec(args.splice(si, 2)[1] || '');
+  const [i, n] = m ? [+m[1], +m[2]] : [0, 0];
+  if (!(n >= 1 && i >= 1 && i <= n)) {
+    console.error('--shard i/n: two whole numbers with 1 <= i <= n');
+    process.exit(2);
+  }
   shard = { i, n };
   env.LP_TMP_SUFFIX = `-s${i}`;
 }
@@ -24,6 +28,10 @@ const want = args.filter((a) => !a.startsWith('!')), skip = args.filter((a) => a
 if (want.length) files = files.filter((f) => want.some((a) => f.includes(a)));
 if (skip.length) files = files.filter((f) => !skip.some((a) => f.includes(a)));
 if (shard) files = files.filter((_, k) => k % shard.n === shard.i - 1);
+if (!files.length) {
+  console.error('no scenario matches ' + JSON.stringify(process.argv.slice(2)));
+  process.exit(2);
+}
 let failed = 0;
 for (const f of files) {
   const t0 = Date.now();
