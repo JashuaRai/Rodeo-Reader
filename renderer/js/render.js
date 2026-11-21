@@ -121,6 +121,7 @@ export function rasterInfo(page) {
     const heavy = (page.vectorInk?.share || 0) > 0.1;
     page.scanScale = page.scan && !heavy ? Math.max(...fine) : null;
     if (page.scanScale && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
+    page._infoDone = true; // (app.js: safe to free its pdf.js objects now)
     return page;
   })());
 }
@@ -199,6 +200,7 @@ async function pdfRasterOf(pp, gone) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(tmp.canvas, 0, 0);
     ctx.restore();
+    tmp.canvas.width = tmp.canvas.height = 0;
   };
   const onMask = (t, draw, out = false) => {
     flushStrokes();
@@ -220,6 +222,7 @@ async function pdfRasterOf(pp, gone) {
     if (out) mx.globalCompositeOperation = 'destination-out';
     mx.drawImage(tmp, 0, 0);
     mx.restore();
+    tmp.width = tmp.height = 0;
   };
   // Strokes: every cell a stroke touches is ink, however little of it (the
   // 0.5 pt dashes of a dotted rule cover a quarter of a cell or less, while
@@ -381,6 +384,8 @@ async function pdfRasterOf(pp, gone) {
     // an image hides the vector ink under it as much as it is opaque there:
     // its own alpha times the fill opacity (times a soft mask), inside its clip
     if (inked && !stencil && normal()) onMask(t, (c) => paint(c), true);
+    // a canvas made from raw pixels (drawable) is image-sized: free it now
+    if (src && src !== data?.bitmap) src.width = src.height = 0;
   };
   const clipTo = (q) => (st = { ...st, clips: [...st.clips, q] });
   // pdf.js hands matrices and boxes over as plain or typed arrays
@@ -596,13 +601,16 @@ async function pdfRasterOf(pp, gone) {
   let vectorInk = null;
   flushStrokes();
   if (inked) {
-    const d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array(mask.width * mask.height);
+    // one bit per cell: every page keeps this, so a byte each would be ~0.5 MB a page
+    const len = mask.width * mask.height, d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array((len + 7) >> 3);
     let n = 0;
     // ink: more than a quarter of it shows, after its own opacity, soft
     // masks and what's painted over it (the one opacity rule for every mark)
-    for (let i = 0; i < cells.length; i++) if (d[i * 4 + 3] > 64) (cells[i] = 1), n++;
-    if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / cells.length };
+    for (let i = 0; i < len; i++) if (d[i * 4 + 3] > 64) (cells[i >> 3] |= 1 << (i & 7)), n++;
+    if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / len };
   }
+  // free the scratch bitmaps now rather than whenever the garbage collector runs
+  for (const c of [mask, scratch]) if (c) c.width = c.height = 0;
   return { images, vectorText, vectorInk };
 }
 
@@ -611,7 +619,7 @@ function inkIn(page, r) {
   const v = page.vectorInk;
   if (!v) return false;
   const x0 = Math.max(0, Math.floor(r.x)), x1 = Math.min(v.w, Math.ceil(r.x + r.w)), y0 = Math.max(0, Math.floor(r.y)), y1 = Math.min(v.h, Math.ceil(r.y + r.h));
-  for (let y = y0; y < y1; y++) for (let x = x0, i = y * v.w + x0; x < x1; x++, i++) if (v.cells[i]) return true;
+  for (let y = y0; y < y1; y++) for (let x = x0, i = y * v.w + x0; x < x1; x++, i++) if (v.cells[i >> 3] & (1 << (i & 7))) return true;
   return false;
 }
 
@@ -853,26 +861,29 @@ function textRaster(o) {
 
 // ---------- page composites ----------
 const pristineLRU = [];
-const MAX_PRISTINE = 10;
+const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina
 
+// Untouched page pixels at `scale`, uncached: the caller owns the canvas
+// (page views keep theirs and free it when the page leaves the screen).
+export async function renderFresh(page, scale) {
+  if (page.source.type === 'pdf') return renderRegion(page.pdfPage, { scale });
+  const c = makeCanvas(page.width * scale, page.height * scale);
+  const ctx = ctxOf(c);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  if (page.source.type === 'image') {
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(page.source.canvas, 0, 0, c.width, c.height);
+  }
+  return c;
+}
 // Untouched page pixels at `scale` (cached).
 export function renderPristine(page, scale) {
   page._pristine ||= new Map();
   const key = scale.toFixed(4);
   let p = page._pristine.get(key);
   if (!p) {
-    p = (async () => {
-      if (page.source.type === 'pdf') return renderRegion(page.pdfPage, { scale });
-      const c = makeCanvas(page.width * scale, page.height * scale);
-      const ctx = ctxOf(c);
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, c.width, c.height);
-      if (page.source.type === 'image') {
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(page.source.canvas, 0, 0, c.width, c.height);
-      }
-      return c;
-    })();
+    p = renderFresh(page, scale);
     page._pristine.set(key, p);
     pristineLRU.push([page, key]);
     while (pristineLRU.length > MAX_PRISTINE) {
@@ -899,10 +910,11 @@ export function drawObjects(ctx, page, scale, { except } = {}) {
 // `cache: false` renders without touching the pristine cache (thumbnails, so
 // they never push the views' bitmaps out of it).
 export async function renderComposite(page, scale, { objects = true, cache = true } = {}) {
-  const base = cache || page.source.type !== 'pdf' ? await renderPristine(page, scale) : await renderRegion(page.pdfPage, { scale });
+  const base = cache ? await renderPristine(page, scale) : await renderFresh(page, scale);
   const c = makeCanvas(base.width, base.height);
   const ctx = ctxOf(c);
   ctx.drawImage(base, 0, 0);
+  if (!cache) base.width = base.height = 0;
   drawLayers(ctx, page, scale);
   if (objects) drawObjects(ctx, page, scale);
   return c;

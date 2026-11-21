@@ -5,7 +5,7 @@ import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderComposite, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
+import { renderPristine, renderFresh, renderComposite, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
 import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
@@ -187,17 +187,22 @@ class PageView {
     const s = this.displayScale();
     if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
     const t = ++this.token;
-    const pr = await renderPristine(this.page, s);
-    if (t !== this.token || !this.visible) return;
+    const pr = await renderFresh(this.page, s);
+    if (t !== this.token || !this.visible) return void (pr.width = pr.height = 0);
+    if (this.pristine) this.pristine.width = this.pristine.height = 0;
     this.pristine = pr;
     this.renderedScale = s;
     this.compose();
     this.syncObjects();
-    wantInfo(this.page);
+    // the raster analysis costs a few MB of scratch per page: only for the page
+    // being worked on (tools await it on their own, see onPointerDown)
+    if (this.page === app.current) wantInfo(this.page);
   }
   // Far off-screen: drop the bitmaps (they re-render when scrolled back).
   release() {
     this.token++;
+    // its own canvas (renderFresh): freed now, not at the next garbage collection
+    if (this.pristine) this.pristine.width = this.pristine.height = 0;
     this.pristine = null;
     this.renderedScale = 0;
     this.paintedAt = 0;
@@ -486,6 +491,7 @@ async function pumpIdle() {
         infoWant.delete(page);
         await rasterInfo(page).catch(() => {});
         page._infoDone = true;
+        if (cleanWant.size) cleanPages();
         continue;
       }
       const th = nextThumb();
@@ -498,18 +504,26 @@ async function pumpIdle() {
   }
 }
 
-// pdf.js keeps a page's decoded images and operator lists until told to clean
-// up; pages that left the window long ago are told (the last 16 are kept warm).
-const warm = [];
+// pdf.js keeps a page's decoded images (GPU-backed bitmaps, 50+ MB for some
+// scans) and operator lists until told to clean up. Our bitmaps are the cache,
+// so a page that leaves the render window, or got only a thumbnail, is cleaned
+// up at once; one whose raster analysis is still waiting on pdf.js objects is
+// cleaned once that settles (clearing them earlier would leave it hanging).
+const cleanWant = new Set();
 function released(page) {
-  if (page.source.type !== 'pdf') return;
-  const i = warm.indexOf(page);
-  if (i >= 0) warm.splice(i, 1);
-  warm.push(page);
-  while (warm.length > 16) {
-    const p = warm.shift();
-    if ([...shown].some((v) => v.page === p) || (p._raster && !p._infoDone)) continue;
-    p.pdfPage?.cleanup();
+  if (page.source.type !== 'pdf' || !page.pdfPage) return;
+  cleanWant.add(page);
+  cleanPages();
+}
+function cleanPages() {
+  for (const p of cleanWant) {
+    if ([...shown].some((v) => v.page === p)) {
+      cleanWant.delete(p);
+      continue;
+    }
+    if (p._raster && !p._infoDone) continue;
+    cleanWant.delete(p);
+    p.pdfPage.cleanup();
   }
 }
 
@@ -731,7 +745,10 @@ async function renderThumb(t) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(v.base, 0, 0, c.width, c.height);
     drawObjects(ctx, page, s);
-  } else c = await renderComposite(page, s, { cache: false }).catch(() => null);
+  } else {
+    c = await renderComposite(page, s, { cache: false }).catch(() => null);
+    released(page); // drawn for a thumbnail only: free what pdf.js decoded for it
+  }
   // scrolled away or edited meanwhile: drop it (it's queued again if needed)
   if (!c || !t.visible || !same([page.layers, page.objects, page.userRotation])) return;
   if (page.userRotation) {
@@ -958,6 +975,10 @@ Object.defineProperty(app, 'current', {
 function noteCurrent() {
   updatePageBox();
   if (currentPage === lastCurrent) return;
+  if (currentPage && app.views.get(currentPage)?.paintedAt) {
+    wantInfo(currentPage);
+    if (!renderBusy) queueMicrotask(pumpIdle);
+  }
   thumbState.get(lastCurrent)?.el.classList.remove('current');
   thumbState.get(currentPage)?.el.classList.add('current');
   emit('page-current', (lastCurrent = currentPage));
@@ -3003,9 +3024,10 @@ const commands = {
     refresh(page);
     selectObject(page, n);
   },
-  selectAll: () => {
+  selectAll: async () => {
     if (!app.doc) return;
     const page = app.current;
+    if (!page._infoDone) await rasterInfo(page);
     const { W, H } = pageWork(page);
     if (!['lasso', 'marquee', 'wand'].includes(app.tool)) setTool('marquee');
     setSelection(page, maskFromRect(0, 0, W, H));

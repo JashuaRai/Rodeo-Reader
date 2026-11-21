@@ -36,26 +36,30 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   if (num.idle.tab > tabLimit) miss('idle tab MB', num.idle.tab, tabLimit);
   if (num.idle.gpu > B.idleGpuMB) miss('idle GPU MB', num.idle.gpu, B.idleGpuMB);
 
-  // first to last page in 40 jumps, twice (the second pass is the leak check)
+  // first to last page in 40 jumps, twice (the second pass is the leak check).
+  // The first pass after opening is the one a user gets, so a miss is measured
+  // again in a fresh app, not by scrolling the warmed-up one again.
   const pass = async () => {
     const jumps = await scrollPass(t, 40);
     await t.win.waitForTimeout(1500);
     return { jumps, mem: await memory(t) };
   };
-  const p1 = await pass();
-  const p2 = await pass();
   const worst = (js, scan) => Math.max(0, ...js.filter((j) => j.scan === scan).map((j) => j.ms));
   const evalPass = (p) => ({ vector: worst(p.jumps, false), scan: worst(p.jumps, true), longMs: Math.max(...p.jumps.map((j) => j.longMs)) });
-  let s1 = evalPass(p1), s2 = evalPass(p2);
   const badScroll = (s) => s.vector > B.landVectorMs || s.scan > B.landScanMs || s.longMs > B.longTaskMs;
-  if (badScroll(s1) && badScroll(s2)) {
-    // a third pass decides (load spikes from other test runs land on single jumps)
-    const p3 = await pass();
-    s2 = evalPass(p3);
-    s1 = s2;
+  let p1 = await pass(), p2 = await pass();
+  const first = evalPass(p1);
+  if (badScroll(first)) {
+    log(`${label}: first scroll pass missed (${JSON.stringify(first)}, slowest ${JSON.stringify([...p1.jumps].sort((a, b) => b.longMs - a.longMs).slice(0, 3))}); again in a fresh app`);
+    await t.close();
+    t = await launch(undefined, { dpr: 2 });
+    await openTimed(t, file);
+    await t.win.waitForTimeout(5000);
+    p1 = await pass();
+    p2 = await pass();
   }
-  const best = badScroll(s1) ? s2 : s1;
-  num.scroll = { ...best, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
+  const best = evalPass(p1);
+  num.scroll = { ...best, firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
   if (best.vector > B.landVectorMs) miss('vector landing ms', best.vector, B.landVectorMs);
   if (best.scan > B.landScanMs) miss('scan landing ms', best.scan, B.landScanMs);
   if (best.longMs > B.longTaskMs) miss('scroll long task ms', best.longMs, B.longTaskMs);
