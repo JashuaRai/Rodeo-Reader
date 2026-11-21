@@ -226,5 +226,30 @@ export default async ({ launch }) => {
     assert(!S.t.errors().length, 'console errors: ' + S.t.errors().join('\n'));
     await S.t.close();
   }
+  if (on(6)) {
+    // round 9: a box typed on page 3, its hit selected, its creation undone and
+    // redone: undo goes to the first hit after it (a) on its page, (b) on a
+    // following page, (c) else the last before; redo goes back to the box's hit
+    const cases = [
+      ['a: a box below it on its page', [[0, 220, 'sigil early page'], [2, 150, 'sigil upper box'], [2, 330, 'sigil lower box'], [5, 220, 'sigil late page']], ['3 of 5', 2, 1], ['3 of 4', 2, 1]],
+      ['b: the last on its page', [[0, 220, 'sigil early page'], [2, 150, 'sigil upper box'], [5, 220, 'sigil late page']], ['3 of 4', 2, 1], ['3 of 3', 5, 0]],
+      ['c: the last in the document', [[0, 220, 'sigil early page'], [2, 150, 'sigil upper box']], ['3 of 3', 2, 1], ['2 of 2', 2, 0]],
+    ];
+    for (const [name, boxes, made, undone] of cases) {
+      const S = await setup(launch, boxes, 'sigil', boxes.length);
+      await S.type(2, 100, 240, 'sigil');
+      await S.select(2, 1);
+      await S.check(name + ', the typed box selected', ...made);
+      await S.cmd('undo');
+      await S.settle();
+      await S.check(name + ', its creation undone', ...undone);
+      await S.cmd('redo');
+      await S.settle();
+      await S.check(name + ', redone', ...made);
+      console.log('6.', JSON.stringify(S.log));
+      assert(!S.t.errors().length, 'console errors: ' + S.t.errors().join('\n'));
+      await S.t.close();
+    }
+  }
   console.log('p183 ok');
 };
