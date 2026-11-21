@@ -3823,6 +3823,9 @@ function copyPage(p) {
     pageEdits.beforeChange = hook;
   }
   for (const k of ['userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale']) n[k] = p[k];
+  // its recognized text too (c-ocr's page._ocr: replaced, never changed, so the
+  // two pages go on independently from here; integ)
+  if (p._ocr) n._ocr = p._ocr;
   if (p._infoDone || p.source.type !== 'pdf') {
     for (const k of ['images', 'vectorText', 'vectorInk', 'scan', 'scanScale']) if (k in p) n[k] = p[k];
     n._infoDone = !!p._infoDone;
