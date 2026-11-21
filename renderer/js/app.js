@@ -429,11 +429,24 @@ function setVisible(v, on) {
     emit('view-hidden', v.page, v);
   }
 }
+// A page with work in progress keeps its view (layers, bitmaps) when it leaves
+// the render window: an open or loading text edit, the pixel selection, a drag,
+// a gesture waiting for the page's analysis. refreshPins releases it once that
+// ends and the page is still out of the window.
+function isPinned(page) {
+  const d = app.drag;
+  return editor.active?.page === page || textPending === page || app.sel?.page === page || pendingGesture?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
+}
+function refreshPins() {
+  for (const v of [...shown]) if (!v.inWindow && !isPinned(v.page)) setVisible(v, false);
+}
+app.isPinned = isPinned; // tests
 const io = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
       const v = en.target._view;
-      if (app.views.get(v.page) === v) setVisible(v, en.isIntersecting);
+      v.inWindow = en.isIntersecting;
+      if (app.views.get(v.page) === v) setVisible(v, en.isIntersecting || isPinned(v.page));
     }
     // layout changes (a page deleted, zoom) keep a current page that is still on screen
     updateCurrentPage(false, true);
@@ -1026,6 +1039,7 @@ function updateCurrentPage(force, keepOnScreen = false) {
   noteCurrent();
 }
 viewport.addEventListener('scroll', () => {
+  refreshPins();
   if (jumpedTo !== null && Math.abs(viewport.scrollTop - jumpedTo) < 2) return;
   jumpedTo = null;
   updateCurrentPage();
@@ -1269,12 +1283,16 @@ function save(as) {
     return run;
   });
 }
+let textPending = null; // the page a text click is loading (pinned, see isPinned)
 async function textToolDown(e, hit, opts) {
   startTypeAhead();
+  textPending = hit.page;
   try {
     return await withTabLock(() => textToolDownNow(e, hit, opts));
   } finally {
+    if (textPending === hit.page) textPending = null;
     endTypeAhead();
+    refreshPins();
   }
 }
 function addPagesFromFile(after) { return withTabLock(() => addPagesFromFileNow(after)); }
@@ -1500,11 +1518,23 @@ function pagePoint(e) {
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
 }
 
+// A gesture that has to wait for the page's raster analysis records what it
+// started on; anything else that happens meanwhile (another click, a tab or
+// tool change, the page leaving the document) drops it. A button released
+// during the wait is replayed as a click at the original point.
+let pendingGesture = null, gestureSeq = 0;
+window.addEventListener('pointerdown', () => gestureSeq++, true);
+window.addEventListener('pointerup', (e) => pendingGesture && !pendingGesture.up && (pendingGesture.up = e), true);
+window.addEventListener('pointercancel', () => pendingGesture && (pendingGesture.dropped = true), true);
+window.addEventListener('blur', () => pendingGesture && (pendingGesture.dropped = true));
 async function onPointerDown(e) {
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
   closeMenu();
-  const hit = pagePoint(e);
+  // an object's handles can stick out of the page: they belong to its page
+  const handle = e.target.dataset?.h;
+  const hv = handle && app.selObj && app.views.get(app.selObj.page);
+  const hit = hv ? { v: hv, page: hv.page, u: hv.toUnits(e.clientX, e.clientY) } : pagePoint(e);
   if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
   if (editor.isOpen) {
     commitText();
@@ -1527,8 +1557,30 @@ async function onPointerDown(e) {
   viewport.focus({ preventScroll: true });
   // tools work at the page's work scale, which the raster analysis settles
   // (already done for any page that has been on screen a moment)
-  if (!hit.page._infoDone) await rasterInfo(hit.page);
-  const handle = e.target.dataset?.h;
+  let replay = null;
+  if (!hit.page._infoDone) {
+    const g = (pendingGesture = { seq: gestureSeq, tab: activeTab, doc: app.doc, page: hit.page, tool: app.tool, sel: app.selObj, up: null, dropped: false });
+    try {
+      await rasterInfo(hit.page);
+    } finally {
+      if (pendingGesture === g) pendingGesture = null;
+      refreshPins();
+    }
+    if (g.dropped || g.seq !== gestureSeq || activeTab !== g.tab || app.doc !== g.doc || !app.doc.pages.includes(g.page) || app.tool !== g.tool || app.selObj !== g.sel || app.drag) return;
+    if (g.up) {
+      // released meanwhile: the up lands where the down was, so nothing moves
+      const c = unitsToClient(hit.v, hit.u.x, hit.u.y);
+      replay = { clientX: c.x, clientY: c.y, button: g.up.button, shiftKey: g.up.shiftKey, altKey: g.up.altKey, metaKey: g.up.metaKey, ctrlKey: g.up.ctrlKey, target: e.target };
+    }
+  }
+  const res = toolDown(e, hit, handle);
+  if (replay) {
+    await res;
+    if (app.drag) await onPointerUp(replay);
+  }
+  return res;
+}
+function toolDown(e, hit, handle) {
   if (handle && app.selObj) return startHandleDrag(e, hit, handle);
   switch (app.tool) {
     case 'move': return moveToolDown(e, hit);
@@ -1576,6 +1628,7 @@ async function onPointerUp(e) {
     d.view._dirtyOverlay = true;
     d.view.drawOverlay();
   }
+  refreshPins();
 }
 
 function onDblClick(e) {
@@ -1735,6 +1788,7 @@ function startHandleDrag(e, hit, handle) {
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   let result = null;
   app.drag = {
+    page, // (pins its view, see isPinned)
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
       if (handle === 'rot') {
@@ -1844,6 +1898,7 @@ function clearSelection() {
   }
   viewport.classList.remove('over-selection');
   renderPanel();
+  refreshPins();
 }
 function setSelection(page, mask) {
   const prev = app.sel?.page;
@@ -1854,6 +1909,7 @@ function setSelection(page, mask) {
     v.drawOverlay();
   }
   const v = app.views.get(page);
+  if (mask && !v.visible) setVisible(v, true); // a selection pins its page
   v._dirtyOverlay = true;
   v.drawOverlay();
   renderPanel();
@@ -2212,16 +2268,18 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
     model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
     ln = hitLine(page, model, u.x, u.y);
   }
+  if (textGone(page)) return;
   if (ln) {
     const lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
     await mutate(async () => {
+    if (textGone(page)) return;
     app.history.push();
     try {
       const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
       page.layers = [...page.layers, ...patches];
       page.objects = [...page.objects, obj];
       refresh(page);
-      editor.open(page, app.views.get(page), obj);
+      editor.open(page, editView(page), obj);
       flushTypeAhead();
     } catch (err) {
       app.history.revertLast();
@@ -2232,11 +2290,28 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
   }
   if (existingOnly) return;
   const { obj, style } = await newTextLike(page, u.x, u.y, app.lastTextStyle || defaultTextStyle(page));
+  if (textGone(page)) return;
   app.history.push();
   page.objects = [...page.objects, obj];
   refresh(page);
-  editor.open(page, app.views.get(page), obj, { fresh: true });
+  editor.open(page, editView(page), obj, { fresh: true });
   flushTypeAhead();
+}
+
+// The page of a text click left the document while its text loaded (deleted,
+// undone): nothing opens and what was typed meanwhile is dropped, with a message.
+function textGone(page) {
+  if (app.doc?.pages.includes(page)) return false;
+  const typed = typeAhead?.ops.splice(0).length;
+  toast(`That page was removed while its text loaded${typed ? '; what you typed was not applied' : ''}.`, 4200);
+  return true;
+}
+// The page view an edit opens in: it must hold its layers (a page that was
+// never on screen is brought into the render window, and the editor pins it).
+function editView(page) {
+  const v = app.views.get(page);
+  if (v && !v.visible) setVisible(v, true);
+  return v;
 }
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a
@@ -2392,7 +2467,7 @@ function defaultTextStyle(page) {
 function editTextObject(page, o) {
   app.history.push();
   selectObject(null);
-  editor.open(page, app.views.get(page), { ...o, original: JSON.stringify(o.lines) });
+  editor.open(page, editView(page), { ...o, original: JSON.stringify(o.lines) });
 }
 
 function commitText() {
@@ -2411,6 +2486,7 @@ function commitText() {
   }
   refresh(page);
   renderPanel();
+  refreshPins();
 }
 app.commitText = commitText;
 function cancelText() {
@@ -2419,6 +2495,7 @@ function cancelText() {
   app.history.revertLast();
   refresh(res.page);
   renderPanel();
+  refreshPins();
 }
 
 // ---------- signatures ----------
@@ -2723,10 +2800,14 @@ async function insertImageFileNow() {
 // ---------- pages ----------
 // Page edits go through the edit queue like every other edit, so each is its
 // own Undo step. By the time one runs, its page may be gone (undone, other tab).
-const pageOp = (fn) => (page, ...a) => mutate(() => app.doc?.pages.includes(page) && fn(page, ...a));
+// Page actions finish an open text edit first, so what they copy or move is
+// the edited page (its own undo step, before the action's).
+const finishEdit = () => editor.isOpen && commitText();
+const pageOp = (fn) => (page, ...a) => mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)));
 // the same for a list of pages: the ones still in the document, in document order
 const pagesOp = (fn) => (pages, ...a) =>
   mutate(() => {
+    finishEdit();
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
@@ -2766,6 +2847,7 @@ const movePage = pageOp((page, dir) => {
 // move `pages` (in document order) in front of `before` (null: to the end)
 const movePagesTo = (pages, before) =>
   mutate(() => {
+    finishEdit();
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
     if (moving.has(before)) return;
@@ -2801,6 +2883,7 @@ function copyPage(p) {
 }
 // Extract pages to a new tab (an unsaved PDF; the original is unchanged).
 async function extractPages(pages) {
+  await mutate(finishEdit);
   const doc = app.doc;
   const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
   if (!live.length) return;
@@ -2821,22 +2904,26 @@ async function extractPages(pages) {
   emit('doc-open', nd);
   toast(`Extracted ${live.length} page${live.length > 1 ? 's' : ''} to a new tab.`);
 }
+// All chosen files are read first, then inserted in one edit (one undo step).
 async function addPagesFromFileNow(after = app.current) {
   const paths = await host.openDialog({ multi: true });
+  if (!paths.length) return;
+  const doc = app.doc, added = [];
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
-    const pages = await pagesFromFile(f, app.doc);
-    await mutate(() => {
-      app.history.push();
-      const all = app.doc.pages.slice();
-      const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
-      all.splice(at + 1, 0, ...pages);
-      app.doc.pages = all;
-      after = pages.at(-1);
-      refreshAll();
-    });
-    toast(`Added ${pages.length} page${pages.length > 1 ? 's' : ''}.`);
+    added.push(...(await pagesFromFile(f, doc)));
   }
+  await mutate(() => {
+    finishEdit();
+    if (app.doc !== doc) return; // (the tab lock keeps it, but never insert into another file)
+    app.history.push();
+    const all = app.doc.pages.slice();
+    const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
+    all.splice(at + 1, 0, ...added);
+    app.doc.pages = all;
+    refreshAll();
+  });
+  toast(`Added ${added.length} page${added.length > 1 ? 's' : ''}.`);
 }
 
 // ---------- saving ----------
@@ -3092,6 +3179,7 @@ function cancelDrag() {
     v.drawOverlay();
   }
   viewport.classList.remove('panning');
+  refreshPins();
 }
 function afterHistory() {
   clearSelection();

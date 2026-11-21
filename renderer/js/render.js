@@ -97,8 +97,11 @@ const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(i
 // scan, or tiles of one resolution) becomes its work scale and export
 // resolution, unless vector ink covers more than a tenth of it (a vector form
 // over a background image).
+// tests: `info` set to a promise holds every analysis until it settles
+export const testGates = { info: null };
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
+    if (testGates.info) await testGates.info;
     if (page.source.type === 'pdf' && !page.images) Object.assign(page, await pdfRaster(page.pdfPage));
     const pts = samples({ x: 0, y: 0, w: page.width, h: page.height }, 24);
     const byScale = new Map();

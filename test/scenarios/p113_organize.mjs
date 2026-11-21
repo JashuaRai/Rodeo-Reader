@@ -115,6 +115,53 @@ export default async ({ launch }) => {
   await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
   await t.idle();
 
+  // an open, changed text edit is finished before Extract (and the other page actions) copy pages
+  const textOf = (tab, i) => t.eval(([tab, i]) => window.__ls.tabs[tab].doc.pages[i].objects.filter((o) => o.kind === 'text').map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' ')).join('|'), [tab, i]);
+  const typeInto = async (i, s) => {
+    await t.eval((i) => window.__ls.goToPage(i + 1), i);
+    await t.idle(300);
+    await t.tool('text');
+    const c = await t.pt(i, 120, 704 - 3 * 14.5 + 3);
+    await t.win.mouse.click(c.x, c.y);
+    await t.win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });
+    await t.idle(200);
+    await t.win.keyboard.type(s, { delay: 15 });
+  };
+  await t.eval((p) => window.__ls.openPath(p), file);
+  await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 40 && window.__ls.views.get(window.__ls.current)?.paintedAt);
+  await t.idle();
+  await typeInto(2, 'EXTRACTME');
+  await t.eval(() => { window.__clickThumb(2); window.__clickThumb(3, { shiftKey: true }); });
+  await t.eval(() => window.__ls.run('extractPages'));
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.views.get(window.__ls.current)?.paintedAt);
+  await t.idle();
+  const exText = await textOf(1, 0), srcText = await textOf(0, 2);
+  assert(srcText.includes('EXTRACTME') && exText.includes('EXTRACTME'), 'extract with an open edit: source ' + srcText + ' / extracted ' + exText);
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(300);
+  await typeInto(4, 'ROTATEME');
+  await t.eval(() => { window.__clickThumb(4); });
+  await t.eval(() => window.__ls.run('rotatePage'));
+  await t.idle();
+  const rr = await t.eval(() => ({ open: window.__ls.editor.isOpen, rot: window.__ls.doc.pages[4].userRotation }));
+  assert(!rr.open && rr.rot === 90 && (await textOf(0, 4)).includes('ROTATEME'), 'rotate with an open edit: ' + JSON.stringify(rr));
+  await t.eval(() => window.__ls.run('undo')); // the rotation
+  await t.idle();
+  assert((await t.eval(() => window.__ls.doc.pages[4].userRotation)) === 0 && (await textOf(0, 4)).includes('ROTATEME'), 'one undo takes back only the rotation');
+  await t.tool('move');
+
+  // two files at once: inserted together, one undo step takes both out
+  await t.app.evaluate(({ dialog }, fs) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: fs })), [root + 'test/fixtures/invoice.pdf', root + 'test/fixtures/rotated.pdf']);
+  const before2 = await t.eval(() => ({ n: window.__ls.doc.pages.length, undo: window.__ls.history.undoStack.length }));
+  await t.eval(() => { window.__clickThumb(5); });
+  await t.eval(() => window.__ls.run('addPages'));
+  await t.idle(500);
+  const after2 = await t.eval(() => ({ n: window.__ls.doc.pages.length, undo: window.__ls.history.undoStack.length }));
+  assert(after2.n > before2.n + 1 && after2.undo === before2.undo + 1, 'two files, one step: ' + JSON.stringify({ before2, after2 }));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  assert((await t.eval(() => window.__ls.doc.pages.length)) === before2.n, 'one undo removes both files');
+
   // 961 pages: select all, rotate, undo, move 300 pages to the end, delete 500, undo; each timed
   const big = await makeBig(TMP + 'big961v.pdf', 961, { scanEvery: 0 });
   await t.eval((p) => window.__ls.openPath(p), big);
