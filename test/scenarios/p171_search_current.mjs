@@ -1,6 +1,7 @@
 // The search index stays current: edited text (text tool), undo, an erase,
-// objects changed with only a page-edited event (or with no event at all,
-// caught before stepping), OCR results arriving on page.ocr (stub of W1-C's
+// objects changed outside any history checkpoint (page-edited from the Page
+// setters re-indexes; stepping right after the change, before that event's
+// debounced sweep, sweeps first), OCR results arriving on page.ocr (stub of W1-C's
 // shape + its ocr-page event), and pages removed / restored.
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
@@ -29,7 +30,7 @@ export default async ({ launch }) => {
   await t.type('Giraffe');
   await t.key('Escape');
   await t.tool('move');
-  await t.win.waitForTimeout(400); // no event after a text commit on this branch: the stale check catches it
+  await t.win.waitForTimeout(400); // the commit's page-edited re-indexes the page
   let s = await state();
   console.log('after edit: Zebra', s.total);
   assert(s.total === 0, 'Zebra still found after it was retyped: ' + s.total);
@@ -54,7 +55,7 @@ export default async ({ launch }) => {
   assert((await find('apples')) === 1, 'erased text still found');
   assert((await find('Right column text')) === 0, 'erased line still found');
 
-  // 4. objects changed with only a page-edited event (no history)
+  // 4. objects changed with no history checkpoint
   await t.eval(() => {
     const ls = window.__ls, page = ls.doc.pages[4];
     const style = { family: 'Helvetica, sans-serif', weight: 400, italic: false, size: 12, color: '#000000' };
@@ -66,10 +67,9 @@ export default async ({ launch }) => {
   // searched before the event: the sweep at the start of a search already saw it
   assert((await state()).total === 1, 'new text object not indexed');
   await t.eval(() => { const p = window.__ls.doc.pages[4]; p.objects = p.objects.slice(0, -1); });
-  await emit('page-edited', 4);
-  await t.win.waitForTimeout(400);
+  await t.win.waitForTimeout(400); // the setter's page-edited, no history checkpoint
   assert((await state()).total === 0, 'page-edited did not re-index');
-  // and with no event at all: stepping sweeps first, so a removed match is never shown
+  // stepping in the same task as the change, before any event is handled: it sweeps first
   await t.eval(() => {
     const ls = window.__ls, page = ls.doc.pages[4];
     const style = { family: 'Helvetica, sans-serif', weight: 400, italic: false, size: 12, color: '#000000' };
@@ -79,7 +79,7 @@ export default async ({ launch }) => {
   });
   await find('Platypus');
   assert((await state()).total === 1, 'Platypus again');
-  await t.eval(() => { const p = window.__ls.doc.pages[4]; p.objects = p.objects.slice(0, -1); window.__ls.run('search.next'); });
+  await t.eval(() => { const p = window.__ls.doc.pages[4]; p.objects = p.objects.slice(0, -1); window.__ls.search.step(1); });
   await t.idle(100);
   s = await state();
   assert(s.total === 0 && s.cur === null && s.count === 'No results', 'stale match shown after stepping: ' + JSON.stringify(s));
