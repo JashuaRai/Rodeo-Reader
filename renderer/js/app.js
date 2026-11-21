@@ -1308,13 +1308,25 @@ function viewFromPoint(x, y) {
   return null;
 }
 // Smooth only for short hops: a smooth scroll across 900 pages would mount and
-// render every page on the way.
-function scrollToPage(p, smooth = true) {
+// render every page on the way. `at`: a point on the page (units) to bring a third of
+// the way down the view (and across into view). Positions from the layout model.
+function scrollToPage(p, smooth = true, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  const top = layoutOf(uiOf(app.doc)).tops[layoutOf(uiOf(app.doc)).index.get(p)] - 24;
+  const aim = () => {
+    const g = layoutOf(uiOf(app.doc)), i = g.index.get(p);
+    let top = g.tops[i] - 24, left = viewport.scrollLeft;
+    if (at) {
+      const b = modelRect(v), c = unitsToClient(v, at.x, at.y, b), vr = viewportRect();
+      top = g.tops[i] + (c.y - b.top) - viewport.clientHeight / 3;
+      const x = viewport.scrollLeft + (c.x - vr.left);
+      if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+    }
+    return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left };
+  };
+  const { top, left } = aim();
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
-  viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'instant' });
+  viewport.scrollTo({ top, left, behavior: smooth && !far ? 'smooth' : 'instant' });
   windowChunks();
   app.current = p;
   // p stays current until the user scrolls (the last pages can't reach the
@@ -1323,8 +1335,8 @@ function scrollToPage(p, smooth = true) {
   updateCurrentPage(true);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (jumpPage !== p || !app.doc?.pages.includes(p) || smooth) return;
-    const g = layoutOf(uiOf(app.doc)), want = Math.min(g.tops[g.index.get(p)] - 24, viewport.scrollHeight - viewport.clientHeight);
-    if (Math.abs(viewport.scrollTop - want) > 1) viewport.scrollTo({ top: want, behavior: 'instant' });
+    const want = aim();
+    if (Math.abs(viewport.scrollTop - want.top) > 1) viewport.scrollTo({ top: want.top, left: want.left, behavior: 'instant' });
   }));
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
@@ -4484,6 +4496,7 @@ const featureCtx = {
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
+  interactionBusy: (editorToo = true) => !!(app.drag || waitingDrag || dialogOpen() || (editorToo && editor.isOpen)), // a drag (live, or waiting for the edit queue), a dialog or (editorToo) the text editor owns the interaction
   redrawOverlays(page) {
     for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
   },
