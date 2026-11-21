@@ -7,7 +7,11 @@
 // glyphs and breaks words by their gap alone, over about 0.2 of the larger
 // size: the layer widens a narrower gap (a 22 pt word, then a 14 pt space;
 // 36 pt End, a space, 8 pt I: the wide word gives what the narrow one
-// can't), across objects too.
+// can't), across objects too, and a small overlap like a small gap (Dear
+// team, 0.45 pt over each other). The words go in reading order, whatever
+// order the objects were made in (now, then Pay left of it), and on a
+// flattened page a typed word after a printed one on its baseline goes on
+// its phrase, before the printed line below.
 // pdftotext (default, -raw, -layout), pdfminer, pdf.js and PDFKit; the 30°
 // line in Poppler's -raw order only (its other modes split angled text into
 // pieces, a real font's too).
@@ -25,12 +29,19 @@ export default async ({ launch, OUT }) => {
   d.addPage([500, 500]).drawText('Scan proof', { x: 20, y: 20, font: f, size: 12 });
   const raw = TMP + 'p159_scan.pdf';
   writeFileSync(raw, await d.save());
-  const s = await PDFDocument.create();
-  s.addPage([500, 500]).drawImage(await s.embedPng(readFileSync(gsRender(raw, 1, 144, TMP + 'p159_scan.png'))), { x: 0, y: 0, width: 500, height: 500 });
+  const s = await PDFDocument.create(), sf = await s.embedFont(StandardFonts.Helvetica);
+  const scan = await s.embedPng(readFileSync(gsRender(raw, 1, 144, TMP + 'p159_scan.png')));
+  s.addPage([500, 500]).drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  // page 2: printed text on the scan, Printed and below it Footnote
+  const p2 = s.addPage([500, 500]);
+  p2.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  p2.drawText('Printed', { x: 20, y: 465, font: sf, size: 14 });
+  p2.drawText('Footnote', { x: 20, y: 445, font: sf, size: 14 });
+  const printedEnd = 20 + sf.widthOfTextAtSize('Printed', 14);
   const src = TMP + 'p159_source.pdf';
   writeFileSync(src, await s.save());
   const t = await launch(src);
-  await t.eval(async () => {
+  await t.eval(async (printedEnd) => {
     const { familyStyle } = await import('./js/fonts.js');
     const { newTextObject } = await import('./js/textmodel.js');
     const { withBox, layoutText } = await import('./js/render.js');
@@ -60,12 +71,22 @@ export default async ({ launch, OUT }) => {
     };
     beside(20, 400, [['Invoice', lg]], 2.5, [['total', sm]]);
     beside(20, 455, [['Due', r]], 2, [['date', r]]);
-  });
+    // two objects on one baseline, the right one made first (now, then Pay
+    // 1.6 pt to its left); two whose advances overlap by 0.45 pt
+    beside(20, 152, [['Pay', r]], 1.6, [['now', r]]);
+    pg.objects.push(pg.objects.splice(-2, 1)[0]);
+    beside(300, 262, [['Dear', r]], -0.45, [['team', r]]);
+    // page 2: typed total 1 pt after the printed Printed, on its baseline
+    const q = window.__ls.doc.pages[1];
+    const o = withBox({ ...newTextObject(printedEnd + 1, 20, r), lines: [{ dx: 0, runs: [{ text: 'total', style: r }] }] });
+    o.y += (q.height - 465) - layoutText(o).lines[0].baseline;
+    q.objects.push(withBox(o));
+  }, printedEnd);
   await t.idle();
   // (mixed sizes and the angled line: not in Poppler's default and -layout
   // modes, which split text of other sizes into other blocks, a real font's
   // too)
-  const upright = ['Annual budget review today', 'budget again', 'Tab stop', 'ColumnOne ColumnTwo', '980 24.50', 'Due date'];
+  const upright = ['Annual budget review today', 'budget again', 'Tab stop', 'ColumnOne ColumnTwo', '980 24.50', 'Due date', 'Pay now', 'Dear team'];
   const all = [...upright, 'Rotate this and that', 'End I', 'Invoice total'];
   const bad = [];
   for (const [name, fl] of [['normal', false], ['flat', true]]) {
@@ -96,6 +117,29 @@ print(json.dumps(extract_text(sys.argv[1])))`, out).split('\n').map((l) => l.rep
         // words whole and in order)
         const ok = reader === 'PDFKit' && p.startsWith('Rotate') ? / Rotate( .*)? this( .*)? and( .*)? that( |$)/.test(' ' + text) : text.includes(p);
         if (!ok) bad.push(`${name}, ${reader}: no "${p}"`);
+      }
+    }
+    // page 2 flattened: the printed and typed words one phrase, before the
+    // printed line below
+    if (fl) {
+      const page2 = {
+        'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', '2', '-l', '2', out, '-']).toString()),
+        pdfminer: py(`import sys,json
+from pdfminer.high_level import extract_text
+print(json.dumps(extract_text(sys.argv[1],page_numbers=[1])))`, out).split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()),
+        'pdf.js': flat(await t.eval(async (b64) => {
+          const { openPdf } = await import('./js/pdfengine.js');
+          const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+          const items = (await (await pdf.getPage(2)).getTextContent()).items;
+          await pdf.loadingTask.destroy();
+          return items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('');
+        }, readFileSync(out).toString('base64'))),
+        PDFKit: flat(pdfkitCheck(out).pages[1].text),
+      };
+      console.log('page 2', JSON.stringify(page2));
+      for (const [reader, text] of Object.entries(page2)) {
+        const ok = Array.isArray(text) ? text.includes('Printed total') : text.includes('Printed total Footnote');
+        if (!ok) bad.push(`flat page 2, ${reader}: not "Printed total" then "Footnote"`);
       }
     }
   }

@@ -173,24 +173,14 @@ async function flatTextLayer(out, st, pg, page) {
   const toPdf = flatToPdf(page);
   let ops = '';
   const words = [];
-  let prev = null; // (the last word written: a space goes between it and the next on its line)
+  const mine = []; // (the page's own words, for textLayerOps)
   for (const w of own) {
     const P = (x, y) => toPdf(x, y);
     const [sx, sy] = P(...w.s), [ex, ey] = P(...w.e), [ux, uy] = P(w.s[0] + w.up[0], w.s[1] + w.up[1]);
     const len = Math.hypot(ex - sx, ey - sy), size = Math.hypot(ux - sx, uy - sy);
-    const { hex, n } = font.encode(w.text);
-    if (!n || !size) continue;
+    if (!font.encode(w.text).n || !size) continue;
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
-    const tm = (x, y) => [dx * size, dy * size, vx * size, vy * size, x, y].map(num).join(' ');
-    // (the next word of the same source line: next in the page's order, the
-    // same way up, on its baseline, after it, however wide the gap: word
-    // spacing, a justified line, words placed apart)
-    if (prev) {
-      const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
-      if (along > 0 && across < 0.1 * size && prev[2] * dx + prev[3] * dy > 0.999) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(prev[0], prev[1])} Tm ${font.encode(' ').hex} Tj ET\n`;
-    }
-    prev = [ex, ey, dx, dy, size];
-    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
+    mine.push({ text: w.text, s: [sx, sy], e: [ex, ey], ux: [dx, dy], vy: [vx, vy], size, src: true });
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
@@ -199,7 +189,7 @@ async function flatTextLayer(out, st, pg, page) {
     await st.breathe();
     textLayer(page, o, toPdf, await showingChars(page, o), typed);
   }
-  ops += textLayerOps(typed, font, name, prev && { e: prev.slice(0, 2), dir: prev.slice(2, 4), pt: prev[4] });
+  ops += textLayerOps(typed, font, name, mine);
   addContent(out, pg, 'q\n' + ops + 'Q\n');
   return { pg, words };
 }
@@ -2096,8 +2086,8 @@ function ocName(out, pg, ref) {
 // (without the letter spacing after it), whatever the glyphless font's own
 // advances; a right-to-left run is written whole. Words in PDF space: { text,
 // s, e (baseline start and end), ux, vy (one unit along the baseline and
-// up), size (units), first (of its line), spaced (only whitespace between
-// it and the word before, in whichever runs) }.
+// up), size (units), first (of its line), left (the word before it in its
+// line), ws (only whitespace between them, in whichever runs) }.
 function textLayer(page, o, toPdf, keep = null, words = []) {
   if (o.kind !== 'text') return words;
   const lay = layoutText(o);
@@ -2105,11 +2095,11 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
   lay.lines.forEach((ln, li) => {
-    let between = '', first = true; // (the text since the last word)
+    let between = '', left = null; // (the text since the last word, and that word)
     const word = (text, x0, x1, size) => {
       const y = ln.baseline, [ox, oy] = U(x0, y), [ax, ay] = U(x0 + 1, y), [bx, by] = U(x0, y - 1);
-      words.push({ text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first, spaced: !first && /^\s+$/.test(between) });
-      (between = ''), (first = false);
+      words.push((left = { text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, ws: !!left && /^\s+$/.test(between) }));
+      between = '';
     };
     ln.runs.forEach((r, ri) => {
       if (!r.text) return;
@@ -2136,44 +2126,75 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
   });
   return words;
 }
-// Writes `words` (textLayer's, in page order). A space glyph goes over the
-// gap before a spaced word, and before a line's first word when it goes on
-// along the baseline of the word written before it (another object's; or
-// `before`, { e, dir, pt }: the page's own last word, already written): an
-// extractor sees a real space, however wide the gap. Poppler ignores spaces
-// and breaks words by their gap alone (over 0.2 of the larger size: a 22 pt
-// word, then a 14 pt space, is one word to it): a narrower gap is widened to
-// WORD_GAP of the larger size, by pulling back the two facing ends, each by
-// at most a fifth of its word (half each, or what one can't give the other
-// does); a gap the two can't widen enough is left as it is.
-function textLayerOps(words, font, fontName, before = null) {
+// Writes `words` (textLayer's, any order) and, on a flattened page, the
+// page's own words `own` (in the page's order, written as they are: { text,
+// s, e, ux, vy } with unit ux, vy, and size in points, src: true), as one
+// text in reading order: the typed words by line (a baseline, in its own
+// direction, whatever object each word is in, along it, lines top to
+// bottom), each line after the page's own word it follows on that baseline
+// (or before the first one on it it precedes; else at the end). A space
+// glyph goes over the gap between two words of a line: within an object's
+// line where only whitespace stands between them; between objects, or a
+// typed word and the page's own, whenever the next goes on along the same
+// baseline (by any gap, or overlapping it by less than the two words can
+// give back, below: two objects are two words); between the page's own
+// words when the next starts after the last ends. An extractor sees a real
+// space, however wide the gap. Poppler ignores spaces and breaks words by
+// their gap alone (over 0.2 of the larger size: a 22 pt word, then a 14 pt
+// space, is one word to it): a narrower gap is widened to WORD_GAP of the
+// larger size, by pulling back the two facing ends, each by at most a fifth
+// of a typed word (half each, or what one can't give the other does; the
+// page's own words don't move); a gap they can't widen enough is left as it
+// is.
+function textLayerOps(words, font, fontName, own = []) {
   const len = (v) => Math.hypot(v[0], v[1]) || 1;
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
-  for (const w of words) {
+  for (const w of [...own, ...words]) {
     w.dir = [w.ux[0] / len(w.ux), w.ux[1] / len(w.ux)];
     w.pt = w.size * len(w.vy);
     w.len = Math.hypot(w.e[0] - w.s[0], w.e[1] - w.s[1]);
+    w.cap = w.src ? 0 : 0.2 * w.len;
+    w.b = -w.s[0] * w.dir[1] + w.s[1] * w.dir[0]; // (its baseline, across its direction)
+    w.a = dot(w.s, w.dir); // (where it starts along it)
   }
+  const sameLine = (A, B) => dot(A.dir, B.dir) > 0.999 && Math.abs(A.b - B.b) < 0.1 * Math.max(A.pt, B.pt);
+  // the typed words by line: same direction and baseline, along it
+  const lines = [];
+  for (const w of [...words].sort((p, q) => q.b - p.b)) {
+    const L = lines.find((L) => sameLine(L[0], w));
+    if (L) L.push(w);
+    else lines.push([w]);
+  }
+  for (const L of lines) L.sort((p, q) => p.a - q.a);
+  // each line after the page's own word it follows on its baseline
+  const seq = [...own], tail = [];
+  for (const L of lines) {
+    const on = seq.filter((w) => w.src && sameLine(w, L[0]));
+    if (!on.length) { tail.push(...L); continue; }
+    const after = on.filter((w) => w.a < L[0].a).at(-1);
+    seq.splice(after ? seq.indexOf(after) + 1 : seq.indexOf(on[0]), 0, ...L);
+  }
+  seq.push(...tail);
   // the word before each spaced one
-  let prev = before && { ...before, len: 0, fixed: true };
-  for (const w of words) {
-    if (w.first && prev) {
-      const g = [w.s[0] - prev.e[0], w.s[1] - prev.e[1]], along = dot(g, w.dir), across = Math.abs(-g[0] * w.dir[1] + g[1] * w.dir[0]);
-      w.spaced = along > 0 && across < 0.1 * w.pt && dot(prev.dir, w.dir) > 0.999;
-    }
-    w.prev = w.spaced ? prev : null;
-    prev = w;
+  for (let i = 0; i < seq.length; i++) {
+    const A = seq[i - 1], B = seq[i];
+    B.prev = null;
+    if (!A || !sameLine(A, B)) continue;
+    const gap = dot([B.s[0] - A.e[0], B.s[1] - A.e[1]], B.dir);
+    // (within one object's line: its whitespace decides; the page's own
+    // words: the next must start after the last ends)
+    const spaced = !B.src && !B.first && A === B.left ? B.ws : A.src && B.src ? gap > 0 : B.a > A.a && gap > -(A.cap + B.cap);
+    if (spaced) B.prev = A;
   }
   // gaps too narrow for Poppler widened, from the words' own extents
-  for (const w of words) {
+  for (const w of seq) {
     const A = w.prev;
     if (!A) continue;
     const need = WORD_GAP * Math.max(A.pt, w.pt) - dot([w.s[0] - A.e[0], w.s[1] - A.e[1]], w.dir);
     if (need <= 0) continue;
-    const capA = A.fixed ? 0 : 0.2 * A.len, capB = 0.2 * w.len;
-    if (capA + capB < need) continue; // ponytail: left as is; such a pair stays one word to Poppler
-    const db = Math.min(capB, Math.max(need / 2, need - capA)), da = need - db;
-    if (!A.fixed) A.e = [A.e[0] - A.dir[0] * da, A.e[1] - A.dir[1] * da];
+    if (A.cap + w.cap < need) continue; // ponytail: left as is; such a pair stays one word to Poppler
+    const db = Math.min(w.cap, Math.max(need / 2, need - A.cap)), da = need - db;
+    A.e = [A.e[0] - A.dir[0] * da, A.e[1] - A.dir[1] * da];
     w.s = [w.s[0] + w.dir[0] * db, w.s[1] + w.dir[1] * db];
   }
   // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
@@ -2185,10 +2206,10 @@ function textLayerOps(words, font, fontName, before = null) {
     return `BT 3 Tr ${fontName} 1 Tf ${num((100 * units) / (n * w.size))} Tz ${tm} Tm ${hex} Tj ET\n`;
   };
   let ops = '';
-  for (const w of words) {
+  for (const w of seq) {
     if (w.prev) ops += put(' ', w, w.prev.e, w.s);
     // (glyphs in the order the page shows them: right-to-left runs reversed)
-    const text = visualOrder(w.text.replace(/[\t\n\f\r]/g, ' '));
+    const text = w.src ? w.text : visualOrder(w.text.replace(/[\t\n\f\r]/g, ' '));
     if (text.trim()) ops += put(text, w, w.s, w.e);
   }
   return ops;
