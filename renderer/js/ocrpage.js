@@ -149,7 +149,7 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
   if (fresh.length || boxes.length) R.raw.lines.forEach((ln, i) => ln.words.forEach((w, k) => (fresh.some((l) => touches(w, l)) || boxes.some((b) => touches(w, b))) && cand.push({ w, i, k })));
   if (!cand.length) v = view(R, R.raw.lines, []);
   else {
-    const res = await stillShows(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh, { objects: objects.length > 0, text: R.raw.lines.flatMap((l) => l.words) });
+    const res = await stillShows(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh, { objects: objects.length > 0, text: R.raw.lines.flatMap((l) => l.words), quads: cand.map((c) => R.raw.lines[c.i].quad) });
     const gone = new Set(cand.filter((_, n) => res[n]).map((c) => `${c.i}.${c.k}`));
     v = filterLines(R, (w, i, k) => gone.has(`${i}.${k}`));
   }
@@ -166,7 +166,7 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
 // word, never bring a removed one back). A word's ink is the scan's ink in its box, the
 // paper (plain or patterned) read around it, with every word in `text` (all of the
 // result's words) never paper. Returns a gone flag per word.
-export async function stillShows(page, words, base, fresh, { objects = false, text = words } = {}) {
+export async function stillShows(page, words, base, fresh, { objects = false, text = words, quads = [] } = {}) {
   if (!words.length) return [];
   // the region: every word and the paper around it (0.3 of its height above and below),
   // at up to ~16 Mpx, on the page's pixel grid at that scale (as layers are)
@@ -220,18 +220,47 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     // (only ink that reaches across the word is its strokes: a dark mark in a faint word isn't)
     return a < 0 || b - a < 3 || right - left < 0.5 * (x1 - x0) ? r : [r[0], r[1], a, b];
   };
-  // how far the edits inside box r reach along the word (x, or y for an upright one),
-  // as a share of its length
-  const span = (r, upright) => {
-    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
-    let lo = Infinity, hi = -Infinity;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
-      const t = upright ? y : x;
-      lo = Math.min(lo, t);
-      hi = Math.max(hi, t);
+  // How far the edits reach along a word, as a share of its length, inside the word's own
+  // turned box: its line's direction (from the line quad `q`, page units), its centre the
+  // box's, its length L and height h from the box (a turned L x h rect's box projects to
+  // L + h s along the baseline and h + L s across, s = |sin 2a|). Its length is the
+  // extent of its ink (`ink`, pixel indices) along the baseline where that's the word:
+  // always for one letter (an I fills a fraction of its box), for longer words when the
+  // ink reaches across half the box (a lone dark mark in a faint word doesn't).
+  const span = (w, q, ink) => {
+    const P = (x, y) => [(x - R.x) * s, (y - R.y) * s];
+    const [tlx, tly] = P(q[0], q[1]), [trx, try_] = P(q[2], q[3]);
+    let ux = trx - tlx, uy = try_ - tly;
+    const L0 = Math.hypot(ux, uy) || 1;
+    (ux /= L0), (uy /= L0);
+    const nx = -uy, ny = ux;
+    const r = px(w), cx = (r[0] + r[1]) / 2, cy = (r[2] + r[3]) / 2;
+    const bw = r[1] - r[0], bh = r[3] - r[2];
+    const Eu = bw * Math.abs(ux) + bh * Math.abs(uy), En = bw * Math.abs(uy) + bh * Math.abs(ux);
+    const sn = Math.min(0.9, Math.abs(2 * ux * uy));
+    const len = Math.max(0.5 * Eu, (Eu - sn * En) / (1 - sn * sn)), ht = Math.max(0.5 * En, (En - sn * Eu) / (1 - sn * sn));
+    const t = (p) => { const x = (p % W) + 0.5 - cx, y = ((p - (p % W)) / W) + 0.5 - cy; return [x * ux + y * uy, x * nx + y * ny]; };
+    const inside = ([a, b]) => Math.abs(a) <= len / 2 + 1 && Math.abs(b) <= ht / 2 + 1;
+    let lo = -len / 2, hi = len / 2;
+    if (ink?.length && !ink.box) {
+      let a0 = Infinity, a1 = -Infinity;
+      for (const p of ink) {
+        const v = t(p);
+        if (inside(v)) (a0 = Math.min(a0, v[0])), (a1 = Math.max(a1, v[0]));
+      }
+      if (a1 > a0 && a1 - a0 < len && ([...w.text].length === 1 || a1 - a0 >= 0.5 * len)) (lo = a0), (hi = a1);
     }
-    return hi < lo ? 0 : (hi - lo + 1) / Math.max(1, upright ? y1 - y0 : x1 - x0);
+    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
+    let e0 = Infinity, e1 = -Infinity;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
+      const v = t(y * W + x);
+      if (!inside(v) || v[0] < lo - 1 || v[0] > hi + 1) continue;
+      e0 = Math.min(e0, v[0]);
+      e1 = Math.max(e1, v[0]);
+    }
+    return e1 < e0 ? 0 : Math.min(1, (Math.min(e1, hi) - Math.max(e0, lo) + 1) / Math.max(1, hi - lo + 1));
   };
+
   // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
   // cell's only; none of it is paper)
   const grid = new Map();
@@ -240,15 +269,16 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     for (let cy = Math.max(0, r[2]) >> 6; cy <= (Math.min(H, r[3]) - 1) >> 6; cy++) for (let cx = Math.max(0, r[0]) >> 6; cx <= (Math.min(W, r[1]) - 1) >> 6; cx++) (grid.get(cy * 1e5 + cx) || grid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(r);
   }
   const isText = (x, y) => (grid.get((y >> 6) * 1e5 + (x >> 6)) || []).some((r) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3]);
-  return words.map((w) => {
-    // gone needs both: the edits reach across at least half the word (a speck erased
-    // in a faint word, its strokes too pale to count as ink, leaves it), and its ink is
-    // under them (a thin strike-through across it leaves it)
-    if (span(px(w), w.h > 1.5 * w.w && [...w.text].length > 1) < 0.5) return false;
+  return words.map((w, n) => {
+    // gone needs both: the edits reach across at least half the word along its line (a
+    // speck erased in a faint word, its strokes too pale to count as ink, leaves it), and
+    // its ink is under them (a thin strike-through across it leaves it)
     const r = inkRows(px(w));
     // (the word's real ink: what differs from the paper expected there, striped or plain)
     const ex = paperInk(area, r, isText).expected || null;
-    return inkGone(area, scanInk(area, r, null, undefined, ex), GONE_OCR, null, { expected: ex });
+    const M = scanInk(area, r, null, undefined, ex);
+    if (span(w, quads[n] || [w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h], scanInk(area, px(w), null, undefined, ex)) < 0.5) return false;
+    return inkGone(area, M, GONE_OCR, null, { expected: ex });
   });
 }
 
@@ -433,7 +463,7 @@ async function renderedMakeup(page) {
 // exporter carries invisible text only over ink and judges it with objects; objects
 // never remove text); its printed text goes by the flattened rule, the final picture.
 // (integ, review r2-r3)
-const norm = (t) => t.normalize('NFC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const norm = (t) => t.normalize('NFC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 // The page's own words as a normal Save keeps them: [{ text, quad (4 points, page
 // units), c (centre), h, inv (render mode 3 or 7) }], split at spaces and where a glyph
@@ -483,13 +513,14 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
   if (flat) {
     // (pieces that butt end to start on one baseline also count as the word they spell
     // together: the carried text can split a word at a combining accent; c-ocr 24ee6f5)
+    // (each own word names the pieces it is made of: a match uses them all up; c-ocr ed17fd8)
     const st = sourceText || [], joined = [];
     for (let i = 0; i < st.length; i++) {
       let q = st[i].quad, text = st[i].text, j = i;
       while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) (text += st[++j].text), (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
-      if (j > i) joined.push({ text, quad: q });
+      if (j > i) joined.push({ text, quad: q, parts: Array.from({ length: j - i + 1 }, (_, n) => i + n) });
     }
-    own = [...st, ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
+    own = [...st.map((w, i) => ({ ...w, parts: [i] })), ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: w.parts }));
     at = (x, y) => toPdf(x, y);
     if (!R.replaces) {
       // the kept layer: its invisible words (by render mode) the exporter didn't carry
@@ -502,10 +533,10 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
         const b = boxOf(w.quad);
         return { text: w.text, ...b, quad: [w.quad[3], w.quad[2], w.quad[1], w.quad[0]].flat(), words: [{ text: w.text, ...b }] }; // (quad: top-left, top-right, bottom-right, bottom-left)
       });
-      for (const w of inv) own.push({ key: norm(w.text), c: toPdf(...w.c) });
+      inv.forEach((w, n) => own.push({ key: norm(w.text), c: toPdf(...w.c), parts: ['k' + n] }));
     }
   } else {
-    own = (await ownWords(page)).map((w) => ({ key: norm(w.text), c: w.c }));
+    own = (await ownWords(page)).map((w, n) => ({ key: norm(w.text), c: w.c, parts: [n] }));
     at = (x, y) => [x, y];
   }
   // matched one to one, closest first (c-ocr's pairing)
@@ -520,7 +551,7 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
   }
   pairs.sort((a, b) => a.d - b.d);
   const taken = new Set(), dup = new Set();
-  for (const { w, o } of pairs) if (!dup.has(w) && !taken.has(o)) dup.add(w), taken.add(o);
+  for (const { w, o } of pairs) if (!dup.has(w) && !o.parts.some((n) => taken.has(n))) dup.add(w), o.parts.forEach((n) => taken.add(n));
   return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }))];
 }
 // inside a convex quad (corners in order)

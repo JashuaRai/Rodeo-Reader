@@ -5,11 +5,11 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, OPS as pdfjsOps, withPage } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, acquireEdit, fontObject, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -43,7 +43,88 @@ async function plan(page, redo) {
   const rasterArea = (hit / 400) * page.width * page.height;
   if (chars >= 20 && area >= 0.02 * rasterArea && !redo && (await usableText(page, inRaster, mk.visible, rasterArea))) return { skip: 'text' };
   const big = ims.filter((im) => im.w * im.h >= 0.05 * page.width * page.height && im.scale > 0);
-  return { raster: inRaster, visible: mk.visible, native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+  const visible = await realBoxes(page, mk.visible);
+  return { raster: inRaster, visible, painted: await paintedWords(page, visible), native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+}
+
+// The makeup's painted-text boxes are guesses (half the font size a character, and each
+// show after the first in a text object placed by the guessed widths before it). On a
+// page that has painted text, the real ones: what each text operator paints, as pdf.js
+// records it (textOpBoxes, its render mode with it: invisible text and annotations left
+// out). If that can't be read, the guesses.
+async function realBoxes(page, visible) {
+  if (!visible.length || page.source.type !== 'pdf') return visible;
+  try {
+    // (textOpBoxes reads the page through the exporter's second pdf.js reader: one opened
+    // for this is closed when the run settles or its document closes, dropReaders)
+    const pdf = page.source.pdf, mine = !hasEditDoc(pdf);
+    if (mine) opened.add(pdf);
+    const boxes = await textOpBoxes(page);
+    // (each glyph's own width, and whether it's a space, from the same operator list)
+    const { p2, release } = await acquireEdit(page);
+    let ol;
+    try {
+      ol = await p2.getOperatorList();
+    } finally {
+      release();
+    }
+    // (its document closed while this read: dropReaders found nothing open yet)
+    if (mine && !opened.has(pdf)) dropEditDoc(pdf);
+    const out = [];
+    for (const b of boxes) {
+      if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
+      const g = glyphRects(b, ol.argsArray[b.op]?.[0], fontObject(p2, b.font));
+      if (g) out.push(...g);
+      else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
+    }
+    return out;
+  } catch {
+    return visible;
+  }
+}
+// The page's painted words (pdf.js's words whose centre lies on a painted glyph), by
+// their letters: a recognized word that spells one inside its box is that word read
+// again, however far Vision's box reaches past it
+async function paintedWords(page, visible) {
+  if (!visible.length || page.source.type !== 'pdf') return [];
+  let words;
+  try {
+    words = (await sourceLines(page)).flatMap((l) => l.words);
+  } catch {
+    return [];
+  }
+  const on = (w) => visible.some((b) => w.x + w.w / 2 >= b.x && w.x + w.w / 2 <= b.x + b.w && w.y + w.h / 2 >= b.y && w.y + w.h / 2 <= b.y + b.h);
+  return words.filter(on).map((w) => ({ key: norm(w.text), x: w.x, y: w.y, w: w.w, h: w.h }));
+}
+const opened = new Set(); // pdf.js documents whose second reader recognition opened
+function dropReaders(pdfs = [...opened]) {
+  for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
+}
+// Each painted glyph's box of text op `b` (its own width, from the font's descent to its
+// ascent, through the op's text space; a TJ array's numbers, space glyphs and character
+// or word spacing move the pen and paint nothing), or null when pdf.js gave no per-glyph
+// advances. `els`: the op's glyph objects, `font` its font.
+// ponytail: as exporter.js glyphBoxes ('full'), which it doesn't export
+function glyphRects(b, els, font) {
+  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph;
+  if (!parts || !glyph || !b.geo) return null;
+  const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
+  const fm = font?.fontMatrix ? font.fontMatrix[0] * 1000 : 1;
+  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+  const out = [];
+  let pen = 0;
+  parts.forEach((p, k) => {
+    const u0 = x + (pen / 1000) * fs * th;
+    pen -= p;
+    if (!glyph[k]) return;
+    const g = els?.[k];
+    if (g && (g.isSpace || (g.unicode != null && !g.unicode.trim()))) return;
+    const u1 = g?.width != null ? u0 + ((g.width * fm) / 1000) * fs * th : x + (pen / 1000) * fs * th;
+    const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+  });
+  return out;
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images
@@ -94,10 +175,26 @@ async function grayPixels(page, s, layers) {
 // helper result (normalized, top-left) -> page units, kept to the raster area and
 // off visible vector text (a mixed page's letterhead is real text already), word by
 // word: a line that loses some words is cut down to the rest (text, box and quad)
-function toUnits(page, res, raster, vt = []) {
+function toUnits(page, res, raster, vt = [], painted = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
   const overlap = (b, w) => Math.max(0, Math.min(b.x + b.w, w.x + w.w) - Math.max(b.x, w.x)) * Math.max(0, Math.min(b.y + b.h, w.y + w.h) - Math.max(b.y, w.y));
-  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && !vt.some((b) => overlap(b, w) > 0.3 * (w.w * w.h || 1));
+  // (a word goes when at least half its box lies under painted text, overlapping boxes
+  // counted once: sampled on a 24 x 8 grid over the word; touching it isn't enough)
+  const under = (w) => {
+    const near = vt.filter((b) => overlap(b, w) > 0);
+    if (!near.length) return 0;
+    let n = 0;
+    for (let i = 0; i < 24; i++) for (let j = 0; j < 8; j++) {
+      const x = w.x + ((i + 0.5) / 24) * w.w, y = w.y + ((j + 0.5) / 8) * w.h;
+      if (near.some((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)) n++;
+    }
+    return n / 192;
+  };
+  const spelled = (w) => {
+    const k = norm(w.text);
+    return !!k && painted.some((p) => p.key === k && p.x + p.w / 2 >= w.x && p.x + p.w / 2 <= w.x + w.w && p.y + p.h / 2 >= w.y && p.y + p.h / 2 <= w.y + w.h);
+  };
+  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && under(w) < 0.5 && !spelled(w);
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -213,7 +310,7 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
   }
   // (a page whose old layer is replaced has no painted text at all, and that layer may
   // have covered more than the images, text drawn as outlines say: keep every line read)
-  const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible);
+  const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible, p.painted);
   addResult(page, { lines, source: 'vision', scale: s }, layers, { redo, replaces: rep.ok, shows: rep.shows, drop: rep.drop, reachable: reachableLayers(ctx, j.doc, page) });
   ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
@@ -331,7 +428,7 @@ async function publish(page) {
 
 function finish(ctx, j) {
   if (job === j) job = null;
-  if (!job) releaseMakeup();
+  if (!job) releaseMakeup(), dropReaders();
   j.ms = Math.round(performance.now() - j.t0);
   showStatus(ctx);
   const sk = Object.values(j.skipped).reduce((a, b) => a + b, 0);
@@ -444,7 +541,7 @@ registerFeature({
     // at its prompt saves what's in and the close goes through (cancelling the prompt
     // leaves the run stopped; pages already read are skipped as done next time)
     ctx.on('doc-closing', (doc) => job?.doc === doc && cancel(ctx));
-    ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
+    ctx.on('doc-close', (doc) => (job?.doc === doc && cancel(ctx), dropReaders(doc.pages.map((p) => p.source.pdf).filter(Boolean))));
     // words dropped by an edit (or brought back by undo/redo): tell search
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
     // Save: the page's words (pageText), written as the invisible layer

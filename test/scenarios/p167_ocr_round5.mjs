@@ -10,6 +10,15 @@
 // 4. the Redo message names the pages that kept their layer, by reason
 // 5. a text form listed in Resources but never drawn doesn't block the replacement
 // 6. pdftotext -raw keeps recognized words apart
+// Round 6: 6.1 kept and recognized words matched one to one; 6.2 vector text by its real
+// extent (a scanned word right after it stays); 6.3 the half-length rule along a sideways
+// word's own baseline
+// Round 7: 7.1 pairs only between the same letters; 7.2 short words erased whole on a
+// skewed scan, measured inside their turned boxes; 7.3 overlapping painted boxes once
+// Round 8: 8.1 a narrow letter erased whole at 30 degrees; 8.2 a painted TJ's gap hides
+// nothing; 8.3 combining accents pair; 8.4 the second pdf.js reader closes
+// Round 9: 9.1 space characters and character spacing paint nothing; 9.2 kept pieces
+// pair once (a piece joined into a matched word is used up)
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -69,6 +78,93 @@ page(im, b'q /OCR Do Q\\n', {'/OCR': form(inv('STALEFORM', 72, 200, 18)), '/Unus
 # 6: three words on a line
 im, d, b6 = scan([('KEEP SENTENCE FOREVER', 72, 200, 20, (0,0,0))])
 page(im)
+# round 6
+# 7, 8: RIVER twice on a line and once 19 pt below; the kept layer holds only the first
+#    (7: in register, 8: 3 pt up); 9: RIVER three times on a line, the kept layer two
+riv=lambda dy: inv('RIVER', 72, 200 - dy, 18)
+for dy in (0, 3):
+    im, d, b7 = scan([('RIVER STONE RIVER', 72, 200, 18, (0,0,0)), ('RIVER', 72, 219, 18, (0,0,0))])
+    g['p%d' % (7 + (dy > 0))] = b7
+    page(im, vec('KEPTHEAD', 72, 60) + riv(dy))
+im, d, b9 = scan([('RIVER RIVER RIVER', 72, 200, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + riv(0) + b'BT 3 Tr /F1 18 Tf 1 0 0 1 %.2f %.2f Tm (RIVER) Tj ET\\n' % (72 + 2 * (b9['RIVER RIVER RIVER'][2] / 3), 792 - 200))
+# 10: vector Illini (24 pt, its advance ends near 99 pt), then scanned IN STOCK at 108 pt
+im, d, b10 = scan([('IN STOCK', 108, 400, 24, (0,0,0))])
+g['p10']=b10
+page(im, vec('Illini', 58, 400, 24))
+# 11: a sideways line (reads bottom to top): its one-letter first word erased over 40%
+#     of its length along the baseline (most of its ink)
+f11=ImageFont.truetype(BOLD, round(24*k))
+strip=Image.new('RGB', (round(400*k), round(40*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+sd.text((10*k, 30*k), 'L SIDEWAYS', font=f11, fill=(0,0,0), anchor='ls')
+l,t,r,b=sd.textbbox((10*k, 30*k), 'L', font=f11, anchor='ls')
+rot=strip.rotate(90, expand=True)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); im.paste(rot, (round(100*k), round(200*k)))
+# (rotate 90 ccw: (x, y) -> (y, strip width - x))
+SW=strip.width
+g['p11']={'L': [100 + t/k, 200 + (SW - r)/k, (b - t)/k, (r - l)/k]}
+page(im)
+# round 7
+# 12: BILL, and DUE 15 pt below; the kept layer has only BILL, 10 pt low (near DUE)
+im, d, b12 = scan([('BILL', 72, 170, 18, (0,0,0)), ('DUE', 72, 185, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + inv('BILL', 72, 180, 18))
+# 13: APPROVED printed; the kept layer holds a stale REJECTED at that place
+im, d, b13 = scan([('APPROVED', 72, 200, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + inv('REJECTED', 72, 200, 18))
+# 14: a scan skewed 15 degrees: SIZE I ONLY over ONE OK TWO; I and OK each erased whole (a patch over
+#     their turned boxes)
+import math
+strip=Image.new('RGB', (round(400*k), round(80*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+f14=ImageFont.truetype(BOLD, round(24*k))
+sd.text((10*k, 30*k), 'SIZE I ONLY', font=f14, fill=(0,0,0), anchor='ls')
+sd.text((10*k, 70*k), 'ONE OK TWO', font=f14, fill=(0,0,0), anchor='ls')
+pre=lambda txt: sd.textlength(txt, font=f14)
+def quad_of(word, before, base=30):
+    x0=10*k + pre(before); x1=x0 + pre(word); top=base*k - 0.75*24*k; bot=base*k + 0.06*24*k
+    return [(x0, top), (x1, top), (x1, bot), (x0, bot)]  # (the letters' advance along the line, cap height to just under the baseline)
+a=math.radians(15)
+rot=strip.rotate(15, expand=True, fillcolor=(250,250,250), resample=Image.BICUBIC)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); ox, oy = 100*k, 250*k; im.paste(rot, (round(ox), round(oy)))
+cw, ch = strip.width/2, strip.height/2; rw, rh = rot.width/2, rot.height/2
+def turn(p):  # PIL rotates counter-clockwise on screen about the centre (expand)
+    x, y = p[0]-cw, p[1]-ch
+    return ((ox + rw + x*math.cos(a) + y*math.sin(a))/k, (oy + rh - x*math.sin(a) + y*math.cos(a))/k)
+g['p14']={'I': [turn(p) for p in quad_of('I', 'SIZE ')], 'OK': [turn(p) for p in quad_of('OK', 'ONE ', 70)]}
+page(im)
+# 15: two pale passes of a vector title (0.25 pt apart) over 41% of a scanned AMOUNT
+#     (its letters stay readable under the pale print)
+im, d, b15 = scan([('AMOUNT', 177.8, 300, 24, (0,0,0))])
+g['p15']=b15
+pale=lambda x: b'q 0.95 g BT /F1 40 Tf 1 0 0 1 %.2f %.2f Tm (CREDIT) Tj ET Q\\n' % (x, 792-300)
+page(im, pale(72) + pale(72.25))
+# round 8
+# 16: a scan turned 30 degrees: SIZE I ONLY; the I erased over exactly its advance
+strip=Image.new('RGB', (round(400*k), round(40*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+sd.text((10*k, 30*k), 'SIZE I ONLY', font=f14, fill=(0,0,0), anchor='ls')
+a=math.radians(30)
+rot=strip.rotate(30, expand=True, fillcolor=(250,250,250), resample=Image.BICUBIC)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); ox, oy = 100*k, 250*k; im.paste(rot, (round(ox), round(oy)))
+cw, ch = strip.width/2, strip.height/2; rw, rh = rot.width/2, rot.height/2
+g['p16']={'I': [turn(p) for p in quad_of('I', 'SIZE ')]}
+page(im)
+# 17: painted A and B from one TJ array, 144 pt apart; a scanned PAID between them
+im, d, b17 = scan([('PAID', 130, 300, 24, (0,0,0))])
+page(im, b'BT /F1 24 Tf 1 0 0 1 72 492 Tm [(A) -6000 (B)] TJ ET\\n')
+# 18: kept layer with combining accents (an acute as its own glyph after the letter)
+im, d, b18 = scan([('CAFÉ RÉSUMÉ', 72, 200, 20, (0,0,0))])
+F2=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica,Encoding=pikepdf.Dictionary(Type=pikepdf.Name.Encoding,Differences=[128, pikepdf.Name.acutecomb]))
+page(im, vec('KEPTHEAD', 72, 60) + b'BT 3 Tr /F2 20 Tf 1 0 0 1 72 592 Tm (CAFE\\200) Tj 1 0 0 1 150 592 Tm (RE\\200SUME\\200) Tj ET\\n')
+out.pages[-1].Resources.Font.F2=F2
+# round 9
+# 19, 20: painted A and B with the gap made of space characters (19) or of character spacing (20); a scanned PAID between
+im, d, b19 = scan([('PAID', 130, 300, 24, (0,0,0))])
+page(im, b'BT /F1 24 Tf 1 0 0 1 72 492 Tm (A' + b' ' * 22 + b'B) Tj ET\\n')
+page(im, b'BT /F1 24 Tf 140 Tc 1 0 0 1 72 492 Tm (AB) Tj ET\\n')
+# 21: DEPART printed with its accent and a separate PART below; the kept layer has only
+#     the decomposed DEPART (an acute as its own glyph)
+im, d, b21 = scan([('DÉPART', 72, 200, 20, (0,0,0)), ('PART', 120, 226, 20, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + b'BT 3 Tr /F2 20 Tf 1 0 0 1 72 592 Tm (DE\\200PART) Tj ET\\n')
+out.pages[-1].Resources.Font.F2=F2
 out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const t = await launch(f);
   const ws = (i) => t.eval((i) => (window.__ls.doc.pages[i].ocr?.lines || []).flatMap((l) => l.words.map((w) => w.text)), i);
@@ -144,6 +240,143 @@ out.save(sys.argv[1]); print(json.dumps(g))`, f);
   console.log('6. -raw:', JSON.stringify(raw.trim()));
   if (!/KEEP SENTENCE FOREVER/.test(raw)) fails.push('6: -raw joins the recognized words');
 
+  // round 6.1: kept words and recognized words one to one (pages 7-9)
+  await t.eval(async () => (await window.__lsOcr.start(window.__ls.doc.pages.slice(6, 9), { redo: true })).promise);
+  // round 6.2: vector text's real extent (page 10); 6.3: a sideways word erased over 40% of its length (page 11)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[9], window.__ls.doc.pages[10]])).promise);
+  const w11 = await ws(10);
+  if (!w11.includes('L')) fails.push('6.3: OCR did not read the sideways L (test setup): ' + JSON.stringify(w11));
+  else {
+    const b = geo.p11.L; // (reads bottom to top: its first 40% is the bottom of its box)
+    await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[10], false));
+    await t.tool('lasso');
+    await t.lassoRect(10, b[0] - 2, b[1] + 0.6 * b[3], b[2] + 4, 0.4 * b[3] + 1);
+    await t.key('Backspace');
+    await t.idle(800);
+  }
+  const s6 = `${TMP}p167_6.pdf`, f6 = `${TMP}p167_6_flat.pdf`;
+  await t.save(s6);
+  await t.save(f6, true);
+  for (const [file, name] of [[s6, 'saved'], [f6, 'flattened']]) {
+    const c = [7, 8, 9].map((p) => count(txt(file, p), 'RIVER'));
+    console.log(`6.1 ${name}: RIVER on pages 7, 8, 9: ${c.join(', ')} (printed 3, 3, 3)`);
+    if (c.some((v) => v !== 3)) fails.push(`6.1: ${name}: one kept RIVER cancelled more than one recognized RIVER (${c.join(', ')})`);
+  }
+  const w10 = await ws(9), t10 = txt(s6, 10);
+  console.log(`6.2 page 10: page.ocr ${JSON.stringify(w10)} | saved ${JSON.stringify(t10.trim())}`);
+  if (!w10.includes('IN') || !w10.includes('STOCK') || w10.includes('Illini')) fails.push('6.2: the scanned IN beside vector Illini was dropped (or Illini recognized again)');
+  if (count(t10, 'Illini') !== 1 || count(t10, ' IN ') + count(t10, 'IN STOCK') < 1) fails.push('6.2: saved page 10');
+  if (w11.includes('L')) {
+    const k11 = await ws(10), t11 = txt(s6, 11, ['-raw']);
+    console.log(`6.3 sideways L, 40% of its length erased: in page.ocr ${k11.includes('L')}, saved ${JSON.stringify(t11.trim())}`);
+    if (!k11.includes('L') || !/\bL\b/.test(t11)) fails.push('6.3: a sideways word with 40% of its length erased was dropped');
+  }
+
+  // round 7.1: pairs only by the same letters (pages 12, 13)
+  await t.eval(async () => (await window.__lsOcr.start(window.__ls.doc.pages.slice(11, 13), { redo: true })).promise);
+  // round 7.2: whole short words erased on a 15 degree scan (page 14); 7.3: overlapping painted boxes once (page 15)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[13], window.__ls.doc.pages[14]])).promise);
+  const w14 = await ws(13);
+  if (!w14.includes('I') || !w14.includes('OK')) fails.push('7.2: OCR did not read I and OK on the skewed page (test setup): ' + JSON.stringify(w14));
+  await t.eval((qs) => {
+    const p = window.__ls.doc.pages[13], s = 4;
+    for (const q of qs) {
+      const xs = q.map((v) => v[0]), ys = q.map((v) => v[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+      const c = document.createElement('canvas');
+      c.width = Math.ceil(w * s);
+      c.height = Math.ceil(h * s);
+      const g = c.getContext('2d');
+      g.fillStyle = 'rgb(250,250,250)';
+      g.beginPath();
+      q.forEach(([u, v], i) => (i ? g.lineTo : g.moveTo).call(g, (u - x) * s, (v - y) * s));
+      g.closePath();
+      g.fill();
+      p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x, y, w, h, canvas: c }];
+    }
+  }, [geo.p14.I, geo.p14.OK]);
+  await t.idle(800);
+  const s7 = `${TMP}p167_7.pdf`, f7 = `${TMP}p167_7_flat.pdf`;
+  await t.save(s7);
+  await t.save(f7, true);
+  for (const [file, name] of [[s7, 'saved'], [f7, 'flattened']]) {
+    const t12 = txt(file, 12), t13 = txt(file, 13);
+    console.log(`7.1 ${name}: page 12 BILL x${count(t12, 'BILL')}, DUE x${count(t12, 'DUE')} | page 13 APPROVED x${count(t13, 'APPROVED')}, REJECTED x${count(t13, 'REJECTED')}`);
+    if (count(t12, 'BILL') !== 1 || count(t12, 'DUE') !== 1) fails.push(`7.1: ${name}: the kept BILL paired with DUE by position`);
+    if (count(t13, 'APPROVED') !== 1) fails.push(`7.1: ${name}: a stale kept REJECTED hid the recognized APPROVED`);
+  }
+  const k14 = await ws(13), t14 = txt(s7, 14, ['-raw']), t14f = txt(f7, 14, ['-raw']);
+  console.log(`7.2 skewed page, I and OK erased whole: page.ocr ${JSON.stringify(k14)} | saved ${JSON.stringify(t14.trim())} | flattened ${JSON.stringify(t14f.trim())}`);
+  for (const w of ['I', 'OK']) if (k14.includes(w) || new RegExp(`\\b${w}\\b`).test(t14) || new RegExp(`\\b${w}\\b`).test(t14f)) fails.push(`7.2: the erased ${w} stays in the text`);
+  for (const w of ['SIZE', 'ONLY', 'ONE', 'TWO']) if (!k14.includes(w)) fails.push(`7.2: ${w} next to the erases went too`);
+  const w15 = await ws(14), t15 = txt(s7, 15), t15f = txt(f7, 15);
+  console.log(`7.3 AMOUNT 41% under two passes of a pale title: page.ocr ${JSON.stringify(w15)}, saved ${t15.includes('AMOUNT')}, flattened ${t15f.includes('AMOUNT')}`);
+  if (!w15.includes('AMOUNT') || !t15.includes('AMOUNT') || !t15f.includes('AMOUNT')) fails.push('7.3: overlapping painted boxes counted twice dropped AMOUNT');
+
+  // round 8: 8.1 a narrow letter erased whole at 30 degrees (page 16); 8.2 a scanned word
+  // in the gap of a painted TJ (page 17); 8.3 combining accents in a kept layer (page 18)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[15], window.__ls.doc.pages[16]])).promise);
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[17]], { redo: true })).promise);
+  const w16 = await ws(15);
+  if (!w16.includes('I')) fails.push('8.1: OCR did not read I at 30 degrees (test setup): ' + JSON.stringify(w16));
+  await t.eval((q) => {
+    const p = window.__ls.doc.pages[15], s = 4, xs = q.map((v) => v[0]), ys = q.map((v) => v[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w * s);
+    c.height = Math.ceil(h * s);
+    const g = c.getContext('2d');
+    g.fillStyle = 'rgb(250,250,250)';
+    g.beginPath();
+    q.forEach(([u, v], i) => (i ? g.lineTo : g.moveTo).call(g, (u - x) * s, (v - y) * s));
+    g.closePath();
+    g.fill();
+    p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x, y, w, h, canvas: c }];
+  }, geo.p16.I);
+  await t.idle(800);
+  const s8 = `${TMP}p167_8.pdf`, f8 = `${TMP}p167_8_flat.pdf`;
+  await t.save(s8);
+  await t.save(f8, true);
+  const k16 = await ws(15), t16 = txt(s8, 16, ['-raw']);
+  console.log(`8.1 30 degrees, I erased whole: page.ocr ${JSON.stringify(k16)} | saved ${JSON.stringify(t16.trim())}`);
+  if (k16.includes('I') || /\bI\b/.test(t16)) fails.push('8.1: a narrow letter erased whole stays in the text');
+  if (!k16.includes('SIZE') || !k16.includes('ONLY')) fails.push('8.1: the words beside the erase went too');
+  const w17 = await ws(16);
+  console.log(`8.2 PAID in the gap of a painted TJ: page.ocr ${JSON.stringify(w17)}, saved ${txt(s8, 17).includes('PAID')}, flattened ${txt(f8, 17).includes('PAID')}`);
+  if (!w17.includes('PAID') || !txt(s8, 17).includes('PAID') || !txt(f8, 17).includes('PAID')) fails.push('8.2: a painted run\'s gap hid the scanned PAID');
+  for (const [file, name] of [[s8, 'saved'], [f8, 'flattened']]) {
+    const t18 = txt(file, 18).normalize('NFC').toUpperCase();
+    const c = (w) => t18.split(w).length - 1 + t18.split(w.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).length - 1 - (w === w.normalize('NFD').replace(/[\u0300-\u036f]/g, '') ? t18.split(w).length - 1 : 0);
+    console.log(`8.3 ${name}: CAFÉ x${c('CAFÉ')}, RÉSUMÉ x${c('RÉSUMÉ')} (accents or not)`);
+    if (c('CAFÉ') !== 1 || c('RÉSUMÉ') !== 1) fails.push(`8.3: ${name}: a kept word with combining accents and its recognized twin both written`);
+  }
+  // round 9: 9.1 space characters and character spacing paint nothing (pages 19, 20);
+  // 9.2 a kept piece used up by the joined word it is part of (page 21)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[18], window.__ls.doc.pages[19]])).promise);
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[20]], { redo: true })).promise);
+  const s9 = `${TMP}p167_9.pdf`, f9 = `${TMP}p167_9_flat.pdf`;
+  await t.save(s9);
+  await t.save(f9, true);
+  for (const [i, how] of [[18, 'space characters'], [19, 'character spacing']]) {
+    const w = await ws(i);
+    console.log(`9.1 PAID in a gap of ${how}: page.ocr ${JSON.stringify(w)}, saved ${txt(s9, i + 1).includes('PAID')}, flattened ${txt(f9, i + 1).includes('PAID')}`);
+    if (!w.includes('PAID') || !txt(s9, i + 1).includes('PAID') || !txt(f9, i + 1).includes('PAID')) fails.push(`9.1: a gap of ${how} hid the scanned PAID`);
+  }
+  for (const [file, name] of [[s9, 'saved'], [f9, 'flattened']]) {
+    const t21 = txt(file, 21).normalize('NFC').toUpperCase(), toks = t21.split(/\s+/);
+    const dep = toks.filter((x) => x === 'DÉPART' || x === 'DEPART').length, part = toks.filter((x) => x === 'PART').length;
+    console.log(`9.2 ${name}: DÉPART x${dep}, separate PART x${part}`);
+    if (dep !== 1 || part !== 1) fails.push(`9.2: ${name}: a kept piece of DÉPART also cancelled the separate PART (DÉPART x${dep}, PART x${part})`);
+  }
   if (t.errors().length) fails.push(...t.errors());
+  await t.close();
+  // 8.4: recognition's second pdf.js reader closes when the run settles
+  const tr = await launch(f);
+  const reader = await tr.eval(async () => {
+    const { hasEditDoc } = await import('./js/pdfengine.js');
+    const p = window.__ls.doc.pages[9], before = hasEditDoc(p.source.pdf);
+    await (await window.__lsOcr.start([p])).promise;
+    return { before, after: hasEditDoc(p.source.pdf) };
+  });
+  console.log('8.4 second reader: before', reader.before, '| after the run', reader.after);
+  if (reader.after) fails.push('8.4: the second pdf.js reader stayed open after recognition');
   if (fails.length) throw new Error(fails.join('\n'));
 };

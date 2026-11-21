@@ -724,7 +724,10 @@ of the rest clearly shows), 60% for recognized and invisible text.
   still shows (half of `TARGETWORD` erased leaves `TWORD` in both).
 - A recognized word has no glyph boxes, so it is judged as one unit: M is the scan's ink
   in the word's box (ocrpage.js stillShows, the wrapper around the rule). It's gone only
-  when, as well, the edited pixels in its box reach across at least half its length: a
+  when, as well, the edited pixels reach across at least half its length inside its own
+  turned box on its line (any angle; its length there is its box's extent along the
+  baseline less what its height adds at that angle, or its ink's extent: always for one
+  letter, for longer words when the ink reaches across half the box): a
   speck erased inside a letter of a faint word (its strokes too pale to count as ink)
   leaves the word, and so does a thin strike-through (little of its ink). For a flattened
   file the objects' cover joins K, so an object can hide a word but never bring a removed
@@ -785,7 +788,12 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   covers 2% of the image area and, as pdf.js extracts it, holds 20 letters or digits there
   already have an OCR layer ('text') and are skipped unless "Redo pages that already have
   text" is ticked; recognized words over painted text are dropped (a letterhead over a
-  scan), word by word: a line that loses some is cut down to the rest (text, box, quad).
+  scan), word by word, when at least half the word's box lies under painted text (the
+  union of the boxes, each counted once; their real extent: each painted glyph's box,
+  from `textOpBoxes`, so the gaps of a TJ array hide nothing), or when it spells a painted
+  word that lies inside its box; a line that loses some cut down to the rest (text, box,
+  quad). The second pdf.js reader this reads through closes when the run settles or its
+  document closes.
   pdf.js page caches are released as each page off screen completes.
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
@@ -800,7 +808,9 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   page's own text isn't: a copied page's words less those pixel edits removed, or, on a
   flattened or raster-fallback page, the words the exporter carried (`sourceText`); and
   not where that text has the same word (case and punctuation aside) within two text
-  heights (an old layer out of register with the print). After Redo the page's old invisible layer
+  heights (an old layer out of register with the print): only words with the same
+  letters pair (canonically equal forms one, case, accents and punctuation aside), never by position alone (a stale word doesn't hide a different one read
+  in its place), one to one, closest first: one own word cancels one recognized word. After Redo the page's old invisible layer
   is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text; a
   value assigned to it is the page's own).
 - Redo replaces the file's old layer only on pages where every text-show is invisible
