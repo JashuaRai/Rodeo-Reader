@@ -677,6 +677,9 @@ async function loadDocument(f) {
   doc.kind = f.kind;
   doc.convertedFrom = f.convertedFrom || null;
   doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
+  // (the pages have their own copy; closures made below keep this scope, and
+  // with it the file's bytes as read, alive for as long as the tab is open)
+  f.bytes = null;
   // Save writes back to the opened file if it's a format we can write
   if (!f.convertedFrom && /\.(pdf|png|jpe?g)$/i.test(f.path || '')) doc.savePath = f.path;
   const history = new History(doc, onHistory);
