@@ -3,6 +3,8 @@
 // counted), and the line stays; a bar 6 px under a number stays pixel for
 // pixel. The preview is the exact fill mask. And the search is a background
 // job: Stop keeps what was found so far, and the dialog stays usable.
+import { execFileSync } from 'node:child_process';
+import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 // tick every series listed under "Looks like page numbering"
 const tickLikely = async (t) => {
@@ -35,7 +37,7 @@ const dark = (t, i, r) => t.eval(async ([i, r]) => {
   return n;
 }, [i, r]);
 
-export default async ({ launch }) => {
+export default async ({ launch, OUT }) => {
   let t = await launch('test/fixtures/pn_touch.pdf');
   const found = await t.eval(async () => {
     const { series } = await window.__ls.features.pagenumbers.scan();
@@ -58,6 +60,17 @@ export default async ({ launch }) => {
   assert(r.removed === 2, 'removed: ' + JSON.stringify(r));
   const after = { line: await pixels(t, 1, line), mark: await pixels(t, 2, mark), n1: await dark(t, 0, { x: p1.box[0], y: p1.box[1], w: p1.box[2], h: p1.box[3] }) };
   assert(before.n1 > 30 && after.n1 === 0, `page 1 number not erased: ${before.n1} -> ${after.n1}`);
+  // the saved page, drawn by Poppler: the number's box is clean there too (no
+  // dark edge around the transparent patch)
+  const saved = OUT + 'p198_touch.pdf';
+  await t.save(saved);
+  const png = OUT + 'p198_touch_p1';
+  execFileSync('pdftoppm', ['-r', '144', '-f', '1', '-l', '1', '-png', '-singlefile', saved, png]);
+  const [bx, by, bw, bh] = p1.box, k = 2; // 144 dpi
+  const poppler = py(`import sys,json;from PIL import Image
+im=Image.open(sys.argv[1]).convert('L');x,y,w,h=[int(float(v)) for v in sys.argv[2:6]]
+print(json.dumps(sum(1 for i in range(x-4,x+w+4) for j in range(y-4,y+h+4) if im.getpixel((i,j))<140)))`, png + '.png', String(bx * k), String(by * k), String(bw * k), String(bh * k));
+  assert(poppler === 0, `Poppler still draws ${poppler} dark pixels where the number was`);
   assert(before.line === after.line, 'the ruled line on page 2 changed');
   assert(await t.eval(() => !window.__ls.doc.pages[1].layers.length), 'page 2 got a patch');
   if (before.mark !== after.mark) {
