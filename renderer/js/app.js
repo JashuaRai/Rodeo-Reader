@@ -816,16 +816,19 @@ async function activate(t, ok = () => true) {
 }
 const switchTab = activate;
 app.showTab = (i) => switchTab(tabs[i]);
-// Saves run one after another (encode, write, mark clean), so an older save
-// can never land on disk after a newer one.
+// Commands that write a file (Save, Save As, Export Flattened, Export Page as
+// Image, and each save of save-and-close) run whole, file dialog included,
+// one after another per window in the order they were invoked, so an older
+// write can never land on disk after a newer one.
 // ponytail: one chain for all tabs; per-document chains if parallel saves matter
-let saving = Promise.resolve();
+let writing = Promise.resolve();
+function inTurn(fn) {
+  const run = writing.then(fn);
+  writing = run.catch(() => {});
+  return run;
+}
 function save(as) {
-  return withTabLock(() => {
-    const run = saving.then(() => saveNow(as));
-    saving = run.catch(() => {});
-    return run;
-  });
+  return withTabLock(() => inTurn(() => saveNow(as)));
 }
 async function textToolDown(e, hit, opts) {
   startTypeAhead();
@@ -838,8 +841,8 @@ async function textToolDown(e, hit, opts) {
 function addPagesFromFile() { return withTabLock(addPagesFromFileNow); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
-function exportFlat() { return withTabLock(exportFlatNow); }
-function exportPageImage() { return withTabLock(exportPageImageNow); }
+function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
+function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
 const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
@@ -2488,29 +2491,27 @@ function frozenDoc(d, snap) {
   const pages = snap.states.map(([p, layers, objects, userRotation]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation }));
   return Object.assign(Object.create(Object.getPrototypeOf(d)), d, { pages, sources: d.sources.slice() });
 }
-// Every write (Save, Save As, Export Flattened, Export Image, the saves of
-// save-and-close) runs whole, encoding and hooks included, one at a time per
-// window. One that stops making progress for app.writeStall ms fails (its
-// tab stays edited) and lets the next one go; it writes nothing after that.
-let writing = Promise.resolve();
+// Encode and write one file, in its command's turn (inTurn). One that stops
+// making progress for app.writeStall ms fails (its tab stays edited) and lets
+// the next command go; it writes nothing after that, and main is told, so a
+// write already waiting there for its destination never lands either.
 app.writeStall = 60000;
-function writeDoc(path, opts) {
-  const run = writing.then(() => writeDocNow(path, opts));
-  writing = run.catch(() => {});
-  return run;
-}
-async function writeDocNow(path, { flatten = false, doc, page } = {}) {
+async function writeDoc(path, { flatten = false, doc, page } = {}) {
   await queue;
   doc ??= app.doc;
   page ??= app.current;
   const ext = path.split('.').pop().toLowerCase();
-  const job = { cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()) };
+  const job = { id: crypto.randomUUID(), cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()) };
   let timer;
+  // (given up on: main is told, and a write it already committed isn't failed)
   const stalled = new Promise((_, fail) => {
     timer = setInterval(() => {
-      if (Date.now() - job.at < app.writeStall) return;
+      if (job.cancelled || Date.now() - job.at < app.writeStall) return;
       job.cancelled = true;
-      fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
+      clearInterval(timer);
+      host.feat('save-cancel', job.id).catch(() => 'cancelled').then((r) => {
+        if (r !== 'committed') fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
+      });
     }, Math.min(1000, app.writeStall / 4));
   });
   const work = async () => {
@@ -2531,7 +2532,7 @@ async function writeDocNow(path, { flatten = false, doc, page } = {}) {
     clearInterval(timer);
   }
 }
-app.writeDoc = writeDoc;
+app.writeDoc = (path, opts) => inTurn(() => writeDoc(path, opts)); // test hook
 // A message that stays until dismissed.
 function note(message) {
   const bg = el('div', 'modal-bg');

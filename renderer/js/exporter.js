@@ -2193,10 +2193,8 @@ export async function writeOut(out, sink) {
   await out.flush();
   const w = PDFStreamWriter.forContext(out.context, 50);
   const { size, header, indirectObjects, xref, trailerDict, trailer } = await w.computeBufferSize();
-  let begun = false;
   try {
     await sink.begin(size);
-    begun = true;
     let buf = new Uint8Array(Math.min(size, PIECE)), at = 0, total = 0;
     const flush = async () => {
       if (!at) return;
@@ -2240,7 +2238,7 @@ export async function writeOut(out, sink) {
     if (total !== size) throw new Error(`wrote ${total} of ${size} bytes`);
     await sink.end();
   } catch (e) {
-    if (begun) await sink.abort();
+    await sink.abort();
     throw e;
   }
 }
@@ -2254,14 +2252,15 @@ const PIECE = 8 * 1024 * 1024;
 export function fileSink(path, job = null) {
   const go = () => {
     if (job?.cancelled) throw new Error('cancelled');
-    job?.tick();
+    job?.tick?.();
   };
+  const id = job?.id ?? null; // (main checks it: a write its watchdog gave up on never replaces the file)
   let token = null, small = null, at = 0;
   return {
     async begin(size) {
       go();
       if (size <= 2 * PIECE) small = new Uint8Array(size);
-      else token = await window.host.feat('save-open', path);
+      else token = await window.host.feat('save-open', path, id);
     },
     async put(piece) {
       go();
@@ -2270,24 +2269,31 @@ export function fileSink(path, job = null) {
     },
     async end() {
       go();
-      if (small) await window.host.writeFile(path, small);
-      else await window.host.feat('save-close', token, true);
+      if (small) await window.host.writeFile(path, small, id);
+      else {
+        const t = token;
+        token = null;
+        await window.host.feat('save-close', t, true);
+      }
     },
+    // (after anything: a closed or unknown token is no error here)
     async abort() {
-      if (token) await window.host.feat('save-close', token, false).catch(() => {});
+      const t = token;
+      token = null;
+      if (t) await window.host.feat('save-close', t, false).catch(() => {});
     },
   };
 }
 export async function writeFileInPieces(path, bytes, job = null) {
   const sink = fileSink(path, job);
-  await sink.begin(bytes.length);
   try {
+    await sink.begin(bytes.length);
     for (let i = 0; i < bytes.length; i += PIECE) await sink.put(bytes.subarray(i, i + PIECE));
+    await sink.end();
   } catch (e) {
     await sink.abort();
     throw e;
   }
-  await sink.end();
 }
 
 // One page as PNG/JPEG: image pages and scans at their native resolution,
