@@ -49,7 +49,7 @@ export default async ({ launch, OUT }) => {
   assert(s?.sure, 'the "Page N" series: ' + JSON.stringify(found));
   const [p1, p2, p3] = s.items;
   assert(p1.exact && p3.exact && p1.mask && p3.mask, 'pages 1 and 3 removable, with a fill mask');
-  assert(!p2.exact && /other marks are inside the number's area/.test(p2.why), 'page 2 (a line runs into the number) must be refused: ' + JSON.stringify(p2));
+  assert(!p2.exact && /other marks are next to the number/.test(p2.why), 'page 2 (a line runs into the number) must be refused: ' + JSON.stringify(p2));
   // the line on page 2 (running down from the number) and the bar under page 3's
   const [x, y, w, h] = p2.box, [x3, y3, w3, h3] = p3.box;
   const line = { x: x + w - 8, y: y + h + 3, w: 8, h: 22 };

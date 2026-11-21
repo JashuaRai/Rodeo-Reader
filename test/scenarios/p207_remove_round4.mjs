@@ -1,14 +1,18 @@
 // Remove Page Numbers, review round 4:
-// - other ink inside a scanned number's box (a dark red mark between its
+// - other ink next to a scanned number (a dark red mark between its
 //   digit and "of"; an underline just under it): refused, every pixel kept;
 // - an OCR text layer 120 pt away from the printed number it reads: the
 //   print can be erased, but the number stays in the file's text, so it is
 //   reported as still present, never as removed;
-// - a pale rule and an OCR layer 2 pt off the print: the counts are Save's
-//   own answer and match the saved file page by page;
+// - a pale rule through the number (OCR layer 2 pt off the print): other
+//   ink, refused; the rule and each saved page exactly as they were;
 // - ticking, unticking and re-ticking a checked series, then ticking another:
 //   the other one's checks still run, and Remove reflects the ticked items.
-import { pdftext } from '../pdfcheck.mjs';
+import { pdftext, py } from '../pdfcheck.mjs';
+// pixels of page p differing between two PDFs (Poppler, 144 dpi)
+const differing = (a, b, p) => py(`import io,subprocess,sys,json;from PIL import Image;import numpy as np
+r=lambda f:np.asarray(Image.open(io.BytesIO(subprocess.check_output(['pdftoppm','-r','144','-f',sys.argv[3],'-l',sys.argv[3],'-png',f]))).convert('RGB')).astype(int)
+A,B=r(sys.argv[1]),r(sys.argv[2]);print(json.dumps(int((np.abs(A-B).max(axis=2)>0).sum())))`, a, b, String(p));
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const dark = (t, i, r) => t.eval(async ([i, r]) => {
   const { areaRegion } = await import('./js/render.js');
@@ -16,7 +20,8 @@ const dark = (t, i, r) => t.eval(async ([i, r]) => {
   const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
   let n = 0;
   // dark pixels, or for a coloured mark its coloured ones
-  for (let k = 0; k < d.length; k += 4) if (r.red ? d[k] - Math.max(d[k + 1], d[k + 2]) > 50 : d[k] + d[k + 1] + d[k + 2] < 400) n++;
+  // (or for a pale gray rule, its pale gray ones)
+  for (let k = 0; k < d.length; k += 4) if (r.red ? d[k] - Math.max(d[k + 1], d[k + 2]) > 50 : r.pale ? d[k] > 170 && d[k] < 235 : d[k] + d[k + 1] + d[k + 2] < 400) n++;
   return n;
 }, [i, r]);
 const open = async (t, harder = false) => {
@@ -48,7 +53,7 @@ export default async ({ launch, OUT }) => {
     await tick(t, '“Page 1 of 3”');
     const its = await items(t);
     console.log(name, before, JSON.stringify(its));
-    assert(before.every((n) => n > 4) && its.length === 3 && its.every((c) => !c.exact && /other marks are inside the number's area/.test(c.why)), `${name}: not refused: ${JSON.stringify(its)}`);
+    assert(before.every((n) => n > 4) && its.length === 3 && its.every((c) => !c.exact && /other marks are next to the number/.test(c.why)), `${name}: not refused: ${JSON.stringify(its)}`);
     assert(await t.eval(() => document.querySelector('#modal-root .modal-actions .btn.primary').disabled), `${name}: Remove enabled`);
     await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
     await t.idle();
@@ -75,22 +80,27 @@ export default async ({ launch, OUT }) => {
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
 
-  // a pale rule and an OCR layer 2 pt off the print: what is reported is what
-  // the saved file holds, page by page (Save's own answer, not a guess)
+  // a pale rule through the number (and an OCR layer 2 pt off the print):
+  // other ink, so refused; the rule keeps every pixel, and each refused page
+  // saves exactly as it was (Poppler, full page)
   t = await launch('test/fixtures/pn4_pale.pdf');
+  const rule = { x: 219, y: 745.6, w: 82, h: 2, pale: true };
+  const ruleBefore = await Promise.all([0, 1, 2].map((i) => dark(t, i, rule)));
   await open(t);
   await tick(t, '“Page 1 of 3”');
   const its = await items(t);
-  await t.win.click('#modal-root .modal-actions .btn.primary');
+  console.log('pale', ruleBefore, JSON.stringify(its));
+  assert(ruleBefore.every((n) => n > 50) && its.length === 3 && its.every((c) => !c.exact && /other marks are next to the number|printed text here doesn't match/.test(c.why)), 'pale: not refused: ' + JSON.stringify(its));
+  await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
   await t.idle();
-  const rp = await t.eval(() => window.__ls.pnLastRemove);
+  const ruleAfter = await Promise.all([0, 1, 2].map((i) => dark(t, i, rule)));
+  assert(ruleAfter.join() === ruleBefore.join(), `pale: rule pixels ${ruleBefore} -> ${ruleAfter}`);
   const outp = OUT + 'p207_pale.pdf';
   await t.save(outp);
-  // (these scans carry no other text: a page's text is what is left of its number)
-  const left = pdftext(outp).split('\f').slice(0, 3).map((x) => x.replace(/\s+/g, ''));
-  const wholly = left.filter((x) => !x).length, removable = its.filter((c) => c.exact).length;
-  console.log('pale', rp, 'left in the text:', left);
-  assert(rp.removed === wholly && rp.removed + rp.textStays === removable, `pale: reported ${JSON.stringify(rp)}, text left ${JSON.stringify(left)}`);
+  for (let p = 1; p <= 3; p++) {
+    const n = differing('test/fixtures/pn4_pale.pdf', outp, p);
+    assert(n === 0, `pale p${p}: ${n} pixels changed in the saved page`);
+  }
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
 

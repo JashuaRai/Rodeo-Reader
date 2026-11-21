@@ -171,11 +171,11 @@ function ocrCands(page, i, line) {
   const t = fixOcr(line.text), words = line.words?.length ? line.words : null;
   const out = [];
   for (const [a, b] of spansOf(t, true)) {
-    let box = { x: line.x, y: line.y, w: line.w, h: line.h };
+    let box = { x: line.x, y: line.y, w: line.w, h: line.h }, ws = words || [];
     if (words && (a > 0 || b < t.length)) {
       // the words that make up characters [a, b)
       let pos = 0;
-      const ws = [];
+      ws = [];
       for (const w of words) {
         const at = t.indexOf(fixOcr(w.text), pos);
         if (at < 0) break;
@@ -186,7 +186,9 @@ function ocrCands(page, i, line) {
       const x0 = Math.min(...ws.map((w) => w.x)), y0 = Math.min(...ws.map((w) => w.y));
       box = { x: x0, y: y0, w: Math.max(...ws.map((w) => w.x + w.w)) - x0, h: Math.max(...ws.map((w) => w.y + w.h)) - y0 };
     }
-    const c = makeCand(page, i, t.slice(a, b), box, { src: line.fromModel ? 'model' : 'ocr', size: box.h, part: b - a < t.trim().length });
+    // each character's box, as the recognizer placed it (null when it gave none)
+    const chars = ws.length && ws.every((w) => w.chars?.length) ? ws.flatMap((w) => w.chars) : null;
+    const c = makeCand(page, i, t.slice(a, b), box, { src: line.fromModel ? 'model' : 'ocr', size: box.h, part: b - a < t.trim().length, chars });
     if (c) out.push(c);
   }
   return out;
@@ -449,7 +451,7 @@ async function ocrArea(ctx, page, r) {
   const s = Math.min((300 / 72) * (page.ptPerUnit || 1), 3200 / Math.max(r.w, 1));
   const res = await ctx.host.ocr(await toPng(await areaRegion(page, r, s)));
   const box = (b) => ({ x: r.x + b.x * r.w, y: r.y + b.y * r.h, w: b.w * r.w, h: b.h * r.h });
-  return (res?.lines || []).filter((l) => l.text?.trim()).map((l) => ({ text: l.text, ...box(l), words: (l.words || []).map((w) => ({ text: w.text, ...box(w) })), src: 'ocr' }));
+  return (res?.lines || []).filter((l) => l.text?.trim()).map((l) => ({ text: l.text, ...box(l), words: (l.words || []).map((w) => ({ text: w.text, ...box(w), chars: (w.chars || []).map((ch) => ({ text: ch.text, ...box(ch) })) })), src: 'ocr' }));
 }
 
 // Margin lines read from pixels: page.ocr when the OCR feature has read the
@@ -549,8 +551,13 @@ async function printedAt(ctx, page, c) {
   const lines = await ocrArea(ctx, page, r);
   const want = parseNumbering(c.text, true);
   for (const l of lines) {
-    for (const cand of ocrCands(page, -1, l)) if (cand.kind === want.kind && cand.value === want.value && cand.of === want.of && cand.fam === want.fam) return { x: cand.x, y: cand.y, w: cand.w, h: cand.h };
+    for (const cand of ocrCands(page, -1, l)) if (cand.kind === want.kind && cand.value === want.value && cand.of === want.of && cand.fam === want.fam) return { x: cand.x, y: cand.y, w: cand.w, h: cand.h, chars: cand.chars };
   }
+  // the same letters and digits, read with extra marks among them (a stamp
+  // read as a period): refused all the same, but for what it is
+  // ponytail: loose key (0/o, 1/l/i alike); it only picks the refusal's wording
+  const key = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace(/0/g, 'o').replace(/[1i|]/g, 'l');
+  if (lines.some((l) => key(l.text).includes(key(c.text)))) return { marks: true };
   return null;
 }
 
@@ -572,21 +579,22 @@ function glyphsUnder(c, glyphs) {
   return { glyphs: mine, visible: vis[0] };
 }
 
-// The same number in the page's hidden text (an OCR layer) elsewhere in the
-// same margin strip, not among the glyphs this candidate takes: erasing the
-// print may leave it in the file's text (Save decides; see removeCandidates).
-// Returns those glyphs.
-function hiddenCopiesElsewhere(page, glyphs, c) {
-  const want = squash(fixOcr(c.text)), mine = new Set(c.glyphs || []), out = [];
+// The same numbering in the page's text elsewhere in the same margin strip,
+// not among the glyphs this candidate takes: read as numbering, so case,
+// spacing and the page word's abbreviation don't matter ("page 3 of 12" is
+// a copy of "Pg. 3 of 12"). Erasing the print may leave it in the file's
+// text (Save decides; see removeCandidates). Returns those glyphs.
+function copiesElsewhere(page, glyphs, c) {
+  const want = parseNumbering(c.text, true), mine = new Set(c.glyphs || []), out = [];
+  if (!want) return out;
+  const same = (n) => n && n.kind === want.kind && n.value === want.value && n.of === want.of && (n.kind === 'page' || n.fam === want.fam);
   const top = c.y + c.h / 2 < page.height / 2;
   for (const seg of glyphSegments(page, glyphs)) {
     if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
-    let flat = '';
-    const at = [];
-    for (let i = 0; i < seg.text.length; i++) if (!/\s/.test(seg.text[i])) (flat += seg.text[i]), at.push(seg.chars[i]);
-    for (let k = flat.indexOf(want); k >= 0; k = flat.indexOf(want, k + 1)) {
-      const gs = at.slice(k, k + want.length);
-      if (gs.every((g) => g && g.tr % 4 === 3) && gs.some((g) => !mine.has(g))) out.push(...gs.filter((g) => !mine.has(g)));
+    for (const [i, j] of spansOf(seg.text, true)) {
+      if (!same(parseNumbering(seg.text.slice(i, j), true))) continue;
+      const gs = [...new Set(seg.chars.slice(i, j).filter(Boolean))];
+      if (gs.length && !gs.some((g) => mine.has(g))) out.push(...gs);
     }
   }
   return out;
@@ -594,9 +602,9 @@ function hiddenCopiesElsewhere(page, glyphs, c) {
 
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
 // `glyphsOf(page)` gives (and caches) a page's glyphs. c.glyphs are the
-// number's own glyphs in the page's text, c.copies other glyphs of it (text
-// over a pixel find that couldn't be matched, a hidden copy elsewhere in the
-// strip): whether Save drops them is asked of Save when removing.
+// number's own glyphs in the page's text, c.copies the same numbering
+// elsewhere in the strip, c.over text over a pixel find that doesn't spell
+// it: whether Save drops them is asked of Save when removing.
 export async function checkCandidate(ctx, c, glyphsOf, signal) {
   const page = c.pg;
   if (c.snap.layers !== page.layers || c.snap.objects !== page.objects) return void (c.why = 'the page changed');
@@ -617,22 +625,23 @@ export async function checkCandidate(ctx, c, glyphsOf, signal) {
         const x0 = Math.min(...c.glyphs.map((g) => g.core.x0)), y0 = Math.min(...c.glyphs.map((g) => g.core.y0));
         Object.assign(c, { src: 'text', x: x0, y: y0, w: Math.max(...c.glyphs.map((g) => g.core.x1)) - x0, h: Math.max(...c.glyphs.map((g) => g.core.y1)) - y0 });
       }
-    } else if (under?.overlaps) c.copies = under.touching;
+    } else if (under?.overlaps) c.over = under.touching; // never Save's to drop (see removeCandidates)
   }
   if (c.src === 'hidden' || c.src === 'model') {
     const at = await printedAt(ctx, page, c);
     if (signal?.aborted) return;
     if (!at) return refuse("the printed text here doesn't match");
+    if (at.marks) return refuse('other marks are next to the number');
     // the fill starts from the print alone; a text layer's boxes only say
     // which hidden text Save should drop (checked against the fill)
-    Object.assign(c, { layerBox: { x: c.x, y: c.y, w: c.w, h: c.h }, x: at.x, y: at.y, w: at.w, h: at.h, glyphsBox: true });
+    Object.assign(c, { layerBox: { x: c.x, y: c.y, w: c.w, h: c.h }, x: at.x, y: at.y, w: at.w, h: at.h, chars: at.chars, glyphsBox: true });
   }
   const plan = c.src === 'text' ? vectorPlan(page, c, await glyphsOf(page)) : await rasterPlan(page, c);
   if (signal?.aborted) return;
   if (plan.reach) c.reach = plan.reach;
   if (plan.why) return refuse(plan.why);
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
-  if (plan.kind === 'raster' && page.source.type === 'pdf') c.copies = [...(c.copies || []), ...hiddenCopiesElsewhere(page, await glyphsOf(page), c)];
+  if (page.source.type === 'pdf') c.copies = copiesElsewhere(page, await glyphsOf(page), c);
   c.exact = true;
   c.plan = plan;
   c.why = null;

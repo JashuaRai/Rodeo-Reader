@@ -1351,6 +1351,8 @@ function keepGlyphs(src, op, { keep, blanks }) {
 // live there); those forms get a copy private to this page.
 // Returns the operator indices (as textOpBoxes numbers them) of the text-show
 // operators it removed whole.
+// (the count rewriteContent's warning gives: what a save will leave in a page's text)
+export const LEFT_IN_TEXT = /(\d+) erased characters? (?:is|are) in content Save couldn't rewrite/;
 async function rewriteContent(out, pg, page, st) {
   const ctx = out.context;
   const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance or {keep, blanks})
