@@ -1,4 +1,5 @@
 // One import per feature, sorted. (merge=union in .gitattributes: parallel branches each add a line)
+import './combine.js';
 import './gotopage.js';
 import './ocr.js';
 import './organize.js';
