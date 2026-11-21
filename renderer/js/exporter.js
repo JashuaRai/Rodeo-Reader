@@ -860,6 +860,8 @@ export async function editedArea(page, R, s, { base = null, objects = false } = 
   };
   const alpha = draw(makeCanvas(W, H));
   const area = { R, s, W, H, base, now: draw(withBase()), K: coverMask(alpha, W, H) };
+  // (which sides of the area are the page's own edges)
+  area.edges = { left: R.x <= 0, top: R.y <= 0, right: R.x + R.w >= page.width - 1e-6, bottom: R.y + R.h >= page.height - 1e-6 };
   // with objects: whether a glyph looks as before is a question about the
   // pixel edits alone (a Text-tool edit's patch counts, whatever its new text
   // paints over it), and what objects cover goes by their coverage alone
@@ -989,10 +991,15 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
   // however small the glyph; what is left is its own, maybe nothing)
   if (ink.length) {
     const c0 = typeof paper === 'function' ? null : paper;
+    const e = area.edges || {};
     const inky = (x, y) => {
-      if (x < 0 || x >= W || y < 0 || y >= H) return true;
+      if (x < 0) return !!e.left;
+      if (x >= W) return !!e.right;
+      if (y < 0) return !!e.top;
+      if (y >= H) return !!e.bottom;
+      // (darker than the paper: a rule is ink on it, never lighter)
       const i = (y * W + x) * 4, c = c0 || paper(x, y);
-      return Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24;
+      return base[i] * 0.299 + base[i + 1] * 0.587 + base[i + 2] * 0.114 < c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114 - 24;
     };
     const E = Math.max(3, Math.round(0.5 * (y1 - y0)));
     const rows = new Set(), cols = new Set();
@@ -1229,8 +1236,11 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   if (!ops.length) return out;
   // the region: every glyph looked at, at up to ~16 Mpx
   const all = ops.flatMap((o) => o.ink.filter((_, j) => o.look[j]));
-  const x0 = Math.max(0, Math.min(...all.map((g) => g.x0))), y0 = Math.max(0, Math.min(...all.map((g) => g.y0)));
-  const R = { x: x0, y: y0, w: Math.min(page.width, Math.max(...all.map((g) => g.x1))) - x0, h: Math.min(page.height, Math.max(...all.map((g) => g.y1))) - y0 };
+  // (with room around for telling a rule from a glyph: scanInk looks half a
+  // glyph's height past its box)
+  const m = 0.6 * Math.max(...ops.flatMap((o) => o.core.map((g) => g.y1 - g.y0)));
+  const x0 = Math.max(0, Math.min(...all.map((g) => g.x0)) - m), y0 = Math.max(0, Math.min(...all.map((g) => g.y0)) - m);
+  const R = { x: x0, y: y0, w: Math.min(page.width, Math.max(...all.map((g) => g.x1)) + m) - x0, h: Math.min(page.height, Math.max(...all.map((g) => g.y1)) + m) - y0 };
   if (R.w <= 0 || R.h <= 0) return out;
   const s = Math.min(Math.max(2, page.workScale), Math.sqrt(16e6 / (R.w * R.h)));
   // (on the page's pixel grid at that scale, as layers are: none is resampled)
@@ -1312,7 +1322,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
         const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
         // (very little ink of its own, a rule taken out: undecided, it goes
         // as the nearest decided glyph of its word does)
-        if (!Mx.box && Mx.length < 12) return 'small';
+            if (!Mx.box && Mx.length < 12) return 'small';
         if (inkGone(area, Mx, GONE_OCR, null, { expected: ex })) return true;
         if (ex || !(o.paper.d >= 0.03)) return false;
         return looksLikePaper(area, Mx.inBox || Mx, o.paper);
