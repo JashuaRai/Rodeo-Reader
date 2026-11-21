@@ -543,5 +543,14 @@
     3
    ]
   ]
+ },
+ {
+  "name": "adjacent baselines, a big hit on each",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
  }
 ]

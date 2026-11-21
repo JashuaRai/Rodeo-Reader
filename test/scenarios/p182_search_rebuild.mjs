@@ -130,7 +130,12 @@ export default async ({ launch }) => {
     const t = await launch('test/fixtures/search_layouts.pdf');
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', 'FINDME');
-    await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.total >= 12 && s.last.done && s.done; });
+    await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.total >= 15 && s.last.done && s.done; });
+    // page 26: a 32 pt and a 10 pt hit on one line, a 32 pt hit 14 pt below
+    // (half the big size from the big one, not from the small one): that one last
+    const adj = await t.eval(async () => (await window.__ls.search.geometry(25)).map((g) => Math.round(Math.min(g.quads[0][0], g.quads[0][6]))));
+    console.log('4. page 26', JSON.stringify(adj));
+    assert(JSON.stringify(adj) === '[260,535,62]', 'adjacent baselines: listed at x ' + JSON.stringify(adj) + '; want 260, 535, 62');
     for (const pi of [23, 24]) {
       const order = await t.eval(async (pi) => (await window.__ls.search.geometry(pi)).map((g) => {
         const q = g.quads[0];

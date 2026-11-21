@@ -326,6 +326,15 @@ row(350, 650, 'FINDME right', size=11)
 row(62, 650, 'FINDME left', size=32)
 c.showPage()
 
+# ---------- the round-7 review's layout ----------
+# a 32 pt and a 10 pt hit on one baseline, a 32 pt hit 14 pt below it (within
+# half the big size, not within half the small one): two lines
+start('adjacent baselines, a big hit on each', ('FINDME', 3))
+row(260, 650, 'FINDME heading', size=32)
+row(535, 650, 'FINDME caption', size=10)
+row(62, 636, 'FINDME', size=32)
+c.showPage()
+
 c.save()
 
 # only what must be found (counts >= 1); the reviewer's 0s were joins across cells or fields
