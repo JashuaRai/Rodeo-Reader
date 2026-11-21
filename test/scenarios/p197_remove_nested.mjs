@@ -1,7 +1,6 @@
-// Page numbers drawn inside a form inside a form: Save can't drop that text,
-// so after Remove they are covered on the page but counted (and told) as
-// still present as hidden text, never as removed. The saved file indeed
-// still has their text; Export Flattened PDF has none.
+// Page numbers drawn inside a form inside a form: Save rewrites forms nested
+// up to four deep, so they are removed, and the count is Save's own answer:
+// the saved file has no number left, and keeps the body text.
 import { pdftext } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 // tick every series listed under "Looks like page numbering"
@@ -33,13 +32,13 @@ export default async ({ launch, OUT }) => {
   const r = await t.eval(() => window.__ls.pnLastRemove);
   const toast = await t.eval(() => document.getElementById('toast').textContent);
   console.log(r, toast);
-  assert(r.removed === 0 && r.textStays === 3, 'counts: ' + JSON.stringify(r));
-  assert(/Removed 0 page numbers\./.test(toast) && /3 numbers are erased on the page but still present as text; Export Flattened PDF removes them/.test(toast), 'toast: ' + toast);
+  assert(r.removed === 3 && r.textStays === 0, 'counts: ' + JSON.stringify(r));
+  assert(/Removed 3 page numbers\./.test(toast) && !/still present/.test(toast), 'toast: ' + toast);
   const out = OUT + 'p197.pdf', flat = OUT + 'p197_flat.pdf';
   await t.save(out);
   await t.save(flat, true);
   const txt = pdftext(out).split('\f');
-  assert([1, 2, 3].every((p) => txt[p - 1].includes(`Page ${p} of 3`) && txt[p - 1].includes(`Body text of page ${p}`)), 'the hidden text should still be there (as reported)');
+  assert([1, 2, 3].every((p) => !txt[p - 1].includes(`Page ${p} of 3`) && txt[p - 1].includes(`Body text of page ${p}`)), 'the numbers should be gone from the text (as reported), the body kept');
   assert(!/Page \d of 3/.test(pdftext(flat)), 'flattened export still has the numbers');
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   console.log('p197 ok');

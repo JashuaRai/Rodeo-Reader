@@ -1,4 +1,5 @@
-// Header & Footer never places a stamp over a link or form field, nor close
+// Header & Footer never places a stamp over a form field or a link that paints
+// (one with an appearance), nor close
 // enough that Save's padded area for it reaches one (Save would flatten it):
 // those pages get no stamp there, the dialog says how many and
 // why, the preview outlines it in red, and the saved file keeps every
@@ -15,7 +16,20 @@ const set = (t, k, v) => t.eval(([k, v]) => {
 
 export default async ({ launch, OUT }) => {
   // (pn4_stampgap: a field ending 2.4 pt left of the stamp's layout box, inside what Save flattens against)
-  for (const name of ['pn3_annot', 'pn3_widget', 'pn2_linkap', 'pn4_stampgap']) {
+  // a link that paints nothing (pn3_annot: no appearance) is never baked by Save: it doesn't block
+  {
+    const t = await launch('test/fixtures/pn3_annot.pdf');
+    const before = annots('test/fixtures/pn3_annot.pdf');
+    await t.eval(() => window.__ls.features.pagenumbers.applySet({ slots: { bc: 'Footer {page}' }, margins: { top: 0.5, bottom: 0.45, left: 0.75, right: 0.75 } }));
+    await t.idle();
+    const placed = await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.filter((o) => o.tag).length).join());
+    const out = OUT + 'p206_pn3_annot_link.pdf';
+    await t.save(out);
+    assert(placed === '1,1,1' && annots(out).join() === before.join(), `a link that paints nothing blocked a stamp, or was lost: ${placed} ${annots(out)}`);
+    assert(!t.errors().length, `pn3_annot: console errors: ${t.errors().join('\n')}`);
+    await t.close();
+  }
+  for (const name of ['pn3_widget', 'pn2_linkap', 'pn4_stampgap']) {
     const t = await launch(`test/fixtures/${name}.pdf`);
     const before = annots(`test/fixtures/${name}.pdf`);
     await t.eval(() => window.__ls.run('hf.dialog'));

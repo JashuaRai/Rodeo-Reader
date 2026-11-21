@@ -1,8 +1,9 @@
 // Remove Page Numbers refuses or reports what it can't do exactly:
 // - a stale invisible OCR layer ("Page N of 3") over printed "DOSE 5MG": the
 //   pixels don't read as that number, so nothing is offered, the dose stays;
-// - a page number in a form painted twice: Save keeps that text, so it is
-//   reported as covered but still present, never as removed;
+// - a page number in a form painted twice (footer and body): Save rewrites a
+//   copy for the edited use, so the footer number goes from the text and the
+//   body copy stays, and the count says so;
 // - a page number whose patch would touch a link: refused, the link stays.
 import { pdftext, py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -60,9 +61,9 @@ export default async ({ launch, OUT }) => {
   let out = await finish(t, OUT, 'repeat');
   const r = await t.eval(() => window.__ls.pnLastRemove);
   const toast = await t.eval(() => document.getElementById('toast').textContent);
-  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are erased on the page but still present as text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
+  assert(r.removed === 3 && r.textStays === 0 && /Removed 3 page numbers/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
   const pages = pdftext(out).split('\f');
-  for (let p = 1; p <= 3; p++) assert((pages[p - 1].match(new RegExp(`Page ${p} of 3`, 'g')) || []).length === 2, `repeat p${p}: the text was reported as kept, and should be`);
+  for (let p = 1; p <= 3; p++) assert((pages[p - 1].match(new RegExp(`Page ${p} of 3`, 'g')) || []).length === 1, `repeat p${p}: the footer number should be gone and the body copy kept`);
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
 

@@ -4,6 +4,8 @@
 // - an OCR text layer 120 pt away from the printed number it reads: the
 //   print can be erased, but the number stays in the file's text, so it is
 //   reported as still present, never as removed;
+// - a pale rule and an OCR layer 2 pt off the print: the counts are Save's
+//   own answer and match the saved file page by page;
 // - ticking, unticking and re-ticking a checked series, then ticking another:
 //   the other one's checks still run, and Remove reflects the ticked items.
 import { pdftext } from '../pdfcheck.mjs';
@@ -70,6 +72,25 @@ export default async ({ launch, OUT }) => {
   const kept = pdftext(out).split('\f').slice(0, 3).filter((x, i) => x.includes(`Page ${i + 1} of 3`)).length;
   console.log('shifted', r, toast, 'still in the text:', kept);
   assert(r.removed === 0 && r.textStays === 3 && kept === 3 && /still present as text/.test(toast), 'shifted layer: ' + JSON.stringify(r) + ' ' + toast);
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  await t.close();
+
+  // a pale rule and an OCR layer 2 pt off the print: what is reported is what
+  // the saved file holds, page by page (Save's own answer, not a guess)
+  t = await launch('test/fixtures/pn4_pale.pdf');
+  await open(t);
+  await tick(t, '“Page 1 of 3”');
+  const its = await items(t);
+  await t.win.click('#modal-root .modal-actions .btn.primary');
+  await t.idle();
+  const rp = await t.eval(() => window.__ls.pnLastRemove);
+  const outp = OUT + 'p207_pale.pdf';
+  await t.save(outp);
+  // (these scans carry no other text: a page's text is what is left of its number)
+  const left = pdftext(outp).split('\f').slice(0, 3).map((x) => x.replace(/\s+/g, ''));
+  const wholly = left.filter((x) => !x).length, removable = its.filter((c) => c.exact).length;
+  console.log('pale', rp, 'left in the text:', left);
+  assert(rp.removed === wholly && rp.removed + rp.textStays === removable, `pale: reported ${JSON.stringify(rp)}, text left ${JSON.stringify(left)}`);
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
 
