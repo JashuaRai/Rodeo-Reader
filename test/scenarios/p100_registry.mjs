@@ -1,6 +1,7 @@
 // Feature registry: menu merge and validation, feature commands and arguments, dialogs,
 // exact event sequences, overlay painter, sidebar tab, host.feat round trip.
 // (view-visible / view-hidden / page-current / pages-changed are tested by the performance scenario.)
+import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { gsRender, pixels } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -233,6 +234,13 @@ export default async ({ launch, OUT }) => {
   same(await nameOf(), 'OK', 'shift+Tab wraps to the end');
   await t.win.keyboard.press('Escape');
   await t.win.waitForTimeout(100);
+  // the wrap lands on a radio group's checked button, as the browser's Tab would
+  await t.eval(() => { window.__ls.features.modal({ title: 'Radios', body: '<input type="radio" name="r" data-n="r1"><input type="radio" name="r" data-n="r2" checked><input data-n="txt">', buttons: [] }).then((v) => (window.__mres = v)); });
+  await t.eval(() => document.querySelector('#modal-root [data-n=txt]').focus());
+  await t.win.keyboard.press('Tab');
+  same(await nameOf(), 'r2', 'Tab wraps to the checked radio');
+  await t.win.keyboard.press('Escape');
+  await t.win.waitForTimeout(100);
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   // drawing on the signature pad leaves focus outside any field: Escape still closes the
@@ -410,7 +418,7 @@ export default async ({ launch, OUT }) => {
     const g = c.getContext('2d');
     g.fillStyle = '#d00';
     g.fillRect(0, 0, 80, 80);
-    return window.__ls.features.addImageObject(c, 80, 80, { page: window.__ls.doc.pages[i], x, y }).id;
+    return window.__ls.features.addImageObject(c, 80, 80, { page: window.__ls.doc.pages[i], x, y }).then((o) => o.id);
   }, [blank, x, y]);
   await opCheck('add an image', () => addSquare(60, 60));
   await t.tool('marquee');
@@ -654,7 +662,7 @@ export default async ({ launch, OUT }) => {
     const g = c.getContext('2d');
     g.fillStyle = '#d00';
     g.fillRect(0, 0, 80, 80);
-    return window.__ls.features.addImageObject(c, 80, 80, { page: window.__ls.doc.pages[i], x, y }).id;
+    return window.__ls.features.addImageObject(c, 80, 80, { page: window.__ls.doc.pages[i], x, y }).then((o) => o.id);
   }, [i, x, y]);
   await addSquareOn(dp, 300, 100);
   await t.idle();
@@ -785,7 +793,7 @@ export default async ({ launch, OUT }) => {
     await hold(true);
     await t.move(dp, 140, 340);
     await t.win.mouse.down();
-    same(await t.eval(() => [window.__ls._held().waiting, document.getElementById('viewport').style.cursor, !!window.__ls.drag]), [true, 'wait', false], 'a provisional drag waits for a busy queue');
+    same(await t.eval(() => [window.__ls._held().waiting, getComputedStyle(document.querySelector('.page')).cursor, !!window.__ls.drag]), [true, 'wait', false], 'a provisional drag waits for a busy queue');
     await t.move(dp, 160, 360);
     await release();
     await t.win.waitForFunction(() => !!window.__ls.drag);
@@ -970,6 +978,211 @@ export default async ({ launch, OUT }) => {
     await t.win.waitForFunction((n) => window.__ls.doc?.name === n, docName);
     await t.idle();
     await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+    await t.tool('move');
+  }
+  // invariant 1: opening the text editor is an edit too. A queued edit lands first, so
+  // Cancel Text only rolls back the text edit.
+  {
+    await t.tool('move');
+    await t.eval(() => window.__ls.selectObject(null));
+    const o = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.kind === 'text'); return [o.x + o.w / 2, o.y + o.h / 2]; }, dp);
+    const before = await st(dp);
+    await t.eval((i) => {
+      const ls = window.__ls;
+      ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => {
+        const p = ls.doc.pages[i];
+        ls.features.history().push();
+        p.layers = [...p.layers, { kind: 'patch', id: 'p100-slow', x: 0, y: 0, w: 1, h: 1, canvas: document.createElement('canvas') }];
+      }));
+    }, dp);
+    const c = await t.pt(dp, o[0], o[1]);
+    await t.win.mouse.dblclick(c.x, c.y);
+    await t.win.waitForTimeout(150);
+    await release();
+    await t.idle();
+    assert(await t.eval(() => !!document.querySelector('.text-editor')), 'the editor did not open after the queued edit');
+    await t.win.click('#panel [data-pcmd=textCancel]');
+    await t.idle();
+    const after = await st(dp);
+    same([after.undo - before.undo, await t.eval((i) => window.__ls.doc.pages[i].layers.some((l) => l.id === 'p100-slow'), dp)], [1, true], 'Cancel Text after a queued edit keeps that edit');
+  }
+  // a waiting resize is dropped by a scroll or a zoom, never started against a moved handle
+  for (const how of ['scroll', 'zoom']) {
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+    await t.tool('move');
+    const [x, y] = await sqCenter();
+    await t.click(dp, x, y); // select the square: its handles show
+    const before = await st(dp);
+    const w0 = await t.eval(([i, id]) => window.__ls.doc.pages[i].objects.find((o) => o.id === id).w, [dp, sqId]);
+    await hold(false);
+    const a = await handleAt('se');
+    await t.win.mouse.move(a.x, a.y);
+    await t.win.mouse.down();
+    assert(await t.eval(() => window.__ls._held().waiting), how + ': resize not waiting');
+    same(await t.eval(() => getComputedStyle(document.querySelector('.page [data-h=se]')).cursor), 'wait', 'the wait cursor over a handle');
+    if (how === 'scroll') await t.eval(() => (document.getElementById('viewport').scrollTop += 50));
+    else {
+      await t.win.keyboard.down('Meta');
+      await t.win.mouse.wheel(0, -60);
+      await t.win.keyboard.up('Meta');
+    }
+    await t.win.waitForTimeout(100);
+    await release();
+    await t.idle();
+    await t.win.mouse.move(a.x + 10, a.y + 10, { steps: 3 });
+    await t.win.mouse.up();
+    await t.idle();
+    const after = await st(dp);
+    same([after.undo - before.undo, await t.eval(([i, id]) => window.__ls.doc.pages[i].objects.find((o) => o.id === id).w, [dp, sqId])], [0, w0], 'a waiting resize after a ' + how);
+    await t.eval(() => window.__ls.run('zoomFit'));
+    await t.idle();
+  }
+  // a waiting selection drag whose selection a queued edit replaced, or with Space pressed
+  // meanwhile, or whose release we never saw: dropped
+  await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+  await t.idle();
+  for (const how of ['selection replaced', 'space', 'missed release']) {
+    await t.eval(() => window.__ls.selectObject(null));
+    await t.tool('marquee');
+    await t.drag(dp, [[100, 300], [180, 380]]);
+    const before = await st(dp);
+    await t.eval(([i, how]) => {
+      const ls = window.__ls;
+      ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => {
+        if (how === 'selection replaced') ls.sel = { ...ls.sel }; // same mask, a new selection
+      }));
+    }, [dp, how]);
+    await t.move(dp, 140, 340);
+    await t.win.mouse.down();
+    assert(await t.eval(() => window.__ls._held().waiting), how + ': not waiting');
+    if (how === 'space') await t.win.keyboard.down('Space');
+    if (how === 'missed release') {
+      await t.eval(() => document.getElementById('viewport').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: window.__pid, buttons: 0, clientX: 10, clientY: 10 })));
+      same(await t.eval(() => window.__ls._held().waiting), false, 'a missed release drops the wait at once');
+    }
+    await release();
+    await t.idle();
+    await t.move(dp, 160, 360);
+    await t.move(dp, 180, 380);
+    same([await dragOn(), (await st(dp)).undo - before.undo], [false, 0], 'waiting selection drag: ' + how);
+    if (how === 'space') await t.win.keyboard.up('Space');
+    await t.win.mouse.up();
+    await t.idle();
+  }
+  // Escape while drawing a marquee keeps the selected object
+  {
+    await t.tool('move');
+    const [x, y] = await sqCenter();
+    await t.click(dp, x, y);
+    const sel = await t.eval(() => window.__ls.selObj?.id);
+    assert(sel, 'nothing selected');
+    await t.tool('marquee');
+    await t.move(dp, 420, 420);
+    await t.win.mouse.down();
+    await t.move(dp, 460, 460);
+    await t.win.keyboard.press('Escape');
+    await t.win.mouse.up();
+    await t.idle();
+    same(await t.eval(() => window.__ls.selObj?.id), sel, 'Escape on a marquee keeps the selected object');
+  }
+  // a panel button pressed by another pointer during a drag is refused
+  {
+    await t.tool('move');
+    const before = await st(dp);
+    const [sx, sy] = await pressSquare();
+    await t.move(dp, sx + 20, sy + 20);
+    await t.eval(() => document.querySelector('#panel [data-pcmd=objDelete]')?.click());
+    await t.idle();
+    same([await dragOn(), (await st(dp)).objs], [true, before.objs], 'panel Delete during a drag');
+    await endMouse(false);
+    same((await st(dp)).undo - before.undo, 1, 'the drag committed once');
+  }
+  // invariant 2: a stroke or marquee on a page that a queued Delete Page removes is dropped
+  for (const tool of ['heal', 'marquee']) {
+    await t.eval(() => window.__ls.run('blankPage'));
+    await t.idle();
+    const gone = await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current));
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), gone);
+    await t.idle();
+    const before = await t.eval(() => [window.__ls.history.undoStack.length, window.__ls.doc.pages.length]);
+    await hold(false);
+    await t.eval(() => window.__ls.run('deletePage')); // queued behind the hold
+    await t.tool(tool);
+    await t.move(gone, 200, 200);
+    await t.win.mouse.down();
+    await t.move(gone, 260, 240);
+    await t.move(gone, 300, 280);
+    await release();
+    await t.win.waitForFunction((n) => window.__ls.doc.pages.length === n - 1, before[1]);
+    await t.idle();
+    await t.win.mouse.up();
+    await t.idle();
+    // (only the delete's undo step; no selection pointing at the removed page)
+    const after = await t.eval(() => [window.__ls.history.undoStack.length, window.__ls.doc.pages.length, !window.__ls.sel || window.__ls.doc.pages.includes(window.__ls.sel.page)]);
+    same(after, [before[0] + 1, before[1] - 1, true], tool + ' on a page that a queued Delete Page removed');
+    await t.eval(() => window.__ls.run('undo')); // the page back
+    await t.idle();
+    await t.eval(() => window.__ls.run('undo')); // and the blank page gone
+    await t.idle();
+  }
+  // a queued edit whose page is gone when its turn comes is skipped, with a note
+  {
+    await t.eval(() => window.__ls.run('blankPage'));
+    await t.idle();
+    const n0 = await t.eval(() => [window.__ls.history.undoStack.length, window.__ls.doc.pages.length]);
+    await hold(false);
+    await t.eval(() => { const ls = window.__ls, p = ls.current; ls.run('deletePage'); ls.features.mutate(() => { ls.features.history().push(); p.objects = [...p.objects]; }); });
+    await t.eval(() => {
+      const ls = window.__ls, p = ls.current;
+      window.__ls.features.addImageObject(document.createElement('canvas'), 5, 5, { page: p, x: 5, y: 5 }).then((o) => (window.__added = o ?? null));
+    });
+    await release();
+    await t.idle();
+    same([await t.eval(() => window.__added), (await t.eval(() => window.__ls.history.undoStack.length)) - n0[0], /page was removed/.test(await t.eval(() => document.getElementById('toast').textContent))], [null, 2, true], 'a queued edit for a removed page is skipped');
+    await t.eval(() => window.__ls.run('undo'));
+    await t.idle();
+    await t.eval(() => window.__ls.run('undo'));
+    await t.idle();
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+  }
+  // a password-protected external open: its prompt waits for a live stroke and for an open
+  // dialog, and the load itself starts only when nothing is live
+  {
+    const pw = TMP + 'p100_pw.pdf';
+    execFileSync('qpdf', ['--encrypt', 'user', 'owner', '256', '--', new URL('../fixtures/word_letter.pdf', import.meta.url).pathname, pw]);
+    const openPw = () => t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), pw);
+    const before = await st(dp);
+    await gateLoad();
+    await openPw();
+    await t.win.waitForTimeout(300);
+    await t.tool('heal');
+    await t.move(dp, 380, 590);
+    await t.win.mouse.down();
+    await t.move(dp, 420, 590);
+    await openLoad();
+    await t.win.waitForTimeout(800);
+    same([await modalOpen(), await dragOn()], [0, true], 'the password prompt waits for a live stroke');
+    await t.move(dp, 460, 590);
+    await t.win.mouse.up();
+    await t.win.waitForSelector('#modal-root input[type=password]');
+    same((await st(dp)).undo - before.undo, 1, 'the stroke landed');
+    await t.win.click('#modal-root [data-x]');
+    await t.idle();
+    // the other order: typing in a feature dialog when the file arrives
+    await gateLoad();
+    await openPw();
+    await t.win.waitForTimeout(300);
+    await t.eval(() => { window.__ls.features.modal({ title: 'Typing', body: '<input data-typing>' }); });
+    await t.win.keyboard.type('abc');
+    await openLoad();
+    await t.win.waitForTimeout(800);
+    same(await t.eval(() => [document.querySelectorAll('#modal-root .modal-bg').length, document.querySelector('#modal-root [data-typing]')?.value]), [1, 'abc'], 'the password prompt waits for an open dialog');
+    await t.win.keyboard.press('Escape');
+    await t.win.waitForSelector('#modal-root input[type=password]');
+    await t.win.click('#modal-root [data-x]');
     await t.idle();
     await t.tool('move');
   }
@@ -1189,6 +1402,52 @@ export default async ({ launch, OUT }) => {
   // (the click lands on the dialog's backdrop, which cancels the dialog; the tab never sees it)
   same([await t.eval(() => window.__ls.doc.name), await modalOpen(), await t.eval(() => document.getElementById('titlebar').inert)], ['word_letter.pdf', 0, false], 'a tab click under a dialog');
   await t.eval(() => window.__ls.run('deselect'));
+  // invariant 1: a tab switch waits for the edit queue, so queued edits land in the
+  // document they were made in, with their undo step there
+  {
+    const lens = () => t.eval(() => Object.fromEntries(window.__ls.tabs.filter((x) => x.doc).map((x) => [x.doc.name === 'word_letter.pdf' ? 'src' : 'other', x.history.undoStack.length])));
+    const objs0 = () => t.eval(() => window.__ls.tabs.find((x) => x.doc?.name === 'word_letter.pdf').doc.pages[0].objects.length);
+    const back = async () => {
+      await t.eval(() => window.__ls.run('nextTab'));
+      await t.win.waitForFunction(() => window.__ls.doc?.name === 'word_letter.pdf');
+      await t.idle();
+    };
+    await t.tool('heal');
+    const l0 = await lens();
+    await hold(false);
+    for (const [y, tab] of [[600, true], [650, false]]) {
+      await t.move(0, 100, y);
+      await t.win.mouse.down();
+      await t.move(0, 150, y);
+      await t.move(0, 200, y);
+      await t.win.mouse.up();
+      if (tab) await t.win.keyboard.press('Control+Tab'); // between the two strokes
+    }
+    await release();
+    await t.win.waitForFunction(() => window.__ls.doc?.name !== 'word_letter.pdf');
+    await t.idle();
+    const l1 = await lens();
+    same([l1.src - l0.src, l1.other - l0.other], [2, 0], 'strokes queued around a tab switch: undo steps per document');
+    await back();
+    // a signature stamped behind a queued tab switch: the stamp and its undo step in the source
+    const n0 = await objs0();
+    await t.eval(() => window.__ls.setTool('sign'));
+    await hold(false);
+    await t.win.keyboard.press('Control+Tab');
+    const sp = await t.pt(0, 300, 300);
+    await t.win.mouse.click(sp.x, sp.y);
+    await release();
+    await t.win.waitForFunction(() => window.__ls.doc?.name !== 'word_letter.pdf');
+    await t.idle();
+    const l2 = await lens();
+    same([l2.src - l1.src, l2.other - l1.other, (await objs0()) - n0, await t.eval(() => !window.__ls.selObj || window.__ls.doc.pages.includes(window.__ls.selObj.page))], [1, 0, 1, true], 'a signature stamped behind a queued tab switch');
+    await back();
+    for (let i = 0; i < 3; i++) {
+      await t.eval(() => window.__ls.run('undo'));
+      await t.idle();
+    }
+    await t.tool('move');
+  }
   // only the drag's own pointer can carry it: a pen hovering over the other tab changes nothing
   await t.tool('marquee');
   await t.drag(0, [[400, 100], [480, 160]]);
@@ -1373,7 +1632,7 @@ export default async ({ launch, OUT }) => {
   await t.eval(() => window.__ls.features.registerFeature({ id: 'p100resend' })); // resends the real list
   await waitMenu('View', 'Go to Page…');
 
-  const errs = t.errors();
+  const errs = t.errors().filter((e) => !/No password given/.test(e)); // the cancelled password prompts above
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
   console.log('p100 ok');
 };
