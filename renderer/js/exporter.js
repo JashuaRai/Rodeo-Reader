@@ -162,27 +162,8 @@ async function flatPage(out, page, dpi) {
   const pg = out.addPage([page.width * page.ptPerUnit, page.height * page.ptPerUnit]);
   pg.drawImage(img, { x: 0, y: 0, width: pg.getWidth(), height: pg.getHeight() });
   pg.setRotation(degrees(page.userRotation));
+  balancedPages.add(pg.node);
   return pg;
-}
-
-// Functions that add to each output page once its own content is final (the
-// OCR text layer, page numbers). Each is awaited as
-// fn({ out, pg, page, doc, fontCache }): `out` the pdf-lib PDFDocument being
-// written, `pg` its PDFPage for `page` (a model Page of `doc`), `fontCache` a
-// Map shared by every page of this one export, for fonts or other objects a
-// hook embeds once and reuses (key them with the hook's own prefix). A hook may
-// add content streams and resources to `pg`; it runs for flattened pages too.
-// `pg`'s rotation is already set (pg.getRotation()); coordinates are the
-// page's default user space. Content added with pdf-lib's pg.draw* starts from
-// a clean graphics state (pdf-lib wraps the existing content in q/Q).
-// Returns a function that unregisters it.
-const pageHooks = [];
-export function registerPageExportHook(fn) {
-  pageHooks.push(fn);
-  return () => pageHooks.splice(pageHooks.indexOf(fn) >>> 0, 1);
-}
-async function runPageHooks(st, pg, page, doc) {
-  for (const fn of pageHooks) await fn({ out: st.out, pg, page, doc, fontCache: st.fontCache });
 }
 
 const N = (k) => PDFName.of(k);
@@ -568,6 +549,7 @@ async function rewriteContent(out, pg, page) {
   }
   const body = blankShows(s, ops, remove.get(-1), boxes?.shows[0], goneIn(-1));
   pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + body + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
+  balancedPages.add(pg.node);
 
   // forms painted by the page content, in order, as pdf.js numbered them
   if (![...remove.keys()].some((f) => f >= 0)) return removed;
@@ -621,6 +603,110 @@ async function redundantPatch(page, l, removed) {
 
 function addContent(out, pg, ops) {
   if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
+}
+
+// ---------- page export hooks ----------
+// Functions that add to every output page once the whole document is final
+// (the OCR text layer, page numbers). After the pages, the fonts and the
+// catalog are written, each hook is awaited once per output page, in page
+// order, as fn({ out, pg, page, doc, fontCache, sourceTextKept }):
+//   out       the pdf-lib PDFDocument being written (a hook may also change
+//             its catalog or Info dictionary)
+//   pg        the output PDFPage; its rotation is already set, coordinates are
+//             its default user space, and its content leaves a clean graphics
+//             state (content added after it starts from the defaults)
+//   page, doc the model Page it was made from, and the Doc
+//   fontCache one Map for this whole export, for fonts or other objects a hook
+//             embeds once (key them with the hook's own prefix)
+//   sourceTextKept  true when the source page's own text operators are in pg's
+//             content (a copied PDF page); false for flattened pages, the
+//             raster fallback of an encrypted source, and image/blank pages
+// pg has its own /Contents array and /Resources dictionary (not shared with
+// another page, even a second copy of the same source page), so adding to them
+// touches only this page. Returns a function that unregisters the hook.
+const pageHooks = [];
+export function registerPageExportHook(fn) {
+  pageHooks.push(fn);
+  return () => pageHooks.splice(pageHooks.indexOf(fn) >>> 0, 1);
+}
+
+// Pages whose content is known to leave the graphics state as it found it.
+const balancedPages = new WeakSet();
+
+// Depth of q (unmatched by Q) a content stream leaves, and whether it leaves a
+// text object open. Skips strings, comments and inline image data.
+function openState(s) {
+  let depth = 0, inText = false, i = 0;
+  const n = s.length;
+  const isWs = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
+  const isDelim = (c) => '()<>[]{}/%'.includes(String.fromCharCode(c));
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (isWs(c)) { i++; continue; }
+    if (c === 37) { while (i < n && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) i++; continue; } // %
+    if (c === 40) { // ( string )
+      let d = 1;
+      for (i++; i < n && d; i++) {
+        const k = s.charCodeAt(i);
+        if (k === 92) i++;
+        else if (k === 40) d++;
+        else if (k === 41) d--;
+      }
+      continue;
+    }
+    if (c === 60 && s.charCodeAt(i + 1) !== 60) { i = s.indexOf('>', i) + 1 || n; continue; } // <hex>
+    if (isDelim(c)) { i++; if (c === 47) while (i < n && !isWs(s.charCodeAt(i)) && !isDelim(s.charCodeAt(i))) i++; continue; }
+    let j = i;
+    while (j < n && !isWs(s.charCodeAt(j)) && !isDelim(s.charCodeAt(j))) j++;
+    const tok = s.slice(i, j);
+    i = j;
+    if (tok === 'q') depth++;
+    else if (tok === 'Q') depth = Math.max(0, depth - 1);
+    else if (tok === 'BT') inText = true;
+    else if (tok === 'ET') inText = false;
+    else if (tok === 'ID') { // inline image data runs to whitespace EI whitespace
+      const m = /\sEI(?=[\s]|$)/g;
+      m.lastIndex = i + 1;
+      const r = m.exec(s);
+      i = r ? r.index + 3 : n;
+    }
+  }
+  return { depth, inText };
+}
+
+// Make pg's content end in the graphics state it started with: wrap it in
+// q ... Q, closing whatever q or text object it leaves open. The source
+// streams are kept as they are (only read, to count).
+function balanceContent(out, pg) {
+  if (balancedPages.has(pg.node)) return;
+  const ctx = out.context;
+  const refs = pg.node.get(N('Contents'));
+  const list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
+  let tail = '\nQ\n';
+  try {
+    const { depth, inText } = openState(list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n'));
+    tail = (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n';
+  } catch {} // unreadable: the q ... Q wrap alone
+  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream(tail))]));
+  balancedPages.add(pg.node);
+}
+
+// A copied page's /Contents array and /Resources (and the resource
+// subdictionaries anything adds names to) become its own: a source shares them
+// between pages, and two copies of one page share everything.
+const RES_SUBDICTS = ['Font', 'XObject', 'ExtGState', 'Properties', 'ColorSpace', 'Pattern', 'Shading'];
+function unshare(out, pg) {
+  const ctx = out.context, node = pg.node;
+  const c = ctx.lookup(node.get(N('Contents')));
+  if (c instanceof PDFArray) node.set(N('Contents'), ctx.obj(c.asArray()));
+  const res = node.lookupMaybe(N('Resources'), PDFDict);
+  if (!res) return;
+  const own = res.clone(ctx);
+  for (const k of RES_SUBDICTS) {
+    const sub = res.lookupMaybe(N(k), PDFDict);
+    if (sub) own.set(N(k), sub.clone(ctx));
+  }
+  node.set(N('Resources'), own);
 }
 
 const overlaps = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
@@ -1500,7 +1586,7 @@ export async function exportPdf(doc, opts = {}) {
 }
 async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map() };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [] };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1520,7 +1606,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     onProgress?.(i, doc.pages.length);
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      await runPageHooks(st, await flatPage(out, page, dpi), page, doc);
+      st.outPages.push({ pg: await flatPage(out, page, dpi), page, kept: false });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -1528,7 +1614,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        await runPageHooks(st, await flatPage(out, page, 300), page, doc);
+        st.outPages.push({ pg: await flatPage(out, page, 300), page, kept: false });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
@@ -1537,6 +1623,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       out.context.assign(ref, node);
       src.copied.add(page.index);
       pg = PDFPage.of(node, ref, out);
+      unshare(out, pg);
       out.addPage(pg);
       st.pageSrc.set(String(ref), src);
       if (repeat) baked = await separateAnnots(out, pg, st, src);
@@ -1546,6 +1633,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     } else {
       k = page.ptPerUnit;
       pg = out.addPage([page.width * k, page.height * k]);
+      balancedPages.add(pg.node); // (all ours)
       toPdf = (x, y) => [x * k, (page.height - y) * k];
       if (page.source.type === 'image') {
         const { bytes, mime } = page.source;
@@ -1570,7 +1658,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-      await runPageHooks(st, pg, page, doc);
+      st.outPages.push({ pg, page, kept: !!src });
       continue;
     }
     // (the raster survey sets the scale glyph removal works at, and pictures'
@@ -1625,10 +1713,17 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     }
     addContent(out, pg, draw);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-    await runPageHooks(st, pg, page, doc);
+    st.outPages.push({ pg, page, kept: !!src });
   }
   st.text?.finish();
   await finishCatalog(st, doc, flatten);
+  // the one place hooks run: everything else about the file is final
+  if (pageHooks.length) {
+    for (const { pg, page, kept } of st.outPages) {
+      balanceContent(out, pg);
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, sourceTextKept: kept });
+    }
+  }
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;

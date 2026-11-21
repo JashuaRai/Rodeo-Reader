@@ -1,35 +1,97 @@
-// registerPageExportHook: every output page gets each hook once, after its own
-// content is final (edited, unedited and flattened pages), and the hook's
-// content and resources land in the saved file.
-import { qpdfCheck, pdftext } from '../pdfcheck.mjs';
+// registerPageExportHook: one call per output page, in page order, after the
+// catalog is final (PageLabels there, the hook may set Info), with
+// { out, pg, page, doc, fontCache, sourceTextKept }. Two copies of one source
+// page don't share what a hook adds; a source whose content leaves a `q` open
+// (and a cm in force) still gives hooks a clean graphics state.
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { writeFileSync } from 'node:fs';
+import { TMP } from '../tmp.mjs';
+import { qpdfCheck, py, repeatPage } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-export default async ({ launch, OUT }) => {
-  const t = await launch('test/fixtures/text_rotated.pdf');
-  const n = await t.eval(async () => {
-    const { registerPageExportHook } = await import('./js/exporter.js');
-    const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
-    window.__hookSeen = [];
-    window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache }) => {
-      let f = fontCache.get('test:helv');
-      if (!f) fontCache.set('test:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
-      window.__hookSeen.push([doc.pages.indexOf(page), pg.getWidth() > 0, fontCache.size]);
-      pg.drawText('HOOKMARK' + doc.pages.indexOf(page), { x: 5, y: 5, size: 6, font: f });
-    });
-    return window.__ls.doc.pages.length;
+
+const install = (t) => t.eval(async () => {
+  const { registerPageExportHook } = await import('./js/exporter.js');
+  const { StandardFonts, PDFName } = await import('./vendor/pdf-lib.mjs');
+  window.__hookSeen = [];
+  window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache, sourceTextKept }) => {
+    const n = window.__hookSeen.length;
+    let f = fontCache.get('test:helv');
+    if (!f) fontCache.set('test:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
+    window.__hookSeen.push({ i: doc.pages.indexOf(page), at: out.getPages().indexOf(pg), pages: out.getPageCount(), labels: !!out.catalog.get(PDFName.of('PageLabels')), kept: sourceTextKept, cache: fontCache.size });
+    pg.drawText('HOOKMARK' + n + 'X', { x: 5, y: 5, size: 6, font: f });
+    out.setTitle('Hooked title');
   });
-  const a = OUT + 'p130_hook.pdf', b = OUT + 'p130_hook_flat.pdf';
+});
+// per saved page (1-based): its text, and where each HOOKMARK lies
+const marks = (pdf) => py(`import sys,json,pdfplumber
+out=[]
+with pdfplumber.open(sys.argv[1]) as q:
+  for p in q.pages:
+    ws=[w for w in p.extract_words() if w['text'].startswith('HOOKMARK')]
+    out.append([[w['text'],round(w['x0'],1),round(p.height-w['bottom'],1)] for w in ws])
+print(json.dumps(out))`, pdf);
+
+export default async ({ launch, OUT }) => {
+  // 1. repeated page, a blank page, flattened export
+  let t = await launch('test/fixtures/word_letter.pdf');
+  await repeatPage(t, 0);
+  await t.eval(() => window.__ls.run('blankPage'));
+  await t.idle();
+  await install(t);
+  const n = await t.eval(() => window.__ls.doc.pages.length);
+  const a = OUT + 'p130_hook.pdf';
   await t.save(a);
-  const seen = await t.eval(() => window.__hookSeen.splice(0));
-  assert(seen.length === n && seen.every(([i, w, k], j) => i === j && w && k === 1), 'hook calls ' + JSON.stringify(seen));
+  let seen = await t.eval(() => window.__hookSeen.splice(0));
+  console.log(JSON.stringify(seen));
+  assert(seen.length === n, `hook ran ${seen.length} times for ${n} pages`);
+  seen.forEach((s, j) => assert(s.at === j && s.i === j && s.pages === n, 'hook order/page: ' + JSON.stringify(s)));
+  const blank = await t.eval(() => window.__ls.doc.pages.findIndex((p) => p.source.type === 'blank'));
+  seen.forEach((s, j) => assert(s.kept === (j !== blank), `sourceTextKept on page ${j}: ${s.kept}`));
+  assert(seen.every((s) => s.cache === 1), 'fontCache not shared');
   qpdfCheck(a);
-  const txt = pdftext(a);
-  for (let i = 0; i < n; i++) assert(txt.includes('HOOKMARK' + i), 'no hook text on page ' + (i + 1));
-  await t.save(b, true);
-  assert((await t.eval(() => window.__hookSeen.length)) === n, 'hook not run on flattened pages');
-  assert(pdftext(b).includes('HOOKMARK0'), 'no hook text in the flattened file');
+  const m = marks(a);
+  m.forEach((list, j) => assert(list.length === 1 && list[0][0] === `HOOKMARK${j}X`, `page ${j + 1} hook marks: ${JSON.stringify(list)}`));
+  assert(py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);d=p.docinfo
+print(json.dumps(str(d['/Title']) if '/Title' in d else None))`, a) === 'Hooked title', 'Info title set by the hook was lost');
+  await t.save(OUT + 'p130_hook_flat.pdf', true);
+  seen = await t.eval(() => window.__hookSeen.splice(0));
+  assert(seen.length === n && seen.every((s) => s.kept === false), 'flattened pages: ' + JSON.stringify(seen.map((s) => s.kept)));
+  assert(marks(OUT + 'p130_hook_flat.pdf').every((l, j) => l.length === 1 && l[0][0] === `HOOKMARK${j}X`), 'flattened marks');
   await t.eval(() => { window.__unhook(); window.__hookSeen = []; });
   await t.save(OUT + 'p130_nohook.pdf');
   assert((await t.eval(() => window.__hookSeen.length)) === 0, 'unregistered hook still ran');
   assert(!t.errors().length, 'console: ' + t.errors().join('\n'));
-  console.log('ok', n, 'pages');
+  await t.close();
+
+  // 2. the catalog is final when hooks run (this file has PageLabels)
+  t = await launch('test/fixtures/struct_forms.pdf');
+  await install(t);
+  await t.save(OUT + 'p130_labels.pdf');
+  seen = await t.eval(() => window.__hookSeen.splice(0));
+  assert(seen.length && seen.every((s) => s.labels), 'hooks ran before the catalog was final: ' + JSON.stringify(seen));
+  await t.close();
+
+  // 3. a source page whose content leaves `q ... cm` open
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const p = d.addPage([400, 400]);
+  p.node.set(d.context.obj('Resources'), d.context.obj({ Font: { F1: font.ref } }));
+  // (as an indirect array of two streams, which two copies of the page share)
+  const parts = ['1 0 0 1 200 250 cm q 0.5 0 0 0.5 0 0 cm', 'BT /F1 12 Tf 10 10 Td (Shifted) Tj ET'].map((c) => d.context.register(d.context.flateStream(c)));
+  p.node.set(d.context.obj('Contents'), d.context.register(d.context.obj(parts)));
+  const src = TMP + 'p130_openq.pdf';
+  writeFileSync(src, await d.save());
+  t = await launch(src);
+  await repeatPage(t, 0);
+  await install(t);
+  const c = OUT + 'p130_openq.pdf';
+  await t.save(c);
+  const both = marks(c);
+  console.log('marks on the open-q pages', JSON.stringify(both));
+  both.forEach((list, j) => {
+    assert(list.length === 1 && list[0][0] === `HOOKMARK${j}X`, `copy ${j + 1} of the page has marks ${JSON.stringify(list)}`);
+    assert(list[0][1] < 10 && list[0][2] < 10, 'hook content shifted by the source page state: ' + JSON.stringify(list));
+  });
+  qpdfCheck(c);
 };
