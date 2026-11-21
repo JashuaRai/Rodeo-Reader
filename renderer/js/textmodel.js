@@ -1,6 +1,6 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, editPage, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
@@ -539,9 +539,13 @@ const colorDist = (a, b) => [1, 3, 5].reduce((s, i) => s + Math.abs(parseInt(a.s
 // The text each show-text op of the edit copy draws (op index -> string).
 async function opGlyphs(page) {
   if (page._lsOpGlyphs) return page._lsOpGlyphs;
-  const p2 = await editPage(page);
+  const { p2, release } = await acquireEdit(page);
   let list = null;
-  await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
+  try {
+    await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
+  } finally {
+    release();
+  }
   const m = new Map();
   if (list) for (let i = 0; i < list.fnArray.length; i++) {
     if (list.fnArray[i] === OPS.showText) m.set(i, (list.argsArray[i]?.[0] || []).map((g) => (g && typeof g === 'object' ? g.unicode || '' : '')).join(''));

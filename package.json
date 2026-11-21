@@ -9,18 +9,21 @@
     "vendor": "node scripts/vendor.mjs",
     "ocr": "swiftc -O native/ocr.swift -o bin/lsocr",
     "start": "npm run vendor && env -u ELECTRON_RUN_AS_NODE electron .",
-    "dist": "npm run vendor && npm run ocr && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
-    "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs"
+    "dist": "npm run vendor && npm run ocr && npm run fonthelper && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
+    "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs",
+    "fonthelper": "swiftc -O native/font.swift -o bin/lsfont"
   },
   "devDependencies": {
     "acorn": "8.19.0",
     "acorn-walk": "8.3.5",
     "electron": "44.9.1",
     "electron-builder": "26.15.3",
+    "harfbuzzjs": "1.6.4",
     "opentype.js": "2.0.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.4.299",
-    "playwright": "1.64.1"
+    "playwright": "1.64.1",
+    "tiny-inflate": "1.0.3"
   },
   "build": {
     "appId": "com.jashua.lassopro",
@@ -39,6 +42,10 @@
       {
         "from": "bin/lsocr",
         "to": "lsocr"
+      },
+      {
+        "from": "bin/lsfont",
+        "to": "lsfont"
       }
     ],
     "mac": {

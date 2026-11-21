@@ -2,5 +2,7 @@
 // (merge=union in .gitattributes: parallel branches each add a line)
 module.exports = [
   require('./ocr.js'),
+  require('./fonts.js'),
   require('./ping.js'),
+  require('./savefile.js'),
 ];
