@@ -1,7 +1,7 @@
 // A page whose content splits an operator across two streams (as some files
 // do and pdf.js reads): adding unrelated text keeps the page's own content
-// byte for byte, and an erase elsewhere on the page rewrites it read as pdf.js
-// reads it (streams back to back), so the split text survives either way.
+// byte for byte, and an erase elsewhere on the page edits only inside the
+// stream that holds the erased word, so the split text survives either way.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
@@ -51,7 +51,7 @@ cs=list(cs) if isinstance(cs,pikepdf.Array) else [cs]
 print(json.dumps([c.read_bytes().decode('latin1') for c in cs]))`, a);
   assert(parts.every((s) => kept.includes(s)), 'the page content was rewritten: ' + JSON.stringify(kept));
 
-  // an erase elsewhere: the content is rewritten, the split Tj still one operator
+  // an erase elsewhere: only the stream holding it is edited, the split Tj stays
   await addPatches(t, 0, [{ x: 66, y: 792 - 600 - 22, w: 140, h: 32 }]);
   const b = OUT + 'p144_erased.pdf';
   await t.save(b);

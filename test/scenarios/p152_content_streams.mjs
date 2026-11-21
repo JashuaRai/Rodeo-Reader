@@ -1,0 +1,93 @@
+// Save never restructures a page's content: streams keep their boundaries
+// (Poppler reads a boundary as white space, pdf.js joins streams back to
+// back: both keep reading the page as before), an edit is made inside the
+// stream that holds it, and replacements go by token span. Cases: a stream
+// that is just `q` before one starting `1 0 0 1 100 0 cm`; a form invoked as
+// `/ABC % comment` + newline + `Do`; an erased word whose operator is split
+// between two streams (not rewritten: reported with its count); a Flate
+// inline image whose compressed bytes hold " EI zzzzz Q Q Q Q " (a hook's
+// output stays where the hook put it).
+import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
+import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
+import { TMP } from '../tmp.mjs';
+import { qpdfCheck, py, addPatches } from '../pdfcheck.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const pageText = (pdf, n) => execFileSync('pdftotext', ['-f', String(n), '-l', String(n), '-raw', pdf, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+
+export default async ({ launch, OUT }) => {
+  const d = await PDFDocument.create();
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const res = (extra = {}) => d.context.obj({ Font: { F1: font.ref }, ...extra });
+  const page = (parts, xo) => {
+    const p = d.addPage([612, 792]);
+    p.node.set(PDFName.of('Resources'), res(xo ? { XObject: xo } : {}));
+    p.node.set(PDFName.of('Contents'), d.context.obj(parts.map((c) => d.context.register(d.context.stream(c)))));
+  };
+  // 1. `q` alone, then a stream starting with a number
+  page(['q', '1 0 0 1 100 0 cm BT /F1 20 Tf 0 600 Td (KEEPTEXT) Tj ET BT /F1 20 Tf 0 500 Td (ERASETHIS) Tj ET Q']);
+  // 2. a form invoked with a comment between its name and Do
+  const form = d.context.register(d.context.flateStream('0 g 70 100 160 30 re f BT 3 Tr /F1 20 Tf 72 105 Td (FORMWORD) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res() }));
+  page(['q /ABC % comment\nDo Q BT /F1 20 Tf 72 600 Td (KEEPTWO) Tj ET'], { ABC: form });
+  // 3. an erased word whose Tj is split between two streams
+  page(['BT /F1 20 Tf 72 600 Td (SPLITWORD) T', 'j ET BT /F1 20 Tf 72 500 Td (KEEPTHREE) Tj ET']);
+  // 4. a Flate inline image holding an EI look-alike and Q bytes, with q left open
+  const img = deflateSync(Buffer.from(' EI zzzzz Q Q Q Q ' + 'x'.repeat(14)), { level: 0 });
+  page(['q 1 0 0 1 100 0 cm q 32 0 0 1 0 0 cm BI /W 32 /H 1 /BPC 8 /CS /G /F /Fl ID ' + img.toString('latin1') + ' EI Q BT /F1 20 Tf 20 600 Td (ORIGINAL) Tj ET']);
+  const src = TMP + 'p152_streams.pdf';
+  writeFileSync(src, await d.save());
+
+  const t = await launch(src);
+  await addPatches(t, 0, [{ x: 92, y: 792 - 500 - 22, w: 180, h: 32 }]);
+  await addPatches(t, 1, [{ x: 62, y: 792 - 130 - 8, w: 180, h: 46 }]);
+  await addPatches(t, 2, [{ x: 66, y: 792 - 600 - 22, w: 160, h: 32 }]);
+  await t.eval(async () => {
+    const { registerPageExportHook } = await import('./js/exporter.js');
+    const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
+    window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache }) => {
+      if (doc.pages.indexOf(page) !== 3) return;
+      let f = fontCache.get('t:helv');
+      if (!f) fontCache.set('t:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
+      const name = String(pg.node.newFontDictionary('Hk', f.ref));
+      pg.node.addContentStream(out.context.register(out.context.flateStream(`BT ${name} 20 Tf 8 700 Td <${f.encodeText('Hook').toString().slice(1, -1)}> Tj ET`)));
+    });
+  });
+  const out = OUT + 'p152_streams.pdf';
+  const warnings = await t.eval((p) => window.__ls.writeDoc(p), out);
+  await t.eval(() => window.__unhook());
+  console.log('warnings', JSON.stringify(warnings));
+  qpdfCheck(out);
+  const [t1, t2, t3] = [1, 2, 3].map((n) => pageText(out, n));
+  console.log(JSON.stringify([t1, t2, t3]));
+  // 1. Poppler still reads the page; the bare `q` stream is still its own, byte for byte
+  assert(t1.includes('KEEPTEXT') && !t1.includes('ERASETHIS'), 'page 1 text (Poppler): ' + JSON.stringify(t1));
+  const kept = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);cs=p.pages[0].obj.Contents
+print(json.dumps([c.read_bytes().decode('latin1') for c in cs]))`, out);
+  assert(kept.includes('q'), 'the bare q stream was merged: ' + JSON.stringify(kept));
+  // 2. the form behind the commented invocation lost its erased word
+  assert(t2.includes('KEEPTWO') && !t2.includes('FORMWORD'), 'page 2 text: ' + JSON.stringify(t2));
+  // 3. the split operator is left alone, and said (read through pdf.js:
+  // Poppler can't read this page in the source either)
+  const pj3 = await t.eval(async (b64) => {
+    const { openPdf } = await import('./js/pdfengine.js');
+    const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    return (await (await pdf.getPage(3)).getTextContent()).items.map((i) => i.str).join(' ');
+  }, (await import('node:fs')).readFileSync(out).toString('base64'));
+  assert(pj3.includes('KEEPTHREE') && pj3.includes('SPLITWORD'), 'page 3 (pdf.js): ' + pj3);
+  assert(warnings.some((w) => /9 erased characters/.test(w)), 'no warning for the split erased word: ' + JSON.stringify(warnings));
+  // 4. the hook's text is where the hook put it (pdf.js and Poppler)
+  // (Poppler's word boxes: pdfminer misreads this inline image in the source already)
+  const poppler = (file) => Object.fromEntries([...execFileSync('pdftotext', ['-f', '4', '-l', '4', '-bbox', file, '-']).toString().matchAll(/xMin="([\d.]+)"[^>]*>([^<]+)</g)].map((m) => [m[2], Math.round(+m[1])]));
+  const x4 = poppler(out), x4src = poppler(src);
+  const pj = await t.eval(async (b64) => {
+    const { openPdf } = await import('./js/pdfengine.js');
+    const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const items = (await (await pdf.getPage(4)).getTextContent()).items.filter((i) => i.str);
+    return Object.fromEntries(items.map((i) => [i.str, Math.round(i.transform[4])]));
+  }, (await import('node:fs')).readFileSync(out).toString('base64'));
+  console.log('page 4', JSON.stringify(x4), JSON.stringify(pj));
+  assert(x4.Hook === 8 && pj.Hook === 8, 'the hook text moved: ' + JSON.stringify([x4, pj]));
+  assert(x4.ORIGINAL === x4src.ORIGINAL && pj.ORIGINAL === 120, 'the original text moved: ' + JSON.stringify([x4, x4src, pj]));
+};
