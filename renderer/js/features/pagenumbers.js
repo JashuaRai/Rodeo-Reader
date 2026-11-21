@@ -278,9 +278,12 @@ function searchJob(ctx, doc, { onChange, signal, stopSignal } = {}) {
   const changed = () => !signal?.aborted && onChange?.();
   const cache = new Map(); // page -> its glyphs, while its numbers are checked
   const glyphsOf = async (p) => cache.get(p) || cache.set(p, await pageGlyphs(p)).get(p);
+  // The check queue. One worker at a time, started only when there is work;
+  // `running` is cleared only by the worker it belongs to. Invariant: when no
+  // worker runs, the queue is empty.
   const queue = [];
   let running = null;
-  const run = () => (running ||= (async () => {
+  const worker = async () => {
     let last = null;
     while (queue.length && !signal?.aborted) {
       const c = queue.shift();
@@ -294,14 +297,28 @@ function searchJob(ctx, doc, { onChange, signal, stopSignal } = {}) {
       changed();
     }
     cache.clear();
-    running = null;
-  })());
+  };
+  const run = () => {
+    if (running || !queue.length) return running || Promise.resolve();
+    const me = worker().finally(() => {
+      if (running === me) running = null;
+      if (queue.length && !signal?.aborted) run(); // asked for while it was finishing
+      changed();
+    });
+    return (running = me);
+  };
+  state.queued = () => queue.length;
   state.check = (items) => {
     const todo = items.filter((c) => !c.checkedOnce && !queue.includes(c)).sort((a, b) => a.i - b.i);
-    state.checking += todo.length;
     queue.unshift(...todo); // what was just asked for goes first
     changed();
     return run();
+  };
+  // an unticked series: its pending checks leave the queue
+  state.uncheck = (items) => {
+    const drop = new Set(items);
+    for (let k = queue.length - 1; k >= 0; k--) if (drop.has(queue[k])) queue.splice(k, 1);
+    changed();
   };
   state.idle = async () => {
     await state.searchDone;
@@ -389,7 +406,7 @@ async function removeDialog(ctx) {
       cb.dataset.series = s.id;
       cb.onchange = () => {
         if (cb.checked) chosen.add(s.key), job.check(items);
-        else chosen.delete(s.key);
+        else chosen.delete(s.key), job.uncheck(items);
         render();
       };
       const list = el('div', { className: 'pn-items' });
@@ -506,7 +523,7 @@ async function removeDialog(ctx) {
         lastSeries = job.series;
         for (const s of job.series) if (chosen.has(s.key)) job.check(s.items);
         render();
-      } else if (job.checked !== lastChecked && (job.checked % 25 === 0 || !job.check || job.checked === job.checking)) {
+      } else if (job.checked !== lastChecked && (job.checked % 25 === 0 || job.queued() === 0)) {
         lastChecked = job.checked;
         render();
       } else summary();
@@ -534,7 +551,7 @@ async function removeDialog(ctx) {
   ctx.app.pnRemoveMs = performance.now() - t1;
   ctx.app.pnLastRemove = r;
   const parts = [`Removed ${plural(r.removed, 'page number')}.`];
-  if (r.textStays) parts.push(`${plural(r.textStays, 'number is', 'numbers are')} covered but still present as text; Export Flattened PDF removes them.`);
+  if (r.textStays) parts.push(`${plural(r.textStays, 'number is', 'numbers are')} erased on the page but still present as text; Export Flattened PDF removes them.`);
   if (r.changed) parts.push(`${plural(r.changed, 'number')} left: the page changed.`);
   if (r.refused) parts.push(`${plural(r.refused, 'number')} left: couldn't be removed exactly.`);
   ctx.toast(parts.join(' '), 7000);
