@@ -48,6 +48,24 @@ export default async ({ launch }) => {
   await undo();
   assert((await order()) === '1,2,3,4,5,6,7,8,9,10,11,12', 'back to the 12 pages');
 
+  // review r3, item 1: right-click page 4, Right Arrow: the menu goes (the cursor moved), and a
+  // menu acts only on the pages it was opened for
+  const c4 = await t.eval(() => window.__o.cellPoint(3));
+  await t.win.mouse.click(c4.x, c4.y, { button: 'right' });
+  await t.win.waitForSelector('.org-menu');
+  await t.win.keyboard.press('ArrowRight');
+  await t.idle(200);
+  const stale = await t.eval(() => !!document.querySelector('.org-menu'));
+  if (stale) await t.eval(() => [...document.querySelectorAll('.org-menu div')].find((d) => d.textContent.startsWith('Delete')).click());
+  await t.idle(300);
+  assert(!stale && (await order()) === '1,2,3,4,5,6,7,8,9,10,11,12', 'Right Arrow closed the page menu; nothing deleted: ' + (await order()));
+  await t.win.mouse.click(c4.x, c4.y, { button: 'right' });
+  await t.win.waitForSelector('.org-menu');
+  await t.win.click('.org-menu div:text-is("Delete page")');
+  await t.idle(300);
+  assert((await order()) === '1,2,3,5,6,7,8,9,10,11,12', 'the page menu deleted the page it was opened for: ' + (await order()));
+  await undo();
+
   // item 6: nothing selected: the Page menu's inserts do nothing here
   await t.eval(() => window.__ls.run('deselect'));
   const n0 = await t.eval(() => window.__ls.doc.pages.length);
