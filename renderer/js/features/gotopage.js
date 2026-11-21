@@ -13,7 +13,7 @@ registerFeature({
       if (answer == null || !app.doc) return;
       const i = Math.round(Number(answer));
       if (!Number.isFinite(i) || i < 1 || i > app.doc.pages.length) return ctx.toast(`No page ${answer}. This file has ${app.doc.pages.length} pages.`);
-      ctx.scrollToPage(app.doc.pages[i - 1], false);
+      app.goToPage(i); // the page box and the navigation keys use the same code
     },
   },
 });
