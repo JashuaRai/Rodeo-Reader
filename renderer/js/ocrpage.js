@@ -526,7 +526,7 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
       // the kept layer: its invisible words (by render mode) the exporter didn't carry
       const carried = (w) => {
         const [x, y] = toPdf(...w.c), k = norm(w.text);
-        return st.some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
+        return [...st, ...joined].some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
       };
       const inv = (await ownWords(page)).filter((w) => w.inv && !carried(w));
       kept = inv.map((w) => {
