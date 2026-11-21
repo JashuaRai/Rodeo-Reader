@@ -1,0 +1,28 @@
+/* Organize Pages: the grid over the page view (below the title bar; under dialogs, Find, toasts) */
+#organize { position: fixed; top: 44px; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; }
+#organize[hidden] { display: none; }
+.org-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.org-bar .btn { padding: 5px 9px; font-size: 12px; }
+.org-count { color: var(--muted); font-size: 12px; margin-left: 8px; font-variant-numeric: tabular-nums; flex: 1; min-width: 120px; }
+.org-size { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.org-size input { width: 110px; }
+.org-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; }
+.org-grid { position: relative; }
+.org-cell { position: absolute; box-sizing: border-box; padding: 10px; text-align: center; color: var(--muted); font-size: 11px; }
+.org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; border-radius: 6px; }
+.org-box canvas { display: block; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); outline: 2px solid transparent; outline-offset: 2px; max-width: 100%; max-height: 100%; }
+.org-cell span { display: block; height: 20px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.org-cell.selected .org-box { background: rgba(47,111,224,.28); }
+.org-cell.selected span { color: var(--text, #ddd); }
+.org-cell.current canvas { outline-color: var(--accent); }
+.org-cell.focus .org-box { box-shadow: inset 0 0 0 1px var(--accent); }
+.org-cell.moving { opacity: .45; }
+#organize.dragging .org-scroll { cursor: grabbing; }
+.org-marker { position: absolute; width: 4px; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 2; }
+.org-marker[hidden] { display: none; }
+.org-plus { position: absolute; z-index: 3; width: 22px; height: 22px; border-radius: 11px; border: 0; background: var(--accent-2); color: #fff; font-size: 16px; line-height: 20px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.org-plus[hidden] { display: none; }
+.org-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent-2); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 10px; }
+.org-menu { position: fixed; z-index: 70; background: #2c2d32; border: 1px solid #3a3c42; border-radius: 8px; padding: 4px; min-width: 170px; }
+.org-menu div { padding: 6px 10px; border-radius: 5px; }
+.org-menu div:hover { background: #2f6fe0; }

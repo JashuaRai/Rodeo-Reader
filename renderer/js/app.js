@@ -486,8 +486,16 @@ function isPinned(page) {
   return editor.active?.page === page || textPending === page || app.sel?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
 }
 function refreshPins() {
-  for (const v of [...shown]) if (!v.inWindow && !isPinned(v.page)) setVisible(v, false);
+  for (const v of [...shown]) if ((!v.inWindow || covered) && !isPinned(v.page)) setVisible(v, false);
 }
+// Organize Pages (features/organize.js) covers the page view: its views leave the render
+// window while covered (view-hidden) and the ones in it come back after (view-visible)
+let covered = false;
+app.coverPages = (on) => {
+  covered = !!on;
+  if (covered) refreshPins();
+  else for (const v of app.views.values()) if (v.inWindow) setVisible(v, true);
+};
 app.isPinned = isPinned; // tests
 // tests: nothing rendering or queued (page renders, analysis, thumbnails)
 app.quiet = () => !renderBusy && !idleBusy && !renderWant.size && !infoWant.size && ![...thumbWant].some((t) => t.visible);
@@ -496,7 +504,7 @@ const io = new IntersectionObserver(
     for (const en of entries) {
       const v = en.target._view;
       v.inWindow = en.isIntersecting;
-      if (app.views.get(v.page) === v) setVisible(v, en.isIntersecting || isPinned(v.page));
+      if (app.views.get(v.page) === v) setVisible(v, (en.isIntersecting && !covered) || isPinned(v.page));
     }
     // layout changes (a page deleted, zoom) keep a current page that is still on screen
     updateCurrentPage(false, true);
@@ -1479,10 +1487,9 @@ async function openPath(path) {
 }
 app.openPath = (path) => guard(openPath)(path); // test hook
 
-async function pdfPagesFrom(bytes, key) {
-  let pdf;
+async function pdfPagesFrom(bytes, key, pdf = null) { // (pdf: already opened, Combine Files)
   try {
-    pdf = await openPdf(bytes);
+    pdf ??= await openPdf(bytes);
   } catch (e) {
     if (e?.name === 'PasswordException') {
       await untilFree(); // never over a live drag or another dialog
@@ -1519,7 +1526,7 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
   const bytes = whole ? f.bytes : new Uint8Array(f.bytes);
   if (f.kind === 'pdf') {
     const key = 'src' + uid();
-    const { pdf, pages } = await pdfPagesFrom(bytes, key);
+    const { pdf, pages } = await pdfPagesFrom(bytes, key, f.pdf);
     for (const p of pages) p.source.bytes = bytes;
     sources.push({ key, bytes, pdf, path: f.path });
     return pages;
@@ -1742,7 +1749,7 @@ async function textToolDown(e, hit, opts) {
     refreshPins();
   }
 }
-function addPagesFromFile(after) { return withTabLock(() => addPagesFromFileNow(after)); }
+function addPagesFromFile(after, opts) { return withTabLock(() => addPagesFromFileNow(after, opts)); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
 function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
@@ -3800,15 +3807,17 @@ const movePagesTo = (pages, before) =>
 app.movePagesTo = movePagesTo;
 // After a page in view, the blank page is shown and current (the command's own navigation,
 // like Go to Page); after a page elsewhere the view doesn't move (the anchor rule).
-const insertBlank = pageOp((ref) => {
+// (`before`: in front of ref instead, for the start of the document; Organize Pages)
+const insertBlank = pageOp((ref, before = false) => {
   const go = visiblePage(ref);
   app.history.push();
   const p = new Page({ source: { type: 'blank' }, width: ref.source.type === 'image' ? 612 : ref.width, height: ref.source.type === 'image' ? 792 : ref.height });
   const pages = app.doc.pages.slice();
-  pages.splice(pages.indexOf(ref) + 1, 0, p);
+  pages.splice(pages.indexOf(ref) + (before ? 0 : 1), 0, p);
   app.doc.pages = pages;
   refreshAll();
   if (go) scrollToPage(p);
+  return p;
 });
 // A copy of a page for another document: same source, same edits, its own id.
 function copyPage(p) {
@@ -3849,17 +3858,26 @@ async function extractPages(pages) {
     nd.pages = live.map(copyPage);
     const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
     nd.sources = doc.sources.filter((s) => keys.has(s.key));
-    const history = new History(nd, onHistory);
-    history.beforePush = () => editor.isOpen && app.doc === nd && commitText(); // (as loadDocument: only this document's editor)
-    // savedTop -1: never saved, so closing it asks first
-    const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
     // added here, in the slot, not in a later tab request: a close of the original asked
     // for meanwhile then sees this tab share its reader and keeps it
-    tabs.push(t);
-    renderTabs();
-    return t;
+    return addBuiltTab(nd);
   }, here());
   if (!t) return;
+  await bringForward(t);
+  toast(`Extracted ${t.doc.pages.length} page${t.doc.pages.length > 1 ? 's' : ''} to a new tab.`);
+}
+// A new unsaved tab for a document built in an edit slot (Extract, Combine Files): call it
+// inside the slot; bringForward(t) then shows it like an opened file.
+function addBuiltTab(nd) {
+  const history = new History(nd, onHistory);
+  history.beforePush = () => editor.isOpen && app.doc === nd && commitText(); // (as loadDocument: only this document's editor)
+  // savedTop -1: never saved, so closing it asks first
+  const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+  tabs.push(t);
+  renderTabs();
+  return t;
+}
+async function bringForward(t) {
   await untilFree();
   await tabRequest(async () => {
     await activate(t, isFree);
@@ -3869,16 +3887,17 @@ async function extractPages(pages) {
     }
   });
   emit('doc-open', t.doc);
-  toast(`Extracted ${t.doc.pages.length} page${t.doc.pages.length > 1 ? 's' : ''} to a new tab.`);
 }
 // All chosen files are read first, then inserted in one edit (one undo step). The edit's
 // slot is taken when the file picker returns and the files load inside it.
-async function addPagesFromFileNow(after = app.current) {
+// (Organize Pages: `before` puts them in front of `after`, the start of the document;
+// `paths`, files dropped on its grid, skip the picker; resolves the pages added)
+async function addPagesFromFileNow(after = app.current, { before = false, paths = null } = {}) {
   if (!app.doc) return;
   // the target and its neighbours as they are at the command (the picker can stay open
   // while queued edits change the pages)
   const doc = app.doc, order = doc.pages.slice();
-  const paths = await host.openDialog({ multi: true });
+  paths ??= await host.openDialog({ multi: true });
   if (!paths.length) return;
   app.testPicked?.(); // tests: the picker's answer is in
   // read into a staging list: the document gets the pages and their sources
@@ -3903,7 +3922,7 @@ async function addPagesFromFileNow(after = app.current) {
     // (at the command) that is left, else before the nearest later one, else at the end
     const all = doc.pages.slice(), t = order.indexOf(after);
     let at = all.length, how = 'after';
-    if (all.includes(after)) at = all.indexOf(after) + 1;
+    if (all.includes(after)) at = all.indexOf(after) + (before ? 0 : 1);
     else {
       let k = t - 1;
       while (k >= 0 && !all.includes(order[k])) k--;
@@ -3927,6 +3946,7 @@ async function addPagesFromFileNow(after = app.current) {
   const m = done.moved;
   const where = m && (m.how === 'after' ? (m.ref ? `after page ${m.ref}` : 'at the start') : `before page ${m.ref}`);
   toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
+  return added;
 }
 
 // ---------- saving ----------
@@ -4968,6 +4988,12 @@ const featureCtx = {
     for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
   },
   _tables: { commands, noDocCommands },
+  // the page operations and readers, for Organize Pages and Combine Files (features/organize.js, combine.js)
+  pageOps: {
+    rotatePages, deletePages, movePagesTo, insertBlank, addPagesFromFile, extractPages, copyPage,
+    pagesFromFile, addBuiltTab, bringForward,
+    settleText: async () => (await textSettled(), finishEdit()),
+  },
 };
 app.features = featureCtx; // test hook
 // page-edited (page, doc): a microtask after a page's objects/layers changed (model.js
