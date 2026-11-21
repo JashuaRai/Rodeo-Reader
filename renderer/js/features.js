@@ -181,9 +181,22 @@ function showSidebarTab(id) {
 // cancelled (null). Focus moves into the dialog and goes back where it was on close.
 let openDialog = null; // { bg, close, onEnter } of the dialog on screen
 export const dialogOpen = () => !!openDialog;
-// the dialog's controls in tab order: not tabindex=-1, disabled, hidden or inert
-const tabbable = (bg) => [...bg.querySelectorAll('input, select, textarea, button, a[href], [tabindex], [contenteditable]')]
-  .filter((x) => x.tabIndex >= 0 && !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true }));
+// Tab inside a dialog is the browser's own order; two sentinels at its ends (the first with
+// tabindex 1 so it comes before any positive tabindex, the last with 0 at the end) catch
+// focus leaving it and send it to the other end. The end targets are the dialog's controls
+// in the browser's order: positive tabindex ascending, then the rest in document order.
+const canFocus = (x) => !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true })
+  && (x.tabIndex >= 0 || (x.isContentEditable && !x.parentElement?.isContentEditable && !x.hasAttribute('tabindex')));
+function focusEnd(bg, last) {
+  const all = [...bg.querySelectorAll('*')].filter((x) => !x.dataset.sentinel && canFocus(x));
+  const key = (x) => (x.tabIndex > 0 ? x.tabIndex : Infinity);
+  const order = all.map((x, i) => [x, i]).sort((a, b) => key(a[0]) - key(b[0]) || a[1] - b[1]).map(([x]) => x);
+  for (const x of last ? order.reverse() : order) {
+    x.focus({ preventScroll: true });
+    if (document.activeElement === x) return;
+  }
+  bg.focus({ preventScroll: true });
+}
 // While a dialog is open it owns the keyboard, wherever focus is (drawing on the signature
 // pad leaves it on body): Escape cancels, Enter in its input resolves onEnter(), and no key
 // reaches the app's shortcuts. Keys that end an IME composition never close it.
@@ -191,20 +204,11 @@ window.addEventListener('keydown', (e) => {
   const d = openDialog;
   if (!d) return;
   const inside = d.bg.contains(e.target);
-  // Tab and ⇧Tab cycle inside the dialog
-  if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+  // Tab from outside the dialog (focus on body) goes into it; inside, the browser's order
+  if (e.key === 'Tab' && !inside) {
     e.preventDefault();
     e.stopPropagation();
-    const list = tabbable(d.bg);
-    const i = list.indexOf(document.activeElement);
-    const step = e.shiftKey ? -1 : 1;
-    // the next control that really takes focus, wrapping around
-    for (let k = 1; k <= list.length; k++) {
-      const x = list[(((i < 0 ? (e.shiftKey ? 0 : -1) : i) + step * k) % list.length + list.length) % list.length];
-      x.focus({ preventScroll: true });
-      if (document.activeElement === x) return;
-    }
-    return d.bg.focus({ preventScroll: true });
+    return focusEnd(d.bg, e.shiftKey);
   }
   if (!e.isComposing && e.keyCode !== 229) {
     if (e.key === 'Escape' || (e.key === 'Enter' && inside && d.onEnter && e.target.tagName === 'INPUT')) {
@@ -232,15 +236,26 @@ export function showDialog(bg, settle, { onEnter } = {}) {
     for (const x of behind) x.inert = false;
     if (back?.isConnected) back.focus({ preventScroll: true });
     settle(v);
+    ctx?._dialogClosed?.(); // whoever waits for "no dialog open"
   };
   openDialog = { bg, close, onEnter };
   for (const x of behind) x.inert = true;
   // keys typed inside the dialog stop here, before the app's window handler
   bg.addEventListener('keydown', (e) => e.stopPropagation());
+  const sentinel = (tabIndex, last) => {
+    const x = document.createElement('span');
+    x.dataset.sentinel = last ? 'end' : 'start';
+    x.tabIndex = tabIndex;
+    x.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none';
+    x.addEventListener('focus', () => focusEnd(bg, !last)); // past the end: the start; before the start: the end
+    return x;
+  };
+  bg.prepend(sentinel(1, false));
+  bg.append(sentinel(0, true));
   root.replaceChildren(bg);
   // first field, else the primary button, else any button: the first one that really takes
   // focus (hidden, disabled or in a disabled fieldset don't); else the dialog itself
-  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => x.tabIndex >= 0 && !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true }));
+  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => !x.dataset.sentinel && canFocus(x));
   for (const x of [...usable('input, select, textarea'), ...usable('.btn.primary'), ...usable('button')]) {
     x.focus({ preventScroll: true });
     if (document.activeElement === x) break;
