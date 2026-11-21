@@ -45,6 +45,12 @@ export default async ({ launch, OUT }) => {
     await document.fonts.load(`400 4px ${style.family}`, lines.join(''));
     objs.push(mk(40, 200, lines, { ...style, lineHeight: 5 }));
     objs[objs.length - 1].lineHeight = 6.5;
+    // one run of 5,000 distinct characters (more than a subset holds) in one line
+    const long = [];
+    for (let c = 0x5e00; long.length < 5000; c++) long.push(String.fromCodePoint(c));
+    const tiny = { ...style, size: 1 };
+    await document.fonts.load(`400 1px ${style.family}`, long.join(''));
+    objs.push(mk(40, 760, [long.join('')], tiny));
     p.objects = [...p.objects, ...objs.map(withBox)];
     window.__ls.features.refresh(p);
     return { first: chars[0], mid: chars[4100], last: chars[8199] };
@@ -87,7 +93,7 @@ print(json.dumps(res))`, out);
   }
   // the CJK text split over several PingFang subsets, each with PingFang's own flags
   const ping = ours.filter((f) => /PingFang/.test(f.base));
-  assert(ping.length >= 3 && ping.every((f) => f.n <= 3001 && f.fsType === 4), 'PingFang subsets: ' + JSON.stringify(ping.map((f) => [f.n, f.fsType])));
+  assert(ping.length >= 5 && ping.every((f) => f.n <= 3001 && f.fsType === 4), 'PingFang subsets: ' + JSON.stringify(ping.map((f) => [f.n, f.fsType])));
   const txt = pdftext(out);
   for (const ch of Object.values(cjk)) assert(txt.includes(ch), 'CJK character not extracted: ' + ch.codePointAt(0).toString(16));
   pdfkitCheck(out, { 2: Object.values(cjk) });
@@ -104,6 +110,7 @@ print(json.dumps(TTFont(sys.argv[1])['name'].getDebugName(0)))`, 'renderer/fonts
     } else assert(!f, `fsType ${fs}: embedded`);
   }
   const info = pageInfo(out, 2);
+  // (the 5,000-character run is real text too)
   assert(info.images === 3, 'expected the three non-embeddable samples as pictures, got ' + info.images);
   // subset tags unique across the file (word_letter's copied fonts included)
   const tags = fonts.map((f) => f.base.match(/^\/([A-Z]{6})\+/)?.[1]).filter(Boolean);

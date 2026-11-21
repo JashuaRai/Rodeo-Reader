@@ -63,15 +63,28 @@ function sfntTags(bytes) {
 // face: { key, ps, bytes, font (opentype.js, from those bytes), bold, italic
 // (the face's own), fsType, names, bitmap, system }
 const faces = new Map();
+// (at most FACES of them, least recently used dropped: their bytes, outlines
+// and HarfBuzz objects go with them; an export still using one keeps it)
+const FACES = 32;
 function face(fam, bold, italic) {
   const k = `${fam}|${bold}|${italic}`;
-  if (!faces.has(k)) {
-    const p = loadFace(fam, bold, italic).catch((e) => (console.debug('font load failed', fam, e), null));
+  let p = faces.get(k);
+  if (p) {
+    faces.delete(k);
     faces.set(k, p);
-    // a failed lookup is retried next time (the helper may have been busy)
-    p.then((f) => f || faces.delete(k));
+    return p;
   }
-  return faces.get(k);
+  p = loadFace(fam, bold, italic).catch((e) => (console.debug('font load failed', fam, e), null));
+  faces.set(k, p);
+  // a failed lookup is retried next time (the helper may have been busy)
+  p.then((f) => f || faces.delete(k));
+  while (faces.size > FACES) {
+    const [old, op] = faces.entries().next().value;
+    faces.delete(old);
+    op.then((f) => f && (f.hb = null));
+    for (const [rk] of runCache) runCache.delete(rk); // (its runs too)
+  }
+  return p;
 }
 function makeFace(key, ps, bytes, bold, italic, extra = {}) {
   const font = opentype.parse(toAB(bytes));
@@ -262,73 +275,110 @@ function glyphPath(g) {
   if (!m.has(g.gid)) m.set(g.gid, new Path2D(g.hb.glyphToPath(g.gid)));
   return m.get(g.gid);
 }
-export function runMatches(r, glyphs) {
+export async function runMatches(r, glyphs) {
   const st = r.style, size = st.size;
   const S = Math.max(1, Math.min(8, 32 / size));
   const w = runWidth(r);
   const pad = Math.ceil(size * S * 0.6);
   const W = Math.ceil(w * S) + 2 * pad, H = Math.ceil(size * 2.2 * S);
-  if (W * H > 16e6) return false;
   const base = size * 1.5; // baseline, in units from the top
-  const draw = (fn) => {
-    const c = new OffscreenCanvas(W, H);
-    const g = c.getContext('2d', { willReadFrequently: true });
-    fn(g);
-    return g.getImageData(0, 0, W, H).data;
-  };
-  const shown = draw((g) => {
-    g.setTransform(S, 0, 0, S, pad, 0);
-    g.font = cssFont(st, size);
-    g.letterSpacing = `${st.spacing || 0}px`;
-    g.wordSpacing = `${st.wordSpacing || 0}px`;
-    g.fillStyle = '#000';
-    g.textBaseline = 'alphabetic';
-    g.fillText(r.text, 0, base);
-  });
-  const ours = draw((g) => {
-    g.fillStyle = '#000';
-    g.strokeStyle = '#000';
-    for (const gl of glyphs) {
-      const k = size / gl.upem;
-      g.setTransform(S, 0, 0, S, pad, 0);
-      g.translate(gl.x, base - gl.y);
-      g.transform(k, 0, gl.synthItalic ? 0.25 * k : 0, -k, 0, 0); // (glyph space is y up)
-      const p = glyphPath(gl);
-      g.fill(p);
-      if (gl.synthBold) {
-        g.lineWidth = fakeBoldWidth(size) / k;
-        g.lineJoin = 'miter';
-        g.stroke(p);
-      }
-    }
-  });
-  const blur = (d) => {
-    const o = new Float32Array(W * H);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      let s = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const X = x + dx, Y = y + dy;
-        if (X >= 0 && Y >= 0 && X < W && Y < H) (s += d[(Y * W + X) * 4 + 3]), n++;
-      }
-      o[y * W + x] = s / n;
-    }
-    return o;
-  };
-  const a = blur(shown), b = blur(ours);
   const win = Math.max(8, Math.round(size * S));
   const nwin = Math.ceil(W / win);
-  for (const dy of [0, 1, -1]) {
-    const bad = new Float64Array(nwin), ink = new Float64Array(nwin);
-    for (let y = 1; y < H - 1; y++) for (let x = 0; x < W; x++) {
-      const p = y * W + x, q = (y + dy) * W + x, wi = (x / win) | 0;
-      if (Math.abs(a[p] - b[q]) > 64) bad[wi]++;
-      if (a[p] > 64 || b[q] > 64) ink[wi]++;
-    }
-    let ok = true;
-    for (let i = 0; i < nwin && ok; i++) if (bad[i] > 0.06 * ink[i] + 3) ok = false;
-    if (ok) return true;
+  const shifts = [0, 1, -1];
+  const bad = shifts.map(() => new Float64Array(nwin)), ink = shifts.map(() => new Float64Array(nwin));
+  // (in tiles at most 4096 px wide, with a margin for the blur, yielding
+  // between them: a long run never blocks the page for long)
+  const TW = 4096, M = 2;
+  for (let tx = 0; tx < W; tx += TW) {
+    const tw = Math.min(TW, W - tx) + 2 * M;
+    const draw = (fn) => {
+      const c = new OffscreenCanvas(tw, H);
+      const g = c.getContext('2d', { willReadFrequently: true });
+      fn(g, pad - tx + M);
+      return g.getImageData(0, 0, tw, H).data;
+    };
+    // both in black whatever the text's color: only the shapes are compared
+    const shown = draw((g, ox) => {
+      g.setTransform(S, 0, 0, S, ox, 0);
+      g.font = cssFont(st, size);
+      g.letterSpacing = `${st.spacing || 0}px`;
+      g.wordSpacing = `${st.wordSpacing || 0}px`;
+      g.fillStyle = '#000';
+      g.textBaseline = 'alphabetic';
+      g.fillText(r.text, 0, base);
+    });
+    const ours = draw((g, ox) => {
+      g.fillStyle = '#000';
+      g.strokeStyle = '#000';
+      for (const gl of glyphs) {
+        const k = size / gl.upem;
+        g.setTransform(S, 0, 0, S, ox, 0);
+        g.translate(gl.x, base - gl.y);
+        g.transform(k, 0, gl.synthItalic ? 0.25 * k : 0, -k, 0, 0); // (glyph space is y up)
+        const p = glyphPath(gl);
+        g.fill(p);
+        if (gl.synthBold) {
+          g.lineWidth = fakeBoldWidth(size) / k;
+          g.lineJoin = 'miter';
+          g.stroke(p);
+        }
+      }
+    });
+    const blur = (d) => {
+      const o = new Float32Array(tw * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < tw; x++) {
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const X = x + dx, Y = y + dy;
+          if (X >= 0 && Y >= 0 && X < tw && Y < H) (sum += d[(Y * tw + X) * 4 + 3]), n++;
+        }
+        o[y * tw + x] = sum / n;
+      }
+      return o;
+    };
+    const a = blur(shown), b = blur(ours);
+    shifts.forEach((dy, si) => {
+      for (let y = 1; y < H - 1; y++) for (let x = M; x < tw - M; x++) {
+        const p = y * tw + x, q = (y + dy) * tw + x, wi = ((x - M + tx) / win) | 0;
+        if (Math.abs(a[p] - b[q]) > 64) bad[si][wi]++;
+        if (a[p] > 64 || b[q] > 64) ink[si][wi]++;
+      }
+    });
+    await breathe();
   }
-  return false;
+  return shifts.some((_, si) => {
+    for (let i = 0; i < nwin; i++) if (bad[si][i] > 0.06 * ink[si][i] + 3) return false;
+    return true;
+  });
+}
+
+// Let the page breathe during long work (no task over ~25 ms of it).
+let lastBreath = 0;
+async function breathe() {
+  if (performance.now() - lastBreath < 25) return;
+  await new Promise((r) => setTimeout(r, 0));
+  lastBreath = performance.now();
+}
+
+// Shaped and checked runs, by everything that decides them, across pages and
+// saves (the same header on every page is shaped and checked once).
+const runCache = new Map();
+const RUN_CACHE = 4000;
+async function shapedRun(r) {
+  const st = r.style;
+  const key = JSON.stringify([st.family, st.weight || 400, !!st.italic, st.size, st.spacing || 0, st.wordSpacing || 0, r.text]);
+  let v = runCache.get(key);
+  if (v) {
+    runCache.delete(key);
+    runCache.set(key, v);
+    return v;
+  }
+  await breathe();
+  const glyphs = await shapeRun(r);
+  v = glyphs && glyphs.every((g) => embeddable(g.f) && !(INK.test(g.text) && !g.f.font.glyphs.get(g.gid)?.path?.commands?.length)) && (await runMatches(r, glyphs)) ? glyphs : null;
+  runCache.set(key, v);
+  if (runCache.size > RUN_CACHE) runCache.delete(runCache.keys().next().value);
+  return v;
 }
 
 function rgb(color) {
@@ -440,21 +490,22 @@ export function textWriter(out) {
   // Content-stream operators that draw text object `o` on output page `pg`
   // (page units -> PDF by `toPdf`), as { ops, entries } (the fonts they use),
   // or null if it must be saved as a picture.
-  async function textObjectOps(pg, page, o, toPdf) {
+  async function textObjectOps(pg, page, o, toPdf, { raster = true } = {}) {
     if (o.kind !== 'text' || o.rasterScale || o.texture || o.bilevel || o.softness > 0) return null;
-    // where it is now: over a scan or photo it is drawn like scan text
-    await rasterInfo(page);
-    if (rasterAt(page, objectBounds(o))) return null;
+    // where it is now: over a scan or photo it is drawn like scan text (a
+    // page with no raster content at all needs no survey)
+    if (raster) {
+      await rasterInfo(page);
+      if (rasterAt(page, objectBounds(o))) return null;
+    }
     const lay = layoutText(o);
     const lines = [];
     for (const ln of lay.lines) {
       const runs = [];
       for (const r of ln.runs) {
         if (!r.text || (!r.text.trim() && !r.style.underline)) continue;
-        const glyphs = await shapeRun(r);
+        const glyphs = await shapedRun(r);
         if (!glyphs) return null;
-        for (const g of glyphs) if (!embeddable(g.f) || (INK.test(g.text) && !g.f.font.glyphs.get(g.gid)?.path?.commands?.length)) return null;
-        if (!runMatches(r, glyphs)) return null;
         runs.push({ r, glyphs });
       }
       lines.push({ ln, runs });
@@ -477,10 +528,11 @@ export function textWriter(out) {
         const col = rgb(st.color).map(num).join(' ');
         const x0 = ln.x + r.x, base = ln.baseline;
         // pieces of glyphs sharing a face, synthesized style and baseline offset
+        // (and at most half a subset's glyphs each, so one always fits)
         const pieces = [];
         for (const g of glyphs) {
           const last = pieces[pieces.length - 1];
-          if (last && last.f === g.f && last.synthBold === g.synthBold && last.synthItalic === g.synthItalic && last.y === g.y) last.glyphs.push(g);
+          if (last && last.f === g.f && last.synthBold === g.synthBold && last.synthItalic === g.synthItalic && last.y === g.y && last.glyphs.length < MAX_GLYPHS / 2) last.glyphs.push(g);
           else pieces.push({ f: g.f, synthBold: g.synthBold, synthItalic: g.synthItalic, y: g.y, glyphs: [g] });
         }
         let body = '';

@@ -1743,6 +1743,33 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
+// Could output page pg paint raster content (image XObjects, here or in the
+// forms it paints, or inline images)? false only when surely not, so the text
+// writer can skip surveying a plain vector page.
+function mayHaveRaster(out, pg) {
+  const ctx = out.context;
+  const seen = new Set();
+  const inRes = (res, depth) => {
+    const xo = res?.lookupMaybe?.(N('XObject'), PDFDict);
+    if (!xo) return false;
+    for (const [, ref] of xo.entries()) {
+      const x = ctx.lookup(ref);
+      if (!(x instanceof PDFStream) || seen.has(x)) continue;
+      seen.add(x);
+      const sub = x.dict.get(N('Subtype'));
+      if (sub === N('Image')) return true;
+      if (sub === N('Form') && (depth > 3 || inRes(x.dict.lookupMaybe(N('Resources'), PDFDict), depth + 1))) return true;
+    }
+    return false;
+  };
+  if (inRes(pg.node.Resources(), 0)) return true;
+  try {
+    return /(^|\s)BI(\s|$)/.test(pageContent(ctx, pg).s);
+  } catch {
+    return true;
+  }
+}
+
 // The page's edits in stacking order, in one content stream: real text as its
 // operators (unless one of its fonts failed), everything else as images, and
 // an invisible Helvetica text layer over text drawn as a picture.
@@ -1787,7 +1814,7 @@ export async function exportPdf(doc, opts = {}) {
 }
 async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [] };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now() };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1804,6 +1831,8 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
+    // (cached work resolves without ever yielding: give the page its turn)
+    if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
       st.outPages.push({ pg: await flatPage(out, page, dpi), page, kept: false, toPdf: flatToPdf(page) });
@@ -1881,7 +1910,9 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     // makes that object a picture: Save always succeeds)
     for (const o of page.objects) {
       if (o.kind !== 'text') continue;
-      texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf).catch((e) => (console.debug('text saved as a picture:', e), null)));
+      st.raster ??= new WeakMap();
+      if (!st.raster.has(pg.node)) st.raster.set(pg.node, mayHaveRaster(out, pg));
+      texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf, { raster: st.raster.get(pg.node) }).catch((e) => (console.debug('text saved as a picture:', e), null)));
     }
     if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
@@ -1911,11 +1942,15 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     console.debug('text fonts failed:', e);
     failed = st.text.allEntries();
   }
-  for (const job of st.deferred) await drawOverlays(out, st, job, failed);
+  for (const job of st.deferred) {
+    await drawOverlays(out, st, job, failed);
+    if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
+  }
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
   if (pageHooks.length) {
     for (const { pg, page, kept, toPdf } of st.outPages) {
+      if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
       balanceContent(out, pg);
       for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept });
     }

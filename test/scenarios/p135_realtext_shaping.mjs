@@ -22,15 +22,26 @@ export default async ({ launch, OUT }) => {
   await addObjects(t, CASES, 1, 60, 60);
   await t.idle();
 
-  // the checker: true for the shaped run, false once a glyph moves or changes
+  // the checker: true for the shaped run, false once one glyph of a 12 pt word
+  // moves 2 px (at the check's scale), is swapped or is missing; colour plays
+  // no part (both drawings are black shapes), so near-white text is judged
+  // like black text
   const self = await t.eval(async () => {
     const { _test } = await import('./js/textpdf.js');
     if (!_test.shapeRun) return null; // (a build without the checker)
-    const r = window.__ls.doc.pages[1].objects[0].lines[0].runs[0];
+    const { familyStyle } = await import('./js/fonts.js');
+    const r0 = window.__ls.doc.pages[1].objects[0].lines[0].runs[0];
+    const g0 = await _test.shapeRun(r0);
+    const r = { text: 'office', style: { ...familyStyle('Carlito'), size: 12, color: '#000000' } };
     const g = await _test.shapeRun(r);
-    const moved = g.map((x, i) => (i === 3 ? { ...x, x: x.x + 0.3 * r.style.size } : x));
-    const swapped = g.map((x, i) => (i === 1 ? { ...x, gid: g[2].gid } : i === 2 ? { ...x, gid: g[1].gid } : x));
-    return { n: g.length, chars: [...r.text].length, ok: _test.runMatches(r, g), moved: _test.runMatches(r, moved), swapped: _test.runMatches(r, swapped) };
+    const S = Math.max(1, Math.min(8, 32 / 12)), px2 = 2 / S;
+    const out = { n: g0.length, chars: [...r0.text].length, ok: await _test.runMatches(r, g) };
+    out.moved = await _test.runMatches(r, g.map((x, i) => (i === 1 ? { ...x, x: x.x + px2 } : x)));
+    out.swapped = await _test.runMatches(r, g.map((x, i) => (i === 1 ? { ...x, gid: g[2].gid } : i === 2 ? { ...x, gid: g[1].gid } : x)));
+    out.missing = await _test.runMatches(r, g.filter((_, i) => i !== 1));
+    const white = { ...r, style: { ...r.style, color: '#fdfdfd' } };
+    out.nearWhite = await _test.runMatches(white, await _test.shapeRun(white));
+    return out;
   });
   const out = OUT + 'p135_shaping.pdf';
   await t.save(out);
@@ -62,7 +73,8 @@ print(json.dumps(out))`, out);
   }
   console.log('checker', JSON.stringify(self));
   assert(self, 'no run checker');
-  assert(self.ok && !self.moved && !self.swapped, 'run checker: ' + JSON.stringify(self));
+  assert(self.ok && !self.moved && !self.swapped && !self.missing, 'run checker: ' + JSON.stringify(self));
+  assert(self.nearWhite, 'near-white text judged differently from black: ' + JSON.stringify(self));
   assert(self.n < self.chars, 'Carlito run was not shaped with its ligatures: ' + JSON.stringify(self));
   assert(!t.errors().length, t.errors().join('\n'));
 };
