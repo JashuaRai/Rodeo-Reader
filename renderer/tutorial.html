@@ -25,8 +25,8 @@
 <body>
 <main>
 <h1>Lasso Pro</h1>
-<p class="lede">A quick tour. Ten minutes from now you'll be lassoing, retyping PDF text in its original font, and stamping your signature.</p>
-<p class="toc"><a href="#open">Open</a><a href="#lasso">Lasso &amp; move</a><a href="#erase">Erase</a><a href="#text">Edit text</a><a href="#sign">Signatures</a><a href="#objects">Objects</a><a href="#pages">Pages</a><a href="#save">Save</a><a href="#keys">Shortcuts</a></p>
+<p class="lede">A quick tour. Ten minutes from now you'll be lassoing, editing PDF paragraphs in their original fonts, finding and numbering pages in a 1,000-page packet, and stamping your signature.</p>
+<p class="toc"><a href="#open">Open</a><a href="#lasso">Lasso &amp; move</a><a href="#erase">Erase</a><a href="#text">Edit text</a><a href="#find">Find</a><a href="#ocr">Recognize text</a><a href="#numbers">Page numbers</a><a href="#sign">Signatures</a><a href="#objects">Objects</a><a href="#pages">Pages</a><a href="#save">Save</a><a href="#keys">Shortcuts</a></p>
 
 <h2 id="open">1. Open a file</h2>
 <img src="tutorial/01-start.png" alt="Start screen">
@@ -38,6 +38,10 @@
 </ul>
 <h3>Tabs</h3>
 <p>Every file you open gets its own tab at the top of the window. Click a tab to switch, or use <kbd>⌃Tab</kbd> / <kbd>⇧⌘]</kbd> and <kbd>⇧⌘[</kbd>. <kbd>⌘W</kbd> closes a tab, and a dot on a tab means it has unsaved edits. The <b>+</b> (or <kbd>⌘T</kbd>) opens a new tab with the start screen: drag a file onto it or click <b>Open a file…</b>, and it opens right in that tab. Dragging an image file onto an open page drops it in as an object instead.</p>
+
+<h3>Big documents</h3>
+<p>A 400 to 1,000 page packet opens in a second or two and scrolls like a short one: only the pages near what you're looking at are drawn, and every tool works the same on page 900 as on page 1. The box at the bottom right shows the page you're on (<b>212 / 455</b>); type a number there and press Return to jump. <kbd>⌥⌘G</kbd> does the same from the View menu. <kbd>Home</kbd> / <kbd>End</kbd> (or <kbd>⌘↑</kbd> / <kbd>⌘↓</kbd>) go to the first and last page, <kbd>Page Up</kbd> / <kbd>Page Down</kbd> one page at a time.</p>
+<img src="tutorial/10-big-document.png" alt="A 600-page document with the page sidebar">
 
 <h2 id="lasso">2. Lasso anything and move it</h2>
 <ol>
@@ -75,10 +79,12 @@
 
 <h2 id="text">4. Edit any text in its original font</h2>
 <ol>
-  <li>Press <kbd>T</kbd>.</li>
-  <li>Click any text. The whole paragraph opens for editing, with the same font, size, color, letter and word spacing, line spacing, and alignment. <kbd>⌥</kbd>-click edits just that one line.</li>
-  <li>Type. Press <kbd>Esc</kbd> or click outside to finish.</li>
+  <li>Press <kbd>T</kbd>. Resting the pointer over text outlines the paragraph a click will open.</li>
+  <li>Click any text. The whole paragraph opens as one box at its own width, with the same font, size, color, letter and word spacing, line spacing, alignment and indents. <kbd>⌥</kbd>-click edits just that one line.</li>
+  <li>Type. Lines re-wrap inside the paragraph's width as in a word processor, and a paragraph that grows runs on downwards. Lists, addresses and other separate lines stay separate. Press <kbd>Esc</kbd> or click outside to finish.</li>
 </ol>
+<img src="tutorial/12-paragraph.png" alt="A paragraph open for editing, re-wrapped">
+<p class="cap">Typing at the start pushes the words down the lines. The panel shows the matched font and the format bar.</p>
 <img src="tutorial/04-text.png" alt="Editing a number in a paragraph">
 <p class="cap">The panel shows which font was matched. Here it's the PDF's own embedded Carlito at 11 pt.</p>
 <h3>It works on scans too</h3>
@@ -86,6 +92,10 @@
 <img src="tutorial/07-scan-text.png" alt="Editing text on a scanned page">
 <h3>Good to know</h3>
 <ul>
+  <li><b>Fonts change automatically.</b> A character the matched font doesn't have comes from the closest installed font of the same weight and slant, on screen and in the saved file. Moving the caret into a bold or differently sized word types in that style.</li>
+  <li><b>Format bar.</b> Font, size, bold, italic, underline, color, alignment (including justified), line spacing and indent, in the right panel while the caret is in text. <kbd>⌘B</kbd> <kbd>⌘I</kbd> <kbd>⌘U</kbd>, <kbd>⇧⌘&gt;</kbd> / <kbd>⇧⌘&lt;</kbd> for size, <kbd>⌘A</kbd> selects the paragraph.</li>
+  <li><b>Wider or narrower.</b> With the Move tool, drag a text box's side handle: the text re-wraps to the new width. On empty paper, drag out a box with the Text tool to get a fixed-width box that wraps.</li>
+  <li><b>Spelling.</b> Red underlines while you edit, with suggestions on right-click. <b>Edit → Check Spelling While Typing</b> turns them off.</li>
   <li><b>Numbers stay aligned.</b> Right-aligned amounts like invoice totals keep their right edge, and justified paragraphs keep their width.</li>
   <li><b>Styling.</b> Select part of the text to make just that part bold, italic, a different size or color, or another font. With nothing selected, changes apply to the whole box.</li>
   <li><b>New text.</b> Click on empty space to add new text. It reuses your last style.</li>
@@ -93,7 +103,23 @@
   <li><b>Undo.</b> If you open text and change nothing, the page is left exactly as it was. <kbd>Cancel</kbd> undoes the whole edit.</li>
 </ul>
 
-<h2 id="sign">5. Signatures</h2>
+<h2 id="find">5. Find</h2>
+<p>Press <kbd>⌘F</kbd> and type. Results show up as you type, with a count like <b>143 of 400</b>, on every page: the PDF's own text, text you typed or edited, and recognized text on scans. <kbd>Return</kbd> or <kbd>⌘G</kbd> goes to the next match, <kbd>⇧Return</kbd> or <kbd>⇧⌘G</kbd> to the previous one. <b>Aa</b> matches case, <b>ab</b> matches whole words only. The list button opens every match in the sidebar, grouped by page; click one to go there.</p>
+<img src="tutorial/11-find.png" alt="Find with its results listed and a match highlighted">
+<p class="cap">Line breaks, hyphens at line ends, curly quotes and accents don't get in the way: type the phrase the way you read it.</p>
+
+<h2 id="ocr">6. Recognize text on scans</h2>
+<p><b>Document → Recognize Text…</b> (<kbd>⌥⌘R</kbd>, or the <b>OCR</b> button) reads scanned pages with the Mac's own text recognition: all pages, the current one, or a range. It runs in the background while you keep working, with progress in the status bar, and <b>Document → Stop Recognizing Text</b> stops it. Pages that already have a text layer are skipped unless you tick <b>Redo pages that already have text</b>.</p>
+<img src="tutorial/14-ocr-find.png" alt="A scanned page after Recognize Text, with a Find match">
+<p class="cap">Recognized pages are searchable right away, clicking their text opens it for editing at once, and Save writes the text into the PDF as an invisible layer, so it stays searchable and selectable in other apps.</p>
+
+<h2 id="numbers">7. Page numbers, headers and footers</h2>
+<p><b>Document → Header &amp; Footer…</b> stamps text in any of six places (top or bottom, left, center or right) on every page or a range of pages. Use the buttons to insert the page number, the total, the date or the file name, so "Page 12 of 455", "- 12 -" or a Bates number like "SMITH ADR 000012" all work. Set the starting number, the digits, a prefix and suffix, the font, size, color and margins, and check other pages with the preview arrows before you apply.</p>
+<img src="tutorial/13-header-footer.png" alt="The Header &amp; Footer dialog with a live preview">
+<p>Stamps are ordinary text: you can nudge or retype one by hand. Open the dialog again to <b>Update</b> or <b>Remove</b> a set. A page where a stamp would cover a link or a form field is left out, and the dialog says which.</p>
+<p><b>Document → Remove Page Numbers…</b> finds numbering a previous system printed in the margins (a number, "Page N", "N of M", Bates numbers) that counts up from page to page at a steady spot, shows what it found highlighted, and lets you limit it to one place or a range of pages. Numbers in the body of the page are left alone. One Undo puts everything back.</p>
+
+<h2 id="sign">8. Signatures</h2>
 <ol>
   <li>Press <kbd>S</kbd> and click <b>New signature…</b>.</li>
   <li><b>Draw</b> it with your trackpad or mouse, <b>import</b> a photo or scan of your signature (the paper and shadows are removed automatically, and you can keep the ink color or make it black or blue), or <b>type</b> it in a handwriting font.</li>
@@ -103,7 +129,7 @@
 <img src="tutorial/06-stamp.png" alt="Stamping a signature">
 <p>Each stamp is an object. Move it, resize it, rotate it, or click <b>Copy to all pages</b> to put it in the same spot on every page. Your signatures are saved for next time.</p>
 
-<h2 id="objects">6. Objects: moved pieces, pasted images, text, signatures</h2>
+<h2 id="objects">9. Objects: moved pieces, pasted images, text, signatures</h2>
 <p>Press <kbd>V</kbd> for the Move tool and click an object:</p>
 <ul>
   <li>Drag to move. Use the corner handles to resize (<kbd>⇧</kbd> for free aspect on images). The round top handle rotates, and <kbd>⇧</kbd> snaps to 15°.</li>
@@ -112,23 +138,24 @@
   <li>Insert a picture from a file with <kbd>⇧⌘I</kbd>.</li>
 </ul>
 
-<h2 id="pages">7. Pages</h2>
+<h2 id="pages">10. Pages</h2>
 <ul>
-  <li>Thumbnails on the left: click to jump, drag to reorder, and right-click to rotate, delete, move, or insert a blank page.</li>
+  <li>Thumbnails on the left: click to select a page, <kbd>⇧</kbd>-click a range, <kbd>⌘</kbd>-click to add or remove one. Drag to move all the selected pages. Right-click to rotate, delete, insert a blank page or pages from a file after them, or extract them to a new tab. Each of these is one Undo step. Drag the sidebar's edge to make it wider.</li>
   <li><b>File → Insert Pages from File…</b> merges in another PDF, image or document.</li>
   <li><kbd>⌘R</kbd> rotates the current page, and <kbd>⌘⌫</kbd> deletes it.</li>
 </ul>
 
-<h2 id="save">8. Save</h2>
+<h2 id="save">11. Save</h2>
 <ul>
   <li><kbd>⌘S</kbd> saves your edits <b>back into the file you opened</b>: a PDF stays that PDF, a PNG or JPG stays that image. No dialog.</li>
   <li><kbd>⇧⌘S</kbd> (Save As…) saves a <b>new copy</b>, named "… (edited)" next to the original unless you pick another name. From then on, <kbd>⌘S</kbd> updates that copy and your original is left alone.</li>
   <li>Files that can't be saved back in their own format (Word, PowerPoint and other documents, HEIC or TIFF photos, an image you've added pages to, a password-protected PDF) ask where to save a PDF the first time you press <kbd>⌘S</kbd>.</li>
-  <li>PDFs stay PDFs, and untouched parts stay sharp, selectable vector text. Images save as PNG or JPG at full resolution.</li>
-  <li><b>File → Export Flattened PDF</b> turns every page into a picture. Use it when you've covered up something sensitive, so nobody can copy the old text out of the file.</li>
+  <li>PDFs stay PDFs, and untouched pages are carried over as they are. Text you typed or edited on ordinary (vector) pages is saved as <b>real PDF text</b> in an embedded copy of the font the screen shows: sharp at any zoom, selectable and searchable. On scans and photos it keeps the scan's look and is saved as a picture with invisible text on top, so it is still searchable. Recognized text goes in as an invisible layer. Images save as PNG or JPG at full resolution.</li>
+  <li>Save takes out of the page's text the original words your edits hide (retyped, erased or moved away), so they can't be copied or found in the file. Covering text with an image or a signature doesn't remove it: erase it first.</li>
+  <li><b>File → Export Flattened PDF</b> turns every page into a picture, with an invisible text layer of the text that still shows (so the export stays searchable). Use it when nothing of the page's structure should survive.</li>
   <li><b>File → Export Page as Image</b> (<kbd>⇧⌘E</kbd>) saves the current page as PNG or JPG.</li>
 </ul>
-<div class="tip"><b>Privacy note:</b> a normal PDF save covers old text with the new version. The old characters can still exist underneath, as in most PDF editors. For redactions or changed figures you don't want recoverable, use <b>Export Flattened PDF</b>.</div>
+<div class="tip"><b>Privacy note:</b> Save removes the text your edits hide, but a picture or signature placed on top hides nothing from the file. For redactions you want to be sure of, erase the area (lasso and <kbd>⌫</kbd>) or use <b>Export Flattened PDF</b>.</div>
 
 <h2 id="keys">Shortcuts</h2>
 <table>
@@ -136,6 +163,9 @@
   <tr><td><kbd>L</kbd> <kbd>M</kbd> <kbd>W</kbd></td><td>Lasso, rectangle select, magic wand</td></tr>
   <tr><td><kbd>B</kbd></td><td>Remove brush</td></tr>
   <tr><td><kbd>T</kbd></td><td>Edit text (<kbd>⌥</kbd>-click for one line)</td></tr>
+  <tr><td><kbd>⌘F</kbd> <kbd>⌘G</kbd> <kbd>⇧⌘G</kbd></td><td>Find, next match, previous match</td></tr>
+  <tr><td><kbd>⌥⌘R</kbd></td><td>Recognize text</td></tr>
+  <tr><td><kbd>⌥⌘G</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Go to page, first page, last page</td></tr>
   <tr><td><kbd>S</kbd></td><td>Signatures</td></tr>
   <tr><td><kbd>H</kbd> or hold <kbd>Space</kbd></td><td>Pan</td></tr>
   <tr><td><kbd>⌘C</kbd> <kbd>⌘X</kbd> <kbd>⌘V</kbd> <kbd>⌘J</kbd></td><td>Copy, cut, paste, duplicate</td></tr>
