@@ -496,6 +496,13 @@ words), used by `page.ocr`, search and Save:
   pixels, and the pixel rule applies: the test is whether the word's original ink still
   shows, not whether something contrasting is painted where it was.
 
+The file's own text is judged glyph by glyph, so the glyphs that survive stay (half of
+`TARGETWORD` erased leaves `TWORD`, in a normal Save and in a flattened file's carried
+text alike). A recognized word has no per-glyph boxes, so it is judged as one unit.
+(Review round 4: one implementation of "still shows", the export branch's, is coming
+for both; until it lands here, recognized words and a flattened page's carried source
+words are judged per word by the thresholds below.)
+
 "Still shows" uses the exporter's thresholds for invisible text (hiddenGlyphs): a word's
 ink is what differs from the dominant colour around it in the pixels it was read from, and
 the word is gone when under 15% of that ink still looks like the original ink, or, with no
@@ -550,7 +557,8 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
 - Which pages are read, from the page's makeup (ocrscan-worker.js: image placements and
   text-show operators with their render mode, read by pdf-lib in a worker on one copy of
   the file's bytes; no image is decoded; encrypted files fall back to pdf.js): blank pages
-  and pages whose images cover under 15% are skipped ('vector'); pages whose invisible text
+  and pages with no image that could hold a line of text (at least 100 x 20 pt at 100 dpi
+  or more) are skipped ('vector'); pages whose invisible text
   covers 2% of the image area and, as pdf.js extracts it, holds 20 letters or digits there
   already have an OCR layer ('text') and are skipped unless "Redo pages that already have
   text" is ticked; OCR lines over painted text are dropped (a letterhead over a scan).
@@ -574,7 +582,9 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
 - Redo replaces the file's old layer only on pages where every text-show is invisible
   (render mode 3, as pdf.js reads the page), each in the page's own content or in a form
   the content draws directly that holds invisible text only, no painting, is drawn once on
-  that page and is used nowhere else (the usual OCRmyPDF layer); the page has no inline
+  that page and is used nowhere else (it, the page's Resources and XObject dictionaries each
+  referred to once in the whole file: no shared dictionary, annotation appearance or
+  pattern) (the usual OCRmyPDF layer); the page has no inline
   image; and the tokenizer (`contentOps`) counts the same shows and `Do`s, when checked
   and again at Save. Then those shows and that form's one `Do` go, whole; everything else
   stays byte for byte. Other pages keep their layer (new words only where it has none);
