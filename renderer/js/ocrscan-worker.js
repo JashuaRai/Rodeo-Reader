@@ -7,7 +7,7 @@
 //   { type: 'page', key, index, id }            -> { id, page } (PDF user space, see `analyze`)
 //   { type: 'redo', key, index, id }             -> { id, info } (see redoInfo)
 //   { type: 'close', key }
-import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, PDFRef, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 
 const docs = new Map(); // key -> Promise<PDFDocument>
 const N = (k) => PDFName.of(k);
@@ -181,29 +181,27 @@ function analyze(doc, index) {
 const PAINT = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'S', 's', 'sh', 'Do', 'BI', 'm', 'l', 'c', 'v', 'y', 'h', 're', 'n', 'W', 'W*', 'd0', 'd1']);
 const SHOW_OPS = new Set(['Tj', 'TJ', "'", '"']);
 const TEXT_OK = new Set(['BT', 'ET', 'Tf', 'Tr', 'Tm', 'Td', 'TD', 'T*', 'TL', 'Tc', 'Tw', 'Tz', 'Ts', 'q', 'Q', 'cm', 'gs', 'BMC', 'BDC', 'EMC', 'MP', 'DP', 'g', 'G', 'rg', 'RG', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN', 'ri', 'i', 'w', 'J', 'j', 'M', 'd', ...SHOW_OPS]);
-let refUse = null; // doc -> Map(ref string -> count of XObject entries pointing at it)
-function uses(doc) {
-  if (refUse?.doc === doc) return refUse;
-  const map = new Map(), seen = new Set();
-  const visit = (res) => {
-    const xo = res?.lookupMaybe?.(N('XObject'), PDFDict);
-    if (!xo || seen.has(xo)) return;
-    seen.add(xo);
-    for (const [, v] of xo.entries()) {
-      map.set(String(v), (map.get(String(v)) || 0) + 1);
-      const f = doc.context.lookup(v);
-      if (f instanceof PDFStream && String(f.dict.get(N('Subtype'))) === '/Form') visit(f.dict.lookupMaybe(N('Resources'), PDFDict));
-    }
+// How many references point at each indirect object, across the whole file (pages,
+// forms, annotations and their appearances, patterns, the catalog...). A form Redo may
+// drop has to be reachable from its page alone: it, the page's Resources and XObject
+// dictionaries each referred to once, and the Resources not inherited.
+let inDeg = null; // { doc, map: Map(ref string -> count) }
+function inDegree(doc) {
+  if (inDeg?.doc === doc) return inDeg.map;
+  const map = new Map();
+  const visit = (o) => {
+    if (o instanceof PDFRef) return void map.set(String(o), (map.get(String(o)) || 0) + 1);
+    if (o instanceof PDFDict) for (const [, v] of o.entries()) visit(v);
+    else if (o instanceof PDFArray) for (const v of o.asArray()) visit(v);
+    else if (o instanceof PDFStream) visit(o.dict);
   };
-  const shared = new Map(); // a Resources dictionary several pages use (inherited)
-  for (const p of doc.getPages()) {
-    const r = p.node.Resources();
-    shared.set(r, (shared.get(r) || 0) + 1);
-    visit(r);
-  }
-  refUse = { doc, map, shared };
-  return refUse;
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) visit(obj);
+  visit(doc.context.trailerInfo.Root);
+  inDeg = { doc, map };
+  return map;
 }
+const once = (doc, ref) => !(ref instanceof PDFRef) || (inDegree(doc).get(String(ref)) || 0) === 1;
+
 function redoInfo(doc, index) {
   const page = doc.getPage(index).node;
   const contents = page.get(N('Contents'));
@@ -235,8 +233,9 @@ function redoInfo(doc, index) {
       else if (op === 'Tr') tr = a.filter((v) => typeof v === 'number').at(-1) ?? null;
       else if (SHOW_OPS.has(op)) fshows++, tr !== 3 && (ok = false);
     });
-    const u = uses(doc);
-    forms[name] = { draws: n, shows: fshows, invisibleOnly: ok, elsewhere: (u.map.get(String(ref)) || 0) > 1 || (u.shared.get(page.Resources()) || 0) > 1 };
+    const resRef = page.get(N('Resources')), xoRef = resRef ? doc.context.lookup(resRef, PDFDict)?.get(N('XObject')) : null;
+    const alone = !!resRef && once(doc, resRef) && once(doc, xoRef) && ref instanceof PDFRef && once(doc, ref);
+    forms[name] = { draws: n, shows: fshows, invisibleOnly: ok, elsewhere: !alone };
   }
   return { content, inline, shows, forms };
 }

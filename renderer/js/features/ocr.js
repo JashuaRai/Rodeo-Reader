@@ -12,8 +12,8 @@ import { writeOcrLayer, pageInfo } from '../ocrlayer.js';
 import { addResult, current, exactView, inkHidden, sourceLines, pageWords, onScreen, release, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
-// skip: 'blank' | 'done' (has results for these pixels) | 'vector' (images cover
-// under 15%) | 'text' (an invisible text layer covers it already)
+// skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
+// hold a line of text) | 'text' (an invisible text layer covers it already)
 // else { raster(x, y), visible: [painted text boxes], native (px/unit), hadLayer }
 // From the page's makeup (ocrscan-worker.js): no image decoded, nothing rendered.
 async function plan(page, redo) {
@@ -24,11 +24,15 @@ async function plan(page, redo) {
   if (R && !redo && page.layers.every((l) => R.base.has(l))) return { skip: 'done' };
   if (page.source.type === 'image') return { raster: null, visible: [], native: 1, hadLayer: false };
   const mk = await makeup(page);
-  const ims = mk.images.filter((im) => !im.mask || im.w * im.h > 0);
+  // images that could hold a line of text: at least 100 x 20 pt, at 100 dpi or more (not a
+  // logo dot, a rule or a thumbnail); OCR itself then says whether there are words
+  const pt = page.ptPerUnit || 1;
+  const ims = mk.images.filter((im) => im.w * pt >= 100 && im.h * pt >= 20 && im.scale / pt >= 100 / 72);
+  if (!ims.length) return { skip: 'vector' };
   const inRaster = (x, y) => ims.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
   let hit = 0;
-  for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) if (inRaster(((i + 0.5) / 20) * page.width, ((j + 0.5) / 20) * page.height)) hit++;
-  if (hit < 0.15 * 400) return { skip: 'vector' };
+  for (let i = 0; i < 40; i++) for (let j = 0; j < 40; j++) if (inRaster(((i + 0.5) / 40) * page.width, ((j + 0.5) / 40) * page.height)) hit++;
+  hit /= 4; // (as a count out of 400)
   // an existing OCR layer: invisible text over the images (painted text, like a
   // letterhead over a scan, stays and isn't OCR'd again: toUnits)
   const inv = mk.inv.boxes.filter((b) => inRaster(b.x + b.w / 2, b.y + b.h / 2));
@@ -264,6 +268,35 @@ async function replaceable(page) {
 }
 const SHOW_OPS = new Set(['Tj', 'TJ', "'", '"']);
 
+// The page's words for the saved text layer: one definition for every save path. `source`:
+// the file's own words that still show ("What removes text": layers, and for a flattened
+// file objects too), all of them, or only its painted text when the old invisible layer
+// is `replaced`; an exact overprint once. `ocr`: recognized words where the source has
+// none. A normal Save writes `ocr` (the source text is in the copied page already); a
+// flattened page, whose source text is gone, writes both, the source words where their
+// glyphs were drawn (pageWords).
+async function pageText(page, R, { baked = false, replaced = false } = {}) {
+  const cover = baked ? page.objects || [] : null;
+  const ocrLines = R ? (await (cover ? exactView(page, R, page.layers, cover) : exactView(page, R, page.layers))).lines : [];
+  if (page.source.type !== 'pdf' || (!baked && (!ocrLines.length || replaced))) return { source: [], ocr: ocrLines };
+  // (positions only matter where source words get written: a flattened page)
+  const all = baked ? await pageWords(page) : await sourceLines(page);
+  const src = all.filter((l) => l.vis !== false || !replaced);
+  const words = src.flatMap((l) => l.words);
+  const hidden = page.layers.length || cover?.length ? await inkHidden(page, words, [], page.layers, cover || []) : [];
+  const gone = new Set(words.filter((_, n) => hidden[n]));
+  const seen = new Set();
+  const source = src.map((l) => ({ ...l, words: l.words.filter((w) => {
+    if (gone.has(w)) return false;
+    const k = `${w.text}@${w.x.toFixed(1)},${w.y.toFixed(1)},${w.w.toFixed(1)}`; // (an exact overprint once)
+    return !seen.has(k) && seen.add(k);
+  }) })).filter((l) => l.words.length);
+  const there = source.flatMap((l) => l.words);
+  const inside = (w) => there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
+  release(page);
+  return { source, ocr: ocrLines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w)) })) };
+}
+
 // the layers of every state the doc's undo history can still reach, for `page`
 function reachableLayers(ctx, doc, page) {
   const h = ctx.app.doc === doc ? ctx.app.history : ctx.app.tabs.find((t) => t.doc === doc)?.history;
@@ -410,42 +443,20 @@ registerFeature({
     // views are rebuilt on a tab switch and go with a closed tab
     ctx.on('tab-switch', () => onScreen.clear());
     ctx.on('doc-close', (doc) => doc.pages.forEach((p) => onScreen.delete(p)));
-    // Save. "What removes text" (docs/ARCHITECTURE.md): pixel edits (layers) do; things
-    // placed on top don't, except in a flattened file, which bakes them into the picture.
+    // Save: the page's words (pageText), written as the invisible layer
     registerPageExportHook(async (a) => {
       const { out, pg, page, sourceTextKept } = a;
       const R = current(page);
       const baked = page.source.type === 'pdf' && !sourceTextKept; // flattened or raster fallback
-      const cover = baked ? page.objects || [] : [];
-      let lines = R ? (await (baked ? exactView(page, R, page.layers, cover) : exactView(page, R, page.layers))).lines : [];
-      if (page.source.type !== 'pdf') return writeOcrLayer({ ...a, lines });
-      const inside = (w, boxes) => boxes.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
-      if (baked) {
-        // the file's own text is gone from this page: its words still showing come over,
-        // where their glyphs are (OCR's where both read the same place; after Redo, only
-        // its painted text: the new result replaces the old invisible layer)
-        const src = (await pageWords(page)).filter((l) => l.vis || !R?.redo);
-        const words = src.flatMap((l) => l.words);
-        const hidden = page.layers.length || cover.length ? await inkHidden(page, words, [], page.layers, cover) : [];
-        const gone = new Set(words.filter((_, n) => hidden[n]));
-        const ocrWords = lines.flatMap((l) => l.words);
-        const carried = src.map((l) => ({ ...l, words: l.words.filter((w) => !gone.has(w) && !inside(w, ocrWords)) })).filter((l) => l.words.length);
-        release(page);
-        return writeOcrLayer({ ...a, lines: [...carried, ...lines] });
+      // Redo removes the old layer only where Save's own read of the content matches what
+      // was checked (replaceable); a flattened page has no source content left to edit
+      let strip = false;
+      if (R?.replaces && !baked) {
+        const info = pageInfo(out, pg);
+        strip = !!(info && !info.inline && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
-      // a copy of the source page: Redo removes the old layer only where Save's own read
-      // of the content matches what was checked (replaceable)
-      const info = R?.replaces ? pageInfo(out, pg) : null;
-      const strip = !!(info && !info.inline && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
-      if (lines.length && !strip) {
-        // the file's text is in it (minus what pixel edits removed): OCR adds only words outside it
-        const src = (await sourceLines(page)).flatMap((l) => l.words);
-        const hidden = page.layers.length ? await inkHidden(page, src, [], page.layers) : [];
-        const there = src.filter((_, n) => !hidden[n]);
-        lines = lines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w, there)) }));
-        release(page);
-      }
-      return writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [] });
+      const { source, ocr } = await pageText(page, R, { baked, replaced: baked ? !!R?.replaces : strip });
+      return writeOcrLayer({ ...a, lines: [...(baked ? source : []), ...ocr], strip, drop: strip ? R.drop : [] });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, onScreen, releaseMakeup, replaceable }; // tests, probes
   },

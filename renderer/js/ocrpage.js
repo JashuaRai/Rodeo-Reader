@@ -331,10 +331,19 @@ export async function pageWords(page) {
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
         return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), pts };
       };
+      // our glyphless font spans -0.2..0.8 em: a size S = (ascent - descent) and a baseline
+      // 0.2 S above the font's descent put each saved word's box on the glyphs' box
+      const S = (asc - desc) * st.fs, yb = desc * st.fs + st.rise + 0.2 * S;
       let pen = 0, start = null, txt = '', end = 0;
       const words = [];
       const flush = () => {
-        if (txt) words.push({ text: txt, ...box(start, end) });
+        if (txt) {
+          const [x0, y0] = P(start, yb), [x1, y1] = P(end, yb), [ux, uy] = P(start, yb + S);
+          const hs = Math.hypot(ux - x0, uy - y0);
+          // base: the word's own baseline ends and its up direction (page units), so it's
+          // written exactly where it was drawn, whatever the matrices
+          words.push({ text: txt, ...box(start, end), base: { x0, y0, x1, y1, ux: (ux - x0) / (hs || 1), uy: (uy - y0) / (hs || 1), h: hs } });
+        }
         (txt = ''), (start = null);
       };
       for (const g of a[0]) {
@@ -343,19 +352,20 @@ export async function pageWords(page) {
           continue;
         }
         if (!g) continue;
-        const adv = ((g.width || 0) * fm * st.fs + st.tc + (g.isSpace ? st.tw : 0)) * st.th;
+        const w0 = (g.width || 0) * fm * st.fs * st.th; // the glyph itself, before spacing
+        const adv = w0 + (st.tc + (g.isSpace ? st.tw : 0)) * st.th;
         if (g.isSpace || !g.unicode?.trim()) flush();
         else {
           if (start == null) start = pen;
           txt += g.unicode;
-          end = pen + adv;
+          end = pen + w0;
         }
         pen += adv;
       }
       flush();
       tm = mul([1, 0, 0, 1, pen, 0], tm);
       if (!words.length) continue;
-      const lb = box(Math.min(...words.map((w) => 0)), pen);
+      const lb = box(0, pen);
       for (const w of words) delete w.pts;
       const [tl, tr, br, bl] = lb.pts;
       lines.push({ text: words.map((w) => w.text).join(' '), x: lb.x, y: lb.y, w: lb.w, h: lb.h, quad: [...tl, ...tr, ...br, ...bl], words, vis: st.tr !== 3 && st.tr !== 7 });
