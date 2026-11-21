@@ -7,7 +7,7 @@
 // Scans: only ink connected to the number's own strokes inside its box is
 // filled; a number whose strokes run into other marks is refused.
 import { renderWithout, textOpBoxes } from '../pdfengine.js';
-import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT, contentOps } from '../exporter.js';
+import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT, contentOps, savedPatch } from '../exporter.js';
 import { loadShared } from '../pdfsource.js';
 import { PDFArray, PDFStream, decodePDFRawStream } from '../../vendor/pdf-lib.mjs';
 import { areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
@@ -68,12 +68,12 @@ export function vectorPlan(page, c, all) {
 // (violations of the soft edge, in a group of this many pixels: a mark; JPEG
 // ringing breaks the ramp in ones and twos)
 const RINGK = 3;
-export async function rasterPlan(page, c) {
+export async function rasterPlan(page, c, { grow = 0 } = {}) {
   if (!c.chars?.length) return { why: "the recognizer didn't place each character" };
   await rasterInfo(page);
   const s = page.workScale;
   const th = c.h, ring = 0.3 * th;
-  const zoneU = { x: c.x - th / 2, y: c.y - th / 2, w: c.w + th, h: c.h + th };
+  const zoneU = { x: c.x - th / 2 - grow, y: c.y - th / 2 - grow, w: c.w + th + 2 * grow, h: c.h + th + 2 * grow };
   const { px, u } = snap(page, { x: zoneU.x - ring, y: zoneU.y - ring, w: zoneU.w + 2 * ring, h: zoneU.h + 2 * ring }, s);
   const region = await areaRegion(page, u, s);
   const img = ctxOf(region).getImageData(0, 0, region.width, region.height);
@@ -205,8 +205,9 @@ export async function rasterPlan(page, c) {
   // - a glyph is its dark core and a soft edge of E px (2 px at 216 dpi): every
   //   pixel off the paper within E of a core is the glyph's, and is filled
   //   (grown 2 px);
-  // - the footprint is all the saved patch may change (the fill, grown 2 px
-  //   more for the writer's opaque edge and resampling); the preview shows it;
+  // - the footprint is all the saved patch may change (what the exporter
+  //   writes for it, its paper ring included, and a viewer's resampling
+  //   reach); the preview shows it;
   // - any other run of pixels off the paper, bigger than a speck, that is
   //   attached to a glyph (beyond its soft edge) or lies in the footprint,
   //   refuses the number: a pale rule through it, a gray mark on a digit, a
@@ -310,32 +311,33 @@ export async function rasterPlan(page, c) {
   }
   const fill = dilate(own, w, h, 2);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
-  // the footprint, measured from the patch itself: its opaque pixels, one
-  // more all round as Save writes an erase patch (on the patch's own grid),
-  // on the analysis grid, grown by what a viewer's resampling reaches: a
-  // render at 100 dpi (the coarsest checked) has pixels spanning
-  // s * 72 / 100 analysis pixels and its filter reaches a neighbour, so
-  // ceil(s * 72 / 100) + 1 (4 at 216 and 300 dpi, 3 at 150)
+  // the footprint: what Save itself writes for the patch (the exporter's
+  // answer, its paper ring included), on the analysis grid, grown by what a
+  // viewer's resampling reaches: a render at 100 dpi (the coarsest checked)
+  // has pixels spanning s * 72 / 100 analysis pixels and its filter reaches a
+  // neighbour, so ceil(s * 72 / 100) + 1 (4 at 216 and 300 dpi, 3 at 150)
   const plan = { kind: 'raster', u, px, s, fill };
   const patch = await patchFor(page, plan);
   if (!patch) return { why: 'no ink' };
-  const PW = patch.canvas.width, PH = patch.canvas.height, pa = ctxOf(patch.canvas).getImageData(0, 0, PW, PH).data;
-  const painted = new Uint8ClampedArray(PW * PH);
-  for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) {
-    let on = false;
-    for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1 && !on; dx++) {
-      const X = x + dx, Y = y + dy;
-      on = X >= 0 && Y >= 0 && X < PW && Y < PH && pa[(Y * PW + X) * 4 + 3] === 255;
-    }
-    if (on) painted[y * PW + x] = 255;
-  }
+  const sv = await savedPatch(Object.create(page, { layers: { value: [...page.layers, patch] } }), patch);
+  // (what Save writes reaching past the zone, the ring at a coarse scan's
+  // scale: the number is judged again in a zone that holds it all, once)
+  const reach = Math.ceil((s * 72) / 100) + 1, cw = sv.rect.w / sv.w, ch = sv.rect.h / sv.h;
+  let X0 = sv.w, X1 = -1, Y0 = sv.h, Y1 = -1;
+  for (let Y = 0; Y < sv.h; Y++) for (let X = 0; X < sv.w; X++) if (sv.shown[Y * sv.w + X]) (X0 = Math.min(X0, X)), (X1 = Math.max(X1, X)), (Y0 = Math.min(Y0, Y)), (Y1 = Math.max(Y1, Y));
+  const sx = sv.rect.x, sy = sv.rect.y;
+  const over = Math.max(zoneU.x - (sx + X0 * cw), sx + (X1 + 1) * cw - zoneU.x - zoneU.w, zoneU.y - (sy + Y0 * ch), sy + (Y1 + 1) * ch - zoneU.y - zoneU.h) + (reach + 1) / s;
+  if (X1 >= 0 && over > 0 && !grow) return rasterPlan(page, c, { grow: over });
   const onGrid = new Uint8ClampedArray(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    // (every patch pixel this analysis pixel overlaps)
-    const X0 = Math.floor((x * PW) / w), X1 = Math.min(PW - 1, Math.floor(((x + 1) * PW - 1) / w)), Y0 = Math.floor((y * PH) / h), Y1 = Math.min(PH - 1, Math.floor(((y + 1) * PH - 1) / h));
-    for (let Y = Y0; Y <= Y1; Y++) for (let X = X0; X <= X1; X++) if (painted[Y * PW + X]) onGrid[y * w + x] = 255;
+  for (let Y = 0; Y < sv.h; Y++) for (let X = 0; X < sv.w; X++) {
+    if (!sv.shown[Y * sv.w + X]) continue;
+    // (every analysis pixel this saved pixel overlaps; one off the grid is out of the zone)
+    const ux = sv.rect.x + X * cw, uy = sv.rect.y + Y * ch;
+    const x0 = Math.floor(ux * s - px.x + 1e-6), x1 = Math.ceil((ux + cw) * s - px.x - 1e-6), y0 = Math.floor(uy * s - px.y + 1e-6), y1 = Math.ceil((uy + ch) * s - px.y - 1e-6);
+    if (x0 < 0 || y0 < 0 || x1 > w || y1 > h) return refuse('foot-out-of-zone');
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) onGrid[y * w + x] = 255;
   }
-  const foot = dilate(onGrid, w, h, Math.ceil((s * 72) / 100) + 1);
+  const foot = dilate(onGrid, w, h, reach);
   // (the footprint must lie in the zone, where the paper has been checked)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (foot[y * w + x] && !inR(Z, x, y)) return refuse('foot-out-of-zone');
   // other ink: any run of pixels off the paper outside the glyphs that

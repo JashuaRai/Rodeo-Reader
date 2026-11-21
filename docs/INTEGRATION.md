@@ -57,6 +57,10 @@ keep integ's version of it if a merge conflicts there.
 - A flattened page whose old OCR layer Recognize Text kept (Redo could not
   replace it) carries all of that layer: the OCR export hook writes the words
   b-realtext's exporter left out (it carries invisible text only over ink).
+- Remove Page Numbers on a scan takes its footprint from what Save writes for the
+  patch (the exporter's `savedPatch`: b-realtext's paper ring included), and runs
+  its paper and ownership checks on that. Where the ring reaches past the checked
+  zone (a coarse scan), the number is judged once more in a zone that holds it all.
 - The text edit copy (a second pdf.js parse of the file) is warmed at open only
   when the Text tool is already chosen; choosing the Text tool warms it.
 

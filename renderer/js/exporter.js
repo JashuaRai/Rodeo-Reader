@@ -3133,6 +3133,20 @@ async function ringed(page, l) {
   ctxOf(out).putImageData(im, 0, 0);
   return { canvas: out, rect, clip: tints ? null : pixelRuns(shown, w, h) };
 }
+// What Save writes for a pixel layer `l` of a page with pictures in it (a
+// scan), ring included: { rect, w, h, shown } (shown: 1 for each pixel of the
+// w x h picture over `rect` that it paints). `page.layers` holds `l` and
+// those under it, as Save will have them.
+export async function savedPatch(page, l) {
+  const { canvas, rect, clip } = await ringed(page, l);
+  const w = canvas.width, h = canvas.height, shown = new Uint8Array(w * h);
+  if (clip) for (const [x, y, cw, ch] of clip) for (let j = y; j < y + ch; j++) shown.fill(1, j * w + x, j * w + x + cw);
+  else {
+    const a = ctxOf(canvas).getImageData(0, 0, w, h).data;
+    for (let p = 0; p < w * h; p++) if (a[p * 4 + 3]) shown[p] = 1;
+  }
+  return { rect, w, h, shown };
+}
 // The set pixels of a w x h mask as rectangles [x, y, w, h] (pixels, y down):
 // each row's runs, a run that repeats on the next rows one taller rectangle.
 function pixelRuns(m, w, h) {
