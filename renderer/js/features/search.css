@@ -1,0 +1,27 @@
+/* Find bar (search feature) */
+#main { position: relative; }
+#find-bar { position: absolute; top: 10px; right: 24px; z-index: 30; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 28px rgba(0,0,0,.45); padding: 5px; display: flex; flex-direction: column; gap: 5px; }
+#find-bar[hidden] { display: none; }
+.find-row { display: flex; align-items: center; gap: 3px; }
+.find-row[hidden] { display: none; }
+#find-bar input { width: 220px; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); padding: 0 8px; outline: none; }
+#find-bar input:focus { border-color: var(--accent); }
+#find-count { min-width: 64px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; padding: 0 4px; white-space: nowrap; }
+#find-count.none { color: #e8806e; }
+#find-status { color: var(--muted); font-size: 11px; white-space: nowrap; }
+#find-status[hidden] { display: none; }
+.fb { height: 26px; min-width: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; padding: 0 6px; }
+.fb:hover { background: var(--panel-2); color: var(--text); }
+.fb.on { background: var(--accent-2); color: #fff; }
+
+/* results list (sidebar tab). ponytail: the sidebar widens itself while this tab shows */
+#sidebar:has(> .side-pane[data-side="search"]:not([hidden])) { width: 280px; }
+.side-pane[data-side="search"] { padding: 0 !important; position: relative; }
+.sr-head { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 8px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); }
+.sr-space { position: relative; }
+.sr-space > div { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.sr-page { color: var(--muted); font-size: 11px !important; font-weight: 600; }
+.sr-row { cursor: default; color: var(--text); }
+.sr-row:hover { background: var(--panel-2); }
+.sr-row.cur { background: var(--accent-2); color: #fff; }
+.sr-row mark { background: rgba(255, 200, 0, .45); color: inherit; border-radius: 2px; }

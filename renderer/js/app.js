@@ -58,17 +58,25 @@ app.editor = editor;
 
 // ---------- small UI helpers ----------
 let busyCount = 0;
+// tasks can overlap (a close waiting behind a text read): the indicator shows the newest one
+// still running, and when that ends, the one under it again
+const busyShown = [];
+const showBusy = () => {
+  const top = busyShown[busyShown.length - 1];
+  if (top) $('#busy-text').textContent = top.text;
+  $('#busy').hidden = !top;
+};
 async function busy(text, fn) {
   busyCount++;
-  const timer = setTimeout(() => {
-    $('#busy-text').textContent = text;
-    $('#busy').hidden = false;
-  }, 150);
+  const entry = { text };
+  const timer = setTimeout(() => (busyShown.push(entry), showBusy()), 150);
   try {
     return await fn();
   } finally {
     clearTimeout(timer);
-    if (--busyCount === 0) $('#busy').hidden = true;
+    busyCount--;
+    if (busyShown.includes(entry)) busyShown.splice(busyShown.indexOf(entry), 1);
+    showBusy();
   }
 }
 let toastTimer;
@@ -614,10 +622,18 @@ function viewFromPoint(x, y) {
   const e = document.elementFromPoint(x, y)?.closest?.('.page');
   return e?._view || null;
 }
-function scrollToPage(p, smooth = true) {
+// `at`: a point on the page (units) to bring a third of the way down the view
+function scrollToPage(p, smooth = true, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  viewport.scrollTo({ top: v.el.offsetTop - 24, behavior: smooth ? 'smooth' : 'auto' });
+  let top = v.el.offsetTop - 24, left = viewport.scrollLeft;
+  if (at) {
+    const c = unitsToClient(v, at.x, at.y), r = v.el.getBoundingClientRect();
+    top = v.el.offsetTop + c.y - r.top - viewport.clientHeight / 3;
+    const x = v.el.offsetLeft + c.x - r.left;
+    if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+  }
+  viewport.scrollTo({ top, left, behavior: smooth ? 'smooth' : 'auto' });
   app.current = p;
   updateCurrentPage(true);
 }
@@ -3448,6 +3464,7 @@ const featureCtx = {
     else renderTabs();
     host.setState({ dirty: tabs.some(tabDirty) }); // the window's flag, which closing reads, for any tab
   },
+  interactionBusy: (editorToo = true) => !!(app.drag || waitingDrag || dialogOpen() || (editorToo && editor.isOpen)), // a drag (live, or waiting for the edit queue), a dialog or (editorToo) the text editor owns the interaction
   redrawOverlays(page) {
     for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
   },

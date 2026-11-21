@@ -173,6 +173,7 @@ async function flatTextLayer(out, st, pg, page) {
   const toPdf = flatToPdf(page);
   let ops = '';
   const words = [];
+  let prev = null; // (the last word written: a space goes between it and the next on its line)
   for (const w of own) {
     const P = (x, y) => toPdf(x, y);
     const [sx, sy] = P(...w.s), [ex, ey] = P(...w.e), [ux, uy] = P(w.s[0] + w.up[0], w.s[1] + w.up[1]);
@@ -180,8 +181,13 @@ async function flatTextLayer(out, st, pg, page) {
     const { hex, n } = font.encode(w.text);
     if (!n || !size) continue;
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
-    const tm = [dx * size, dy * size, vx * size, vy * size, sx, sy].map(num).join(' ');
-    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+    const tm = (x, y) => [dx * size, dy * size, vx * size, vy * size, x, y].map(num).join(' ');
+    if (prev) {
+      const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
+      if (along > 0 && along < 1.5 * size && across < 0.1 * size) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(...prev)} Tm ${font.encode(' ').hex} Tj ET\n`;
+    }
+    prev = [ex, ey];
+    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
@@ -208,7 +214,8 @@ async function flatTextLayer(out, st, pg, page) {
 async function sourceWords(page) {
   if (page.source.type !== 'pdf') return [];
   const geom = (b) => (b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null);
-  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot);
+  // (a page whose new OCR replaces its old invisible layer: that layer isn't carried)
+  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot && !(page.ocrReplacesLayer && [3, 7].includes(b.tr)));
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
@@ -249,24 +256,49 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     g.setTransform(1, 0, 0, 1, 0, 0);
     return (fin = g.getImageData(0, 0, W, H).data);
   };
-  const pixelsIn = (g, fn) => {
-    const q = g.quad.map(([a, b]) => [a * s, b * s]);
-    const x0 = Math.max(0, Math.floor(g.x0 * s)), x1 = Math.min(W, Math.ceil(g.x1 * s)), y0 = Math.max(0, Math.floor(g.y0 * s)), y1 = Math.min(H, Math.ceil(g.y1 * s));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (inQuad(q, x + 0.5, y + 0.5) && fn((y * W + x) * 4)) return true;
-    return false;
-  };
-  const paints = (g) => {
+  // How many pixels of glyph box g (its quad) show it: printed, where the
+  // page and the page without its text differ at all (an exact comparison:
+  // faint print counts); invisible, where the finished picture holds ink
+  // (more than 24 from the paper around). At `S` px/unit over just its
+  // neighbourhood when S isn't the page's scale.
+  const count = async (g, ocr, S = s) => {
+    let img = ocr ? finished() : base, ref = bare, w = W, h = H, x0 = 0, y0 = 0;
+    if (S !== s) {
+      const Rg = { x: g.x0 - 1, y: g.y0 - 1, w: g.x1 - g.x0 + 2, h: g.y1 - g.y0 + 2 };
+      const c = await renderWithout(page, { scale: S, rect: Rg, skip: new Set() });
+      (w = c.width), (h = c.height), (x0 = Rg.x * S), (y0 = Rg.y * S);
+      if (ocr) {
+        const k = c.getContext('2d', { willReadFrequently: true });
+        k.setTransform(1, 0, 0, 1, -x0, -y0);
+        drawLayers(k, page, S);
+        k.scale(S, S);
+        for (const o of page.objects) drawObject(k, o, S);
+        k.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      img = pixelsOf(c, w, h);
+      if (!ocr) ref = pixelsOf(await renderWithout(page, { scale: S, rect: Rg, skip: printed }), w, h);
+    }
+    const q = g.quad.map(([a, b]) => [a * S - x0, b * S - y0]);
+    const bx0 = Math.max(0, Math.floor(g.x0 * S - x0)), bx1 = Math.min(w, Math.ceil(g.x1 * S - x0)), by0 = Math.max(0, Math.floor(g.y0 * S - y0)), by1 = Math.min(h, Math.ceil(g.y1 * S - y0));
+    const paper = ocr ? paperColor({ base: img }, (f) => {
+      for (let y = Math.max(0, by0 - 4 * S); y < Math.min(h, by1 + 4 * S); y++) for (let x = Math.max(0, bx0 - 4 * S); x < Math.min(w, bx1 + 4 * S); x++) f(y * w + x);
+    }) : null;
     let n = 0;
-    return pixelsIn(g, (i) => maxDiff(base, bare, i) > SAME && ++n >= 2);
+    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+      if (!inQuad(q, x + 0.5, y + 0.5)) continue;
+      const i = (y * w + x) * 4;
+      if (ocr ? Math.max(Math.abs(img[i] - paper[0]), Math.abs(img[i + 1] - paper[1]), Math.abs(img[i + 2] - paper[2])) > 24 : maxDiff(img, ref, i) > 2) n++;
+    }
+    return n;
   };
-  const onInk = (g) => {
-    const img = finished();
-    const paper = paperColor({ base: img }, (f) => {
-      const x0 = Math.max(0, Math.floor(g.x0 * s) - 4), x1 = Math.min(W, Math.ceil(g.x1 * s) + 4), y0 = Math.max(0, Math.floor(g.y0 * s) - 4), y1 = Math.min(H, Math.ceil(g.y1 * s) + 4);
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) f(y * W + x);
-    });
-    let n = 0;
-    return pixelsIn(g, (i) => Math.max(Math.abs(img[i] - paper[0]), Math.abs(img[i + 1] - paper[1]), Math.abs(img[i + 2] - paper[2])) > 24 && ++n >= 3);
+  // does glyph box g show: clearly (12 pixels or more), clearly not, or for
+  // little ink (punctuation, an i's dot) on a 4x render of its
+  // neighbourhood; null when even that can't tell (it then follows the
+  // nearest glyph of its operator)
+  const shows = async (g, ocr) => {
+    if ((await count(g, ocr)) >= 12) return true;
+    const n4 = await count(g, ocr, 4);
+    return n4 >= 3 ? true : n4 === 0 ? false : null;
   };
   const words = [], seen = new Set();
   let word = null, joint = null; // (joint: where a word could go on in the next operator)
@@ -286,6 +318,24 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
     const em = Math.hypot(at(0, fs)[0] - at(0, 0)[0], at(0, fs)[1] - at(0, 0)[1]) || 1;
     const space = (els.find((g) => g?.isSpace)?.width ?? 250) * fm / 1000 * em * th;
+    // (which of its glyphs show, decided first: an undecided one as the
+    // nearest decided one of this operator)
+    const vis = [];
+    for (let jj = 0, k = 0; k < v.parts.length; k++) {
+      if (!v.glyph[k]) continue;
+      const g = els[k], ch = g?.unicode ?? '';
+      const show = !(hidden === true || (hidden && !hidden.keep[jj]));
+      vis.push(!show || !ch || /^\s+$/.test(ch) ? false : await shows(full[jj], !printed.has(b.op)));
+      jj++;
+    }
+    for (let jj = 0; jj < vis.length; jj++) if (vis[jj] === null) {
+      for (let d = 1; d < vis.length; d++) {
+        const l = vis[jj - d], r = vis[jj + d];
+        if (typeof l === 'boolean' && l !== null) { vis[jj] = l; break; }
+        if (typeof r === 'boolean' && r !== null) { vis[jj] = r; break; }
+      }
+      if (vis[jj] === null) vis[jj] = true; // (carry when in doubt)
+    }
     let pen = 0, j = 0, first = true;
     v.parts.forEach((part, k) => {
       const u0 = x + (pen / 1000) * fs * th;
@@ -294,8 +344,7 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
         if (Math.abs(part) > 250) flush(); // (a wide gap in a TJ array: a new word)
         return;
       }
-      const g = els[k], show = !(hidden === true || (hidden && !hidden.keep[j]));
-      const box = full[j];
+      const g = els[k], visible = vis[j];
       j++;
       const ch = g?.unicode ?? '';
       const start = at(u0, y);
@@ -307,7 +356,7 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
         if (!(along > -0.05 * em && along < joint.space / 3 && across < 0.05 * em)) flush();
       }
       first = false;
-      if (!show || !ch || /^\s+$/.test(ch) || (printed.has(b.op) ? !paints(box) : !onInk(box))) return flush();
+      if (!visible) return flush();
       const u1 = u0 + (((g.width || 0) * fm) / 1000) * fs * th;
       if (!word) word = { text: '', s: start, up: [at(u0, y + fs)[0] - start[0], at(u0, y + fs)[1] - start[1]] };
       word.text += ch;
@@ -934,7 +983,26 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
     const c = typeof paper === 'function' ? paper(x, y) : paper;
     if (owned(x, y) && Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24) ink.push(p);
   }
-  if (ink.length) return (ink.inBox = box), ink;
+  // (a row whose ink runs through the whole box and half its height past it
+  // on both sides is a rule or a table line, not this glyph)
+  if (ink.length) {
+    const c0 = typeof paper === 'function' ? null : paper;
+    const inky = (x, y) => {
+      if (x < 0 || x >= W) return false;
+      const i = (y * W + x) * 4, c = c0 || paper(x, y);
+      return Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24;
+    };
+    const rule = new Set(), E = Math.max(3, Math.round(0.5 * (y1 - y0)));
+    for (let y = y0; y < y1; y++) {
+      let all = true;
+      for (let x = x0 - E; x < x1 + E && all; x++) all = inky(x, y);
+      if (all) rule.add(y);
+    }
+    if (rule.size) {
+      const kept = ink.filter((p) => !rule.has((p / W) | 0));
+      if (kept.length) return (kept.inBox = box), kept;
+    } else return (ink.inBox = box), ink;
+  }
   box.box = true;
   return box;
 }
@@ -954,20 +1022,22 @@ function paperColor({ base }, each) {
 // their commonest color, the share of pixels that differ from it by more than
 // 24 (ink-like: a stripe or halftone pattern; near 0 on paper), the lower of
 // the two bands', that share per pixel column (a Float32Array of the area's
-// width), the pattern's vertical period in pixels, and expected(x, y): the
+// width), the pattern's vertical period in pixels, expected(x, y): the
 // paper expected at a pixel, the bands' mean color at its column and row
-// phase (the pattern continued across the line).
+// phase (the pattern continued across the line), or null when that model
+// isn't trusted (see below), `trusted`, and `mean`, the bands' brightness.
 export function paperInk(area, r, isText = () => false) {
   const { W, H, base } = area;
   const h = Math.max(2, Math.round(0.3 * (r[3] - r[2])));
   const x0 = Math.max(0, r[0]), x1 = Math.min(W, r[1]);
+  let area0 = 0; // (the bands' pixels, clean or not)
   const bands = [[r[2] - h, r[2]], [r[3], r[3] + h]].map(([ya, yb]) => {
     const px = [];
-    for (let y = Math.max(0, ya); y < Math.min(H, yb); y++) for (let x = x0; x < x1; x++) if (!isText(x, y)) px.push(y * W + x);
+    for (let y = Math.max(0, ya); y < Math.min(H, yb); y++) for (let x = x0; x < x1; x++) area0++, isText(x, y) || px.push(y * W + x);
     return px;
   });
   const all = bands.flat();
-  if (all.length < 20) return { paper: null, d: 0, pattern: null };
+  if (all.length < 20) return { paper: null, d: 0, pattern: null, trusted: false };
   const paper = paperColor(area, (f) => all.forEach(f));
   const inky = (p) => {
     const i = p * 4;
@@ -1031,7 +1101,89 @@ export function paperInk(area, r, isText = () => false) {
     const a = sums.get(x * 64 + (((y % period) + period) % period));
     return a ? [a[0] / a[3], a[1] / a[3], a[2] / a[3]] : paper;
   };
-  return { paper, d, pattern, period, expected };
+  // trusted only as a real, repeating pattern seen clearly: bands mostly
+  // free of text, a pattern density of 5% or more, and each band pixel
+  // predicted (within 24) by the others at its column and phase, for 90% of
+  // them and for 80% of the pattern's own (ink-like) ones.
+  // Anything else (plain paper, or bands crowded by the next lines) is
+  // judged by the plain rule.
+  // (the pattern's own pixels, the ink-like ones, must be predicted too:
+  // fragments of the lines next to it aren't)
+  let hits = 0, tried = 0, inkHits = 0, inkTried = 0, lum = 0;
+  for (const px of use) for (const p of px) {
+    const x = p % W, y = (p - x) / W, a = sums.get(x * 64 + (y % period)), i = p * 4;
+    lum += base[i] * 0.299 + base[i + 1] * 0.587 + base[i + 2] * 0.114;
+    tried++;
+    const pat = inky(p);
+    if (pat) inkTried++;
+    if (a[3] < 2) continue;
+    const c = [0, 1, 2].map((k) => (a[k] - base[i + k]) / (a[3] - 1));
+    if (Math.max(...[0, 1, 2].map((k) => Math.abs(c[k] - base[i + k]))) <= 24) (hits++, pat && inkHits++);
+  }
+  const clear = all.length >= 300 && all.length >= 0.5 * area0 && d >= 0.05;
+  let trusted = clear && hits >= 0.9 * tried && inkHits >= 0.8 * inkTried, model = expected;
+  // a pattern that repeats only with a sideways shift too (diagonal
+  // stripes): the shift (dx, dy) under which the bands match themselves
+  // best, and the paper expected at a pixel is the band pixel it reaches
+  // stepping back by it; trusted the same way, by predicting the bands
+  if (clear && !trusted) {
+    const inBand = new Set(use.flat());
+    const at = (p, q) => Math.max(Math.abs(base[p * 4] - base[q * 4]), Math.abs(base[p * 4 + 1] - base[q * 4 + 1]), Math.abs(base[p * 4 + 2] - base[q * 4 + 2]));
+    let best2 = null;
+    for (let dy = 1; dy <= Math.min(48, h - 1); dy++) for (let dx = -dy; dx <= dy; dx++) {
+      if (!dx) continue;
+      let ok = 0, n = 0;
+      let ik = 0, ikOk = 0;
+      for (const p of inBand) {
+        const q = p - dy * W - dx;
+        if (!inBand.has(q)) continue;
+        n++;
+        const good = at(p, q) <= 24;
+        if (good) ok++;
+        if (inky(p)) ik++, good && ikOk++;
+      }
+      if (n >= 100 && ik >= 20 && (!best2 || ok / n > best2.r + 0.001)) best2 = { dx, dy, r: ok / n, ri: ikOk / ik };
+    }
+    if (best2 && best2.r >= 0.9 && best2.ri >= 0.8) {
+      trusted = true;
+      model = (x, y) => {
+        for (let k = 1, X = x, Y = y; k < 400; k++) {
+          // (toward the band: up when below it, down when above)
+          const up = Y >= r[3];
+          X += up ? -best2.dx : best2.dx;
+          Y += up ? -best2.dy : best2.dy;
+          if (X < 0 || X >= W || Y < 0 || Y >= H) break;
+          const q = Y * W + X;
+          if (inBand.has(q)) return [base[q * 4], base[q * 4 + 1], base[q * 4 + 2]];
+        }
+        return paper;
+      };
+    }
+  }
+  return { paper, d, pattern, period, expected: trusted ? model : null, trusted, mean: lum / (tried || 1) };
+}
+
+// For paper with a pattern that can't be predicted (diagonal, irregular):
+// is the glyph in box pixels `box` gone by what the page now shows there,
+// which must look like the paper around (`around`: paperInk's paper, d and
+// mean: its share of ink-like pixels within 0.03 or a third, its mean
+// brightness within 10), with at least 60% of what it had over the paper's
+// own share edited?
+function looksLikePaper(area, box, around) {
+  const { base, now, K } = area, c = around.paper;
+  const inky = (d, i) => Math.max(Math.abs(d[i] - c[0]), Math.abs(d[i + 1] - c[1]), Math.abs(d[i + 2] - c[2])) > 24;
+  let dark0 = 0, darkNow = 0, darkK = 0, inK = 0, lum = 0;
+  for (const p of box) {
+    const i = p * 4;
+    lum += now[i] * 0.299 + now[i + 1] * 0.587 + now[i + 2] * 0.114;
+    if (inky(now, i)) darkNow++;
+    if (K[p]) inK++;
+    if (inky(base, i)) (dark0++, K[p] && darkK++);
+  }
+  const n = box.length || 1;
+  if (Math.abs(darkNow / n - around.d) > Math.max(0.03, around.d / 3) || Math.abs(lum / n - around.mean) > 10) return false;
+  const excess = dark0 - around.d * n, covered = darkK - around.d * inK;
+  return excess <= Math.max(4, 0.02 * n) ? inK >= GONE_OCR * n : covered >= GONE_OCR * excess;
 }
 // inside a convex quad (corners in order)
 function inQuad(q, x, y) {
@@ -1147,9 +1299,13 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
           return paperInk(area, r, isText);
         })();
         // (the glyph's real ink: what differs from the paper expected there)
+        // (patterned paper: a trusted model, or for an unpredictable pattern
+        // the page's look; plain paper, or anything unclear: the plain rule)
         const ex = o.paper.expected;
         const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
-        return inkGone(area, Mx, GONE_OCR, null, { expected: ex });
+        if (inkGone(area, Mx, GONE_OCR, null, { expected: ex })) return true;
+        if (ex || !(o.paper.d >= 0.03)) return false;
+        return looksLikePaper(area, Mx.inBox || Mx, o.paper);
       }
       const m = o.pm[j]?.m;
       return m?.length ? inkGone(area, m, GONE_PRINTED, o.pm[j].strong) : null; // (paints nothing: a space)
@@ -1642,36 +1798,61 @@ function balanceContent(out, pg, before = contentRefs(pg)) {
 // that closes it, the tails to try (with and without the end for a viewer
 // still reading image data), and the page's own streams.
 const unreadableTails = new WeakMap();
-// Such a page must look in pdf.js as the app shows it: the first tail with
-// which it does is kept (true); with neither, false.
-async function settleUnreadable(out, pg, page) {
+// Such a page must look in pdf.js as the app shows it (outside `ignore`'s
+// tiles): the first tail with which it does is kept (true); with neither,
+// false.
+async function settleUnreadable(out, pg, page, ignore = null) {
   const u = unreadableTails.get(pg.node);
   if (!u) return true;
   for (const text of u.tails) {
     out.context.assign(u.ref, out.context.stream(text));
-    if (await looksAsShown(out, pg, page)) return true;
+    if (await looksAsShown(out, pg, page, ignore)) return true;
   }
   return false;
 }
-// pg, as pdf.js renders it alone, against the app's own picture of page (at
-// 1 px per unit; a rotated or scaled page isn't compared: false)
-async function looksAsShown(out, pg, page) {
-  if (page.userRotation || page.ptPerUnit !== 1) return false;
+// pg alone (its page copied into a one-page file) as pdf.js renders it at
+// 1 px per unit, optionally with only content streams `only`
+const TILE = 32;
+async function pdfjsPicture(out, pg, only = null) {
   const mini = await PDFDocument.create();
   const [cp] = await mini.copyPages(out, [out.getPages().indexOf(pg)]);
+  if (only) {
+    const c = mini.context;
+    const bytes = (st) => (!(st instanceof PDFStream) ? new Uint8Array() : st instanceof PDFRawStream ? decodePDFRawStream(st).decode() : st.getUnencodedContents());
+    cp.node.set(N('Contents'), c.obj(only.map((r) => c.register(c.stream(bytes(out.context.lookup(r)))))));
+  }
   mini.addPage(cp);
   const pdf = await openPdf(await mini.save());
   try {
-    const a = await renderRegion(await pdf.getPage(1), { scale: 1 });
-    const b = await renderComposite(page, 1);
-    if (a.width !== b.width || a.height !== b.height) return false;
-    const A = pixelsOf(a, a.width, a.height), B = pixelsOf(b, b.width, b.height);
-    let n = 0;
-    for (let i = 0; i < A.length; i += 4) if (maxDiff(A, B, i) > 64) n++;
-    return n <= 0.002 * (A.length / 4);
+    return await renderRegion(await pdf.getPage(1), { scale: 1 });
   } finally {
-    pdf.destroy?.();
+    // (its worker goes with it)
+    await (pdf.loadingTask?.destroy?.() ?? pdf.destroy?.());
   }
+}
+// The tiles (TILE px squares at 1 px per unit) where content streams `refs`
+// of pg paint, drawn alone: a hook's own output, left out of the comparison
+async function inkTiles(out, pg, refs) {
+  const c = await pdfjsPicture(out, pg, refs);
+  const d = pixelsOf(c, c.width, c.height), tw = Math.ceil(c.width / TILE);
+  const t = new Uint8Array(tw * Math.ceil(c.height / TILE));
+  for (let p = 0; p < c.width * c.height; p++) if (d[p * 4] < 250 || d[p * 4 + 1] < 250 || d[p * 4 + 2] < 250) t[Math.floor(p / c.width / TILE) * tw + Math.floor((p % c.width) / TILE)] = 1;
+  return t;
+}
+// pg, as pdf.js renders it alone, against the app's own picture of page,
+// tile by tile (a tile with more than 1% of its pixels clearly off fails),
+// leaving out the tiles marked in `ignore` (a rotated or scaled page isn't
+// compared: false)
+async function looksAsShown(out, pg, page, ignore = null) {
+  if (page.userRotation || page.ptPerUnit !== 1) return false;
+  const a = await pdfjsPicture(out, pg);
+  const b = await renderComposite(page, 1);
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const A = pixelsOf(a, a.width, a.height), B = pixelsOf(b, b.width, b.height);
+  const W = a.width, H = a.height, tw = Math.ceil(W / TILE);
+  const off = new Uint32Array(tw * Math.ceil(H / TILE));
+  for (let p = 0; p < W * H; p++) if (maxDiff(A, B, p * 4) > 64) off[Math.floor(p / W / TILE) * tw + Math.floor((p % W) / TILE)]++;
+  return off.every((n, k) => ignore?.[k] || n <= 0.01 * TILE * TILE);
 }
 // (a page's wrapping is worked out once per set of source streams, kept by
 // the first one's bytes, which saves share: a second save decodes nothing)
@@ -1835,26 +2016,41 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
   let ops = '';
-  const write = (text, x, w, y, size) => {
+  const write = (text, x, w, y, size, space = false) => {
     // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
     const { hex, n } = font.encode(visualOrder(text.replace(/[\t\n\f\r]/g, ' ')));
-    if (!n || !size || !text.trim()) return;
+    if (!n || !size || (!space && !text.trim())) return;
     const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
     const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
     // (glyphs in the order the page shows them: right-to-left runs reversed)
     ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
   };
+  // each word (each stretch of kept characters of it) on its own, from where
+  // the layout puts its first character to where its last one ends (without
+  // the letter spacing after it): its place on the page, whatever the
+  // glyphless font's own advances; a right-to-left run is written whole
   lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
     if (!r.text?.trim()) return;
     const k = keep?.get(`${li}|${ri}`);
-    if (!k) return write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
-    // stretches of kept characters (code units of r.text)
+    if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
+      if (!k || k.every(Boolean)) write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
+      return;
+    }
+    const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
+    let last = -1; // (where the last written word ended, as a character index)
     for (let i = 0; i < r.text.length;) {
-      if (!k[i]) { i++; continue; }
+      if (/\s/.test(r.text[i]) || (k && !k[i])) { i++; continue; }
       let j = i;
-      while (j < r.text.length && k[j]) j++;
-      const x0 = i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0, x1 = j < r.text.length ? runWidth({ ...r, text: r.text.slice(0, j) }) : r.w;
-      write(r.text.slice(i, j), ln.x + r.x + x0, x1 - x0, ln.baseline, r.style.size);
+      while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
+      // (the space before it, over the gap, when the previous word ends just
+      // before that space: extractors see a real space between them)
+      if (last >= 0 && /^\s+$/.test(r.text.slice(last, i))) {
+        const s0 = at(last) - (r.style.spacing || 0), s1 = at(i);
+        write(' ', ln.x + r.x + s0, Math.max(0.01, s1 - s0), ln.baseline, r.style.size, true);
+      }
+      const x0 = at(i), x1 = at(j) - (r.style.spacing || 0);
+      write(r.text.slice(i, j), ln.x + r.x + x0, Math.max(0.01, x1 - x0), ln.baseline, r.style.size);
+      last = j;
       i = j;
     }
   }));
@@ -2634,8 +2830,10 @@ function mayHaveRaster(out, pg) {
 // with transparency, as RGB plus a soft mask, the colour under transparent
 // pixels carried 2 px out from the opaque ones (a canvas keeps black there,
 // and viewers that smooth the image and its mask apart, Poppler among them,
-// would darken the edges with it).
-async function embedOverlay(out, canvas) {
+// would darken the edges with it). An erase patch (`grow`) gets one pixel
+// more of opaque edge. Alpha that is only clear or opaque goes as a 1-bit
+// mask: hard edges, nothing for a viewer to smooth.
+async function embedOverlay(out, canvas, grow = false) {
   const w = canvas.width, h = canvas.height;
   // (read through a copy made for reading)
   const copy = makeCanvas(w, h);
@@ -2665,6 +2863,21 @@ async function embedOverlay(out, canvas) {
     }
     known = next;
   }
+  // (an erase patch: its opaque part one pixel wider on its own grid, in the
+  // colour carried out from its edge, so a viewer that draws the scan under
+  // it a little softer doesn't show the erased ink's fringe around it)
+  if (grow) {
+    const g2 = a.slice();
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (a[p] === 255) continue;
+      for (let dy = -1; dy <= 1 && g2[p] !== 255; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (X >= 0 && Y >= 0 && X < w && Y < h && a[Y * w + X] === 255) { g2[p] = 255; break; }
+      }
+    }
+    a.set(g2);
+  }
   // the colour as an opaque PNG, then the alpha as its soft mask
   const im = new ImageData(w, h);
   for (let p = 0; p < w * h; p++) im.data.set([rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2], 255], p * 4);
@@ -2672,7 +2885,12 @@ async function embedOverlay(out, canvas) {
   const img = await out.embedPng(await canvasBytes(copy));
   await img.embed();
   const ctx = out.context;
-  ctx.lookup(img.ref).dict.set(N('SMask'), ctx.register(ctx.flateStream(a, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceGray', BitsPerComponent: 8 })));
+  if (a.every((v) => v === 0 || v === 255)) {
+    // (a stencil: 1 where the image isn't painted)
+    const row = Math.ceil(w / 8), bits = new Uint8Array(row * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!a[y * w + x]) bits[y * row + (x >> 3)] |= 0x80 >> (x & 7);
+    ctx.lookup(img.ref).dict.set(N('Mask'), ctx.register(ctx.flateStream(bits, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ImageMask: true, BitsPerComponent: 1 })));
+  } else ctx.lookup(img.ref).dict.set(N('SMask'), ctx.register(ctx.flateStream(a, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceGray', BitsPerComponent: 8 })));
   return img.ref;
 }
 
@@ -2686,7 +2904,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
     const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
-    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
+    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas, ov.rect?.kind === 'patch')));
     // size from transformed corners too, so /UserUnit and rotation scale right
     const [px, py] = toPdf(r.x, r.y + r.h);
     const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
@@ -2911,7 +3129,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
         // (image data that can't be read: if with the hooks' output it no
         // longer looks the same in pdf.js, that output is left out: the page
         // is as before the hooks, its own content if they were all it had)
-        if (unreadableTails.has(pg.node) && !(await settleUnreadable(out, pg, page))) {
+        if (unreadableTails.has(pg.node) && !(await settleUnreadable(out, pg, page, await inkTiles(out, pg, after.filter((r) => !before.includes(r)))))) {
           const u = unreadableTails.get(pg.node);
           const own = before.every((r) => u.original.includes(r));
           pg.node.set(N('Contents'), out.context.obj(own ? u.original : before));

@@ -161,12 +161,20 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     const adv = (str) => fonts[f].widthOfTextAtSize(str, sz) + (a.tc || 0) * str.length;
     const word = `q ${g} g BT /${f} ${sz} Tf ${a.tc || 0} Tc ${ocr || a.blank ? 3 : 0} Tr ${SX} ${a.y} Td (${a.text}) Tj ET Q\n`;
     let bg = '';
+    const word2 = [];
     if (a.bg) bg += `${a.bg} g ${SX - 4} ${a.y - 4} 174 ${sz + 7} re f\n`;
     if (a.patch === 'pattern' || a.pattern === 'stripes') for (let i = SX - 4; i < SX + 170; i += a.stripeP || 4) bg += `0.91 g ${i + (a.stripeW ? 0 : 1)} ${a.y - 4} ${a.stripeW || 1} ${sz + 7} re f\n`;
     // (a halftone-shaded row: dots every 3 pt, 6 pt of it above and below the word)
     if (a.pattern === 'dots') for (let yy = a.y - 6; yy < a.y + sz + 6; yy += 3) for (let xx = SX - 4; xx < SX + 170; xx += 3) bg += `0.5 g ${xx} ${yy} 1 1 re f\n`;
     if (a.rule) bg += `0 g ${SX - 4} ${a.y - 2} 174 3 re f\n`;
-    return { ...a, sz, paint: ocr ? word : bg + word, edge: SX + adv(a.text.slice(0, a.text.length - cap.length)), width: adv(a.text) };
+    // (a table cell: thin rules 1.5 pt above the capitals and below the baseline)
+    if (a.cell) bg += `0 g ${SX - 4} ${a.y + sz * 0.72 + 1.5} 174 0.5 re f ${SX - 4} ${a.y - 2} 174 0.5 re f\n`;
+    // (diagonal stripes at 45°, every a.diag pt; dots in rows offset by half a pitch)
+    if (a.pattern === 'diag') bg += `q ${SX - 4} ${a.y - 6} 174 ${sz + 12} re W n 0.55 G 1.5 w ${Array.from({ length: Math.ceil((174 + sz + 12) / a.diag) + 1 }, (_, k) => `${SX - 4 - sz - 12 + k * a.diag} ${a.y - 6} m ${SX - 4 + k * a.diag} ${a.y + sz + 6} l S`).join(' ')} Q\n`;
+    if (a.pattern === 'dots2') for (let yy = a.y - 6, r = 0; yy < a.y + sz + 6; yy += 3, r++) for (let xx = SX - 4 + (r % 2) * 1.5; xx < SX + 170; xx += 3) bg += `0.5 g ${xx} ${yy} 1 1 re f\n`;
+    // (lines just above and below, closer than the font size)
+    for (const [k, w] of (a.neighbors || []).entries()) word2.push(`q 0 g BT /${f} ${sz} Tf ${ocr ? 3 : 0} Tr ${SX} ${a.y + (k ? -1 : 1) * a.leading} Td (${w}) Tj ET Q\n`);
+    return { ...a, sz, paint: (ocr ? word : bg + word) + word2.join(''), edge: SX + adv(a.text.slice(0, a.text.length - cap.length)), width: adv(a.text) };
   });
   const res = (xo = {}) => d.context.obj({ Font: { F: F.ref, B: B.ref }, XObject: xo });
   const page = (content, xo) => {
@@ -240,6 +248,24 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
           g.putImageData(im, 0, 0);
           p.layers = [...p.layers, { kind: 'patch', id: Math.random(), ...r, canvas: c }];
         }, [i, a.patch === 'brush' ? { x: x - 3, y: top - 3, w: w + 6, h: h + 6 } : { x: x - 3, y: top - 3, w: a.edge - x + 6, h: h + 6 }, a.patch, a.edge + 3]);
+      } else if (a.patch === 'inkexact') {
+        // (the reviewer's patch: opaque exactly where the page is darker than
+        // the blank stripes further along the row, in their colours, at 4 px/pt)
+        const P = a.stripeP || 4, off = P * Math.ceil((a.width + 8) / P);
+        await t.eval(async ([i, R, off]) => {
+          const { renderRegion } = await import('./js/pdfengine.js');
+          const p = window.__ls.doc.pages[i], s = 4;
+          const c = await renderRegion(p.pdfPage, { scale: s, rect: R });
+          const g = c.getContext('2d'), old = g.getImageData(0, 0, c.width, c.height);
+          const blank = (await renderRegion(p.pdfPage, { scale: s, rect: { ...R, x: R.x + off } })).getContext('2d').getImageData(0, 0, c.width, c.height);
+          const edit = g.createImageData(c.width, c.height);
+          for (let k = 0; k < edit.data.length; k += 4) {
+            edit.data.set(blank.data.subarray(k, k + 4), k);
+            edit.data[k + 3] = blank.data[k] - old.data[k] > 1 ? 255 : 0;
+          }
+          g.putImageData(edit, 0, 0);
+          p.layers = [...p.layers, { ...R, kind: 'patch', id: Math.random(), canvas: c }];
+        }, [i, { x: SX - 3, y: Math.round(top), w: Math.ceil(a.width + 6), h: Math.round(a.sz + 6) }, off]);
       } else if (a.patch === 'inkonly') {
         // only the word's ink, replaced by the page's own paper pattern at the
         // same phase, sampled above the word (stripes: the same column; dots:
@@ -259,16 +285,21 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
             let on = false;
             for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1; dx++) if (dark(X + dx, Y + off + dy)) on = true;
             if (!on) continue;
-            // a row above the word, at the same phase
-            let sy = pattern === 'stripes' ? Math.round(1 * s) : Y + off;
+            if (!pattern || pattern === 'plain') { im.data.set([255, 255, 255, 255], (Y * box.w + X) * 4); continue; }
+            // a row above the word, at the same phase (diagonal: along the stripe)
+            let sy = pattern === 'stripes' ? Math.round(1 * s) : Y + off, sx = X;
             if (pattern === 'dots') while (sy >= off - 1) sy -= period;
+            if (pattern === 'dots2') while (sy >= off - 1) sy -= 2 * period;
+            if (pattern === 'diag') while (sy >= off - 1) sy--, sx--;
             sy = Math.max(0, Math.round(sy));
-            const k = (sy * box.w + X) * 4;
+            const k = (sy * box.w + Math.max(0, sx)) * 4;
             im.data.set([src[k], src[k + 1], src[k + 2], 255], (Y * box.w + X) * 4);
           }
           g.putImageData(im, 0, 0);
-          p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x: box.x / s, y: (box.y + off) / s, w: box.w / s, h: H / s, canvas: c }];
-        }, [i, { x, y: y - a.sz * 0.8, w, h: a.sz * 0.8 + 1.5 }, a.pattern, a.pattern === 'dots' ? 5.5 : 2.5]);
+          // (at the scan's own resolution, as the app makes its patches there)
+          const { atSourceScale } = await import('./js/render.js');
+          p.layers = [...p.layers, atSourceScale(p, { kind: 'patch', id: Math.random(), x: box.x / s, y: (box.y + off) / s, w: box.w / s, h: H / s, canvas: c })];
+        }, [i, { x, y: y - a.sz * 0.8, w, h: a.sz * 0.8 + 1.5 }, a.pattern, a.pattern === 'dots' || a.pattern === 'dots2' || a.pattern === 'diag' ? 5.5 : a.pattern === 'plain' ? 0 : 2.5]);
       } else await patch({ x, y: top, w, h }, '#2255aa');
     }
   }
@@ -285,11 +316,16 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     const line = text[i].filter((j) => Math.abs(j[2] - a.y) < 2);
     const got = line.filter((j) => j[1] < 240).map((j) => j[0]).join('').replace(/\s/g, '');
     const other = line.filter((j) => j[1] >= 240).map((j) => j[0]).join('').replace(/\s/g, '');
-    const ok = got === a.keep && (i < 3 || other === a.text);
-    rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})`);
+    // (the lines next to it stay whole)
+    const near = (a.neighbors || []).map((w, k) => text[i].filter((j) => Math.abs(j[2] - (a.y + (k ? -1 : 1) * a.leading)) < 1 && j[1] < 240).map((j) => j[0]).join('').replace(/\s/g, '') === w);
+    const ok = got === a.keep && (i < 3 || other === a.text) && near.every(Boolean);
+    rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})${near.length ? ', lines next to it ' + (near.every(Boolean) ? 'whole' : 'damaged') : ''}`);
   }
   // rows marked poppler: where the word was, Poppler (288 dpi) shows the
-  // same blank stripes as further along the row, at the same phase (scan
+  // same blank stripes as further along the row, at the same phase, within
+  // 48 levels (Poppler draws the untouched scan itself up to 42 levels off
+  // Ghostscript and pdf.js, which a patch made from their pixels can't
+  // follow) (scan
   // layouts: on printed stripes the patch, a picture of pdf.js's stripes,
   // sits over Poppler's own drawing of them, edges a little apart)
   for (const a of rowsSpec.filter((r) => r.poppler)) for (let i = 1; i < 4; i++) {
@@ -302,8 +338,8 @@ im=Image.open('${png}.png').convert('L'); k=im.width/520
 box=[round(${SX - 2}*k),round(${SH - a.y - a.sz * 0.75}*k),round(${SX + a.width + 2}*k),round(${SH - a.y + 1}*k)]; o=round(${off}*k)
 w=im.crop(box); ref=im.crop((box[0]+o,box[1],box[2]+o,box[3]))
 d=[abs(x-y) for x,y in zip(w.get_flattened_data(),ref.get_flattened_data())]
-print(json.dumps([sum(1 for v in d if v>24),len(d),max(d)]))`).toString());
-    rows.push(`${r[0] <= 0.01 * r[1] ? 'ok  ' : 'FAIL'} ${kinds[i]}, Poppler | ${a.key}: ${r[0]} of ${r[1]} pixels differ from blank stripes (max ${r[2]})`);
+print(json.dumps([sum(1 for v in d if v>48),len(d),max(d)]))`).toString());
+    rows.push(`${r[0] <= 0.01 * r[1] ? 'ok  ' : 'FAIL'} ${kinds[i]}, Poppler | ${a.key}: ${r[0]} of ${r[1]} pixels more than 48 off blank stripes (max ${r[2]})`);
   }
   // rows marked flat: the same after a flattened export (scan layouts)
   if (rowsSpec.some((a) => a.flat)) {
@@ -352,10 +388,27 @@ const SPECIMENS3 = [
   { key: 'ILLICIT on 4 pt stripes every 9 pt, ink-only erase', poppler: true, text: 'ILLICIT', y: 550, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
   { key: 'WIDE on 4 pt stripes every 9 pt, ink-only erase', poppler: true, text: 'WIDE', y: 500, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
   { key: 'ILLICIT on 4 pt stripes every 9 pt, nothing erased', text: 'ILLICIT', y: 450, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'none', keep: 'ILLICIT', flat: true },
+  { key: 'MIDSTRIPE, exactly its darkened pixels replaced (2 pt stripes every 4 pt)', text: 'MIDSTRIPE', y: 270, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'inkexact', keep: '', poppler: true },
+  { key: 'WIDEST, exactly its darkened pixels replaced (4 pt stripes every 9 pt)', text: 'WIDEST', y: 210, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkexact', keep: '', poppler: true },
   { key: 'halftone row, ink-only erase', text: 'SHADED', y: 390, pattern: 'dots', patch: 'inkonly', keep: '', flat: true },
   { key: 'halftone row, nothing erased', text: 'TONED', y: 330, pattern: 'dots', patch: 'none', keep: 'TONED', flat: true },
 ];
 const specimens3 = (ctx, rows) => specimens(ctx, rows, SPECIMENS3, 'specimens3');
+// ordinary black-on-white pages, where nothing may get worse (round 7): close
+// lines, the page's edges, a table cell; and patterns no model predicts
+const SPECIMENS4 = [
+  { key: '9 pt line between lines 8 pt away, ink-only erase', text: 'TIGHTNINE', size: 9, leading: 8, neighbors: ['UPPERNINE', 'LOWERNINE'], y: 640, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: '12 pt line between lines 11 pt away, ink-only erase', text: 'TIGHTTWELVE', size: 12, leading: 11, neighbors: ['UPPERTWELVE', 'LOWERTWELVE'], y: 590, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: '16 pt line between lines 15 pt away, ink-only erase', text: 'CLOSELINES', size: 16, leading: 15, neighbors: ['UPPERSIXTEEN', 'LOWERSIXTEEN'], y: 520, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: 'word in a table cell, rules 1.5 pt away, ink-only erase', text: 'CELLWORD', cell: true, y: 450, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: 'word at the top of the page, ink-only erase', text: 'TOPWORD', y: 700, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: 'word at the bottom of the page, ink-only erase', text: 'BOTTOMWORD', y: 4, pattern: 'plain', patch: 'inkonly', keep: '', flat: true },
+  { key: 'diagonal stripes every 6 pt, ink-only erase', text: 'ERASE', y: 390, pattern: 'diag', diag: 6, patch: 'inkonly', keep: '', flat: true },
+  { key: 'diagonal stripes every 12 pt, ink-only erase', text: 'ERASED', y: 330, pattern: 'diag', diag: 12, patch: 'inkonly', keep: '', flat: true },
+  { key: 'halftone in offset rows, ink-only erase', text: 'HALFTONE', y: 270, pattern: 'dots2', patch: 'inkonly', keep: '', flat: true },
+  { key: 'diagonal stripes every 6 pt, nothing erased', text: 'KEEPDIAG', y: 210, pattern: 'diag', diag: 6, patch: 'none', keep: 'KEEPDIAG', flat: true },
+];
+const specimens4 = (ctx, rows) => specimens(ctx, rows, SPECIMENS4, 'specimens4');
 
 // A scanned word at five ink levels with an OCR copy, a black patch just
 // above it: the word stays whole (the patch's pixels never touch its ink).
@@ -442,7 +495,7 @@ async function typed({ launch, OUT }, rows) {
 
 export default async (ctx) => {
   const rows = [];
-  for (const section of [basic, specimens, specimens2, specimens3, neighbor, accent, typed]) await section(ctx, rows);
+  for (const section of [basic, specimens, specimens2, specimens3, specimens4, neighbor, accent, typed]) await section(ctx, rows);
   console.log(rows.join('\n'));
   assert(rows.every((r) => r.startsWith('ok')), rows.filter((r) => !r.startsWith('ok')).length + ' case(s) wrong');
 };
