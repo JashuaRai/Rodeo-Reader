@@ -129,12 +129,8 @@ export function buildSet(doc, s, set, only = null) {
 export const MARKER = 'LassoProHF';
 const MAX_MARKER = 4e6;
 
-// page units <-> the page's PDF space, as the exporter maps them
-function toPdf(page, x, y) {
-  if (page.source.type === 'pdf') return baseViewport(page.pdfPage).convertToPdfPoint(x, y);
-  const k = page.ptPerUnit || 1;
-  return [x * k, (page.height - y) * k];
-}
+// the saved page's PDF space -> page units of the reopened page (the export
+// hook's toPdf went the other way)
 function fromPdf(page, x, y) {
   if (page.source.type === 'pdf') return baseViewport(page.pdfPage).convertToViewportPoint(x, y);
   const k = page.ptPerUnit || 1;
@@ -146,14 +142,14 @@ const stampText = (o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).
 // stamp on pages whose text is kept and writes (or removes) the marker on
 // the last page, after the source's Info has been copied, so a stale marker
 // from the source never survives.
-export function markerHook({ out, page, doc, sourceTextKept }, settingsOf, savedItems) {
+export function markerHook({ out, page, doc, toPdf, sourceTextKept }, settingsOf, savedItems) {
   const i = doc.pages.indexOf(page);
   if (i === 0) doc._hfOut = [];
   const r2 = (v) => Math.round(v * 100) / 100;
   if (sourceTextKept) {
     for (const o of page.objects) if (isHf(o)) {
       const b = objectBounds(o);
-      const [x, y] = toPdf(page, b.x + b.w / 2, b.y + b.h / 2);
+      const [x, y] = toPdf(b.x + b.w / 2, b.y + b.h / 2);
       doc._hfOut.push([i, o.tag.slot, o.tag.set, stampText(o), r2(x), r2(y), r2((o.lines[0].runs[0]?.style.size || o.style.size) * (page.ptPerUnit || 1))]);
     }
     for (const it of savedItems(page)) doc._hfOut.push([i, it.slot, it.set, it.text, it.x, it.y, it.size]);
