@@ -761,6 +761,11 @@ registerFeature({
       }
     });
     ctx.on('doc-close', (doc) => {
+      // its placed glyphs and the PDF data behind them go now, Find open or not
+      for (const p of doc.pages) {
+        if (placed.delete(p) || cachedPositions(p, indexes.get(doc)?.entries.get(p)?.raw)) dropPositions(p);
+        S.paths.delete(p);
+      }
       const idx = indexes.get(doc);
       if (idx) idx.dead = true;
       indexes.delete(doc);

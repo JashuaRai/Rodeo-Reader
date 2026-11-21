@@ -504,11 +504,14 @@ export function uniqueMatches(entry, m) {
     const p = charPoint(entry, a) || { x: 0, y: 0, h: 1 };
     keep.push({ s: m[j], e: m[j + 1], ...p });
   }
-  // visual lines: by middle height, one line while within half a glyph of where it began
+  // visual lines: hits whose heights overlap (by 40% of the smaller) share one,
+  // whatever their sizes (the line's band is its tallest hit's)
   keep.sort((u, v) => u.y - v.y || u.x - v.x);
-  let line = 0, top = -Infinity, h = 1;
+  let line = 0, b0 = Infinity, b1 = -Infinity;
   for (const k of keep) {
-    if (k.y - top > 0.5 * Math.min(h, k.h)) (line++, (top = k.y), (h = k.h));
+    const t0 = k.y - k.h / 2, t1 = k.y + k.h / 2;
+    if (Math.min(b1, t1) - Math.max(b0, t0) < 0.4 * Math.min(b1 - b0, k.h)) (line++, (b0 = t0), (b1 = t1));
+    else if (k.h > b1 - b0) (b0 = t0), (b1 = t1);
     k.line = line;
   }
   keep.sort((u, v) => u.line - v.line || u.x - v.x);
