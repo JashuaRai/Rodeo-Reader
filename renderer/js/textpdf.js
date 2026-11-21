@@ -146,10 +146,12 @@ async function shapeRun(r) {
   // what nothing in the stack has: the system fallback, one lsfont call per run
   const base = stack.find((s) => s.system)?.ps || 'Helvetica';
   const missing = [...new Set(cps.filter((ch) => !stack.some((s) => glyphOf(s, ch)) && !fallbackPs.has(base + ch)))];
-  if (missing.length) {
-    const ps = (await window.host.feat('font-fallback', base, missing.join(''))) || [];
+  // (in pieces the font service accepts)
+  for (let i = 0; i < missing.length; i += 256) {
+    const part = missing.slice(i, i + 256);
+    const ps = (await window.host.feat('font-fallback', base, part.join(''))) || [];
     let u = 0;
-    for (const ch of missing) fallbackPs.set(base + ch, ps[u] || null), (u += ch.length);
+    for (const ch of part) fallbackPs.set(base + ch, ps[u] || null), (u += ch.length);
   }
   // segments of consecutive characters drawn with one face (UTF-16 offsets)
   const segs = [];
