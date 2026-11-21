@@ -513,16 +513,16 @@ export function uniqueMatches(entry, m) {
   // font size: one line whatever the sizes, two baselines never merge); hits
   // without one (OCR words, turned text) by overlapping height (40% of the
   // smaller; the line's band is its tallest hit's)
+  // (every member with a baseline is checked: a big hit can't widen the tolerance)
   keep.sort((u, v) => (u.bl ?? u.y) - (v.bl ?? v.y) || u.x - v.x);
-  let line = 0, b0 = Infinity, b1 = -Infinity, lbl = null, lsize = null;
+  let line = 0, b0 = Infinity, b1 = -Infinity, members = [];
   for (const k of keep) {
     const t0 = k.y - k.h / 2, t1 = k.y + k.h / 2;
-    const same = k.bl != null && lbl != null ? Math.abs(k.bl - lbl) <= 0.5 * Math.min(k.size, lsize) : Math.min(b1, t1) - Math.max(b0, t0) >= 0.4 * Math.min(b1 - b0, k.h);
-    if (!same) (line++, (b0 = t0), (b1 = t1), (lbl = k.bl), (lsize = k.size));
-    else {
-      if (k.h > b1 - b0) (b0 = t0), (b1 = t1);
-      if (lbl == null && k.bl != null) (lbl = k.bl), (lsize = k.size);
-    }
+    const based = members.filter((m) => m.bl != null);
+    const same = k.bl != null && based.length ? based.every((m) => Math.abs(k.bl - m.bl) <= 0.5 * Math.min(k.size, m.size)) : members.length > 0 && Math.min(b1, t1) - Math.max(b0, t0) >= 0.4 * Math.min(b1 - b0, k.h);
+    if (!same) (line++, (b0 = t0), (b1 = t1), (members = []));
+    else if (k.h > b1 - b0) (b0 = t0), (b1 = t1);
+    members.push(k);
     k.line = line;
   }
   keep.sort((u, v) => u.line - v.line || u.x - v.x);
