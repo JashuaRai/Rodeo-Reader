@@ -34,7 +34,8 @@ def strip(lines, w_pt, h_pt, dpi=200):
     for i, t in enumerate(lines): d.text((8*k, (6 + i*22)*k), t, font=f, fill=20)
     b=io.BytesIO(); im.save(b, 'JPEG', quality=85)
     return out.make_stream(b.getvalue(), Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=im.width, Height=im.height, ColorSpace=pikepdf.Name.DeviceGray, BitsPerComponent=8, Filter=pikepdf.Name.DCTDecode)
-OLD=b'BT 3 Tr /F1 10 Tf 1 0 0 1 60 700 Tm (STALEA) Tj 1 0 0 1 140 700 Tm (STALEB) Tj ET'
+# (old words over the scan's print: a flattened file carries invisible text only on ink)
+OLD=b'BT 3 Tr /F1 10 Tf 1 0 0 1 72 702 Tm (STALEA) Tj 1 0 0 1 180 702 Tm (STALEB) Tj ET'
 ${code}
 out.save(sys.argv[2]); print(json.dumps(1))`, root + 'test/fixtures/ocr_suite.pdf', f);
   return f;
@@ -44,7 +45,7 @@ const near = (a, b, d) => Math.abs(a.x - b.x) <= d && Math.abs(a.x1 - b.x1) <= d
 export default async ({ launch }) => {
   const f = build('p163', `
 # 1: a visible letterhead (so Redo keeps the old layer) + an old invisible line
-page(b'BT /F1 18 Tf 1 0 0 1 72 45 Tm (VECTORLETTERHEAD) Tj ET\\n' + OLD + b' BT 3 Tr /F1 12 Tf 1 0 0 1 60 680 Tm (KEPTOLDLINE) Tj ET')
+page(b'BT /F1 18 Tf 1 0 0 1 72 45 Tm (VECTORLETTERHEAD) Tj ET\\n' + OLD + b' BT 3 Tr /F1 10 Tf 60 Tz 1 0 0 1 72 674 Tm (KEPTOLDLINE) Tj ET')
 # 2: text at 45 degrees, 3: text inside a form with a rotating, scaling matrix
 page(b'BT /F1 20 Tf 0.7071 0.7071 -0.7071 0.7071 180 15 Tm (ROTATED WORDS TWO) Tj ET')
 page(b'q /Fm Do Q', {'/Fm': form(b'BT /F1 16 Tf 1 0 0 1 60 40 Tm (FORM MATRIX WORD) Tj ET', Matrix=[0.8,0.2,-0.2,0.8,40,30])})
