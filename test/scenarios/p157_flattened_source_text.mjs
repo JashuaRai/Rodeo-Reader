@@ -13,7 +13,11 @@
 // operators that meet is one word. Small marks (periods, commas, colons, an
 // apostrophe, a hyphen, the dots of i and j) at 6, 8 and 10 pt are carried
 // with their words, printed and on a scan, unless erased; so is 97.5% gray
-// print.
+// print. A page whose new OCR replaces its old layer (page.ocrReplacesLayer)
+// carries its printed words and none of the old invisible ones. pdftotext
+// reads the words of the turned form whole, and the 45° line's letters in
+// order (its word boxes for text at an angle are its own limit: the source
+// splits the same way).
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -77,7 +81,7 @@ export default async ({ launch, OUT }) => {
     return r.save();
   })());
   const ocrScan = await d.embedPng(readFileSync(gsRender(TMP + 'p157_ocrscan.pdf', 1, 100, TMP + 'p157_ocrscan.png')));
-  const ocrPage = 'q 612 0 0 792 0 0 cm /S Do Q BT 3 Tr /F 24 Tf 20 200 Td (OCRHIDDEN) Tj ET BT 3 Tr /F 24 Tf 20 300 Td (OCRSHOWN) Tj ET 1 g 10 190 220 34 re f';
+  const ocrPage = 'q 612 0 0 792 0 0 cm /S Do Q BT 3 Tr /F 24 Tf 20 200 Td (OCRHIDDEN) Tj ET BT 3 Tr /F 24 Tf 20 300 Td (OCRSHOWN) Tj ET 1 g 10 190 220 34 re f 0 g BT 0 Tr /F 18 Tf 300 600 Td (PRINTEDWORD) Tj ET';
   page(ocrPage, { XObject: { S: ocrScan.ref } });
   const ocrForm = d.context.register(d.context.flateStream(ocrPage, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res({ XObject: { S: ocrScan.ref } }) }));
   page('/O Do', { XObject: { O: ocrForm } });
@@ -169,6 +173,17 @@ export default async ({ launch, OUT }) => {
     for (const y of [500, 440, 380]) assert(!L[y], `page ${n}: the erased line at ${y} is still there: ${JSON.stringify(L[y])}`);
   }
   assert(lines[0][200] === 'FAINTWORD', 'page 10: 97.5% gray print not carried: ' + JSON.stringify(lines[0][200]));
+  // the 45° line and the turned form in pdftotext
+  const raw2 = execFileSync('pdftotext', ['-f', '2', '-l', '2', '-raw', out, '-']).toString();
+  assert(raw2.includes('FORM MATRIX WORD') && raw2.replace(/\s/g, '').includes('ROTATEDWORDSTWO'), 'page 2 in pdftotext: ' + JSON.stringify(raw2));
+  // a page whose new OCR replaces its old invisible layer: printed words only
+  await t.eval(() => { window.__ls.doc.pages[4].ocrReplacesLayer = true; });
+  const out2 = OUT + 'p157_flat_redo.pdf';
+  await t.save(out2, true);
+  const p5 = execFileSync('pdftotext', ['-f', '5', '-l', '5', '-raw', out2, '-']).toString();
+  assert(p5.includes('PRINTEDWORD') && !p5.includes('OCRSHOWN'), 'page 5 with its OCR layer replaced: ' + JSON.stringify(p5));
+  const p6 = execFileSync('pdftotext', ['-f', '6', '-l', '6', '-raw', out2, '-']).toString();
+  assert(p6.includes('OCRSHOWN'), 'page 6 (its layer not replaced) lost its OCR words: ' + JSON.stringify(p6));
   // hooks get the words of each flattened page
   console.log('hook', JSON.stringify(seen));
   assert(seen.length === 11 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));

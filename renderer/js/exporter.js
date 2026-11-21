@@ -214,7 +214,8 @@ async function flatTextLayer(out, st, pg, page) {
 async function sourceWords(page) {
   if (page.source.type !== 'pdf') return [];
   const geom = (b) => (b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null);
-  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot);
+  // (a page whose new OCR replaces its old invisible layer: that layer isn't carried)
+  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot && !(page.ocrReplacesLayer && [3, 7].includes(b.tr)));
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
