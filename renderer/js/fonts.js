@@ -1,8 +1,184 @@
 // Font matching: rebuild embedded PDF fonts with real Unicode cmaps, find
 // installed equivalents, and match scanned text against candidate fonts.
 import * as opentype from '../vendor/opentype.mjs';
-import { fontObject, glyphMaps } from './pdfengine.js';
+import { fontObject, glyphMaps, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
+import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { loadShared } from './pdfsource.js';
+
+// The embedding flags and name records of a PDF's own embedded font, read from
+// the font program in the file (pdf.js rebuilds embedded fonts and zeroes
+// those). The font is the resource the page's text uses (fontResources), not
+// whatever font has its name: two fonts may share a name and not their flags.
+// When which one can't be told, the strictest flags of any font with that
+// name in the file.
+const N = (k) => PDFName.of(k);
+const restrictive = (fs) => ((fs & 2) && !(fs & 12)) || !!(fs & 0x300);
+export async function originalFontInfo(page, loadedName) {
+  if (!page.source?.bytes || !loadedName) return null;
+  const res = await fontResources(page);
+  if (!res) return null;
+  const ref = res.byLoaded.get(loadedName);
+  if (ref) return fontFileInfo(res.doc, res.doc.context.lookup(ref));
+  const name = fontObject(page.pdfPage, loadedName)?.name;
+  const infos = res.named(name).map((f) => fontFileInfo(res.doc, f)).filter(Boolean);
+  return infos.find((i) => restrictive(i.fsType)) || infos[0] || null;
+}
+const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
+
+// For a page: which font object each pdf.js font of it is. Every text-show
+// operator is found twice, in the order pdf.js paints, scope by scope (the
+// page; each form it paints, soft-mask groups included, numbered as
+// textOpBoxes numbers them): in pdf.js's operator list, with the font
+// pdf.js uses there, and in the page's content (streams joined as pdf.js
+// joins them, back to back), with the font object its Tf names in the
+// resources of that scope. Where a scope has as many shows both ways, they
+// pair up; a pdf.js font paired with two objects, or never paired, isn't
+// known (originalFontInfo then takes the strictest same-named font).
+async function fontResources(page) {
+  page._fontResources ||= (async () => {
+    const { contentOps } = await import('./exporter.js');
+    const { FORM_DEPTH } = await import('./pdfengine.js');
+    const doc = await loadShared(page.source.bytes);
+    const node = doc.getPages()[page.index]?.node;
+    if (!node) return null;
+    const ctx = doc.context;
+    const look = (v) => (v instanceof PDFDict || v instanceof PDFStream || v instanceof PDFArray ? v : v ? ctx.lookup(v) : null);
+    const text = (st) => {
+      const b = decodePDFRawStream(st).decode();
+      let out = '';
+      for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+      return out;
+    };
+    const name = (src) => src.match(/^\s*\/([^\s/<>\[\]()%{}]+)/)?.[1]?.replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    // the content's shows: scope -> [font ref | null per show]
+    const ours = [[]];
+    let forms = 0;
+    const walk = (s, res, scope, depth, font, seen) => {
+      const fonts = look(res?.get(N('Font'))), xo = look(res?.get(N('XObject'))), gs = look(res?.get(N('ExtGState')));
+      const stack = [];
+      const form = (st, parentRes) => {
+        if (!(st instanceof PDFStream) || seen.has(st)) return;
+        const d = depth + 1;
+        let k = -2; // (deeper than Save numbers forms: not counted, as in textOpBoxes)
+        if (d <= FORM_DEPTH && scope !== -2) k = forms++, (ours[k + 1] = []);
+        try {
+          walk(text(st), look(st.dict.get(N('Resources'))) || parentRes, k, d, font, new Set([...seen, st]));
+        } catch {
+          if (k >= -1) ours[k + 1] = null; // (unreadable: that scope can't be paired)
+        }
+      };
+      for (const o of contentOps(s)) {
+        const src = s.slice(o.start, o.end);
+        if (o.op === 'q') stack.push(font);
+        else if (o.op === 'Q') font = stack.length ? stack.pop() : font;
+        else if (o.op === 'Tf') {
+          const r = fonts?.get(N(name(src) || ''));
+          font = r && !(r instanceof PDFDict) ? r : null;
+        } else if (o.op === 'gs') {
+          const g = look(gs?.get(N(name(src) || '')));
+          if (!(g instanceof PDFDict)) continue;
+          // a soft mask's group is painted (as a form) where the gs is
+          const sm = look(g.get(N('SMask')));
+          if (sm instanceof PDFDict) form(look(sm.get(N('G'))), res);
+          const f = look(g.get(N('Font')));
+          if (f instanceof PDFArray && f.size()) font = f.get(0);
+        } else if (o.op === 'Do') {
+          const x = look(xo?.get(N(name(src) || '')));
+          if (x instanceof PDFStream && x.dict.get(N('Subtype')) === N('Form')) form(x, res);
+        } else if (o.op === 'Tj' || o.op === 'TJ' || o.op === "'" || o.op === '"') {
+          if (scope >= -1 && ours[scope + 1]) ours[scope + 1].push(font);
+        }
+      }
+    };
+    const contents = look(node.get(N('Contents')));
+    const streams = contents instanceof PDFArray ? contents.asArray().map(look) : contents ? [contents] : [];
+    try {
+      walk(streams.filter((x) => x instanceof PDFStream).map(text).join(''), node.Resources?.() || look(node.get(N('Resources'))), -1, 0, null, new Set());
+    } catch {
+      ours.length = 0;
+    }
+    // pdf.js's shows, numbered the same way
+    const ol = await page.pdfPage.getOperatorList();
+    const theirs = [[]];
+    {
+      let font = null, form = -1, depth = 0;
+      const stack = [];
+      for (let i = 0; i < ol.fnArray.length; i++) {
+        const fn = ol.fnArray[i], args = ol.argsArray[i];
+        if (fn === OPS.beginAnnotation) break;
+        if (fn === OPS.save) stack.push([font, form, depth]);
+        else if (fn === OPS.restore) [font, form, depth] = stack.pop() || [font, form, depth];
+        else if (fn === OPS.paintFormXObjectBegin) {
+          stack.push([font, form, depth]);
+          depth++;
+          if (depth <= FORM_DEPTH && form !== -2) theirs.push([]), (form = theirs.length - 2);
+          else form = -2;
+        } else if (fn === OPS.paintFormXObjectEnd) [font, form, depth] = stack.pop() || [font, form, depth];
+        else if (fn === OPS.setFont) font = args[0];
+        else if (fn === OPS.setGState) {
+          for (const [k, v] of args[0] || []) if (k === 'Font' && Array.isArray(v)) font = v[0];
+        } else if (fn === OPS.showText && form >= -1) theirs[form + 1].push(font);
+      }
+    }
+    const pairs = new Map(), bad = new Set();
+    if (ours.length === theirs.length) {
+      ours.forEach((list, k) => {
+        if (!list || list.length !== theirs[k].length) return;
+        list.forEach((ref, i) => {
+          const ln = theirs[k][i];
+          if (!ln || bad.has(ln)) return;
+          const had = pairs.get(ln);
+          if (!ref || (had && had !== ref)) return bad.add(ln), pairs.delete(ln);
+          pairs.set(ln, ref);
+        });
+      });
+    }
+    let all = null;
+    const named = (n) => {
+      all ||= [...ctx.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
+      return all.filter((f) => baseName(f) === n);
+    };
+    return { doc, byLoaded: pairs, named };
+  })().catch(() => null);
+  return page._fontResources;
+}
+
+// { fsType, names } of font dictionary `font`'s program (Type0: its
+// descendant's), or null without one.
+const fileInfos = new WeakMap();
+function fontFileInfo(doc, font) {
+  if (!(font instanceof PDFDict)) return null;
+  if (fileInfos.has(font)) return fileInfos.get(font);
+  let info = null;
+  try {
+    const desc = font.lookupMaybe(N('DescendantFonts'), PDFArray);
+    const fd = (desc ? doc.context.lookup(desc.get(0)) : font)?.lookupMaybe?.(N('FontDescriptor'), PDFDict);
+    const file = fd && (fd.lookupMaybe(N('FontFile2'), PDFStream) || fd.lookupMaybe(N('FontFile3'), PDFStream) || fd.lookupMaybe(N('FontFile'), PDFStream));
+    if (file) {
+      const b = decodePDFRawStream(file).decode();
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      const tag = String.fromCharCode(b[0], b[1], b[2], b[3]);
+      // an sfnt (TrueType / OpenType): its OS/2 fsType and its names; bare CFF
+      // and Type 1 programs carry no embedding flags
+      if (!['\0\x01\0\0', 'OTTO', 'true'].includes(tag)) info = { fsType: 0, names: null };
+      else {
+        let fsType = 0;
+        for (let i = 0, n = v.getUint16(4); i < n; i++) {
+          const r = 12 + 16 * i;
+          if (String.fromCharCode(b[r], b[r + 1], b[r + 2], b[r + 3]) === 'OS/2') fsType = v.getUint16(v.getUint32(r + 8) + 8);
+        }
+        let names = null;
+        try {
+          names = opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).names;
+        } catch {}
+        info = { fsType, names };
+      }
+    }
+  } catch {}
+  fileInfos.set(font, info);
+  return info;
+}
 
 // Families the user can pick, and that scanned text is matched against.
 export const FONT_CHOICES = [
@@ -42,6 +218,11 @@ export function parseFontName(raw) {
   return { name, family, key, bold, italic };
 }
 
+// The fonts behind the app's own families, for the PDF text writer
+// (textpdf.js): 'lsx-…' -> { name, bold, italic } (an installed face by name),
+// 'lsr-…' -> { font, bold, italic, fsType } (an embedded font rebuilt with opentype.js).
+export const appFamilies = new Map();
+
 const faceCache = new Map();
 // Register an installed face (by PostScript or full name) as its own family.
 async function localFace(name, bold, italic) {
@@ -49,6 +230,7 @@ async function localFace(name, bold, italic) {
   const k = `${name}|${bold}|${italic}`;
   if (!faceCache.has(k)) {
     const fam = 'lsx-' + name.replace(/[^A-Za-z0-9]/g, '') + (bold ? '-b' : '') + (italic ? '-i' : '');
+    appFamilies.set(fam, { name, bold, italic });
     const face = new FontFace(fam, `local("${name.replace(/"/g, '')}")`, { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
     faceCache.set(k, face.load().then(() => (document.fonts.add(face), fam), () => null));
   }
@@ -101,9 +283,13 @@ async function rebuildFont(fo, glyphMap, family, bold, italic) {
     if (!(asc > 0) || asc > upm * 1.5) asc = upm * 0.8;
     if (!(desc < 0) || desc < -upm) desc = -upm * 0.2;
     const nf = new opentype.Font({ familyName: family, styleName: 'Regular', unitsPerEm: upm, ascender: asc, descender: desc, glyphs });
-    const face = new FontFace(family, nf.toArrayBuffer(), { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
+    const bytes = new Uint8Array(nf.toArrayBuffer());
+    const face = new FontFace(family, bytes, { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
     await face.load();
     document.fonts.add(face);
+    // the exact bytes the browser draws with (the text writer shapes and
+    // subsets those), and the original's embedding flags and name records
+    appFamilies.set(family, { bytes, bold, italic, fsType: f.tables.os2?.fsType ?? 0, names: f.names });
     return { family, chars: seen };
   } catch (e) {
     console.warn('font rebuild failed', e);
@@ -160,16 +346,26 @@ export async function pdfFontStyle(page, loadedName) {
     const exact = info.name ? await localFace(info.name, bold, italic) : null;
     const subst = SUBST[info.key] || widthMatch(glyphMap, generic, bold, italic);
     let rebuilt = null;
-    if (!exact && fo?.data && !fo.isType3Font && glyphMap.size) {
+    // the document's own glyphs come first, for every character they have;
+    // the installed face (then the substitute) only for the others
+    if (fo?.data && !fo.isType3Font && glyphMap.size) {
       rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}`, bold, italic);
+      if (rebuilt) {
+        const own = appFamilies.get(rebuilt.family);
+        // (saved text in it carries the original name, so it matches again on reopen)
+        own.ps = info.name;
+        // the flags and names of the font as embedded in the file
+        const orig = await originalFontInfo(page, loadedName);
+        if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
+      }
     }
-    const stack = [exact || rebuilt?.family, subst, generic].filter(Boolean);
+    const stack = [rebuilt?.family, exact, subst, generic].filter(Boolean);
     return {
       family: [...new Set(stack)].map(quote).join(', '),
       weight: bold ? 700 : 400,
       italic,
       label: (info.family || subst) + (bold ? ' Bold' : '') + (italic ? ' Italic' : ''),
-      source: exact ? 'installed' : rebuilt ? 'embedded' : 'substitute',
+      source: rebuilt ? 'embedded' : exact ? 'installed' : 'substitute',
     };
   })();
   page._fontStyles.set(loadedName, p);

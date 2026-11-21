@@ -1,6 +1,7 @@
 // Edits on a scan come out at the scan's own resolution (200 dpi here), on
 // vector pages at the high-resolution policy: retyped text, lifted piece,
-// erase, heal, signature and inserted image, measured in the saved PDF.
+// erase, heal, signature and inserted image, measured in the saved PDF
+// (retyped text on a vector page is real text, so no image there).
 import { newImages } from '../dpi.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -92,8 +93,9 @@ export default async ({ launch }) => {
         for (const d of list) near(d, 200, 2, `scan ${e}`);
       }
     } else {
-      near(got.text[0], 288, 1, 'vector text patch');
-      near(got.text[1], 450, 1, 'vector text');
+      // retyped text on a vector page is real text now (p131), and its patch
+      // over blank paper is dropped: no image at all
+      assert(!got.text.length, 'vector text saved as images: ' + got.text);
       near(got.lasso[1], 576, 1, 'vector piece');
       for (const e of ['erase', 'heal']) near(got[e][0], 288, 1, 'vector ' + e);
       // the signature keeps its own pixels: not enlarged, not resampled

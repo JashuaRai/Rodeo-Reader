@@ -10,7 +10,7 @@ import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejust
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
-import { exportPdf, exportImage, canvasBytes } from './exporter.js';
+import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
@@ -1370,6 +1370,9 @@ async function loadDocument(f) {
   doc.kind = f.kind;
   doc.convertedFrom = f.convertedFrom || null;
   doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
+  // (the pages have their own copy; closures made below keep this scope, and
+  // with it the file's bytes as read, alive for as long as the tab is open)
+  f.bytes = null;
   // Save writes back to the opened file if it's a format we can write
   if (!f.convertedFrom && /\.(pdf|png|jpe?g)$/i.test(f.path || '')) doc.savePath = f.path;
   const history = new History(doc, onHistory);
@@ -1493,16 +1496,19 @@ function tabRequest(fn) {
 }
 const switchTab = (t) => tabRequest(() => activate(t));
 app.showTab = (i) => switchTab(tabs[i]);
-// Saves run one after another (encode, write, mark clean), so an older save
-// can never land on disk after a newer one.
+// Commands that write a file (Save, Save As, Export Flattened, Export Page as
+// Image, and each save of save-and-close) run whole, file dialog included,
+// one after another per window in the order they were invoked, so an older
+// write can never land on disk after a newer one.
 // ponytail: one chain for all tabs; per-document chains if parallel saves matter
-let saving = Promise.resolve();
+let writing = Promise.resolve();
+function inTurn(fn) {
+  const run = writing.then(fn);
+  writing = run.catch(() => {});
+  return run;
+}
 function save(as) {
-  return withTabLock(() => {
-    const run = saving.then(() => saveNow(as));
-    saving = run.catch(() => {});
-    return run;
-  });
+  return withTabLock(() => inTurn(() => saveNow(as)));
 }
 let textPending = null; // the page a text click is loading (pinned, see isPinned)
 let textLoad = null; // that click's promise: page actions wait for it (textSettled)
@@ -1523,8 +1529,8 @@ async function textToolDown(e, hit, opts) {
 function addPagesFromFile(after) { return withTabLock(() => addPagesFromFileNow(after)); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
-function exportFlat() { return withTabLock(exportFlatNow); }
-function exportPageImage() { return withTabLock(exportPageImageNow); }
+function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
+function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
 const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
@@ -3445,19 +3451,50 @@ function frozenDoc(d, snap) {
   const pages = snap.states.map(([p, layers, objects, userRotation]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation }));
   return Object.assign(Object.create(Object.getPrototypeOf(d)), d, { pages, sources: d.sources.slice() });
 }
+// Encode and write one file, in its command's turn (inTurn). One that stops
+// making progress for app.writeStall ms fails (its tab stays edited) and lets
+// the next command go; it writes nothing after that, and main is told, so a
+// write already waiting there for its destination never lands either.
+app.writeStall = 60000;
 async function writeDoc(path, { flatten = false, doc, page } = {}) {
   await queue;
   doc ??= app.doc;
   page ??= app.current;
   const ext = path.split('.').pop().toLowerCase();
-  const bytes = await busy('Saving…', async () => {
-    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
-    return exportPdf(doc, { flatten });
+  const job = { id: crypto.randomUUID(), cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()), warnings: [] };
+  let timer;
+  // (given up on: main is told; a write it had already committed is a save
+  // that happened, settled as one, with the export's warnings)
+  const stalled = new Promise((done, fail) => {
+    timer = setInterval(() => {
+      if (job.cancelled || Date.now() - job.at < app.writeStall) return;
+      job.cancelled = true;
+      clearInterval(timer);
+      host.feat('save-cancel', job.id).catch(() => 'cancelled').then((r) => {
+        if (r === 'committed') done(job.warnings);
+        else fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
+      });
+    }, Math.min(1000, app.writeStall / 4));
   });
-  await host.writeFile(path, bytes);
-  return bytes.warnings || [];
+  const work = async () => {
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') {
+      await writeFileInPieces(path, await exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg'), job);
+      return [];
+    }
+    // (streamed to the file as it is made: never the whole file in memory)
+    return (await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job), warnings: job.warnings })).warnings;
+  };
+  try {
+    return await busy('Saving…', () => {
+      const w = work();
+      w.catch(() => {}); // (once given up on, how it ends doesn't matter)
+      return Promise.race([w, stalled]);
+    });
+  } finally {
+    clearInterval(timer);
+  }
 }
-app.writeDoc = writeDoc;
+app.writeDoc = (path, opts) => inTurn(() => writeDoc(path, opts)); // test hook
 // A message that stays until dismissed.
 function note(message) {
   const bg = el('div', 'modal-bg');
@@ -3471,16 +3508,25 @@ async function exportFlatNow() {
   if (editor.isOpen) commitText();
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return;
-  await writeDoc(path, { flatten: true });
-  toast('Exported ' + path.split('/').pop());
+  if (await writeOrSay(path, { flatten: true })) toast('Exported ' + path.split('/').pop());
+}
+// writeDoc for exports: false (and said) when it fails
+async function writeOrSay(path, opts) {
+  try {
+    await writeDoc(path, opts);
+    return true;
+  } catch (e) {
+    console.warn(e);
+    toast(`Couldn't export ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
+    return false;
+  }
 }
 async function exportPageImageNow() {
   if (editor.isOpen) commitText();
   const idx = app.doc.pages.indexOf(app.current) + 1;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} page ${idx}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg'] }] });
   if (!path) return;
-  await writeDoc(path);
-  toast('Exported ' + path.split('/').pop());
+  if (await writeOrSay(path)) toast('Exported ' + path.split('/').pop());
 }
 
 // ---------- commands ----------
@@ -3491,6 +3537,7 @@ async function saveAllForClose() {
     if (t !== activeTab || !(await save(false))) return false;
   }
   await whenTabFree();
+  await writing;
   await queue;
   // only close if nothing changed while the files were being written
   if (tabs.some(tabDirty) || editor.isOpen) return toast('Changes were made while saving. Save again before closing.'), false;

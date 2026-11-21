@@ -107,27 +107,67 @@ export async function renderRegion(pdfPage, { scale, rect, filter, record = fals
 // ---------- edit renders ----------
 // Edits render from a private second copy of the document so swapping an op's
 // arguments can never race with on-screen rendering. Renders run one at a time.
-const editDocs = new WeakMap();
+const editDocs = new WeakMap(); // pdf -> { doc: Promise, users, drop }
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
-// The text-edit reader of a document goes when its last tab closes (app.js
-// forgetDoc), worker and all.
+// A page of the edit copy, held until release(): the copy is only closed when
+// nobody holds it (an export's clean-up while a read or render is still
+// getting its page waits for that to finish).
+export async function acquireEdit(page) {
+  const pdf = page.source.pdf;
+  let e = editDocs.get(pdf);
+  if (!e) editDocs.set(pdf, (e = { doc: openPdf(page.source.bytes, { password: pdf._lsPassword }), users: 0, drop: false }));
+  e.users++;
+  e.drop = false;
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    if (--e.users === 0 && e.drop) closeEdit(pdf, e);
+  };
+  try {
+    return { p2: await (await e.doc).getPage(page.index + 1), release };
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+// (the page without holding the copy: code that only reads the page right
+// away; anything that renders or waits should acquireEdit)
+export async function editPage(page) {
+  const { p2, release } = await acquireEdit(page);
+  release();
+  return p2;
+}
+function closeEdit(pdf, e) {
+  if (editDocs.get(pdf) === e) editDocs.delete(pdf);
+  e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
+}
+
+// Is there an edit copy of `pdf`, free its caches, or let it go: an export
+// cleans up after itself, so saving leaves no second parse of the file and no
+// decoded images behind; both wait while anyone holds the copy.
+export const hasEditDoc = (pdf) => editDocs.has(pdf);
+// Free what renders cached in the edit copy (decoded images, operator lists).
+export function cleanEditDoc(pdf) {
+  const e = editDocs.get(pdf);
+  if (!e || e.users) return Promise.resolve();
+  return serial(async () => {
+    if (!e.users) await (await e.doc).cleanup().catch(() => {});
+  });
+}
+// (also when the last tab showing `pdf` closes: app.js forgetDoc)
 export function dropEditDoc(pdf) {
-  const d = editDocs.get(pdf);
-  if (!d) return;
-  editDocs.delete(pdf);
-  d.then((x) => x.loadingTask.destroy()).catch(() => {});
+  const e = editDocs.get(pdf);
+  if (!e) return Promise.resolve();
+  if (e.users) e.drop = true; // (closed by the last release)
+  else closeEdit(pdf, e);
+  return Promise.resolve();
 }
 // page holds of a closed document's pages (their proxies are destroyed)
 export function forgetPageHolds(pps) {
   for (const pp of pps) holds.delete(pp), cleanLater.delete(pp);
-}
-export async function editPage(page) {
-  const pdf = page.source.pdf;
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { password: pdf._lsPassword }));
-  const doc2 = await editDocs.get(pdf);
-  return doc2.getPage(page.index + 1);
 }
 
 // Text state that decides how far a showText op moves the pen.
@@ -154,7 +194,9 @@ const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2
 // TJ numbers that advance the pen exactly like `glyphs` without painting.
 function blankGlyphs(pdfPage, glyphs, st) {
   const f = fontObject(pdfPage, st.font);
-  const fm = f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+  // (glyph widths are in the font's own units: 1/1000 em, or its FontMatrix's,
+  // e.g. 1/2048 for an OpenType font program, as pdf.js advances the pen)
+  const fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
   return glyphs.map((g) =>
     typeof g === 'number' ? g : g ? -((g.width || 0) * fm + ((st.tc + (g.isSpace ? st.tw : 0)) * st.dir * 1000) / st.fs) : 0,
   );
@@ -170,9 +212,17 @@ function blankGlyphs(pdfPage, glyphs, st) {
 // content paints (-1 deeper down and in annotations). `boxes.shows[form + 1]`
 // counts those operators and `boxes.forms` the forms, so the exporter can check
 // it reads the same streams.
+export const FORM_DEPTH = 4; // (how deep in nested forms Save can take text out)
 export async function textOpBoxes(page) {
-  const p2 = await editPage(page);
-  if (p2._lsTextOps) return p2._lsTextOps;
+  const { p2, release } = await acquireEdit(page);
+  try {
+    if (p2._lsTextOps) return p2._lsTextOps;
+    return await textOpBoxesOf(p2);
+  } finally {
+    release();
+  }
+}
+function textOpBoxesOf(p2) {
   return serial(async () => {
     const vp = baseViewport(p2);
     // Indices must be those of the render's own operator list: that's what the
@@ -217,7 +267,10 @@ export async function textOpBoxes(page) {
         else if (fn === OPS.paintFormXObjectBegin) {
           stack.push({ ...st });
           st = { ...st, depth: st.depth + 1 };
-          if (st.depth === 1 && !annots) shows.push(0), (st.form = shows.length - 2);
+          // forms painted by the page, and those they paint, up to
+          // FORM_DEPTH deep, are numbered in painting order, so Save can
+          // rewrite private copies
+          if (st.depth <= FORM_DEPTH && !annots) shows.push(0), (st.form = shows.length - 2);
           if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
@@ -241,7 +294,7 @@ export async function textOpBoxes(page) {
           else if (k === 'ML') st = { ...st, ml: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
-        const ord = !annots && st.depth <= 1 ? shows[st.form + 1]++ : -1;
+        const ord = !annots && st.depth <= FORM_DEPTH ? shows[st.form + 1]++ : -1;
         const f = fontObject(p2, ts.font);
         const fs = ts.fs * ts.dir;
         // text space -> page units at the start of this op, and the pen advance
@@ -269,7 +322,7 @@ export async function textOpBoxes(page) {
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font });
       }
     }
     boxes.shows = shows;
@@ -279,11 +332,19 @@ export async function textOpBoxes(page) {
   });
 }
 
-// Render a region with the glyphs of `skip` ops made invisible. Their pen
+// Render a region with the glyphs of `skip` ops (a Set of op indices, or a
+// Map of op index -> the elements of its TJ array to blank) made invisible. Their pen
 // advance is kept (glyphs become equivalent spacing numbers), so later text in
 // the same text object stays exactly where it was.
 export async function renderWithout(page, { scale, rect, skip }) {
-  const p2 = await editPage(page);
+  const { p2, release } = await acquireEdit(page);
+  try {
+    return await renderWithoutOn(p2, { scale, rect, skip });
+  } finally {
+    release();
+  }
+}
+function renderWithoutOn(p2, { scale, rect, skip }) {
   return serial(async () => {
     const swapped = new Map();
     let ol = null;
@@ -300,7 +361,9 @@ export async function renderWithout(page, { scale, rect, skip }) {
       trackText(st, stack, fn, args);
       if (fn === OPS.showText && skip.has(i) && Array.isArray(args?.[0])) {
         swapped.set(i, args);
-        list.argsArray[i] = [blankGlyphs(p2, args[0], st), ...args.slice(1)];
+        // (skip may be a Map: op -> the elements of it to blank, the rest drawn)
+        const some = skip instanceof Map ? skip.get(i) : null, blank = blankGlyphs(p2, args[0], st);
+        list.argsArray[i] = [some ? args[0].map((g, k) => (some.has(k) ? blank[k] : g)) : blank, ...args.slice(1)];
       }
       return true;
     };
