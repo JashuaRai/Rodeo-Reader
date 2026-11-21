@@ -103,6 +103,9 @@ export default async ({ launch, OUT }) => {
   })());
   const marksScan = await d.embedPng(readFileSync(gsRender(TMP + 'p157_marks.pdf', 1, 300, TMP + 'p157_marks.png')));
   page('q 612 0 0 792 0 0 cm /S Do Q 3 Tr ' + marks, { XObject: { S: marksScan.ref } });
+  // 12. justified lines: 20 Tw word spacing, words placed by Td far apart,
+  // words split across operators and BT blocks on one line, and two lines
+  page('BT /F 12 Tf 20 Tw 72 700 Td (Wide justified words.) Tj 0 Tw ET BT /F 12 Tf 72 650 Td (Spread) Tj 90 0 Td (out) Tj 90 0 Td (here.) Tj ET BT /F 12 Tf 72 600 Td (Two) Tj ET BT /F 12 Tf 160 600 Td (blocks) Tj ET BT /F 12 Tf 72 560 Td (Line one) Tj 0 -14 Td (line two) Tj ET');
   const src = TMP + 'p157_source.pdf';
   writeFileSync(src, await d.save());
 
@@ -173,6 +176,20 @@ export default async ({ launch, OUT }) => {
     for (const y of [500, 440, 380]) assert(!L[y], `page ${n}: the erased line at ${y} is still there: ${JSON.stringify(L[y])}`);
   }
   assert(lines[0][200] === 'FAINTWORD', 'page 10: 97.5% gray print not carried: ' + JSON.stringify(lines[0][200]));
+  // 12. a space written between the words of a line, however wide the gap;
+  // none between two lines (pdfminer's characters, no spaces inferred)
+  const just = py(`import sys,json
+from pdfminer.high_level import extract_pages
+from pdfminer.layout import LTChar,LTContainer
+def chars(o):
+  if isinstance(o,LTChar): yield o
+  elif isinstance(o,LTContainer):
+    for c in o: yield from chars(c)
+by={}
+for c in chars(list(extract_pages(sys.argv[1],page_numbers=[11]))[0]): by.setdefault(str(round(c.matrix[5])),[]).append((c.matrix[4],c.get_text()))
+print(json.dumps({y:''.join(t for _,t in sorted(v)) for y,v in by.items()}))`, out);
+  console.log('justified', JSON.stringify(just));
+  for (const [y, text] of [[700, 'Wide justified words.'], [650, 'Spread out here.'], [600, 'Two blocks'], [560, 'Line one'], [546, 'line two']]) assert(just[y] === text, `page 12: the line at ${y} reads ${JSON.stringify(just[y])}, not ${JSON.stringify(text)}`);
   // the 45° line and the turned form in pdftotext
   const raw2 = execFileSync('pdftotext', ['-f', '2', '-l', '2', '-raw', out, '-']).toString();
   assert(raw2.includes('FORM MATRIX WORD') && raw2.replace(/\s/g, '').includes('ROTATEDWORDSTWO'), 'page 2 in pdftotext: ' + JSON.stringify(raw2));
@@ -186,7 +203,7 @@ export default async ({ launch, OUT }) => {
   assert(p6.includes('OCRSHOWN'), 'page 6 (its layer not replaced) lost its OCR words: ' + JSON.stringify(p6));
   // hooks get the words of each flattened page
   console.log('hook', JSON.stringify(seen));
-  assert(seen.length === 11 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
+  assert(seen.length === 12 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
   assert(JSON.stringify(seen[8].words.map((w) => w[0])) === '["DOCUMENT"]', 'page 9: a word in two operators: ' + JSON.stringify(seen[8].words));
   assert(seen[0].words.some((w) => w[0] === 'VECTORLETTERHEAD' && Math.abs(w[1][0] - 72) < 1 && Math.abs(w[1][1] - 745) < 1), 'sourceText of page 1: ' + JSON.stringify(seen[0].words));
   assert(!t.errors().length, t.errors().join('\n'));

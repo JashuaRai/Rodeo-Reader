@@ -182,11 +182,14 @@ async function flatTextLayer(out, st, pg, page) {
     if (!n || !size) continue;
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
     const tm = (x, y) => [dx * size, dy * size, vx * size, vy * size, x, y].map(num).join(' ');
+    // (the next word of the same source line: next in the page's order, the
+    // same way up, on its baseline, after it, however wide the gap: word
+    // spacing, a justified line, words placed apart)
     if (prev) {
       const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
-      if (along > 0 && along < 1.5 * size && across < 0.1 * size) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(...prev)} Tm ${font.encode(' ').hex} Tj ET\n`;
+      if (along > 0 && across < 0.1 * size && prev[2] * dx + prev[3] * dy > 0.999) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(prev[0], prev[1])} Tm ${font.encode(' ').hex} Tj ET\n`;
     }
-    prev = [ex, ey];
+    prev = [ex, ey, dx, dy];
     ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
@@ -2057,31 +2060,39 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
   // the layout puts its first character to where its last one ends (without
   // the letter spacing after it): its place on the page, whatever the
   // glyphless font's own advances; a right-to-left run is written whole
-  lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
-    if (!r.text?.trim()) return;
-    const k = keep?.get(`${li}|${ri}`);
-    if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
-      if (!k || k.every(Boolean)) write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
-      return;
-    }
-    const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
-    let last = -1; // (where the last written word ended, as a character index)
-    for (let i = 0; i < r.text.length;) {
-      if (/\s/.test(r.text[i]) || (k && !k[i])) { i++; continue; }
-      let j = i;
-      while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
-      // (the space before it, over the gap, when the previous word ends just
-      // before that space: extractors see a real space between them)
-      if (last >= 0 && /^\s+$/.test(r.text.slice(last, i))) {
-        const s0 = at(last) - (r.style.spacing || 0), s1 = at(i);
-        write(' ', ln.x + r.x + s0, Math.max(0.01, s1 - s0), ln.baseline, r.style.size, true);
+  // (the space between two words of a line, over the gap, whenever only
+  // whitespace stands between them, in whichever runs: extractors see a
+  // real space, however wide the gap)
+  lay.lines.forEach((ln, li) => {
+    let prev = null, between = ''; // (where the last written word ended, and the text since)
+    const word = (text, x0, x1, size) => {
+      if (prev && /^\s+$/.test(between)) write(' ', prev, Math.max(0.01, x0 - prev), ln.baseline, size, true);
+      write(text, x0, Math.max(0.01, x1 - x0), ln.baseline, size);
+      (prev = x1), (between = '');
+    };
+    ln.runs.forEach((r, ri) => {
+      if (!r.text) return;
+      if (!r.text.trim()) return void (between += r.text);
+      const k = keep?.get(`${li}|${ri}`);
+      const X = ln.x + r.x, sp = r.style.spacing || 0;
+      if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
+        if (!k || k.every(Boolean)) word(r.text, X, X + r.w - sp, r.style.size);
+        else between += 'x'; // (not carried: no space across it)
+        return;
       }
-      const x0 = at(i), x1 = at(j) - (r.style.spacing || 0);
-      write(r.text.slice(i, j), ln.x + r.x + x0, Math.max(0.01, x1 - x0), ln.baseline, r.style.size);
-      last = j;
-      i = j;
-    }
-  }));
+      const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
+      for (let i = 0; i < r.text.length;) {
+        if (/\s/.test(r.text[i]) || (k && !k[i])) {
+          between += r.text[i++];
+          continue;
+        }
+        let j = i;
+        while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
+        word(r.text.slice(i, j), X + at(i), X + at(j) - sp, r.style.size);
+        i = j;
+      }
+    });
+  });
   return ops;
 }
 
