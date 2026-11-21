@@ -285,9 +285,10 @@ function reachableLayers(ctx, doc, page) {
 const published = new WeakMap(); // page -> the sig last announced
 async function publish(page) {
   if (!page._ocr && !published.has(page)) return;
-  const layers = page.layers, objects = page.objects, R = current(page);
-  const v = R ? await exactView(page, R, layers, objects) : undefined;
-  if (page.layers !== layers || page.objects !== objects) return; // edited meanwhile: that edit's own publish follows
+  // (objects placed on top don't remove words: "What removes text")
+  const layers = page.layers, R = current(page);
+  const v = R ? await exactView(page, R, layers) : undefined;
+  if (page.layers !== layers) return; // edited meanwhile: that edit's own publish follows
   release(page);
   if ((v?.sig ?? null) === (published.get(page) ?? null)) return;
   published.set(page, v?.sig ?? null);
@@ -416,7 +417,7 @@ registerFeature({
       const R = current(page);
       const baked = page.source.type === 'pdf' && !sourceTextKept; // flattened or raster fallback
       const cover = baked ? page.objects || [] : [];
-      let lines = R ? (await exactView(page, R, page.layers, cover)).lines : [];
+      let lines = R ? (await (baked ? exactView(page, R, page.layers, cover) : exactView(page, R, page.layers))).lines : [];
       if (page.source.type !== 'pdf') return writeOcrLayer({ ...a, lines });
       const inside = (w, boxes) => boxes.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
       if (baked) {

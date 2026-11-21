@@ -146,8 +146,9 @@ export async function exactView(page, R, layers = page.layers, objects = NO_OBJE
 // differs from the dominant colour around it in the pixels it was read from; the word
 // is gone when under 15% of that ink still shows, or, with no ink in its box, when the
 // cover hides 90% of it. An ink pixel "still shows" only while it still looks like the
-// original ink: paper painted over it, a patch of anything else (an image the remove
-// brush baked into pixels), all hide it, whatever their alpha after resampling.
+// original ink and still stands out from the paper: paper painted over it, a patch of
+// anything else (an image the remove brush baked into pixels), all hide it, whatever
+// their alpha after resampling.
 export async function inkHidden(page, boxes, base, fresh, objects = []) {
   if (!boxes.length) return [];
   const pad = Math.max(2, Math.max(...boxes.map((b) => Math.min(b.w, b.h))) * 0.6);
@@ -223,7 +224,8 @@ export async function inkHidden(page, boxes, base, fresh, objects = []) {
       const i = (y * W + x) * 4;
       all++;
       if (alpha[i + 3] === 255) cov++;
-      if (was.dist(i) > was.thr) ink++, same(i) && shown++;
+      // (shows: still the original ink, and still standing out from the paper)
+      if (was.dist(i) > was.thr) ink++, same(i) && was.dist(i, now) > was.thr && shown++;
     }
     if (ink < Math.max(4, 0.01 * all)) return all > 0 && cov >= 0.9 * all;
     return shown < Math.max(3, 0.15 * ink);
