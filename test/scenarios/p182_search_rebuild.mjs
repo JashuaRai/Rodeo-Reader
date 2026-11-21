@@ -1,12 +1,12 @@
 // The selected match survives a re-index as itself: after deleting, adding or
 // editing other hits (before or after it, also inside its own text box),
 // Find shows the same hit, with the right "N of M", drawn as the current one.
-// If the selected hit itself goes, the nearest one where it was is selected;
-// if its page has none left, the next in document order (else the last
-// before it). Hits on one baseline are one line whatever their sizes, and two
+// If the selected hit itself goes, the next one in document order after
+// where it was (else the last before it). Hits on one baseline are one line whatever their sizes, and two
 // baselines are never merged. Hits on one baseline in mixed
 // font sizes are listed left to right. Closing a document with Find open
-// lets go of its placed glyphs.
+// lets go of its placed glyphs. Each selection check also asserts the one
+// selected sidebar row is the current hit's page and match index.
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const on = (n) => !process.env.SECTIONS || process.env.SECTIONS.split(',').includes(String(n));
 
@@ -42,7 +42,7 @@ export default async ({ launch }) => {
       c.width = c.height = 1;
       c.getContext('2d').drawImage(v.overlay, -Math.round(x * k), -Math.round(y * k));
       const px = [...c.getContext('2d').getImageData(0, 0, 1, 1).data];
-      return { count: s.count, text: hit?.lines[0].runs[0].text ?? null, current: px[0] > 200 && px[1] < 175 && px[3] > 60, px };
+      return { count: s.count, text: hit?.lines[0].runs[0].text ?? null, current: px[0] > 200 && px[1] < 175 && px[3] > 60, px, page: pi, k: j, rows: [...document.querySelectorAll('.sr-row.cur')].map((r) => [+r.dataset.p, +r.dataset.k]) };
     });
     await add(0, 250, 'match marker one');
     await add(0, 300, 'match marker two');
@@ -52,15 +52,23 @@ export default async ({ launch }) => {
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', 'match marker');
     await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.total === 4 && s.last.done; });
+    await t.eval(() => window.__ls.run('search.results'));
     await settle();
     const go = async (want) => { // step until the hit with this text is selected
       for (let i = 0; i < 5 && (await shown()).text !== want; i++) (await t.eval(() => window.__ls.search.step(1)), await settle());
     };
     const cases = [];
     const check = async (name, wantCount, wantText) => {
-      const s = await shown();
+      let s = await shown();
+      if (!s.current) { // a selection moved to another page isn't scrolled to: look there
+        await t.eval((pi) => window.__ls.features.scrollToPage(window.__ls.doc.pages[pi], false), s.page);
+        await settle();
+        s = await shown();
+      }
       cases.push([name, s.count, s.text, s.current]);
-      if (s.count !== wantCount || s.text !== wantText || !s.current) throw new Error(`${name}: shows ${JSON.stringify(s)}, want ${wantCount} on "${wantText}" drawn as current`);
+      // the sidebar: exactly one row selected, the current hit's (its page and match index)
+      const row = s.rows.length === 1 && s.rows[0][0] === s.page && s.rows[0][1] === s.k;
+      if (s.count !== wantCount || s.text !== wantText || !s.current || !row) throw new Error(`${name}: shows ${JSON.stringify(s)}, want ${wantCount} on "${wantText}" drawn as current, its row selected`);
     };
     await go('match marker two');
     await check('two selected', '2 of 4', 'match marker two');
@@ -81,10 +89,11 @@ export default async ({ launch }) => {
     });
     await settle();
     await check('its own box edited', '2 of 3', 'match marker two, edited');
-    // the selected hit itself deleted: the nearest one where it was
     await del('match marker two, edited');
     await settle();
-    await check('it deleted itself', '1 of 2', 'match marker zero');
+    // the selected hit itself deleted (the last on its page): the next in
+    // document order, page 3's (the round-7 rule)
+    await check('it deleted itself', '2 of 2', 'match marker page three');
     console.log('1.', JSON.stringify(cases));
     assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
     await t.close();
@@ -176,7 +185,7 @@ export default async ({ launch }) => {
       c.getContext('2d').drawImage(v.overlay, -Math.round(x * k), -Math.round(y * k));
       const px = [...c.getContext('2d').getImageData(0, 0, 1, 1).data];
       const end = s.cur.s + 'needle'.length;
-      return { count: document.getElementById('find-count').textContent, page: pi, after: e.text.slice(end, end + 2), current: px[0] > 200 && px[1] < 175 && px[3] > 60, rows: document.querySelectorAll('.sr-row.cur').length };
+      return { count: document.getElementById('find-count').textContent, page: pi, after: e.text.slice(end, end + 2), current: px[0] > 200 && px[1] < 175 && px[3] > 60, k: j, rows: [...document.querySelectorAll('.sr-row.cur')].map((r) => [+r.dataset.p, +r.dataset.k]) };
     });
     const edit = async (pi, y, oldText, newText) => {
       await t.eval((pi) => window.__ls.features.scrollToPage(window.__ls.doc.pages[pi], false), pi);
@@ -202,7 +211,7 @@ export default async ({ launch }) => {
     const want = async (name, count, page, after) => {
       const v = await shown();
       steps.push([name, v.count, v.page, v.after]);
-      if (v.count !== count || v.page !== page || (after && v.after !== after) || !v.current || v.rows !== 1) throw new Error(`${name}: ${JSON.stringify(v)}, want ${count} on page ${page + 1}${after ? ' before "' + after + '"' : ''}, drawn as current, one row`);
+      if (v.count !== count || v.page !== page || (after && v.after !== after) || !v.current || v.rows.length !== 1 || v.rows[0][0] !== v.page || v.rows[0][1] !== v.k) throw new Error(`${name}: ${JSON.stringify(v)}, want ${count} on page ${page + 1}${after ? ' before "' + after + '"' : ''}, drawn as current, its row (page and match index) the one selected`);
     };
     if (on(5)) {
       await cmd('search.next');
