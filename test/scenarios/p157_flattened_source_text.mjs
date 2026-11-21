@@ -6,7 +6,11 @@
 // horizontal scaling don't stretch a word's end); a caption the source
 // already hides under its own white fill isn't carried, an exact overprint
 // is carried once, the same word at two places twice. Hooks get those words
-// (with quads in the page's PDF space) as sourceText on flattened pages.
+// (with quads in the page's PDF space) as sourceText on flattened pages. OCR
+// text whose scan ink the source's own fill hides isn't carried (on the page
+// or in a form), OCR text on visible ink is; text in a clipping mode is
+// carried, and a word whose descenders alone still show; a word drawn by two
+// operators that meet is one word.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -62,6 +66,22 @@ export default async ({ launch, OUT }) => {
   page('BT /F 18 Tf 65 Tz 6 Tc 6 Tw 72 600 Td (SPACED LINE HERE) Tj ET');
   // 4. a caption under the source's own white fill; an exact overprint; a word at two places
   page('BT /F 18 Tf 72 700 Td (HIDDENCAPTION) Tj ET 1 g 60 690 250 30 re f 0 g BT /F 18 Tf 72 600 Td (DUPLICATE WORD) Tj ET BT /F 18 Tf 72 600 Td (DUPLICATE WORD) Tj ET BT /F 18 Tf 72 500 Td (TWICEWORD) Tj ET BT /F 18 Tf 300 500 Td (TWICEWORD) Tj ET');
+  // 5, 6. a scan with an OCR layer, one word of it under the source's own white fill (page, form)
+  writeFileSync(TMP + 'p157_ocrscan.pdf', await (async () => {
+    const r = await PDFDocument.create(), f = await r.embedFont(StandardFonts.Helvetica), q = r.addPage([612, 792]);
+    q.drawText('OCRHIDDEN', { x: 20, y: 200, size: 24, font: f });
+    q.drawText('OCRSHOWN', { x: 20, y: 300, size: 24, font: f });
+    return r.save();
+  })());
+  const ocrScan = await d.embedPng(readFileSync(gsRender(TMP + 'p157_ocrscan.pdf', 1, 100, TMP + 'p157_ocrscan.png')));
+  const ocrPage = 'q 612 0 0 792 0 0 cm /S Do Q BT 3 Tr /F 24 Tf 20 200 Td (OCRHIDDEN) Tj ET BT 3 Tr /F 24 Tf 20 300 Td (OCRSHOWN) Tj ET 1 g 10 190 220 34 re f';
+  page(ocrPage, { XObject: { S: ocrScan.ref } });
+  const ocrForm = d.context.register(d.context.flateStream(ocrPage, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res({ XObject: { S: ocrScan.ref } }) }));
+  page('/O Do', { XObject: { O: ocrForm } });
+  // 7. text in a clipping mode; 8. a word whose top half the source covers; 9. a word in two operators
+  page('BT 4 Tr /F 36 Tf 20 140 Td (CLIPPING) Tj ET');
+  page('BT /F 50 Tf 20 140 Td (gyp) Tj ET 1 g 0 140 300 80 re f');
+  page('BT /F 24 Tf 20 400 Td (DOC) Tj (UMENT) Tj ET');
   const src = TMP + 'p157_source.pdf';
   writeFileSync(src, await d.save());
 
@@ -101,9 +121,18 @@ export default async ({ launch, OUT }) => {
   assert(!p4.includes('HIDDENCAPTION'), 'page 4: a caption the source hides was carried');
   assert((p4.match(/DUPLICATE/g) || []).length === 1, 'page 4: the exact overprint: ' + p4);
   assert((p4.match(/TWICEWORD/g) || []).length === 2, 'page 4: a word at two places: ' + p4);
+  // 5, 6. OCR under the source's own fill isn't carried, OCR on visible ink is
+  for (const n of [5, 6]) {
+    const t5 = pj[n - 1].join(' ');
+    assert(!t5.includes('OCRHIDDEN') && t5.includes('OCRSHOWN'), `page ${n}: OCR under a source fill / on ink: ` + t5);
+  }
+  // 7, 8. clipping-mode text, and a word whose descenders alone show, are carried
+  assert(pj[6].join(' ').includes('CLIPPING'), 'page 7: clipping-mode text not carried: ' + JSON.stringify(pj[6]));
+  assert(/g.*y.*p|gyp/.test(pj[7].join('')), 'page 8: the word whose descenders show: ' + JSON.stringify(pj[7]));
   // hooks get the words of each flattened page
   console.log('hook', JSON.stringify(seen));
-  assert(seen.length === 4 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
+  assert(seen.length === 9 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
+  assert(JSON.stringify(seen[8].words.map((w) => w[0])) === '["DOCUMENT"]', 'page 9: a word in two operators: ' + JSON.stringify(seen[8].words));
   assert(seen[0].words.some((w) => w[0] === 'VECTORLETTERHEAD' && Math.abs(w[1][0] - 72) < 1 && Math.abs(w[1][1] - 745) < 1), 'sourceText of page 1: ' + JSON.stringify(seen[0].words));
   assert(!t.errors().length, t.errors().join('\n'));
 };

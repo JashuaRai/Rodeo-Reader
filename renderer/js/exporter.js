@@ -193,18 +193,22 @@ async function flatTextLayer(out, st, pg, page) {
   return { pg, words };
 }
 
-// The page's own text (printed, and any invisible layer it has) that still
-// shows on the finished flattened page, as words: a printed glyph must paint
-// something in the source's own render (not one its own fill already hides),
-// and no glyph may be gone under the pixel edits or the placed objects
-// (hiddenGlyphs). A word runs from its first glyph's baseline start to its
+// The page's own text (printed in any mode that paints, clipping ones
+// included, and any invisible layer it has) that still shows on the finished
+// flattened page, as words: a printed glyph must paint something in the
+// source's own render, over its whole height (not one its own fill already
+// hides), an invisible one must sit on ink in the finished picture, and no
+// glyph may be gone under the pixel edits or the placed objects
+// (hiddenGlyphs). A word goes on across operators that continue its
+// baseline with a gap under a third of a space. A word runs from its first glyph's baseline start to its
 // last glyph's end (that glyph's own advance, without character spacing),
 // through the glyph's whole matrix (forms included), in page units:
 // [{ text, s, e, up }] (up: one em up from s). An exact overprint (the same
 // text from the same start to the same end) is one word.
 async function sourceWords(page) {
   if (page.source.type !== 'pdf') return [];
-  const boxes = (await textOpBoxes(page)).filter((b) => b.parts && !b.annot);
+  const geom = (b) => (b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null);
+  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot);
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
@@ -214,55 +218,95 @@ async function sourceWords(page) {
   } finally {
     release();
   }
-  // printed glyphs that paint something: the page against itself without text
+  // printed text (fill, stroke and clipping modes) that paints something:
+  // the page against itself without its text; invisible text that sits on
+  // ink: its box in the finished picture (the pixel edits and objects over
+  // the source) holds some
   const s = 2, R = { x: 0, y: 0, w: page.width, h: page.height };
   const W = Math.round(R.w * s), H = Math.round(R.h * s);
   const printed = new Set(boxes.filter((b) => ![3, 7].includes(b.tr)).map((b) => b.op));
-  let base = null, bare = null;
-  if (printed.size) {
-    base = pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: new Set() }), W, H);
-    bare = pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: printed }), W, H);
-  }
-  const paints = (g) => {
+  const fc = await renderWithout(page, { scale: s, rect: R, skip: new Set() });
+  const base = pixelsOf(fc, W, H);
+  const bare = printed.size ? pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: printed }), W, H) : null;
+  let fin = null;
+  const finished = () => {
+    if (fin) return fin;
+    const g = fc.getContext('2d', { willReadFrequently: true });
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    drawLayers(g, page, s);
+    g.scale(s, s);
+    for (const o of page.objects) drawObject(g, o, s);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    return (fin = g.getImageData(0, 0, W, H).data);
+  };
+  const pixelsIn = (g, fn) => {
+    const q = g.quad.map(([a, b]) => [a * s, b * s]);
     const x0 = Math.max(0, Math.floor(g.x0 * s)), x1 = Math.min(W, Math.ceil(g.x1 * s)), y0 = Math.max(0, Math.floor(g.y0 * s)), y1 = Math.min(H, Math.ceil(g.y1 * s));
-    let n = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (inQuad(g.quad.map(([a, b]) => [a * s, b * s]), x + 0.5, y + 0.5) && maxDiff(base, bare, (y * W + x) * 4) > SAME && ++n >= 2) return true;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (inQuad(q, x + 0.5, y + 0.5) && fn((y * W + x) * 4)) return true;
     return false;
   };
+  const paints = (g) => {
+    let n = 0;
+    return pixelsIn(g, (i) => maxDiff(base, bare, i) > SAME && ++n >= 2);
+  };
+  const onInk = (g) => {
+    const img = finished();
+    const paper = paperColor({ base: img }, (f) => {
+      const x0 = Math.max(0, Math.floor(g.x0 * s) - 4), x1 = Math.min(W, Math.ceil(g.x1 * s) + 4), y0 = Math.max(0, Math.floor(g.y0 * s) - 4), y1 = Math.min(H, Math.ceil(g.y1 * s) + 4);
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) f(y * W + x);
+    });
+    let n = 0;
+    return pixelsIn(g, (i) => Math.max(Math.abs(img[i] - paper[0]), Math.abs(img[i + 1] - paper[1]), Math.abs(img[i + 2] - paper[2])) > 24 && ++n >= 3);
+  };
   const words = [], seen = new Set();
+  let word = null, joint = null; // (joint: where a word could go on in the next operator)
+  const flush = () => {
+    if (word?.text.trim()) {
+      const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
+      if (!seen.has(key)) seen.add(key), words.push(word);
+    }
+    word = joint = null;
+  };
   for (const b of boxes) {
     const els = ol.argsArray[b.op]?.[0];
     if (!Array.isArray(els)) continue;
-    const core = glyphBoxes(b), hidden = gone.get(b);
+    const v = geom(b), core = glyphBoxes(v), full = glyphBoxes(v, 'full'), hidden = gone.get(b);
     const f = fontObject(p2, b.font), fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
     const { m, x, y, fs, th } = b.geo;
-    const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
-    let word = null, pen = 0, j = 0;
-    const flush = () => {
-      if (word?.text.trim()) {
-        const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
-        if (!seen.has(key)) seen.add(key), words.push(word);
-      }
-      word = null;
-    };
-    b.parts.forEach((part, k) => {
+    const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
+    const em = Math.hypot(at(0, fs)[0] - at(0, 0)[0], at(0, fs)[1] - at(0, 0)[1]) || 1;
+    const space = (els.find((g) => g?.isSpace)?.width ?? 250) * fm / 1000 * em * th;
+    let pen = 0, j = 0, first = true;
+    v.parts.forEach((part, k) => {
       const u0 = x + (pen / 1000) * fs * th;
       pen -= part;
-      if (!b.glyph[k]) {
+      if (!v.glyph[k]) {
         if (Math.abs(part) > 250) flush(); // (a wide gap in a TJ array: a new word)
         return;
       }
-      const g = els[k], box = core[j], show = !(hidden === true || (hidden && !hidden.keep[j]));
+      const g = els[k], show = !(hidden === true || (hidden && !hidden.keep[j]));
+      const box = full[j];
       j++;
       const ch = g?.unicode ?? '';
-      if (!show || !ch || /^\s+$/.test(ch) || (printed.has(b.op) && !paints(box))) return flush();
+      const start = at(u0, y);
+      // a word goes on from the previous operator when this one starts where
+      // it ended, on its baseline (a gap under a third of a space)
+      if (first && word) {
+        const [dx, dy] = joint.dir, gx = start[0] - word.e[0], gy = start[1] - word.e[1];
+        const along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
+        if (!(along > -0.05 * em && along < joint.space / 3 && across < 0.05 * em)) flush();
+      }
+      first = false;
+      if (!show || !ch || /^\s+$/.test(ch) || (printed.has(b.op) ? !paints(box) : !onInk(box))) return flush();
       const u1 = u0 + (((g.width || 0) * fm) / 1000) * fs * th;
-      if (!word) word = { text: '', s: at(u0, y), up: [at(u0, y + fs)[0] - at(u0, y)[0], at(u0, y + fs)[1] - at(u0, y)[1]] };
+      if (!word) word = { text: '', s: start, up: [at(u0, y + fs)[0] - start[0], at(u0, y + fs)[1] - start[1]] };
       word.text += ch;
       word.e = at(u1, y);
+      const len = Math.hypot(word.e[0] - word.s[0], word.e[1] - word.s[1]) || 1;
+      joint = { dir: [(word.e[0] - word.s[0]) / len, (word.e[1] - word.s[1]) / len], space };
     });
-    flush();
   }
+  flush();
   return words;
 }
 
@@ -999,10 +1043,14 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   const out = new Map();
   const L = [...page.layers, ...(objects ? page.objects.map(paintBounds) : [])].map((l) => [l.x, l.x + l.w, l.y, l.y + l.h]);
   const hit = (g) => L.some(([a, b, c, d]) => a < g.x1 && g.x0 < b && c < g.y1 && g.y0 < d);
+  // (with objects, text Save can't rewrite (clipping modes) is judged too,
+  // for what a flattened export carries)
+  const geom = (b) => (b.parts ? b : objects && b.allParts && !b.annot ? { ...b, parts: b.allParts, glyph: b.allGlyph, adv: 0 } : null);
   const ops = [];
   for (const b of boxes) {
-    if (b.adv == null || b.annot || !b.parts) continue;
-    const core = glyphBoxes(b), ink = glyphBoxes(b, 'ink');
+    const v = geom(b);
+    if (!v || v.adv == null || v.annot) continue;
+    const core = glyphBoxes(v), ink = glyphBoxes(v, 'ink');
     if (!ink.some(hit)) continue;
     ops.push({ b, core, ink, hidden: [3, 7].includes(b.tr), look: ink.map(hit) });
   }
@@ -1053,7 +1101,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   // invisible glyphs: the scan's ink in their box; a pixel in several boxes
   // goes to the nearest glyph (of any text there)
   const quads = [], quadsOf = new Map();
-  for (const b of boxes) if (b.parts && [3, 7].includes(b.tr)) quadsOf.set(b, glyphBoxes(b).map((g) => {
+  for (const b of boxes) if (geom(b) && [3, 7].includes(b.tr)) quadsOf.set(b, glyphBoxes(geom(b)).map((g) => {
     const r = px(g);
     const u = { r, q: g.quad.map(([x, y]) => [(x - R.x) * s, (y - R.y) * s]), c: [(r[0] + r[1]) / 2, (r[2] + r[3]) / 2] };
     if (r[1] > 0 && r[0] < W && r[3] > 0 && r[2] < H) quads.push(u);
@@ -1064,7 +1112,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   for (const u of quads) for (let cy = Math.floor(u.r[2] / CELL); cy <= Math.floor((u.r[3] - 1) / CELL); cy++) for (let cx = Math.floor(u.r[0] / CELL); cx <= Math.floor((u.r[1] - 1) / CELL); cx++) (qgrid.get(cy * 1e5 + cx) || qgrid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(u);
   // (any glyph's box, printed or not: never paper)
   const tgrid = new Map();
-  for (const b of boxes) if (b.parts) for (const g of glyphBoxes(b)) {
+  for (const b of boxes) if (geom(b)) for (const g of glyphBoxes(geom(b))) {
     const r = px(g);
     if (r[1] <= 0 || r[0] >= W || r[3] <= 0 || r[2] >= H) continue;
     for (let cy = Math.floor(Math.max(0, r[2]) / CELL); cy <= Math.floor((Math.min(H, r[3]) - 1) / CELL); cy++) for (let cx = Math.floor(Math.max(0, r[0]) / CELL); cx <= Math.floor((Math.min(W, r[1]) - 1) / CELL); cx++) (tgrid.get(cy * 1e5 + cx) || tgrid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(r);
@@ -1113,7 +1161,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
 // glyph could paint (its FontBBox, joined with its advance, plus how far a
 // stroked outline reaches past it).
 function glyphBoxes(b, kind = 'core') {
-  const { m, x, y, fs, th, asc, bbox, reach = 0 } = b.geo;
+  const { m, x, y, fs, th, asc, desc = -0.2, bbox, reach = 0 } = b.geo;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
   let pen = 0;
@@ -1122,7 +1170,9 @@ function glyphBoxes(b, kind = 'core') {
     pen -= p;
     if (!b.glyph[k]) return;
     const u1 = x + (pen / 1000) * fs * th;
-    let pts = [at(u0, y), at(u1, y), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    // ('full': from the font's descent to its ascent, descenders included)
+    const lo = kind === 'full' ? y + desc * fs : y;
+    let pts = [at(u0, lo), at(u1, lo), at(u0, y + asc * fs), at(u1, y + asc * fs)];
     if (kind === 'ink') {
       // the FontBBox from the glyph's origin (or, when the font has none, a generous
       // em box), joined with its advance

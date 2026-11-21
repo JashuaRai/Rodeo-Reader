@@ -259,9 +259,12 @@ function textOpBoxesOf(p2) {
         const parts = ok ? all : null;
         const adv = ok ? parts.reduce((a, b) => a + b, 0) : null;
         const glyph = ok ? args[0].map((g) => !!g && typeof g === 'object') : null;
+        // (where its glyphs are even when it can't be rewritten: clipping
+        // modes, for text a flattened export carries)
+        const allGlyph = all ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph });
       }
     }
     boxes.shows = shows;
