@@ -7,8 +7,8 @@
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
 import { Util, textOpBoxes, acquireEdit, renderRegion, OPS } from '../pdfengine.js';
-import { layoutText } from '../render.js';
-import { measure, fontMetrics } from '../fonts.js';
+import { layoutText, textWidth } from '../render.js';
+import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
@@ -149,14 +149,15 @@ function runOffsets(lay, li, ri, text) {
       if (!(c >= 0xdc00 && c <= 0xdfff)) cps++; // letter spacing counts code points
       if (text[k - 1] === ' ') spaces++;
     }
-    xs[k] = (k ? measure(text.slice(0, k), st) : 0) + (st.spacing || 0) * cps + (st.wordSpacing || 0) * spaces;
+    xs[k] = (k ? textWidth(text.slice(0, k), st) : 0) + (st.spacing || 0) * cps + (st.wordSpacing || 0) * spaces; // (the layout's own measure: no kerning; integ)
   }
   return xs;
 }
 function objQuad(o, lay, li, ri, xa, xb) {
   const ln = lay.lines[li], r = ln.runs[ri], st = r.style;
   const fm = fontMetrics(st);
-  const x0 = ln.x + r.x + xa, x1 = ln.x + r.x + xb, top = ln.baseline - fm.ascent, bot = ln.baseline + fm.descent;
+  const base = ln.baseline - (st.rise || 0); // (a raised or lowered run: drawObject)
+  const x0 = ln.x + r.x + xa, x1 = ln.x + r.x + xb, top = base - fm.ascent, bot = base + fm.descent;
   let q = [x0, top, x1, top, x1, bot, x0, bot];
   if (o.rot) {
     const cx = o.x + o.w / 2, cy = o.y + o.h / 2, a = (o.rot * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
