@@ -89,7 +89,8 @@ async function loadFace(fam, bold, italic) {
   // a registered face's style is what it was registered as
   return { key: info.ps, font, ps: info.ps, bold: own ? own.bold : info.bold, italic: own ? own.italic : info.italic, fsType: font.tables.os2?.fsType ?? 0, system: true };
 }
-// the system fallback font, by PostScript name
+// the system fallback font, by PostScript name; base font + character -> its name
+const fallbackPs = new Map();
 const faceByName = (ps) => face('\u0000' + ps, false, false);
 
 const embeddable = (f) => (f.fsType & 0x0f) !== 2 && !(f.fsType & 0x0300) && !f.font.bitmap;
@@ -106,14 +107,22 @@ async function resolveRun(r) {
     if (f) stack.push(f);
   }
   const chars = [...r.text];
+  // canvas draws ASCII whitespace as spaces
+  const norm = chars.map((c) => (/^[\t\n\f\r]$/.test(c) ? ' ' : c));
+  // what nothing in the stack has: the system fallback, one lsfont call per run
+  const base = stack.find((s) => s.system)?.ps || 'Helvetica';
+  const missing = [...new Set(norm.filter((ch) => !stack.some((s) => glyphOf(s, ch)) && !fallbackPs.has(base + ch)))];
+  if (missing.length) {
+    const ps = (await window.host.feat('font-fallback', base, missing.join(''))) || [];
+    let u = 0;
+    for (const ch of missing) (fallbackPs.set(base + ch, ps[u] || null), (u += ch.length));
+  }
   const out = [];
-  for (const c of chars) {
-    // canvas draws ASCII whitespace as spaces
-    const ch = /^[\t\n\f\r]$/.test(c) ? ' ' : c;
+  for (const [i, c] of chars.entries()) {
+    const ch = norm[i];
     let f = stack.find((s) => glyphOf(s, ch));
     if (!f) {
-      const base = stack.find((s) => s.system)?.ps || 'Helvetica';
-      const ps = (await window.host.feat('font-fallback', base, ch))?.[0];
+      const ps = fallbackPs.get(base + ch);
       f = ps ? await faceByName(ps) : null;
       if (!f || !glyphOf(f, ch)) {
         if (INK.test(ch)) return null;
@@ -128,6 +137,7 @@ async function resolveRun(r) {
 
 // Pen position of each character, from the canvas measurements layoutText uses
 // (kerning included), plus letter and word spacing as the canvas adds them.
+// ponytail: measures every prefix (O(n²) per run); runs are one line long
 function penPositions(r) {
   const chars = [...r.text], st = r.style;
   const xs = [];
