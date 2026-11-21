@@ -834,7 +834,9 @@ async function readInk(page, lines) {
         const tight = ob && [[ob[0], ob[1]], [ob[2], ob[1]], [ob[2], ob[3]], [ob[0], ob[3]]].map(([gx, gy]) => at(u0 + gx * fs * th + Math.sign(gx - (ob[0] + ob[2]) / 2) * pad, y + gy * fs + Math.sign(gy - (ob[1] + ob[3]) / 2) * pad));
         const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
         // its line: the one it is an attached mark of, else the one whose frame holds its middle
-        let best = markOwner(vector, at(u0, y), at(u1, y), Math.abs(fs) * (Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1));
+        // (the glyph's own advance, without character spacing; its size by the text matrix's vertical scale)
+        const own = b.gl.widths?.[k];
+        let best = own ? markOwner(vector, at(u0, y), at(u0 + (own / 1000) * fs * th, y), Math.abs(fs) * Math.hypot(m[2], m[3])) : null;
         if (!best) {
           let bd = Infinity;
           for (const ln of vector) {
@@ -968,10 +970,21 @@ function opsForLines(ops, lines, allLines) {
   const skip = new Set();
   for (const b of ops) {
     // (the op's baseline from its first pen position to its last)
-    const g = b.geo, sc = g && (Math.sqrt(Math.abs(g.m[0] * g.m[3] - g.m[1] * g.m[2])) || 1);
-    const atg = g && ((u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]]);
-    const adv = b.gl ? b.gl.parts.reduce((n, v) => n + v, 0) : null;
-    const owner = g && adv !== null ? markOwner(allLines.filter((l) => l.source === 'vector'), atg(g.x), atg(g.x - (adv / 1000) * g.fs * g.th), Math.abs(g.fs) * sc) : null;
+    // (from its first glyph's start to its last glyph's own end: spacing,
+    // spaces and character spacing at either side left out)
+    const g = b.geo, atg = g && ((u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]]);
+    let first = null, last = null;
+    if (g && b.gl?.widths) {
+      let pen = 0;
+      b.gl.parts.forEach((part, k) => {
+        const u0 = g.x + (pen / 1000) * g.fs * g.th, wd = b.gl.widths[k];
+        pen -= part;
+        if (!wd) return;
+        if (first === null) first = u0;
+        last = u0 + (wd / 1000) * g.fs * g.th;
+      });
+    }
+    const owner = first !== null ? markOwner(allLines.filter((l) => l.source === 'vector'), atg(first), atg(last), Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3])) : null;
     if (owner) {
       if (mine.has(owner)) skip.add(b.op);
       continue;

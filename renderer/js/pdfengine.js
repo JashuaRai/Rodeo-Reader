@@ -213,7 +213,7 @@ export async function textOpBoxes(page) {
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
-        const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), font: f } : null;
+        const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * (f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1) : null)), font: f } : null;
         boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, gl });
       }
     }
