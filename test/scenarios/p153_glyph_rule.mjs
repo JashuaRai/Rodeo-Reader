@@ -162,7 +162,7 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     const word = `q ${g} g BT /${f} ${sz} Tf ${a.tc || 0} Tc ${ocr || a.blank ? 3 : 0} Tr ${SX} ${a.y} Td (${a.text}) Tj ET Q\n`;
     let bg = '';
     if (a.bg) bg += `${a.bg} g ${SX - 4} ${a.y - 4} 174 ${sz + 7} re f\n`;
-    if (a.patch === 'pattern' || a.pattern === 'stripes') for (let i = SX - 4; i < SX + 170; i += 4) bg += `0.91 g ${i + (a.stripeW ? 0 : 1)} ${a.y - 4} ${a.stripeW || 1} ${sz + 7} re f\n`;
+    if (a.patch === 'pattern' || a.pattern === 'stripes') for (let i = SX - 4; i < SX + 170; i += a.stripeP || 4) bg += `0.91 g ${i + (a.stripeW ? 0 : 1)} ${a.y - 4} ${a.stripeW || 1} ${sz + 7} re f\n`;
     // (a halftone-shaded row: dots every 3 pt, 6 pt of it above and below the word)
     if (a.pattern === 'dots') for (let yy = a.y - 6; yy < a.y + sz + 6; yy += 3) for (let xx = SX - 4; xx < SX + 170; xx += 3) bg += `0.5 g ${xx} ${yy} 1 1 re f\n`;
     if (a.rule) bg += `0 g ${SX - 4} ${a.y - 2} 174 3 re f\n`;
@@ -288,6 +288,19 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     const ok = got === a.keep && (i < 3 || other === a.text);
     rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})`);
   }
+  // rows marked flat: the same after a flattened export (scan layouts)
+  if (rowsSpec.some((a) => a.flat)) {
+    const flatOut = OUT + `p153_${tag}_flat.pdf`;
+    await t.save(flatOut, true);
+    const ft = await items(t, flatOut, [2, 3, 4]);
+    for (const a of rowsSpec.filter((r) => r.flat)) for (let i = 1; i < 4; i++) {
+      const line = ft[i - 1].filter((j) => Math.abs(j[2] - a.y) < 2);
+      const got = line.filter((j) => j[1] < 240).map((j) => j[0]).join('').replace(/\s/g, '');
+      const other = line.filter((j) => j[1] >= 240).map((j) => j[0]).join('').replace(/\s/g, '');
+      const ok = got === a.keep && (i < 3 || other === a.text);
+      rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]}, flattened | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})`);
+    }
+  }
   // what shows is what the screen showed (the underline's rule included),
   // rendered by pdf.js as the screen is (Ghostscript draws 1 pt stripes and
   // dots a little differently)
@@ -314,6 +327,18 @@ const SPECIMENS2 = [
   { key: 'dark patch 1 pt above a word on a halftone row', text: 'DOTTED', y: 230, pattern: 'dots', patch: 'above', keep: 'DOTTED' },
 ];
 const specimens2 = (ctx, rows) => specimens(ctx, rows, SPECIMENS2, 'specimens2');
+// thin and wide letters on two stripe geometries, and halftone, erased ink
+// only (round 6); also checked after a flattened export
+const SPECIMENS3 = [
+  { key: 'ILLICIT on 2 pt stripes every 4 pt, ink-only erase', text: 'ILLICIT', y: 650, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
+  { key: 'WIDE on 2 pt stripes every 4 pt, ink-only erase', text: 'WIDE', y: 600, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
+  { key: 'ILLICIT on 4 pt stripes every 9 pt, ink-only erase', text: 'ILLICIT', y: 550, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
+  { key: 'WIDE on 4 pt stripes every 9 pt, ink-only erase', text: 'WIDE', y: 500, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'inkonly', keep: '', flat: true },
+  { key: 'ILLICIT on 4 pt stripes every 9 pt, nothing erased', text: 'ILLICIT', y: 450, pattern: 'stripes', stripeW: 4, stripeP: 9, bg: 0.7, patch: 'none', keep: 'ILLICIT', flat: true },
+  { key: 'halftone row, ink-only erase', text: 'SHADED', y: 390, pattern: 'dots', patch: 'inkonly', keep: '', flat: true },
+  { key: 'halftone row, nothing erased', text: 'TONED', y: 330, pattern: 'dots', patch: 'none', keep: 'TONED', flat: true },
+];
+const specimens3 = (ctx, rows) => specimens(ctx, rows, SPECIMENS3, 'specimens3');
 
 // A scanned word at five ink levels with an OCR copy, a black patch just
 // above it: the word stays whole (the patch's pixels never touch its ink).
@@ -400,7 +425,7 @@ async function typed({ launch, OUT }, rows) {
 
 export default async (ctx) => {
   const rows = [];
-  for (const section of [basic, specimens, specimens2, neighbor, accent, typed]) await section(ctx, rows);
+  for (const section of [basic, specimens, specimens2, specimens3, neighbor, accent, typed]) await section(ctx, rows);
   console.log(rows.join('\n'));
   assert(rows.every((r) => r.startsWith('ok')), rows.filter((r) => !r.startsWith('ok')).length + ' case(s) wrong');
 };

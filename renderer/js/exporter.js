@@ -792,9 +792,23 @@ const stamps = new WeakMap();
 // then taken as holding that much pattern: its real ink |M| less the pattern
 // expected in its box, of which |M in K| less the pattern expected in K
 // covered; when its real ink comes out near nothing, the box decides.
-export function inkGone(area, M, share, strong = null, { d = 0, pattern = null } = {}) {
+// `expected` (paperInk's): M is then the pixels differing from the paper
+// expected there (scanInk with it), and the glyph is also gone when at least
+// 90% of M now looks like that paper.
+export function inkGone(area, M, share, strong = null, { d = 0, pattern = null, expected = null } = {}) {
   const { W, H, K, base, now } = area;
   if (!M.length) return false;
+  // (`expected`: M is real ink measured against the paper expected at each
+  // pixel; it is gone too when 90% of it now looks like that paper)
+  if (expected && !M.box) {
+    let paperNow = 0;
+    for (const p of M) {
+      const x = p % W, c = expected(x, (p - x) / W), i = p * 4;
+      if (Math.max(Math.abs(now[i] - c[0]), Math.abs(now[i + 1] - c[1]), Math.abs(now[i + 2] - c[2])) <= 24) paperNow++;
+    }
+    if (paperNow >= 0.9 * M.length) return true;
+    d = 0;
+  }
   let inK = 0, shows = 0;
   for (let k = 0; k < M.length; k++) {
     const p = M[k];
@@ -843,7 +857,8 @@ export function inkGone(area, M, share, strong = null, { d = 0, pattern = null }
 // pixel rect `r` [x0, x1, y0, y1]: pixels that differ from the paper there
 // (the commonest color in and around it) by more than 24; the box itself
 // when there are none. `owned(x, y)`: false for pixels that belong to other
-// text (a skewed line's box dipping into the next line).
+// text (a skewed line's box dipping into the next line). `paper`: a color,
+// or the paper expected at each pixel, (x, y) -> color (paperInk's expected).
 export function scanInk(area, r, q = null, owned = () => true, paper = null) {
   const { W, H, base } = area;
   const x0 = Math.max(0, r[0]), x1 = Math.min(W, r[1]), y0 = Math.max(0, r[2]), y1 = Math.min(H, r[3]);
@@ -859,7 +874,8 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
     if (!inside(x, y)) continue;
     const p = y * W + x, i = p * 4;
     box.push(p);
-    if (owned(x, y) && Math.max(Math.abs(base[i] - paper[0]), Math.abs(base[i + 1] - paper[1]), Math.abs(base[i + 2] - paper[2])) > 24) ink.push(p);
+    const c = typeof paper === 'function' ? paper(x, y) : paper;
+    if (owned(x, y) && Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24) ink.push(p);
   }
   if (ink.length) return (ink.inBox = box), ink;
   box.box = true;
@@ -880,8 +896,10 @@ function paperColor({ base }, each) {
 // pixels for which `isText(x, y)` (any glyph's box). { paper, d, pattern }:
 // their commonest color, the share of pixels that differ from it by more than
 // 24 (ink-like: a stripe or halftone pattern; near 0 on paper), the lower of
-// the two bands', and that share per pixel column (a Float32Array of the
-// area's width).
+// the two bands', that share per pixel column (a Float32Array of the area's
+// width), the pattern's vertical period in pixels, and expected(x, y): the
+// paper expected at a pixel, the bands' mean color at its column and row
+// phase (the pattern continued across the line).
 export function paperInk(area, r, isText = () => false) {
   const { W, H, base } = area;
   const h = Math.max(2, Math.round(0.3 * (r[3] - r[2])));
@@ -913,7 +931,50 @@ export function paperInk(area, r, isText = () => false) {
   }
   const pattern = new Float32Array(W);
   for (let x = x0; x < x1; x++) pattern[x] = n[x] ? hit[x] / n[x] : d;
-  return { paper, d, pattern };
+  // the paper expected at each pixel: the pattern continued across the line.
+  // Its vertical period (1 for stripes, the dot pitch for halftone: the
+  // smallest shift at which a band matches itself), then per column and row
+  // phase the bands' mean color there
+  const rows = use.map((px) => {
+    const m = new Map();
+    for (const p of px) {
+      const y = (p / W) | 0;
+      if (!m.has(y)) m.set(y, new Set());
+      m.get(y).add(p % W);
+    }
+    return m;
+  });
+  const err = (P) => {
+    let sum = 0, cnt = 0;
+    for (const m of rows) for (const [y, xs] of m) {
+      const below = m.get(y + P);
+      if (!below) continue;
+      for (const x of xs) {
+        if (!below.has(x)) continue;
+        const i = (y * W + x) * 4, j = ((y + P) * W + x) * 4;
+        sum += Math.max(Math.abs(base[i] - base[j]), Math.abs(base[i + 1] - base[j + 1]), Math.abs(base[i + 2] - base[j + 2]));
+        cnt++;
+      }
+    }
+    return cnt >= 20 ? sum / cnt : Infinity;
+  };
+  const errs = [];
+  for (let P = 1; P <= 48; P++) errs[P] = err(P);
+  const best = Math.min(...errs.slice(1));
+  let period = 1;
+  if (Number.isFinite(best)) while (period < 48 && !(errs[period] <= best * 1.25 + 1)) period++;
+  const sums = new Map();
+  for (const px of use) for (const p of px) {
+    const x = p % W, y = (p - x) / W, k = x * 64 + (y % period);
+    const a = sums.get(k) || [0, 0, 0, 0];
+    a[0] += base[p * 4], a[1] += base[p * 4 + 1], a[2] += base[p * 4 + 2], a[3]++;
+    sums.set(k, a);
+  }
+  const expected = (x, y) => {
+    const a = sums.get(x * 64 + (((y % period) + period) % period));
+    return a ? [a[0] / a[3], a[1] / a[3], a[2] / a[3]] : paper;
+  };
+  return { paper, d, pattern, period, expected };
 }
 // inside a convex quad (corners in order)
 function inQuad(q, x, y) {
@@ -1024,8 +1085,10 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
           const r = [Math.min(...qs.map((u) => u.r[0])), Math.max(...qs.map((u) => u.r[1])), Math.min(...qs.map((u) => u.r[2])), Math.max(...qs.map((u) => u.r[3]))];
           return paperInk(area, r, isText);
         })();
-        const p = o.paper.d >= 0.01 ? o.paper : { paper: null, d: 0, pattern: null };
-        return inkGone(area, scanInk(area, me.r, me.q, nearestIs(me), p.paper), GONE_OCR, null, p);
+        // (the glyph's real ink: what differs from the paper expected there)
+        const ex = o.paper.expected;
+        const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
+        return inkGone(area, Mx, GONE_OCR, null, { expected: ex });
       }
       const m = o.pm[j]?.m;
       return m?.length ? inkGone(area, m, GONE_PRINTED, o.pm[j].strong) : null; // (paints nothing: a space)
