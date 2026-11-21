@@ -1207,8 +1207,9 @@ function fitZoom() {
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
 function zoomFit() {
+  const page = app.current; // (the page fitted: the zoom works the current page out again)
   setZoom(fitZoom(), null, true);
-  if (app.current) scrollToPage(app.current, false);
+  if (page && app.doc.pages.includes(page)) scrollToPage(page, false);
 }
 // The page view under a client point (inside the viewport's client area), by
 // the layout model: right after a jump the page there may not be shown yet,
