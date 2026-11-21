@@ -47,7 +47,7 @@ export default async ({ launch, OUT }) => {
   // glyph with no text of its own beside it, glyphs drawn out of order,
   // visible and hidden text mixed
   const refusals = await t.eval(async () => {
-    const { glyphSegments, spanGlyphs } = await import('./js/features/pn-find.js');
+    const { glyphSegments, spanGlyphs, candidates } = await import('./js/features/pn-find.js');
     const page = { height: 792, width: 612 };
     const G = (ch, x, k, extra = {}) => ({ ch, op: 1, k, core: { x0: x, x1: x + 6, y0: 772, y1: 780 }, ink: { x0: x, x1: x + 6, y0: 770, y1: 782 }, tr: 0, size: 10, horizontal: true, ...extra });
     const why = (glyphs, a, b) => {
@@ -60,10 +60,12 @@ export default async ({ launch, OUT }) => {
       noUnicode: why([G('P', 0, 0), G('', 6, 1), G('1', 12, 2)]),
       order: why([G('P', 0, 2), G('g', 6, 0), G(' ', 12, 1), G('1', 18, 3)]),
       mixed: why([G('1', 0, 0), G('2', 6, 1, { tr: 3 })], 0, 2),
+      // a margin segment of space glyphs only (seen in a real packet) is no candidate, and no crash
+      spaces: candidates(page, glyphSegments(page, [G(' ', 0, 0, { space: true }), G(' ', 6, 1, { space: true })]), 0).length,
     };
   });
   console.log('refusals', refusals);
-  assert(refusals.plain === 'ok' && /more than the number/.test(refusals.ligature) && /no readable text/.test(refusals.noUnicode) && /out of order/.test(refusals.order) && /mixed/.test(refusals.mixed), 'refusals: ' + JSON.stringify(refusals));
+  assert(refusals.plain === 'ok' && /more than the number/.test(refusals.ligature) && /no readable text/.test(refusals.noUnicode) && /out of order/.test(refusals.order) && /mixed/.test(refusals.mixed) && refusals.spaces === 0, 'refusals: ' + JSON.stringify(refusals));
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   console.log('p196 ok');
 };

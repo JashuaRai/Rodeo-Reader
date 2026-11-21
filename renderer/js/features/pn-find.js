@@ -246,6 +246,7 @@ export function candidates(page, segs, pageIndex) {
     }
     // text: words are character ranges of the segment
     const words = [...seg.text.matchAll(/\S+/g)].map((m) => [m.index, m.index + m[0].length]);
+    if (!words.length) continue; // only space glyphs
     const tries = [[0, words.length]];
     for (let k = words.length - 1; k >= 1; k--) tries.push([words.length - k, words.length], [0, k]);
     for (const [w0, w1] of tries) {
