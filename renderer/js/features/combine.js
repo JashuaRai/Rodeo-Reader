@@ -7,6 +7,7 @@
 import { registerFeature, showDialog } from '../features.js';
 import { openPdf } from '../pdfengine.js';
 import { Doc } from '../model.js';
+import { decryptPdf } from '../decrypt.js';
 
 let ctx;
 let session = null; // { rows, fromOrganize, close, busy, cancelled, aside }
@@ -294,6 +295,27 @@ async function combine(s) {
       render();
       return ctx.toast(`${failed.r.name} could not be read, so nothing was combined. Remove it and combine again.`, 4200);
     }
+    // an open document's pages from a protected file: the new tab gets an unlocked source record
+    // of its own for them (the same reader; decrypted bytes for Save), the tab keeps its own
+    const unlocked = new Map(); // source key -> decrypted source record
+    for (const r of use) {
+      if (r.kind !== 'tab') continue;
+      for (const src of r.doc.sources) {
+        if (unlocked.has(src.key) || !src.pdf) continue;
+        const locked = src.pdf._lsPassword != null || (await src.pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName;
+        if (!locked) continue;
+        els.ptext.textContent = `Unlocking ${r.name} for copying…`;
+        let bytes;
+        try {
+          bytes = await decryptPdf(src.bytes, src.pdf._lsPassword ?? '');
+        } catch (e) {
+          render();
+          return ctx.toast(`${r.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was combined.`, 5000);
+        }
+        if (bytes !== src.bytes) unlocked.set(src.key, { ...src, key: `${src.key}~unlocked${++rowSeq}`, bytes });
+        if (s.cancelled) return cancelled(s);
+      }
+    }
     els.ptext.textContent = 'Making the combined document…';
     // one edit slot: open documents are copied as they are now (unsaved edits included), and
     // the tab is added there, like Extract
@@ -311,6 +333,8 @@ async function combine(s) {
           // a page of an open document, or one picked twice, goes in as a copy
           const q = !pages || seen.has(p) ? ctx.pageOps.copyPage(p) : p;
           seen.add(p);
+          const u = !pages && unlocked.get(q.source.key);
+          if (u) q.source = { ...q.source, key: u.key, bytes: u.bytes };
           out.push(q);
           if (!pages && q.source.key) keys.add(q.source.key);
         }
@@ -318,6 +342,7 @@ async function combine(s) {
       nd.pages = out;
       const tabSources = new Map();
       for (const t of ctx.app.tabs) for (const src of t.doc?.sources || []) if (keys.has(src.key)) tabSources.set(src.key, src);
+      for (const u of unlocked.values()) if (keys.has(u.key)) tabSources.set(u.key, u);
       nd.sources = [...staged, ...tabSources.values()];
       return ctx.pageOps.addBuiltTab(nd);
     });
