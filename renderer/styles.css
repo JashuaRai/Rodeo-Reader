@@ -116,6 +116,8 @@ input, select, textarea { font: inherit; }
   user-select: text; -webkit-user-select: text; caret-color: #e0245e; min-width: 4px; transform-origin: 50% 50%;
   font-kerning: none; font-synthesis: weight style;
 }
+/* a text box being dragged out with the Text tool */
+.text-drag-box { position: absolute; border: 1px dashed var(--accent); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
 .text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
 .text-box:not(.wraps) .ed-h { display: none; }

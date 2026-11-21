@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, warmText } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -799,10 +799,12 @@ function save(as) {
   });
 }
 async function textToolDown(e, hit, opts) {
+  const press = trackPress(e, hit);
   startTypeAhead();
   try {
-    return await withTabLock(() => textToolDownNow(e, hit, opts));
+    return await withTabLock(() => textToolDownNow(e, hit, { ...opts, press }));
   } finally {
+    press.stop();
     endTypeAhead();
   }
 }
@@ -1092,6 +1094,7 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
+    if (app.tool === 'text' && !app.drag) textHover(hit);
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
@@ -1755,23 +1758,29 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
+async function textToolDownNow(e, hit, { existingOnly = false, press = null } = {}) {
   const { page, u } = hit;
   const o = hitObject(page, u, (x) => x.kind === 'text');
   if (o) return editTextObject(page, o);
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
-  let model = await busy('Reading text…', () => getTextModel(app, page, { ocr: page.source.type !== 'pdf' }));
+  let model = await busy('Reading text…', async () => (await page._textWarm, getTextModel(app, page, { ocr: page.source.type !== 'pdf' })));
   let ln = hitLine(page, model, u.x, u.y);
   if (!ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
     ln = hitLine(page, model, u.x, u.y);
   }
+  // after each wait: the page is still here and nobody took these lines
+  // meanwhile (a second click on the same paragraph)
+  const holds = (lines) => app.doc?.pages.includes(page) && app.views.get(page) && !lines.some((l) => isConsumed(page, l));
   if (ln) {
     const lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
+    // (keys typed meanwhile go to the editor that is open, if any)
     await mutate(async () => {
+    if (!holds(lines)) return flushTypeAhead();
     app.history.push();
     try {
       const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
+      if (!holds(lines)) return app.history.revertLast(), flushTypeAhead();
       page.layers = [...page.layers, ...patches];
       page.objects = [...page.objects, obj];
       refresh(page);
@@ -1785,12 +1794,67 @@ async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
     return;
   }
   if (existingOnly) return;
-  const { obj, style } = await newTextLike(page, u.x, u.y, app.lastTextStyle || defaultTextStyle(page));
+  // on empty paper a click makes a box that grows as you type; a drag, a box
+  // of that width that wraps (decided once the button is up)
+  const box = press ? await press.box() : null;
+  if (!app.doc?.pages.includes(page) || !app.views.get(page)) return;
+  const base = app.lastTextStyle || defaultTextStyle(page);
+  const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
+  if (!app.doc?.pages.includes(page) || !app.views.get(page)) return;
+  if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
   app.history.push();
   page.objects = [...page.objects, obj];
   refresh(page);
   editor.open(page, app.views.get(page), obj, { fresh: true });
   flushTypeAhead();
+}
+
+// A Text tool press: follows its pointer until it comes up, showing the box
+// being dragged out. box() resolves when the button is up: null for a click,
+// else the dragged rectangle (page units, at least 6 CSS px wide).
+function trackPress(e, hit) {
+  const { v, u } = hit, id = e.pointerId;
+  let last = u, done = false, frame = null, resolve;
+  const up = new Promise((r) => (resolve = r));
+  const rect = () => ({ x: Math.min(u.x, last.x), y: Math.min(u.y, last.y), w: Math.abs(last.x - u.x), h: Math.abs(last.y - u.y) });
+  const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
+  const move = (ev) => {
+    if (ev.pointerId !== id || done) return;
+    last = v.toUnits(ev.clientX, ev.clientY);
+    if (!dragged() || !v.inner.isConnected) return;
+    frame ||= v.inner.appendChild(Object.assign(document.createElement('div'), { className: 'text-drag-box' }));
+    const r = rect();
+    Object.assign(frame.style, { left: r.x * app.zoom + 'px', top: r.y * app.zoom + 'px', width: r.w * app.zoom + 'px', height: Math.max(r.h, 1) * app.zoom + 'px' });
+  };
+  const end = (ev) => {
+    if (ev && ev.pointerId !== id) return;
+    if (ev?.type === 'pointerup') move(ev);
+    if (ev?.type === 'pointercancel') last = u; // a cancelled press is a click
+    stop();
+  };
+  const stop = () => {
+    if (done) return;
+    done = true;
+    frame?.remove();
+    window.removeEventListener('pointermove', move, true);
+    window.removeEventListener('pointerup', end, true);
+    window.removeEventListener('pointercancel', end, true);
+    resolve();
+  };
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', end, true);
+  window.addEventListener('pointercancel', end, true);
+  // (a press whose button is no longer down when we look is over)
+  if (!(e.buttons & 1)) stop();
+  return { stop, box: async () => (await up, dragged() ? rect() : null) };
+}
+
+// The Text tool resting over a page warms its text (see warmText).
+let textHoverTimer = 0;
+function textHover(hit) {
+  clearTimeout(textHoverTimer);
+  const page = hit.page;
+  textHoverTimer = setTimeout(() => app.tool === 'text' && !app.drag && app.pointer?.page === page && app.doc?.pages.includes(page) && warmText(app, page), 120);
 }
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a

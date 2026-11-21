@@ -458,6 +458,16 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
   return m;
 }
 
+// The Text tool resting on a page: read its text before the click (the
+// model, and on first use the PDF's edit copy), so the click is warm.
+// A click meanwhile waits for this rather than reading the page twice.
+export function warmText(app, page) {
+  if (!page._textModel && !page._textWarm && page.source.type === 'pdf') {
+    page._textWarm = getTextModel(app, page).then(() => editPage(page)).catch(() => {}).finally(() => (page._textWarm = null));
+  }
+  return page._textWarm || null;
+}
+
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
 export function isConsumed(page, ln) {
   const b = pageBox(ln);
@@ -594,21 +604,29 @@ async function vectorEdit(page, lines, allLines, justified) {
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const ops = await textOpBoxes(page);
   const skipAll = opsForLines(ops, lines, allLines);
-  const pristine = await renderPristine(page, ws);
-  const patches = [];
-  const outLines = [];
-  for (const ln of lines) {
+  const geo = lines.map((ln) => {
     const pad = 0.2 * ln.size;
     const top = ln.baseline - ln.size * Math.max(ln.asc, 0.95);
     const bottom = ln.baseline + ln.size * Math.max(ln.desc, 0.3);
     const pr = pageRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ln.angle);
-    const r = snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H);
-    // skip the glyphs of every line being edited, or overlapping patches
-    // would paint the other edited lines back in
-    const skip = skipAll;
-    const clean = await renderWithout(page, { scale: ws, rect: { x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws }, skip });
+    return { top, bottom, r: snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H) };
+  });
+  // the page with and without the edited lines' glyphs (all of them, or
+  // overlapping patches would paint the other edited lines back in), one
+  // render each for the whole paragraph
+  const U = { x: Math.min(...geo.map((g) => g.r.x)), y: Math.min(...geo.map((g) => g.r.y)) };
+  U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
+  U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
+  const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
+  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: skipAll }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
+  const patches = [];
+  const outLines = [];
+  for (const [li, ln] of lines.entries()) {
+    const { top, bottom, r } = geo[li];
+    const clean = makeCanvas(r.w, r.h);
     const cctx = ctxOf(clean);
-    const pd = ctxOf(pristine).getImageData(r.x, r.y, r.w, r.h).data;
+    cctx.drawImage(cleanAll, r.x - U.x, r.y - U.y, r.w, r.h, 0, 0, r.w, r.h);
+    const pd = ctxOf(pristine).getImageData(r.x - U.x, r.y - U.y, r.w, r.h).data;
     const cd = cctx.getImageData(0, 0, r.w, r.h).data;
     // patch pixels in the line's own frame (x along the baseline)
     const fx = new Float32Array(r.w * r.h), inLine = new Uint8Array(r.w * r.h);
