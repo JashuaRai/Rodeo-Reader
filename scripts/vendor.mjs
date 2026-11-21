@@ -1,5 +1,5 @@
 // Copy the browser builds we need out of node_modules into renderer/vendor.
-import { cpSync, mkdirSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const nm = new URL('../node_modules/', import.meta.url).pathname;
 const out = new URL('../renderer/vendor/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
@@ -13,3 +13,16 @@ copy('pdf-lib/dist/pdf-lib.esm.min.js', 'pdf-lib.mjs');
 copy('opentype.js/dist/opentype.mjs', 'opentype.mjs');
 copy('acorn/dist/acorn.mjs', 'acorn.mjs');
 copy('acorn-walk/dist/walk.mjs', 'acorn-walk.mjs');
+// HarfBuzz (the shaper Chromium uses): the text writer shapes runs the way the screen does
+copy('harfbuzzjs/dist/index.mjs', 'harfbuzz/index.mjs');
+copy('harfbuzzjs/dist/harfbuzz.js', 'harfbuzz/harfbuzz.js');
+copy('harfbuzzjs/dist/harfbuzz.wasm', 'harfbuzz/harfbuzz.wasm');
+// tiny-inflate (raw deflate) as an ES module that also says how many source
+// bytes the data used: the exporter finds where a Flate inline image ends
+{
+  let src = readFileSync(nm + 'tiny-inflate/index.js', 'utf8');
+  src = src.replace('  if (d.destLen < d.dest.length) {', '  // (bytes read into the bit buffer but not used are not consumed)\n  tinf_uncompress.consumed = d.sourceIndex - (d.bitcount >> 3);\n  if (d.destLen < d.dest.length) {');
+  src = src.replace('module.exports = tinf_uncompress;', 'export default tinf_uncompress;');
+  if (!src.includes('tinf_uncompress.consumed') || !src.includes('export default')) throw new Error('tiny-inflate changed: update scripts/vendor.mjs');
+  writeFileSync(out + 'tiny-inflate.mjs', src);
+}
