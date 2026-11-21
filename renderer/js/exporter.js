@@ -12,6 +12,7 @@ import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from '
 import { paintBounds } from './render.js';
 import { textWriter } from './textpdf.js';
 import { loadShared } from './pdfsource.js';
+import { glyphlessFont, finishGlyphless, visualOrder } from './glyphless.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
 export async function canvasBytes(c, type = 'image/png', quality = 0.92, dpi = 0) {
@@ -973,11 +974,11 @@ function ocName(out, pg, ref) {
   return '/LsOC' + i;
 }
 
-// Invisible (Tr 3) text over each text object so Find, copy and pdftotext
-// see what the page shows.
+// Invisible (Tr 3) text over each text object saved as a picture, in the
+// glyphless font (glyphless.js: any Unicode text), so Find, copy and
+// pdftotext see what the page shows.
 function textLayer(page, o, toPdf, font, fontName) {
   if (o.kind !== 'text') return '';
-  const ok = new Set(font.getCharacterSet());
   const lay = layoutText(o);
   const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
@@ -986,13 +987,15 @@ function textLayer(page, o, toPdf, font, fontName) {
   for (const ln of lay.lines) {
     for (const r of ln.runs) {
       if (!r.text?.trim()) continue;
-      const text = [...r.text].map((ch) => (ok.has(ch.codePointAt(0)) ? ch : '?')).join('');
-      const w = font.widthOfTextAtSize(text, 1), size = r.style.size;
-      if (!w || !size) continue;
+      // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
+      const { hex, n } = font.encode(visualOrder(r.text.replace(/[\t\n\f\r]/g, ' ')));
+      const size = r.style.size;
+      if (!n || !size) continue;
       const x = ln.x + r.x, y = ln.baseline;
       const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
       const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
-      ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * r.w) / (w * size))} Tz ${tm} Tm ${font.encodeText(text)} Tj ET\n`;
+      // (glyphs in the order the page shows them: right-to-left runs reversed)
+      ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * r.w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
     }
   }
   return ops;
@@ -1760,10 +1763,10 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${name} Do Q\n`;
   }
   if (pictured.length) {
-    st.helv ||= await out.embedFont(StandardFonts.Helvetica);
-    const name = String(pg.node.newFontDictionary('LsText', st.helv.ref)); // '/LsText-…'
+    const font = glyphlessFont(out, st.fontCache);
+    const name = String(pg.node.newFontDictionary('LsText', font.ref)); // '/LsText-…'
     // (in q/Q: its 3 Tr and Tz are text state, which outlives ET)
-    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, st.helv, name)).join('') + 'Q\n';
+    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, font, name)).join('') + 'Q\n';
   }
   addContent(out, pg, draw);
 }
@@ -1917,6 +1920,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept });
     }
   }
+  finishGlyphless(out, st.fontCache);
   // the source documents aren't needed any more: let them go before the
   // file's bytes are made
   st.srcs.clear();

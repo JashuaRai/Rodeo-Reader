@@ -51,7 +51,7 @@ export default async ({ launch, OUT }) => {
   await t.save(out);
   qpdfCheck(out);
   const p1 = pageInfo(out, 1), p2 = pageInfo(out, 2);
-  const real = (info) => Object.values(info.fonts).filter((f) => f.subtype === '/Type0').length;
+  const real = (info) => Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || '')).length;
   console.log('page 1', p1.images, 'images', real(p1), 'real fonts; page 2', p2.images, 'images', real(p2), 'real fonts');
   assert(real(p1) === 1, 'the blank-paper object is not real text');
   assert(p1.images === 2, 'expected the photo and the picture of the text over it, got ' + p1.images + ' images');

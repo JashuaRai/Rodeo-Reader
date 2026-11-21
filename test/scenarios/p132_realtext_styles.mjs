@@ -56,7 +56,7 @@ export default async ({ launch, OUT }) => {
   await t.save(out);
   qpdfCheck(out);
   const info = pageInfo(out, 2);
-  const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0');
+  const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || ''));
   console.log(ours.map((f) => f.base).join(' '));
   assert(info.images === 1, 'expected only the emoji object as an image, got ' + info.images);
   const bounds = await textBounds(t, 1);

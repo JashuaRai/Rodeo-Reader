@@ -7,7 +7,7 @@ import { qpdfCheck, py } from '../pdfcheck.mjs';
 import { parity, textBounds, pageInfo, textIn, pdfkitCheck } from '../realtext.mjs';
 import { addObjects } from './p132_realtext_styles.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const CASES = [
+export const CASES = [
   { text: 'office affine official ffi ffl', fam: 'Carlito', real: true, liga: true },
   { text: 'AV To Waffle Yo', fam: 'Times New Roman', real: true },
   { text: 'office first AV To', fam: 'Helvetica Neue', real: true },

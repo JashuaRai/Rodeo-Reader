@@ -142,35 +142,57 @@ async function shapeRun(r) {
     const f = await face(fam, bold, italic);
     if (f) stack.push(f);
   }
-  const cps = [...text];
-  // what nothing in the stack has: the system fallback, one lsfont call per run
+  // grapheme clusters, each drawn with the first face that can draw all of
+  // it: has a glyph for every character, or (a mark that composes, say)
+  // shapes it without .notdef, as the browser falls back per cluster
+  const clusters = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((x) => ({ g: x.segment, at: x.index }));
+  const draws = async (f, g) => {
+    const cps = [...g];
+    if (cps.every((c) => glyphOf(f, c))) return true;
+    if (cps.length < 2) return false;
+    try {
+      const { H, font } = await hbFont(f);
+      const buf = new H.Buffer();
+      buf.addText(g);
+      buf.guessSegmentProperties();
+      H.shape(font, buf);
+      return buf.getGlyphInfos().every((i) => i.codepoint);
+    } catch {
+      return false;
+    }
+  };
+  const pick = async (g) => {
+    for (const f of stack) if (await draws(f, g)) return f;
+    return null;
+  };
+  const chosen = [];
+  for (const c of clusters) chosen.push(await pick(c.g));
+  // what nothing in the stack draws: the system fallback, one lsfont call per run
   const base = stack.find((s) => s.system)?.ps || 'Helvetica';
-  const missing = [...new Set(cps.filter((ch) => !stack.some((s) => glyphOf(s, ch)) && !fallbackPs.has(base + ch)))];
+  const missing = [...new Set(clusters.filter((c, i) => !chosen[i] && !fallbackPs.has(base + c.g)).map((c) => c.g))];
   // (in pieces the font service accepts)
   for (let i = 0; i < missing.length; i += 256) {
     const part = missing.slice(i, i + 256);
     const ps = (await window.host.feat('font-fallback', base, part.join(''))) || [];
     let u = 0;
-    for (const ch of part) fallbackPs.set(base + ch, ps[u] || null), (u += ch.length);
+    for (const g of part) fallbackPs.set(base + g, ps[u] || null), (u += g.length);
   }
-  // segments of consecutive characters drawn with one face (UTF-16 offsets)
+  // segments of consecutive clusters drawn with one face (UTF-16 offsets)
   const segs = [];
-  let off = 0;
-  for (const ch of cps) {
-    let f = stack.find((s) => glyphOf(s, ch));
+  for (const [i, c] of clusters.entries()) {
+    let f = chosen[i];
     if (!f) {
-      const ps = fallbackPs.get(base + ch);
+      const ps = fallbackPs.get(base + c.g);
       f = ps ? await faceByName(ps) : null;
-      if (!f || !glyphOf(f, ch)) {
-        if (INK.test(ch)) return null;
+      if (!f || !(await draws(f, c.g))) {
+        if (INK.test(c.g)) return null;
         f = stack[0];
         if (!f) return null;
       }
     }
     const last = segs[segs.length - 1];
-    if (last && last.f === f) last.len += ch.length;
-    else segs.push({ f, start: off, len: ch.length });
-    off += ch.length;
+    if (last && last.f === f) last.len += c.g.length;
+    else segs.push({ f, start: c.at, len: c.g.length });
   }
   // the browser turns optional ligatures off when letters are spaced out
   const spacing = st.spacing || 0, wordSpacing = st.wordSpacing || 0;
@@ -593,8 +615,9 @@ export function textWriter(out) {
         W: [1, e.widths.map((w) => +w.toFixed(3))],
       });
       let cmap = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n';
-      // (glyphs after the first of a cluster carry no text of their own)
-      const mapped = e.list.map(({ text }, j) => [j + 1, text.replace(/[\t\n\f\r]/g, ' ')]).filter(([, t]) => t);
+      // (glyphs after the first of a cluster carry no text of their own: an
+      // empty mapping, so extraction gives nothing for them, not a glyph id)
+      const mapped = e.list.map(({ text }, j) => [j + 1, text.replace(/[\t\n\f\r]/g, ' ')]);
       for (let i = 0; i < mapped.length; i += 100) {
         const part = mapped.slice(i, i + 100);
         cmap += `${part.length} beginbfchar\n` + part.map(([c, t]) => `<${hex4(c)}> <${utf16hex(t)}>`).join('\n') + '\nendbfchar\n';

@@ -63,7 +63,7 @@ export default async ({ launch, OUT }) => {
   qpdfCheck(out);
   info = pageInfo(out, 1);
   assert(!realFonts(info).length, 'scan text became real text');
-  assert(Object.values(info.fonts).some((f) => f.base === '/Helvetica'), 'no invisible text layer');
+  assert(Object.values(info.fonts).some((f) => f.base === '/LassoGlyphless' && f.tounicode), 'no invisible text layer');
   assert(pdftext(out).includes('Harbourview'), 'scan edit not searchable');
   await t.close();
 

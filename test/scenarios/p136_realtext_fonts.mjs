@@ -61,7 +61,7 @@ for pg in p.pages:
     if f.objgen in seen: continue
     seen.add(f.objgen)
     base=str(f.get('/BaseFont'))
-    item={'base':base,'type0':'/DescendantFonts' in f}
+    item={'base':base,'type0':'/DescendantFonts' in f and '/FontFile3' in f.DescendantFonts[0].FontDescriptor}
     if item['type0']:
       d=f.DescendantFonts[0];fd=d.FontDescriptor
       raw=fd.FontFile3.read_bytes()

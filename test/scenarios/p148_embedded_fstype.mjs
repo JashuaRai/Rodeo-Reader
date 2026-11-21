@@ -52,7 +52,7 @@ export default async ({ launch, OUT }) => {
     await t.save(out);
     qpdfCheck(out);
     const info = pageInfo(out, 1);
-    const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0');
+    const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || ''));
     console.log(fs, JSON.stringify(ours.map((f) => f.base)), 'images', info.images);
     assert(pdftext(out).includes('gfedcba'), `fsType ${fs}: the edit is not searchable`);
     if (real) {
