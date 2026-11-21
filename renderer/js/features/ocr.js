@@ -379,7 +379,15 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   // flattened page (the exporter's sourceText), page units otherwise
   let own, at;
   if (flat) {
-    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
+    // (pieces that butt end to start on one baseline also count as the word they spell
+    // together: the carried text can split a word at a combining accent)
+    const st = sourceText || [], joined = [];
+    for (let i = 0; i < st.length; i++) {
+      let q = st[i].quad, text = st[i].text, j = i;
+      while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) text += st[++j].text, (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
+      if (j > i) joined.push({ text, quad: q });
+    }
+    own = [...st, ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
     at = (x, y) => toPdf(x, y);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
