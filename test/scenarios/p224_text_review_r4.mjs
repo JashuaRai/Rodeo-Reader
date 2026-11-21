@@ -10,7 +10,7 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
-import { assert, FIX, truth, shown, select, commitSame, snapPage, diffPage } from './lib_reflow.mjs';
+import { assert, FIX, truth, shown, select, commitSame, snapPage, diffPage, lineRefused } from './lib_reflow.mjs';
 
 const objs = (t, p = 0) => t.eval((p) => window.__ls.doc.pages[p].objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('|')), p);
 const clickAt = async (t, p, x, y, mods = []) => { for (const m of mods) await t.win.keyboard.down(m); const c = await t.pt(p, x, y); await t.win.mouse.click(c.x, c.y); for (const m of mods) await t.win.keyboard.up(m); };
@@ -94,7 +94,7 @@ export default async ({ launch }) => {
     await t.idle(70);
     await t.tool(method);
     let x0 = x - 0.2, x1 = ei === 0 ? xend + 0.2 : x + (xend - x) * 0.5, y0 = 131, y1 = 144;
-    if (ei === 2) { x0 = x + 0.9; x1 = x + 4.0; y0 = 132; y1 = 135.5; }
+    if (ei === 2) { x0 = x + 0.9; x1 = x + 4.0; y0 = 132; y1 = 134.8; } // (a speck at cap height, above the line's core band: by design a speck in the core band refuses)
     if (method === 'marquee') await t.drag(p, [[x0, y0], [x1, y1]]);
     if (method === 'lasso') await t.lassoRect(p, x0, y0, x1 - x0, y1 - y0);
     if (method === 'wand') {
@@ -111,7 +111,7 @@ export default async ({ launch }) => {
     if (method === 'heal') {
       await t.eval((ei) => (window.__ls.opts.brush = ei === 2 ? 1.5 : 5.75), ei);
       if (ei < 2) await t.drag(p, [[x0 + 2, 137.8], [x1 - 3, 137.8]]);
-      else await t.click(p, x + 1.6, 134.6);
+      else await t.click(p, x + 1.6, 133.2); // (at cap height: by design a speck in the core band refuses)
     } else await t.eval(() => window.__ls.run('delete'));
     await t.idle(100);
     await t.tool('text');
@@ -119,7 +119,8 @@ export default async ({ launch }) => {
     await t.click(p, 115, 140);
     const s = await shown(t);
     if (ei < 2) {
-      assert(!s, `${what}: the line with the erased word does not open: ` + JSON.stringify(s?.lines));
+      assert(lineRefused(s), `${what}: the line with the erased word does not open: ` + JSON.stringify(s?.lines));
+      await t.key('Escape');
       // an edit next to it: the erased word stays gone
       await t.click(p, 115, 792 - 678 - 4);
       await t.type(' ZZ');

@@ -8,7 +8,7 @@
 // remembered. ⌘Z in the editor undoes typing and never the document.
 import { TMP } from '../tmp.mjs';
 import { addPatches } from '../pdfcheck.mjs';
-import { assert, FIX, truth, shown, select } from './lib_reflow.mjs';
+import { assert, FIX, truth, shown, select, lineRefused } from './lib_reflow.mjs';
 
 const hoverBox = (t) => t.eval(() => {
   const h = document.querySelector('.text-hover');
@@ -62,7 +62,9 @@ export default async ({ launch }) => {
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.length);
   const n0 = await objs();
   await t.click(0, 100, Y(T.ragged[1].y));
-  assert(!(await t.eval(() => window.__ls.editor.isOpen)) && (await objs()) === n0, 'the erased line does not open');
+  assert(lineRefused(await shown(t)), 'the erased line does not open (an empty box at the click instead)');
+  await t.key('Escape');
+  assert((await objs()) === n0, 'the empty box leaves nothing behind');
   assert(/erased or covered/.test(await t.eval(() => document.getElementById('toast').textContent)), 'a message says why');
   await t.click(0, 100, Y(T.ragged[3].y));
   let s = await shown(t);

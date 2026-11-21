@@ -592,9 +592,60 @@ export function linesBox(lines) {
 // Two tests, either refuses: each glyph's own ink (where the content stream
 // puts it), and, as a backstop that needs no glyph positions at all, each
 // connected group of ink in the line's box (see readInk).
+// Three tests, any one refuses. The first needs no page pixels at all, so no
+// ink it can't see can slip past it: the user edited inside the line's core
+// band. The other two look at the original ink for what lies outside that
+// band (ascenders, descenders, accents, a comma's tail): each glyph's own ink
+// (where the content stream puts it), and each connected group of ink in the
+// line's box, which needs no glyph positions (see readInk).
 export function erasedPart(page, ln) {
+  if (coreEdited(page, ln)) return true;
   if (!ln._ink) return false; // (read with the model: textModelFor)
   return ln._ink.some((g) => wordErased(page, g.box, g.ink)) || (ln._groups || []).some((g) => wordErased(page, g.box, g.ink));
+}
+
+// The line's core band: over its whole length (first word to last, gaps
+// included: recognized words too), from 0.1 of its size below the baseline
+// to 0.55 above it (about the x-height zone), in the line's own frame. True
+// when any pixel the user edited there has a combined alpha of at least 0.5
+// (their patches, and placed images; a 40% highlight doesn't count).
+export function coreEdited(page, ln) {
+  const y0 = ln.baseline - 0.55 * ln.size, y1 = ln.baseline + 0.1 * ln.size, x0 = ln.x, x1 = ln.x + ln.w;
+  const band = pageRect(x0, y0, x1 - x0, y1 - y0, ln.angle);
+  const inBand = (px, py) => {
+    const f = deskew(px, py, ln.angle);
+    return f.x >= x0 && f.x <= x1 && f.y >= y0 && f.y <= y1;
+  };
+  for (const o of page.objects) if (o.kind === 'image') {
+    const b = { x: Math.max(o.x, band.x), y: Math.max(o.y, band.y) };
+    b.x1 = Math.min(o.x + o.w, band.x + band.w);
+    b.y1 = Math.min(o.y + o.h, band.y + band.h);
+    if (b.x1 <= b.x || b.y1 <= b.y) continue;
+    for (let y = b.y; y <= b.y1; y += 0.5) for (let x = b.x; x <= b.x1; x += 0.5) if (inBand(x, y)) return true;
+  }
+  const patches = page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas && l.x < band.x + band.w && band.x < l.x + l.w && l.y < band.y + band.h && band.y < l.y + l.h);
+  for (const l of patches) {
+    const c = l.canvas, sx = c.width / l.w, sy = c.height / l.h;
+    let d = patchPixels.get(c);
+    if (!d) patchPixels.set(c, (d = ctxOf(c).getImageData(0, 0, c.width, c.height).data));
+    const X0 = Math.max(0, Math.floor((band.x - l.x) * sx)), X1 = Math.min(c.width, Math.ceil((band.x + band.w - l.x) * sx));
+    const Y0 = Math.max(0, Math.floor((band.y - l.y) * sy)), Y1 = Math.min(c.height, Math.ceil((band.y + band.h - l.y) * sy));
+    for (let Y = Y0; Y < Y1; Y++) for (let X = X0; X < X1; X++) {
+      const a = d[(Y * c.width + X) * 4 + 3];
+      if (!a) continue;
+      const px = l.x + (X + 0.5) / sx, py = l.y + (Y + 0.5) / sy;
+      if (!inBand(px, py)) continue;
+      // (two weak edits can add up: their combined alpha decides)
+      if (a >= 128 || (patches.length > 1 && 1 - patches.reduce((k, o) => k * (1 - alphaOf(o, px, py)), 1) >= 0.5)) return true;
+    }
+  }
+  return false;
+}
+function alphaOf(l, px, py) {
+  if (px < l.x || px >= l.x + l.w || py < l.y || py >= l.y + l.h) return 0;
+  const c = l.canvas, d = patchPixels.get(c);
+  const X = Math.min(c.width - 1, Math.floor(((px - l.x) / l.w) * c.width)), Y = Math.min(c.height - 1, Math.floor(((py - l.y) / l.h) * c.height));
+  return d ? d[(Y * c.width + X) * 4 + 3] / 255 : 0;
 }
 
 // The one rule for "the user erased this text" (the export branch removes
@@ -637,6 +688,24 @@ export function wordErased(page, box, ink) {
 // dark text, the fill under light text).
 const background = (lum) => [...lum].sort((p, q) => p - q)[lum.length >> 1] ?? 255;
 
+// A line's background: the median brightness of the ring around its box
+// (between the box and the box grown by 0.3 of its size), so a dense glyph
+// filling its own box is never mistaken for the paper.
+function ringBackground(g, W, H, s, ln) {
+  const b = pageBox(ln), m = 0.3 * ln.size;
+  const X0 = Math.max(0, Math.floor((b.x - m) * s)), X1 = Math.min(W, Math.ceil((b.x + b.w + m) * s));
+  const Y0 = Math.max(0, Math.floor((b.y - m) * s)), Y1 = Math.min(H, Math.ceil((b.y + b.h + m) * s));
+  if (X1 <= X0 || Y1 <= Y0) return 255;
+  const w = X1 - X0, d = g.getImageData(X0, Y0, w, Y1 - Y0).data, lum = [];
+  const ix0 = b.x * s - X0, ix1 = (b.x + b.w) * s - X0, iy0 = b.y * s - Y0, iy1 = (b.y + b.h) * s - Y0;
+  for (let y = 0; y < Y1 - Y0; y++) for (let x = 0; x < w; x++) {
+    if (x >= ix0 && x < ix1 && y >= iy0 && y < iy1) continue;
+    const i = (y * w + x) * 4;
+    lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+  }
+  return lum.length ? background(lum) : 255;
+}
+
 // The connected groups of ink (8-connected pixels differing from the
 // background by 60) in a line's box grown by 0.3 of its size, from the page as
 // the PDF draws it at 2 px a unit. Not text, so left out: a group reaching
@@ -650,7 +719,7 @@ function inkGroups(g, W, H, s, ln) {
   if (X1 <= X0 || Y1 <= Y0) return [];
   const w = X1 - X0, h = Y1 - Y0, d = g.getImageData(X0, Y0, w, h).data, lum = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-  const bg = background(lum), seen = new Uint8Array(w * h), out = [];
+  const bg = ln._bg ?? background(lum), seen = new Uint8Array(w * h), out = [];
   const lim = { x0: b.x - m, x1: b.x + b.w + m, y0: b.y - m, y1: b.y + b.h + m };
   for (let start = 0; start < w * h; start++) {
     if (seen[start] || Math.abs(lum[start] - bg) < 60) continue;
@@ -690,14 +759,15 @@ async function readInk(page, lines) {
   if (!todo.length) return;
   const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height, g = ctxOf(c);
   // the dark pixels inside a convex quad (page units), darker than its own paper by 60
-  const inkIn = (q) => {
+  for (const ln of todo) ln._bg = ringBackground(g, W, H, s, ln);
+  const inkIn = (q, bg) => {
     const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
     const X0 = Math.max(0, Math.floor(Math.min(...xs) * s)), X1 = Math.min(W, Math.ceil(Math.max(...xs) * s));
     const Y0 = Math.max(0, Math.floor(Math.min(...ys) * s)), Y1 = Math.min(H, Math.ceil(Math.max(...ys) * s));
     if (X1 <= X0 || Y1 <= Y0) return [];
     const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0, lum = [];
     for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    const paper = background(lum);
+    const paper = bg ?? background(lum);
     const inside = (x, y) => q.every((p, i) => {
       const n = q[(i + 1) % q.length];
       return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) >= 0;
@@ -739,7 +809,7 @@ async function readInk(page, lines) {
           const dist = Math.abs(f.y - (ln.top + ln.bottom) / 2);
           if (dist < bd) (bd = dist), (best = ln);
         }
-        if (best) best._ink.push({ box: box(q), ink: inkIn(q) });
+        if (best) best._ink.push({ box: box(q), ink: inkIn(q, best._bg) });
       });
     }
   }
@@ -750,7 +820,7 @@ async function readInk(page, lines) {
       if (!cc.trim()) return;
       const f0 = ln.x + (ln.w * k) / n, f1 = ln.x + (ln.w * (k + 1)) / n;
       const q = [[f0, ln.top], [f1, ln.top], [f1, ln.bottom], [f0, ln.bottom]].map(([u, v]) => { const p = reskew(u, v, ln.angle); return [p.x, p.y]; });
-      out.push({ box: box(q), ink: inkIn(q) });
+      out.push({ box: box(q), ink: inkIn(q, ln._bg) });
     });
     ln._ink = out;
   }

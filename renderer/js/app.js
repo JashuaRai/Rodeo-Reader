@@ -887,8 +887,11 @@ function save(as) {
 // the latest click (the type-ahead field keeps the focus). An editor opened
 // for an earlier click takes only its own buffer and commits at once; only
 // the latest click's editor keeps the focus. A click with no keys is
-// cancelled by a newer click or a tool change; one with keys always opens,
-// takes its keys and commits.
+// cancelled by a newer click, a tool change or Escape (what is typed then
+// goes to the newer click). Every other click opens: its paragraph, or a
+// box at the point on blank paper or a refused line, keys or no keys, so
+// typing after the click is never lost; a box left empty goes unrecorded.
+// Escape typed while a keyed click waits commits it once it opens.
 const pendingText = new Set(); // { ops, doc, cancelled, urgent, prev, done }
 function newTextRequest() {
   for (const r of pendingText) if (!r.ops.length) r.cancelled = true;
@@ -1921,8 +1924,10 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       // a newer click is waiting (or the Text tool was left): this one has its
       // keys, it commits now and the focus goes back to the latest click's keys
       const latest = [...pendingText].at(-1) === req;
-      if (!latest || app.tool !== 'text') {
+      if (!latest || app.tool !== 'text' || req.escaped) {
         req.madeId = editor.active.obj.id;
+        req.madeFresh = editor.active.fresh || !!editor.active.amendFresh;
+        lastMadeFresh = req.madeFresh ? req.madeId : null;
         commitText();
         req.stateAfter = app.history.stateId;
         if (!latest) typeAhead?.ta.focus({ preventScroll: true });
@@ -1943,7 +1948,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     flushTypeAhead(req.ops);
   };
   // (a click on a text object that was there already: as always, the caret at its end)
-  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops));
+  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops, null, burst(textAt())));
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = live() && hitLine(page, model, u.x, u.y);
@@ -1965,8 +1970,10 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       // (an earlier click made it an object while this one waited: the caret at this click's point)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
       const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
-      if (!lines && req.ops.length) return newBoxHere();
-      if (!lines) return (refused = !!at || isConsumed(page, ln) || erasedPart(page, ln)), 'none';
+      // (no editable text here: a box at the point, keys or not, so typing
+      // after the click is never lost; left empty, it goes again unrecorded)
+      // (the message only for erased or covered text: a line an earlier edit took is no news)
+      if (!lines) return (refused = !isConsumed(page, at || ln) && erasedPart(page, at || ln)), newBoxHere();
       if (!holds(lines)) return 'none';
       app.history.push();
       try {
@@ -1984,7 +1991,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
         throw err;
       }
     });
-    if (refused && !textAt()) toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
+    if (refused) toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
     return;
   }
   if (existingOnly) return;
@@ -2253,7 +2260,8 @@ function startTypeAhead(buf = []) {
     ta.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       // Escape while clicks load: the ones nothing was typed for open nothing
-      if (e.key === 'Escape') for (const r of pendingText) if (!r.ops.length) r.cancelled = true;
+      // (and one that has keys commits as soon as it opens)
+      if (e.key === 'Escape') for (const r of pendingText) if (!r.ops.length) r.cancelled = true; else r.escaped = true;
       const op = typeAheadOp(e);
       if (!op) return;
       e.preventDefault();
@@ -2411,6 +2419,9 @@ function defaultTextStyle(page) {
 // Its checkpoint is an edit: it waits for earlier edits (the keys typed meanwhile wait in
 // the type-ahead), so Cancel Text only ever rolls back the text edit itself.
 // (in the queue) the editor on a text object as it is now
+// (the box an amending click continues was made new by the click before it)
+let lastMadeFresh = null;
+const req0Fresh = (id) => lastMadeFresh === id;
 function openTextObject(page, o, ops, at = null, amend = false) {
   const cur = o && page.objects.find((x) => x.id === o.id);
   if (!cur || !app.views.get(page)) return;
@@ -2418,7 +2429,7 @@ function openTextObject(page, o, ops, at = null, amend = false) {
   if (!amend) app.history.push();
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
-  if (amend) Object.assign(editor.active, { amend: true, amendFrom: cur });
+  if (amend) Object.assign(editor.active, { amend: true, amendFrom: cur, amendFresh: !!req0Fresh(o.id) });
   // the caret where the click was (its keys go there)
   if (at) {
     const c = unitsToClient(app.views.get(page), at.x, at.y), r = document.caretRangeFromPoint?.(c.x, c.y);
@@ -2444,6 +2455,9 @@ function commitText() {
   const { obj, changed, empty, page } = res;
   if (!changed) {
     if (!res.amend) app.history.revertLast(); // (an amending edit has no checkpoint of its own)
+  } else if (empty && res.amend && res.amendFresh) {
+    // a new box that a later click of the same burst emptied: as if never made
+    app.history.revertLast();
   } else if (empty) {
     page.objects = page.objects.filter((o) => o.id !== obj.id);
   } else {
