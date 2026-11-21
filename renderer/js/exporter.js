@@ -310,9 +310,10 @@ function visibleGlyphs(page, b, s) {
 // background around it (the dominant color there, so a highlight band or
 // tinted paper is background and pale print is ink). It stays while 15% of
 // that ink still shows on the result: the page with the layers drawn over it,
-// a pixel showing while what is left of its ink still stands out from the
-// background (so an erase that paints over just the ink, like a wand or lasso
-// mask with soft edges, hides it, and one that redraws the same ink doesn't);
+// a pixel showing while it still stands out, in the ink's direction, from the
+// result's own background around it (so an erase hides it whatever color or
+// texture it fills with, also one that paints over just the ink with soft
+// edges, and one that redraws the same ink doesn't);
 // without ink (OCR text over blank paper) it goes when the patches cover 90%
 // of its box.
 async function hiddenGlyphs(page, b, s) {
@@ -365,14 +366,48 @@ async function hiddenGlyphs(page, b, s) {
       if (d < 24) sq += d * d, nq++;
     }
     const thr = Math.max(12, 3 * Math.sqrt(sq / (nq || 1)));
+    // The result's own background around each pixel: the mean of the result
+    // over the nearest pixels that were background in the original (a window
+    // from 3 px, grown until it holds 8 of them; integral images). An opaque
+    // fill of any color, or a textured one, is then the background there; a
+    // patch over half a word leaves the other half standing out against the
+    // paper. The threshold rises with the result's own noise there (a
+    // textured fill's grain is no ink).
+    const RS = [3, 6, 12, 24, 48];
+    const rmax = RS[RS.length - 1] / s;
+    const [bx0, bx1, by0, by1] = px({ x0: g.x0 - rmax, x1: g.x1 + rmax, y0: g.y0 - rmax, y1: g.y1 + rmax });
+    const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+    const S = [0, 1, 2, 3].map(() => new Float64Array(bw * bh));
+    let nsum = 0, nsq = 0, nn = 0;
+    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+      const i = (y * W + x) * 4, o = (y - by0 + 1) * bw + (x - bx0 + 1);
+      const isBg = dist(i) <= thr;
+      for (let c = 0; c < 4; c++) S[c][o] = (c < 3 ? (isBg ? now[i + c] : 0) : isBg ? 1 : 0) + S[c][o - 1] + S[c][o - bw] - S[c][o - bw - 1];
+      if (isBg && x >= ax0 && x < ax1 && y >= ay0 && y < ay1) {
+        const l = (now[i] + now[i + 1] + now[i + 2]) / 3;
+        nsum += l, nsq += l * l, nn++;
+      }
+    }
+    const noise = nn ? Math.sqrt(Math.max(0, nsq / nn - (nsum / nn) ** 2)) : 0;
+    const thrNow = Math.max(thr, 3 * noise);
+    const localBg = (x, y) => {
+      for (const rr of RS) {
+        const X0 = Math.max(bx0, x - rr) - bx0, X1 = Math.min(bx1, x + rr + 1) - bx0, Y0 = Math.max(by0, y - rr) - by0, Y1 = Math.min(by1, y + rr + 1) - by0;
+        const box = (a) => a[Y1 * bw + X1] - a[Y0 * bw + X1] - a[Y1 * bw + X0] + a[Y0 * bw + X0];
+        const n = box(S[3]);
+        if (n >= 8) return [box(S[0]) / n, box(S[1]) / n, box(S[2]) / n];
+      }
+      return bg; // (all ink around: the original's)
+    };
     // how much of an ink pixel's ink is left on the result: its difference
-    // from the background measured along the ink's own (so paper painted over
-    // a tinted background is no ink either)
-    const left = (i) => {
+    // from that local background, measured along the ink's own difference
+    // from the original background
+    const left = (i, x, y) => {
+      const lb = localBg(x, y);
       let dot = 0, nn = 0;
       for (let c = 0; c < 3; c++) {
         const ink0 = base[i + c] - bg[c];
-        dot += (now[i + c] - bg[c]) * ink0;
+        dot += (now[i + c] - lb[c]) * ink0;
         nn += ink0 * ink0;
       }
       return nn ? dot / Math.sqrt(nn) : 0;
@@ -384,7 +419,7 @@ async function hiddenGlyphs(page, b, s) {
       const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
       all++;
       if (under) covered++;
-      if (dist(i) > thr) ink++, left(i) > thr && shown++;
+      if (dist(i) > thr) ink++, left(i, x, y) > thrNow && shown++;
     }
     if (ink < Math.max(4, 0.01 * all)) return all > 0 && covered >= 0.9 * all;
     return shown < Math.max(3, 0.15 * ink);
