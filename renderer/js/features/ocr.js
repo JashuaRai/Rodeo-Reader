@@ -476,9 +476,16 @@ registerFeature({
         strip = !!(info && !info.inline && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const { source, ocr } = await pageText(page, R, { baked, replaced: baked ? !!R?.replaces : strip });
-      // a flattened page's own words: the exporter carries them (a.sourceText);
-      // the hook writes them only if it didn't (source still keeps OCR words off them)
-      return writeOcrLayer({ ...a, lines: [...(baked && !a.sourceText ? source : []), ...ocr], strip, drop: strip ? R.drop : [] });
+      // a flattened page's own words: the exporter carries them (a.sourceText),
+      // and this hook writes those it didn't. (integ: the exporter carries
+      // invisible text only over ink; a page whose old layer Recognize Text
+      // kept carries all of that layer, as before. Needs a decision.)
+      const carried = (w) => {
+        const [x, y] = a.toPdf(w.base?.x0 ?? w.x, w.base?.y0 ?? w.y + w.h);
+        return a.sourceText.some((s) => s.text.trim() === w.text.trim() && Math.hypot(s.quad[0][0] - x, s.quad[0][1] - y) < 2);
+      };
+      const own = !baked ? [] : !a.sourceText ? source : !R || R.replaces ? [] : source.map((l) => ({ ...l, words: l.words.filter((w) => !carried(w)) })).filter((l) => l.words.length);
+      return writeOcrLayer({ ...a, lines: [...own, ...ocr], strip, drop: strip ? R.drop : [] });
     });
     // after Redo, a flattened page carries only its painted text: the new result
     // replaces the file's invisible layer
