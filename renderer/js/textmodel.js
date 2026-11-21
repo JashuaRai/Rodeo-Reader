@@ -441,14 +441,15 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     m.ocrOf = null;
   }
   if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
+    const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
-      return !m.lines.some((vl) => {
+      return !vec.some((vl) => {
         const b = pageBox(vl);
         return b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h;
       });
     });
-    m.lines = [...m.lines.filter((l) => l.source !== 'ocr'), ...o];
+    m.lines = [...vec, ...o];
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
     m.ocrOf = known;

@@ -55,8 +55,14 @@ Object.defineProperty(Page.prototype, 'ocr', {
   },
 });
 
+// (one object per set of kept words: the same words give the same object, so
+// listeners and caches keyed on page.ocr see a change only when there is one)
 function view(R, lines, dropped) {
-  return { lines, source: R.raw.source, scale: R.raw.scale, baseLayers: [...R.base], sig: `${R.id}:${dropped.join(',')}` };
+  const sig = `${R.id}:${dropped.join(',')}`;
+  R.bySig ||= new Map();
+  let v = R.bySig.get(sig);
+  if (!v) R.bySig.set(sig, (v = { lines, source: R.raw.source, scale: R.raw.scale, baseLayers: [...R.base], sig }));
+  return v;
 }
 // lines with the words `gone(word, line index, word index)` says went
 function filterLines(R, gone) {
