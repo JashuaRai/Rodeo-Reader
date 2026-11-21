@@ -1422,6 +1422,14 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
+// Features add to each saved page: fn({ out, pg, page, doc, fontCache }) runs
+// once per output page after its content is final (out: the pdf-lib output
+// document, pg: its page, page: the app's page model).
+const pageExportHooks = [];
+export function registerPageExportHook(fn) {
+  pageExportHooks.push(fn);
+}
+
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [] };
@@ -1528,6 +1536,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
   await finishCatalog(st, doc, flatten);
+  for (const fn of pageExportHooks) for (let i = 0; i < doc.pages.length; i++) await fn({ out, pg: out.getPage(i), page: doc.pages[i], doc, fontCache: null });
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;
