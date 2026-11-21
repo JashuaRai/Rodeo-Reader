@@ -2830,10 +2830,10 @@ function mayHaveRaster(out, pg) {
 // with transparency, as RGB plus a soft mask, the colour under transparent
 // pixels carried 2 px out from the opaque ones (a canvas keeps black there,
 // and viewers that smooth the image and its mask apart, Poppler among them,
-// would darken the edges with it). An erase patch (`grow`) gets one pixel
-// more of opaque edge. Alpha that is only clear or opaque goes as a 1-bit
-// mask: hard edges, nothing for a viewer to smooth.
-async function embedOverlay(out, canvas, grow = false) {
+// would darken the edges with it). Alpha that is only clear or opaque goes
+// as a 1-bit mask: hard edges, nothing for a viewer to smooth. No pixel is
+// made more opaque than the edit made it.
+async function embedOverlay(out, canvas) {
   const w = canvas.width, h = canvas.height;
   // (read through a copy made for reading)
   const copy = makeCanvas(w, h);
@@ -2863,21 +2863,6 @@ async function embedOverlay(out, canvas, grow = false) {
     }
     known = next;
   }
-  // (an erase patch: its opaque part one pixel wider on its own grid, in the
-  // colour carried out from its edge, so a viewer that draws the scan under
-  // it a little softer doesn't show the erased ink's fringe around it)
-  if (grow) {
-    const g2 = a.slice();
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      if (a[p] === 255) continue;
-      for (let dy = -1; dy <= 1 && g2[p] !== 255; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const X = x + dx, Y = y + dy;
-        if (X >= 0 && Y >= 0 && X < w && Y < h && a[Y * w + X] === 255) { g2[p] = 255; break; }
-      }
-    }
-    a.set(g2);
-  }
   // the colour as an opaque PNG, then the alpha as its soft mask
   const im = new ImageData(w, h);
   for (let p = 0; p < w * h; p++) im.data.set([rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2], 255], p * 4);
@@ -2904,7 +2889,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
     const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
-    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas, ov.rect?.kind === 'patch')));
+    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
     // size from transformed corners too, so /UserUnit and rotation scale right
     const [px, py] = toPdf(r.x, r.y + r.h);
     const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
