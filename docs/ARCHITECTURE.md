@@ -391,6 +391,8 @@ whether anyone holds it.
 - The thumbnails tab is also the page organizer: click selects, Shift-click a range,
   Cmd-click toggles; dragging moves the selection; the context menu and the Page
   menu act on `app.pageSelection()`.
+- Extract to New Tab has no Undo step, by design: the original is unchanged and the new
+  tab is the result; closing that tab takes it back.
 
 ## Pages
 
