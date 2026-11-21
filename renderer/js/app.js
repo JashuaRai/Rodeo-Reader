@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey, showDialog, registerFeature } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -87,9 +87,12 @@ function fail(e) {
 app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
+let editsQueued = 0; // edits not finished yet (a pointer-down waits for them: onPointerDown)
 function mutate(fn) {
+  editsQueued++;
   const run = queue.then(fn);
   queue = run.catch(() => {});
+  queue.then(() => --editsQueued || wake());
   return run;
 }
 app.mutate = mutate;
@@ -197,9 +200,9 @@ class PageView {
     this.renderedScale = s;
     this.compose();
     this.syncObjects();
-    // the raster analysis costs a few MB of scratch per page: only for the page
-    // being worked on (tools await it on their own, see onPointerDown)
-    if (this.page === app.current) wantInfo(this.page);
+    // analysis for every page as it shows (idle slices, nearest first), so a tool
+    // almost never meets a page without it
+    wantInfo(this.page);
   }
   // Far off-screen: drop the bitmaps (they re-render when scrolled back).
   release() {
@@ -437,7 +440,7 @@ function setVisible(v, on) {
 // ends and the page is still out of the window.
 function isPinned(page) {
   const d = app.drag;
-  return editor.active?.page === page || textPending === page || app.sel?.page === page || pendingGesture?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
+  return editor.active?.page === page || textPending === page || app.sel?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
 }
 function refreshPins() {
   for (const v of [...shown]) if (!v.inWindow && !isPinned(v.page)) setVisible(v, false);
@@ -501,13 +504,28 @@ const infoWant = new Set();
 function wantInfo(page) {
   if (!page._infoDone) infoWant.add(page);
 }
+// the wanted page nearest the middle of the viewport (shown pages first)
+function nearestInfo() {
+  let best = null, bd = Infinity;
+  const r = viewport.getBoundingClientRect(), mid = r.top + r.height / 2;
+  for (const p of infoWant) {
+    const v = app.views.get(p);
+    if (!v || p._infoDone) {
+      if (p._infoDone || !v) infoWant.delete(p);
+      continue;
+    }
+    const b = pageRect(v), d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
+    if (d < bd) (bd = d), (best = p);
+  }
+  return best;
+}
 let idleBusy = false;
 async function pumpIdle() {
   if (idleBusy) return;
   idleBusy = true;
   try {
     while (!renderBusy && !renderWant.size) {
-      const page = infoWant.values().next().value;
+      const page = nearestInfo();
       if (page) {
         infoWant.delete(page);
         await rasterInfo(page).catch(() => {});
@@ -653,7 +671,7 @@ function windowChunks() {
   const u = app.doc && uiOf(app.doc);
   if (!u?.chunks || !u.box.isConnected) return;
   const d = app.drag;
-  const keep = new Set([editor.active?.page, textPending, app.sel?.page, pendingGesture?.page, d?.view?.page, d?.carry?.page, d?.page, app.current].filter(Boolean).map((p) => u.views.get(p)?.el.parentNode));
+  const keep = new Set([editor.active?.page, textPending, app.sel?.page, d?.view?.page, d?.carry?.page, d?.page, app.current].filter(Boolean).map((p) => u.views.get(p)?.el.parentNode));
   const run = (chunks, scroller, pad, gap) => {
     const top = scroller.scrollTop, h = scroller.clientHeight || 1000;
     const lo = top - h, hi = top + 2 * h;
@@ -685,8 +703,14 @@ function layoutOf(u) {
   });
   return (u.geo = { tops, index, maxW });
 }
-// a page view's box in client coordinates
+// A page view's box in client coordinates. A view on screen (shown, mounted,
+// its group in the DOM and laid out) answers from its own box, to the layout
+// unit; any other page from the layout model.
 function pageRect(v) {
+  if (v.visible && v.mounted && v.el.isConnected) return v.el.getBoundingClientRect();
+  return modelRect(v);
+}
+function modelRect(v) {
   const u = app.doc && uiOf(app.doc), i = u && app.views === u.views ? layoutOf(u).index.get(v.page) : null;
   if (i == null) return v.el.getBoundingClientRect(); // (another document's view, mid tab switch)
   // (#pages itself is always laid out: its box gives the column's centre and top)
@@ -696,7 +720,13 @@ function pageRect(v) {
   return { left, top, width: v.bw, height: v.bh, right: left + v.bw, bottom: top + v.bh };
 }
 app.pageRect = (i) => pageRect(app.views.get(app.doc.pages[i])); // tests
+app.pageRectModel = (i) => modelRect(app.views.get(app.doc.pages[i])); // tests: the layout model alone
 const pageTop = (v) => pageRect(v).top;
+// does any of the page show in the viewport?
+function onScreen(v) {
+  const b = pageRect(v), r = viewport.getBoundingClientRect();
+  return b.bottom > r.top && b.top < r.bottom && b.right > r.left && b.left < r.right;
+}
 // index of the last page whose top is at or above content y `ys` (-1: above all)
 function pageIndexAt(ys) {
   const { tops } = layoutOf(uiOf(app.doc));
@@ -1046,7 +1076,7 @@ function setZoom(z, anchor, now = false) {
   if (pin) {
     // keep the same page point under the anchor (the layout model: the anchor's
     // box may be out of the DOM until the groups follow the new scroll)
-    const p = unitsToClient(pin.v, pin.u.x, pin.u.y);
+    const p = unitsToClient(pin.v, pin.u.x, pin.u.y, modelRect(pin.v)); // (boxes not laid out at the new zoom yet)
     viewport.scrollLeft += p.x - pin.ax;
     viewport.scrollTop += p.y - pin.ay;
   }
@@ -1094,9 +1124,17 @@ function viewFromPoint(x, y) {
   if (x < left || y < top || x >= left + viewport.clientWidth || y >= top + viewport.clientHeight) return null;
   const i = pageIndexAt(contentY(y));
   const v = i >= 0 && app.views.get(app.doc.pages[i]);
-  if (!v) return null;
-  const b = pageRect(v);
-  return x >= b.left && x < b.right && y >= b.top && y < b.bottom ? v : null;
+  if (v) {
+    const b = pageRect(v);
+    if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) return v;
+  }
+  // outside every page box: an object can overhang its page (it is drawn there and
+  // takes clicks there), so the pages next to the point own what they hang out over
+  for (const k of [i, i + 1, i - 1]) {
+    const w = k >= 0 && app.views.get(app.doc.pages[k]);
+    if (w?.visible && w.page.objects.length && hitObject(w.page, w.toUnits(x, y))) return w;
+  }
+  return null;
 }
 // Smooth only for short hops: a smooth scroll across 900 pages would mount and
 // render every page on the way.
@@ -1310,12 +1348,19 @@ async function loadDocument(f) {
   // "no change" rollback can't take other actions with it
   history.beforePush = () => editor.isOpen && commitText();
   const t = { doc, history, savedTop: 0, savedSnap: null, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+  // it comes forward only when no drag is live and no dialog is open, checked again at the
+  // moment of the switch (one can start while the file loads)
+  await whenP(isFree);
   // an empty tab that's showing takes the file; otherwise it gets a new tab
   const blank = activeTab && !activeTab.doc ? activeTab : null;
   if (blank) tabs[tabs.indexOf(blank)] = t;
   else tabs.push(t);
   renderTabs();
-  await activate(t);
+  await activate(t, isFree);
+  while (activeTab !== t && tabs.includes(t)) {
+    await whenP(isFree);
+    await activate(t, isFree);
+  }
   emit('doc-open', doc);
   if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
@@ -1333,6 +1378,7 @@ function stashTab() {
   activeTab.scroll = { l: viewport.scrollLeft, t: viewport.scrollTop };
 }
 function showTab(t) {
+  newGesture();
   if (editor.isOpen) commitText();
   if (app.drag && !app.drag.carry) cancelDrag();
   stashTab();
@@ -1459,6 +1505,7 @@ function renderTabs() {
     };
     b.append(name, x);
     b.onpointerdown = (e) => {
+      if (app.drag || waitingDrag) return; // another pointer during a drag: no tab change
       if (e.button === 1) return closeTab(t).catch(fail);
       switchTab(t).catch(fail);
     };
@@ -1555,7 +1602,11 @@ function trackTabHover(e) {
   hoverTimer = setTimeout(() => {
     const c = app.drag?.carry;
     if (!c) return;
-    activate(t, () => app.drag?.carry === c).then(() => app.drag?.carry === c && showCarryGhost(c, e)).catch(fail);
+    activate(t, () => app.drag?.carry === c).then(() => {
+      if (app.drag?.carry !== c) return;
+      app.drag.carriedTo = t; // carried there on purpose: the drop may commit into this tab
+      showCarryGhost(c, e);
+    }).catch(fail);
   }, 350);
 }
 function showCarryGhost(c, e) {
@@ -1642,6 +1693,7 @@ const HINTS = {
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
 function setTool(t) {
+  if (t !== app.tool) newGesture();
   if (editor.isOpen && t !== 'text') commitText();
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   app.tool = t;
@@ -1679,23 +1731,46 @@ function pagePoint(e) {
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
 }
 
-// A gesture that has to wait for the page's raster analysis records what it
-// started on; anything else that happens meanwhile (another click, a tab or
-// tool change, the page leaving the document) drops it. A button released
-// during the wait is replayed as a click at the original point.
-let pendingGesture = null, gestureSeq = 0;
-window.addEventListener('pointerdown', () => gestureSeq++, true);
-window.addEventListener('pointerup', (e) => pendingGesture && !pendingGesture.up && (pendingGesture.up = e), true);
-window.addEventListener('pointercancel', () => pendingGesture && (pendingGesture.dropped = true), true);
-window.addEventListener('blur', () => pendingGesture && (pendingGesture.dropped = true));
+// The gesture generation: a newer pointer-down, a real tool change, a tab switch
+// or a dialog opening each start a new one. A click-type action that has to wait
+// for the page's raster analysis (the wand) runs only if it is still current.
+let gestureGen = 0;
+const newGesture = () => gestureGen++;
+window.addEventListener('pointerdown', newGesture, true);
+// A pure drag's release (or a text click) that needs the work scale: wait for the
+// analysis, then go on only if it is still the same tab and document and the
+// page is still in it.
+async function analyzedFor(page) {
+  if (page._infoDone) return true;
+  const tab = activeTab, doc = app.doc;
+  await rasterInfo(page).catch(() => {});
+  return activeTab === tab && app.doc === doc && !!doc?.pages.includes(page);
+}
+// Run `fn` once `page`'s analysis is in, for the gesture that asked (tab, document,
+// page, tool, no newer gesture); dropped otherwise. Nothing recorded, nothing replayed.
+function whenAnalyzed(page, fn) {
+  if (page._infoDone) return fn();
+  const ctx = { gen: gestureGen, tab: activeTab, doc: app.doc, tool: app.tool };
+  rasterInfo(page).then(wake, wake);
+  when(() => page._infoDone || ctx.gen !== gestureGen, () => {
+    if (ctx.gen === gestureGen && activeTab === ctx.tab && app.doc === ctx.doc && app.tool === ctx.tool && app.doc?.pages.includes(page)) guard(fn)();
+  });
+}
+// what a pointer-down is on: an object's handle (handles can stick out of the
+// page: they belong to its page), else the page under the pointer
+function downHit(e) {
+  const handle = e.target.dataset?.h, hv = handle && app.selObj && app.views.get(app.selObj.page);
+  return hv ? { v: hv, page: hv.page, u: hv.toUnits(e.clientX, e.clientY) } : pagePoint(e);
+}
 async function onPointerDown(e) {
+  if (app.drag || waitingDrag) return; // a second pointer while one is down: ignored
+  dragFrom = null;
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
+  gesturePointer = e.pointerId;
   closeMenu();
-  // an object's handles can stick out of the page: they belong to its page
   const handle = e.target.dataset?.h;
-  const hv = handle && app.selObj && app.views.get(app.selObj.page);
-  const hit = hv ? { v: hv, page: hv.page, u: hv.toUnits(e.clientX, e.clientY) } : pagePoint(e);
+  const hit = downHit(e);
   if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
   if (editor.isOpen) {
     commitText();
@@ -1716,32 +1791,15 @@ async function onPointerDown(e) {
   app.current = hit.page;
   if (uiOf(app.doc).sel.size) setPageSel([], null); // a click in the document ends the sidebar selection
   viewport.focus({ preventScroll: true });
-  // tools work at the page's work scale, which the raster analysis settles
-  // (already done for any page that has been on screen a moment)
-  let replay = null;
-  if (!hit.page._infoDone) {
-    const g = (pendingGesture = { seq: gestureSeq, tab: activeTab, doc: app.doc, page: hit.page, tool: app.tool, sel: app.selObj, up: null, dropped: false });
-    try {
-      await rasterInfo(hit.page);
-    } finally {
-      if (pendingGesture === g) pendingGesture = null;
-      refreshPins();
-    }
-    if (g.dropped || g.seq !== gestureSeq || activeTab !== g.tab || app.doc !== g.doc || !app.doc.pages.includes(g.page) || app.tool !== g.tool || app.selObj !== g.sel || app.drag) return;
-    if (g.up) {
-      // released meanwhile: the up lands where the down was, so nothing moves
-      const c = unitsToClient(hit.v, hit.u.x, hit.u.y);
-      replay = { clientX: c.x, clientY: c.y, button: g.up.button, shiftKey: g.up.shiftKey, altKey: g.up.altKey, metaKey: g.up.metaKey, ctrlKey: g.up.ctrlKey, target: e.target };
-    }
+  // a provisional drag (it changes the document while the button is down) is a transaction:
+  // it begins only on an idle edit queue, with a snapshot to go back to (see "drags"), and
+  // once the page's raster analysis (its work scale) is in: both through waitForQueue
+  const kind = provisionalKind(e, hit, handle);
+  if (kind) {
+    if (editsQueued || !hit.page._infoDone) return waitForQueue(e, hit, kind);
+    dragFrom = dragStartState(hit.page);
+    queueMicrotask(() => (dragFrom = null)); // a drag takes it synchronously; a plain click lets it go
   }
-  const res = toolDown(e, hit, handle);
-  if (replay) {
-    await res;
-    if (app.drag) await onPointerUp(replay);
-  }
-  return res;
-}
-function toolDown(e, hit, handle) {
   if (handle && app.selObj) return startHandleDrag(e, hit, handle);
   switch (app.tool) {
     case 'move': return moveToolDown(e, hit);
@@ -1757,6 +1815,7 @@ function toolDown(e, hit, handle) {
 function onPointerMove(e) {
   app.pointerClient = { x: e.clientX, y: e.clientY };
   const hit = app.doc && pagePoint(e);
+  if (hit && !hit.page._infoDone && !infoWant.has(hit.page)) (wantInfo(hit.page), renderBusy || queueMicrotask(pumpIdle)); // hovered: analysis now
   if (hit) {
     const prevPage = app.pointer?.page;
     app.pointer = { page: hit.page, x: hit.u.x, y: hit.u.y };
@@ -1770,22 +1829,32 @@ function onPointerMove(e) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
   }
-  if (app.drag?.carry) {
-    trackTabHover(e);
-    moveCarryGhost(e);
-  }
-  if (app.drag) {
+  // only the pointer that owns the drag moves it, carries it over tabs, or ends it
+  if (app.drag && e.pointerId === app.drag.pointerId) {
+    // the button came up where we never heard of it (another app took the release): cancelled
+    if (!e.buttons) return cancelDrag(true);
+    if (app.drag.carry) {
+      trackTabHover(e);
+      moveCarryGhost(e);
+    }
     // captured: a release outside the window still ends the drag here
-    if (e.buttons && !viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
+    if (!viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
     app.drag.move?.(e, hit);
   }
 }
 
 async function onPointerUp(e) {
+  if (waitingDrag?.pointerId === e.pointerId) return cancelDrag(); // released before it could start: dropped
   const d = app.drag;
-  if (!d) return;
-  app.drag = null;
+  if (!d || e.pointerId !== d.pointerId) return; // no drag, or another pointer
+  const st = d.start;
+  if (st && (!tabs.includes(st.tab) || (st.page && !st.doc?.pages.includes(st.page)))) return cancelDrag(true);
   const overTab = (d.carry && tabAt(e)?._tab?.doc && tabAt(e)._tab) || null;
+  // a drag commits into the document it started in, unless the user carried it to another
+  // tab (hovered a tab, or released over one)
+  if (overTab) d.carriedTo = overTab;
+  if (st && !overTab && activeTab !== st.tab && d.carriedTo !== activeTab) return cancelDrag(true);
+  app.drag = null;
   removeCarryGhost();
   if (overTab && overTab !== activeTab) await activate(overTab);
   await d.up?.(e, app.doc && !overTab ? pagePoint(e) : null);
@@ -1889,7 +1958,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
   const u0 = hit.u;
   let moved = false;
   const carry = { tab: activeTab, page, id: o.id, u0 };
-  app.drag = {
+  const drag = (app.drag = {
     carry,
     move: (ev, h) => {
       if (carry.tab !== activeTab) return;
@@ -1906,8 +1975,9 @@ function startObjectDrag(e, hit, o, pushHistory) {
       v.previewTransform(o.id, '');
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
-      // released where no page is (a gap, outside the pages): nothing moves
-      if (!h) return;
+      // released where no page is while its own page is off screen (it jumped away):
+      // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
+      if (!h && !onScreen(v)) return void cancelDrag(true, drag);
       const u = v.toUnits(ev.clientX, ev.clientY);
       let dx = u.x - u0.x, dy = u.y - u0.y;
       if (pushHistory) app.history.push();
@@ -1930,7 +2000,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
       refresh(page);
       selectObject(page, getObjById(page, o.id));
     },
-  };
+  });
 }
 const getObjById = (page, id) => page.objects.find((o) => o.id === id);
 function translateObj(o, dx, dy) {
@@ -2111,7 +2181,7 @@ function selectToolDown(e, hit) {
   }
   selectObject(null);
   const mode = e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new';
-  if (app.tool === 'wand') return wandClick(page, u, mode);
+  if (app.tool === 'wand') return whenAnalyzed(page, () => wandClick(page, u, mode));
   const pts = [[u.x, u.y]];
   const marquee = app.tool === 'marquee';
   app.drag = {
@@ -2146,7 +2216,10 @@ function selectToolDown(e, hit) {
       }
       v.drawOverlay();
     },
-    up: () => {
+    up: async () => {
+      // drawing started at once; the mask is made at the page's work scale, once
+      // its analysis is in (rarely late: analysis runs for pages as they show)
+      if (!page._infoDone && !(await analyzedFor(page))) return;
       const ws = page.workScale;
       let m = null;
       if (marquee) {
@@ -2302,20 +2375,8 @@ function startSelectionMove(e, hit, copy) {
   let lifting = null;
   let last = null;
   const carry = { tab: activeTab, page, id: null, u0 };
-  const sel0 = app.sel;
-  let cancel;
-  app.drag = {
+  const drag = (app.drag = {
     carry,
-    page,
-    // cancelled (Escape, blur, pointercancel...): take the lift back if nothing came after it
-    cancel: (cancel = () => lifting && mutate(async () => {
-      const o = await lifting.catch(() => null);
-      if (!o || carry.tab.history.stateId !== liftStates.get(o)) return;
-      carry.tab.history.revertLast();
-      if (carry.tab !== activeTab) return;
-      refresh(page);
-      if (!app.sel && sel0?.page === page) setSelection(page, sel0.mask);
-    })),
     move: (ev) => {
       if (carry.tab !== activeTab) return;
       const v = view();
@@ -2334,8 +2395,8 @@ function startSelectionMove(e, hit, copy) {
       const v = view();
       v.previewTransform(o.id, '');
       if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
-      // released where no page is: as if cancelled (the lift is taken back)
-      if (!h && carry.tab === activeTab) return void (await cancel());
+      // released where no page is while its own page is off screen: cancelled (the lift goes back)
+      if (!h && carry.tab === activeTab && !onScreen(v)) return void cancelDrag(true, drag);
       if (carry.tab !== activeTab || (h && h.page !== page)) {
         // landing on another page or file copies it: undo the lift so the
         // original stays where it was, then add the piece where it was dropped
@@ -2357,7 +2418,7 @@ function startSelectionMove(e, hit, copy) {
       refresh(page);
       selectObject(page, n);
     },
-  };
+  });
 }
 
 async function eraseSelection(sel = app.sel) {
@@ -2405,6 +2466,7 @@ function healDown(e, hit) {
       v.drawOverlay();
     },
     up: async () => {
+      if (!page._infoDone && !(await analyzedFor(page))) return; // (the stroke is drawn at the work scale)
       const ws = page.workScale;
       const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
       const x0 = Math.floor((Math.min(...xs) - r) * ws) - 2, y0 = Math.floor((Math.min(...ys) - r) * ws) - 2;
@@ -2441,6 +2503,8 @@ function healDown(e, hit) {
 // ---------- text ----------
 async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
   const { page, u } = hit;
+  // (type-ahead is already taking keys: textToolDown starts it before anything waits)
+  if (!page._infoDone && !(await analyzedFor(page))) return;
   const o = hitObject(page, u, (x) => x.kind === 'text');
   if (o) return editTextObject(page, o);
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
@@ -2955,11 +3019,13 @@ document.addEventListener('copy', (e) => {
 document.addEventListener('cut', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (!isFree()) return;
   guard(copySelection)(true);
 });
 document.addEventListener('paste', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (!isFree()) return;
   const items = [...(e.clipboardData?.items || [])];
   const img = items.find((i) => i.type.startsWith('image/'));
   const text = e.clipboardData?.getData('text/plain');
@@ -2970,7 +3036,11 @@ document.addEventListener('paste', (e) => {
     ? pasteFrom({ imageBlob: fake.png ? new Blob([fake.png], { type: 'image/png' }) : null, text: fake.text })
     : pasteFrom({ imageBlob, text }))))();
 });
-const isTyping = (t) => t && (t.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+const isTyping = (t) => t && (t.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
+// an editable control outside the page (not the text editor or its type-ahead): edit
+// commands (undo, redo, select all; cut/copy/paste are native) belong to it
+const editableField = (t) => !!t && !t.closest?.('.text-editor') && t !== typeAhead?.ta
+  && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName) || (t.tagName === 'INPUT' && /^(text|search|url|tel|email|password|number)$/.test(t.type)));
 
 async function insertImageFileNow() {
   const paths = await host.openDialog({ images: true });
@@ -3026,7 +3096,7 @@ const deletePages = pagesOp((pages) => {
   const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
   let keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
   const ref = app.views.get(gone.has(app.current) ? app.current : keep);
-  const top0 = ref && pageTop(ref);
+  const top0 = ref && modelRect(ref).top; // (the model: right after the rebuild a box can be stale)
   holdCurrent++;
   try {
     app.doc.pages = old.filter((p) => !gone.has(p));
@@ -3036,7 +3106,7 @@ const deletePages = pagesOp((pages) => {
     refreshAll();
     const kv = app.views.get(keep);
     if (top0 != null && kv) {
-      viewport.scrollTop += pageTop(kv) - top0;
+      viewport.scrollTop += modelRect(kv).top - top0;
       windowChunks();
       jumpPage = keep; // current until the user scrolls
     }
@@ -3338,12 +3408,10 @@ const commands = {
   undo: () => {
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
-    cancelDrag();
     return mutate(() => app.history?.undo() && afterHistory());
   },
   redo: () => {
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
-    cancelDrag();
     return mutate(() => app.history?.redo() && afterHistory());
   },
   delete: async () => {
@@ -3403,13 +3471,125 @@ const commands = {
   tutorial: () => host.openTutorial(),
 };
 app.commands = commands;
-// Drop an in-progress drag. Undo/redo pressed with the mouse still down only drop it (the
-// undo does the rest); restore (Escape, blur, pointercancel, lost capture, its page gone)
-// also puts the document back as it was before the drag.
-function cancelDrag(restore = false) {
-  const d = app.drag;
+// ---------- drags ----------
+// docs/ARCHITECTURE.md "Drags and dialogs". Pure drags (drawing, brush, pan) only paint until
+// release. Provisional ones (move, copy, handles, lift, carry) change the document while the
+// button is down: a transaction that begins on an idle edit queue, with a snapshot to restore.
+let dragNow = null, dragFrom = null, gesturePointer = null, waitingDrag = null;
+app._held = () => ({ from: !!dragFrom, drag: !!dragNow, waiting: !!waitingDrag, waiters: waiters.size }); // test hook
+// The provisional drag a pointer-down at `hit` would start, as a key naming what is under it,
+// else null. ponytail: mirrors moveToolDown / selectToolDown / startHandleDrag; keep in step
+function provisionalKind(e, hit, handle) {
+  const { page, u } = hit;
+  if (handle && app.selObj) return `${page.id}:handle:${handle}:${app.selObj.id}`;
+  if (app.tool === 'move') {
+    const o = hitObject(page, u);
+    return o ? `${page.id}:obj:${o.id}` : null;
+  }
+  if (!['lasso', 'marquee', 'wand'].includes(app.tool)) return null;
+  if (!e.shiftKey && inSelection(page, u) && !(e.altKey && app.tool === 'wand')) return `${page.id}:sel`;
+  const so = app.selObj && app.selObj.page === page && getObj();
+  if (so && !e.shiftKey && !e.altKey && hitObject(page, u, (o) => o.id === so.id)) return `${page.id}:obj:${so.id}`;
+  const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
+  return placed ? `${page.id}:obj:${placed.id}` : null;
+}
+// Busy queue (or the page's analysis not in yet) at a provisional pointer-down: wait, then start
+// only if the same pointer is down on the same tab, document and tool, over the same thing;
+// otherwise drop it. No replay.
+function waitForQueue(e, hit, kind) {
+  const w = { pointerId: e.pointerId, tab: activeTab, doc: app.doc, tool: app.tool, kind };
+  waitingDrag = w;
+  viewport.style.cursor = 'wait';
+  try { viewport.setPointerCapture(e.pointerId); } catch {} // its release reaches us and drops the wait
+  // the page's analysis is asked for now; its arrival wakes the waiters too
+  if (!hit.page._infoDone) rasterInfo(hit.page).then(wake, wake);
+  w.waiter = when(() => !editsQueued && hit.page._infoDone, () => {
+    if (waitingDrag !== w) return;
+    waitingDrag = null;
+    viewport.style.cursor = '';
+    const h = downHit(e);
+    // (a tab being closed goes idle on the way: closeTab activates it first, then closes it)
+    if (closing || !tabs.includes(w.tab) || activeTab !== w.tab || app.doc !== w.doc || app.tool !== w.tool || !h || provisionalKind(e, h, e.target.dataset?.h) !== kind) return;
+    guard(onPointerDown)(e);
+  });
+}
+// Everything that waits: woken when the queue goes idle, a drag ends or a dialog closes.
+const waiters = new Set(); // { ready, run }
+function when(ready, run) {
+  if (ready()) return void run();
+  const w = { ready, run };
+  waiters.add(w);
+  return w;
+}
+const whenP = (ready) => new Promise((r) => when(ready, r));
+function wake() {
+  for (const w of [...waiters]) {
+    if (!waiters.has(w) || !w.ready()) continue;
+    waiters.delete(w);
+    w.run();
+  }
+}
+Object.defineProperty(app, 'drag', {
+  get: () => dragNow,
+  set(d) {
+    if (d) {
+      d.pointerId ??= gesturePointer;
+      if (!d.start && dragFrom) d.start = dragFrom; // provisional: the snapshot from pointer-down
+    }
+    dragFrom = null;
+    dragNow = d;
+    if (!d) queueMicrotask(wake);
+  },
+});
+function dragStartState(page) {
+  const h = app.history;
+  return {
+    tab: activeTab, doc: app.doc, page, history: h, pointerId: gesturePointer,
+    snap: h?.snap(), undo: h?.undoStack.slice(), redo: h?.redoStack, topRedo: h?.undoStack.at(-1)?.redo, stateId: h?.stateId,
+    sel: app.sel, selObj: app.selObj && { ...app.selObj },
+  };
+}
+// back to the start: content, both stacks, state id, source tab's selection. Queued now (not a
+// microtask later, as guard would) so it precedes whatever cancelled the drag; counted pending.
+function restoreDragStart(s) {
+  app.pending++;
+  return mutate(() => {
+    if (!tabs.includes(s.tab) || !s.history) return;
+    const h = s.history;
+    const same = h.matches(s.snap) && h.stateId === s.stateId && h.redoStack === s.redo && h.undoStack.length === s.undo.length && h.undoStack.every((x, i) => x === s.undo[i]);
+    if (!same) {
+      h.restore(s.snap);
+      h.undoStack = s.undo.slice();
+      h.redoStack = s.redo;
+      if (h.undoStack.length) h.undoStack.at(-1).redo = s.topRedo;
+      h.stateId = s.stateId;
+    }
+    if (s.tab !== activeTab) {
+      s.tab.sel = s.sel;
+      s.tab.selObj = s.selObj;
+      return updateTitle(); // the tab strip and the window's edited state
+    }
+    if (!same) {
+      refreshAll();
+      h.onChange?.();
+    }
+    clearSelection();
+    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask);
+    const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
+    selectObject(o ? s.selObj.page : null, o || null);
+  }).catch(fail).finally(() => app.pending--);
+}
+// End a live (or waiting) drag; restore also puts a provisional one back as it started.
+function cancelDrag(restore = false, d = app.drag) {
+  if (waitingDrag) {
+    // a provisional drag still waiting for the queue: it never starts, no waiter left
+    waiters.delete(waitingDrag.waiter);
+    waitingDrag = null;
+    viewport.style.cursor = '';
+    queueMicrotask(wake);
+  }
   if (!d) return;
-  app.drag = null;
+  if (app.drag === d) app.drag = null;
   removeCarryGhost();
   for (const v of shown) {
     for (const rec of v.objEls.values()) rec.el.style.transform = '';
@@ -3419,12 +3599,21 @@ function cancelDrag(restore = false) {
   }
   if (app.selObj) app.views.get(app.selObj.page)?.drawHandles(); // a resize preview
   viewport.classList.remove('panning');
-  if (restore) d.cancel?.();
   refreshPins();
+  if (restore && d.start) return restoreDragStart(d.start);
 }
-window.addEventListener('pointercancel', () => cancelDrag(true));
-window.addEventListener('blur', () => cancelDrag(true));
-viewport.addEventListener('lostpointercapture', () => cancelDrag(true)); // pointerup clears app.drag first
+// (not on window blur: a menu, dialog or DevTools can blur; a missed release shows as a move with no button)
+const dragPointer = (e) => e.pointerId === (app.drag?.pointerId ?? waitingDrag?.pointerId);
+window.addEventListener('pointercancel', (e) => dragPointer(e) && cancelDrag(true));
+viewport.addEventListener('lostpointercapture', (e) => dragPointer(e) && cancelDrag(true)); // pointerup clears app.drag first
+// external opens (open-path IPC, dropped files) wait for no drag and no dialog, then run in order
+let externalChain = Promise.resolve();
+const isFree = () => !app.drag && !waitingDrag && !dialogOpen();
+function external(fn) {
+  const run = externalChain.then(() => whenP(isFree)).then(fn);
+  externalChain = run.catch(() => {});
+  return run;
+}
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
@@ -3449,6 +3638,24 @@ function runCommand(cmd, arg) {
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
   lastCmd = { cmd, at: now };
+  // a dialog is open: edit commands act on its field, nothing reaches the document
+  if (dialogOpen() && cmd !== 'save-and-close') {
+    if (['undo', 'redo', 'selectAll'].includes(cmd) && editableField(document.activeElement)) document.execCommand(cmd);
+    return;
+  }
+  // a drag is live: undo/redo only cancel it, like Escape; the close prompt's save cancels
+  // it and goes on; everything else is refused
+  if (app.drag) {
+    if (cmd === 'undo' || cmd === 'redo') return void cancelDrag(true);
+    if (cmd !== 'save-and-close') return;
+    cancelDrag(true);
+  }
+  // typing in a field outside the page (a find bar, a panel field, a feature's editable):
+  // undo/redo are the field's, never the document's
+  if ((cmd === 'undo' || cmd === 'redo') && editableField(document.activeElement)) {
+    document.execCommand(cmd);
+    return;
+  }
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
     // ⌘A while text loads (the menu takes the key): select all once it opens
     if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
@@ -3464,7 +3671,7 @@ function runCommand(cmd, arg) {
 }
 app.run = runCommand;
 host.onMenu((cmd) => runCommand(cmd));
-host.onOpenPath((p) => guard(openPath)(p));
+host.onOpenPath((p) => guard(() => external(() => openPath(p)))());
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
   if (b && !b.closest('#panel')) runCommand(b.dataset.cmd);
@@ -3478,9 +3685,14 @@ window.addEventListener('keydown', (e) => {
   // keys that scroll end a jump's hold on the current page (navigation keys jump again)
   if (/^(Arrow|Page|Home$|End$| $)/.test(e.key) && !isTyping(e.target)) userScrolls();
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
-  if (e.key === 'Escape' && app.drag) {
-    e.preventDefault();
-    return cancelDrag(true);
+  if (e.key === 'Escape' && waitingDrag) return cancelDrag();
+  if (app.drag) {
+    // during a drag: Escape (and ⌘Z / ⇧⌘Z, via runCommand) cancel it, every other key waits
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      return cancelDrag(true);
+    }
+    if (!((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) return e.preventDefault();
   }
   if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault();
@@ -3578,13 +3790,15 @@ viewport.addEventListener('drop', guard(async (e) => {
   if (!files.length) return;
   e.preventDefault();
   const paths = files.map((f) => host.pathForFile(f)).filter(Boolean);
+  const hit = pagePoint(e);
+  // like any external open: after a live drag or an open dialog, in order
+  return external(async () => {
   if (!app.doc) {
     for (const p of paths) await openPath(p);
     return;
   }
-  const hit = pagePoint(e);
   const images = files.filter((f) => f.type.startsWith('image/'));
-  if (hit && images.length) {
+  if (hit && images.length && app.doc.pages.includes(hit.page)) {
     return withTabLock(async () => {
     for (const f of images) {
       const bmp = await createImageBitmap(f);
@@ -3598,6 +3812,7 @@ viewport.addEventListener('drop', guard(async (e) => {
     });
   }
   for (const p of paths) await openPath(p);
+  });
 }));
 
 // ---------- panel ----------
@@ -3882,12 +4097,23 @@ loadSignatures().catch(fail);
 setTool('move');
 
 // ---------- features ----------
+// fn now, or after a live drag has been cancelled and put back
+const afterCancel = (fn) => {
+  const restoring = cancelDrag(true);
+  return restoring ? restoring.then(fn) : fn();
+};
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 const featureCtx = {
-  app, host, runCommand, setTool, mutate, guard, busy, toast, fail, withTabLock,
+  app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
+  // a feature's edit ends a live drag first (put back), then runs after that restore
+  mutate: (fn) => (cancelDrag(true), mutate(fn)),
+  editTextObject: (page, o) => afterCancel(() => editTextObject(page, o)),
+  addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
+  _beforeDialog: () => (newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
+  _dialogClosed: () => wake(), // waiters for "no dialog open"
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
-  getTextModel, newTextObject, newTextLike, editTextObject, commitText, addImageObject,
+  getTextModel, newTextObject, newTextLike, commitText,
   history: () => app.history,
   redrawOverlays(page) {
     for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
@@ -3895,35 +4121,38 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
-// a drag whose page left its document (deleted, undone away) is over
-const dragPage = () => app.drag?.page || app.drag?.view?.page || app.drag?.carry?.page;
-const dragDoc = () => app.drag?.carry?.tab?.doc || app.doc;
 // page-edited (page, doc): a microtask after a page's objects/layers changed (model.js
-// setters), once per page per flush, for pages in an open tab. A page is skipped when its
-// arrays are the ones last reported for it (or the ones before its first change). Nothing
-// can hold a flush back; edits made by listeners during a flush get the next one.
+// setters), for pages in an open tab. Whether a subscriber is told is decided per
+// subscriber (features.js emitPageEdited): whenever the page's arrays differ from what
+// that subscriber last saw, or from the page's state before its first change if it never
+// saw it. Nothing can hold a flush back; writes made during a flush get the next one.
 let editedPages = new Set();
-const reported = new WeakMap(); // page -> [layers, objects] last reported
+const base = new WeakMap(); // page -> [layers, objects] before its first change
 pageEdits.beforeChange = (p) => {
-  if (!reported.has(p)) reported.set(p, [p.layers, p.objects]);
+  if (!base.has(p)) base.set(p, [p.layers, p.objects]);
   if (!editedPages.size) queueMicrotask(flushEdits);
   editedPages.add(p);
 };
 function flushEdits() {
   const batch = editedPages;
   editedPages = new Set();
-  for (const t of tabs) {
-    for (const p of t.doc?.pages || []) {
-      if (!batch.has(p)) continue;
-      const r = reported.get(p);
-      if (r[0] === p.layers && r[1] === p.objects) continue;
-      reported.set(p, [p.layers, p.objects]);
-      emit('page-edited', p, t.doc);
-    }
-  }
+  const out = [];
+  for (const t of tabs) for (const p of t.doc?.pages || []) if (batch.has(p)) out.push([p, t.doc]);
+  for (const [p, d] of out) emitPageEdited(p, d, base.get(p));
 }
 startFeatures(featureCtx);
-featureCtx.on('pages-changed', () => dragPage() && !dragDoc()?.pages.includes(dragPage()) && cancelDrag(true));
+featureCtx.on('pages-changed', (doc) => {
+  // a page back in the document (undo of a delete) may hold arrays it got while it was
+  // out: every page that has ever changed is checked again, per subscriber
+  for (const p of doc.pages) {
+    if (!base.has(p)) continue;
+    if (!editedPages.size) queueMicrotask(flushEdits);
+    editedPages.add(p);
+  }
+  // a drag whose page left its document is over
+  const st = app.drag?.start;
+  if (st?.page && st.doc === doc && !doc.pages.includes(st.page)) cancelDrag(true);
+});
 // Page menu items beyond main.js's (they act on the sidebar selection)
 registerFeature({
   id: 'pages',

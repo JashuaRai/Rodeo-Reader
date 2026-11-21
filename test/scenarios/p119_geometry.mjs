@@ -36,7 +36,7 @@ export default async ({ launch }) => {
       a.doc.pages.forEach((p, i) => {
         const v = a.views.get(p);
         if (!v.el.isConnected || !v.visible) return;
-        const m = a.pageRect(i), b = v.el.getBoundingClientRect();
+        const m = a.pageRectModel(i), b = v.el.getBoundingClientRect();
         w = Math.max(w, Math.abs(m.left - b.left), Math.abs(m.top - b.top), Math.abs(m.width - b.width), Math.abs(m.height - b.height));
         n++;
       });

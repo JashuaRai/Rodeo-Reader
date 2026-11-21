@@ -129,9 +129,9 @@ function or object, by reference.
 | --- | --- |
 | `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView, see "Page views"), `tabs`, `history`, `tool`, `sel`, `selObj`; `pageSelection()` (sidebar-selected pages in document order, or the current page), `goToPage(n)` (1-based) |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
-| `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command |
+| `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command. Refused while a dialog is open or a drag is live (see Dialogs and Drags) |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
-| `mutate(fn)` | run a document edit in the one-at-a-time edit queue |
+| `mutate(fn)` | run a document edit in the one-at-a-time edit queue; a live drag is cancelled (put back) first |
 | `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
 | `toast(msg, ms)` / `fail(err)` | messages |
@@ -157,10 +157,27 @@ one resolves the one on screen as cancelled (null), so the command that was wait
 finishes. Focus moves into the dialog (its first visible, enabled field, else the primary
 button) and goes back to where it was when the dialog closes. Escape cancels. Enter and
 Escape that end an IME composition don't close it.
-While a dialog is open it owns the keyboard: Escape closes it wherever focus is (drawing
-on the signature pad leaves focus on the page), and no key reaches the app's shortcuts.
-When nothing in the dialog can take focus, the dialog itself does. A feature dialog built
-by hand should use `ctx.modal`, never write into `#modal-root` itself.
+While a dialog is open:
+
+- It owns the keyboard. Escape closes it wherever focus is (drawing on the signature pad
+  leaves focus on the page), Tab and ⇧Tab follow the browser's own order and wrap at the
+  ends (two focus sentinels), and no key reaches
+  the app's shortcuts. When nothing in the dialog can take focus, the dialog itself does.
+- The app behind it (`#titlebar`, `#main`) is `inert`: no focus, clicks or keys.
+- Commands are refused (`runCommand`), including the ones the native menu sends. Undo,
+  Redo and Select All act on the focused field instead (`document.execCommand`); Cut, Copy
+  and Paste are native roles and act on the field anyway; paste and cut never reach the
+  document. `save-and-close` (the answer to a close prompt) still runs.
+
+Typing in an editable control outside the page works the same way for Undo and Redo:
+they act on the field, never on the document. That is any `contenteditable`, a textarea,
+a select, or an input of a text-like type (text, search, url, tel, email, password,
+number), in the title bar, a panel, a sidebar tab or a dialog. Cut, Copy and Paste go to
+the field too. The text editor and its type-ahead keep their own undo. A range or
+checkbox input is not a field: ⌘Z after moving a slider undoes the document.
+
+A feature dialog built by hand should use `ctx.modal`, never write into `#modal-root`
+itself.
 
 An edit looks like this:
 
@@ -202,11 +219,13 @@ What `page-edited` promises:
   look at the page now". The changes come from the `Page.objects` / `Page.layers` setters
   (`model.js`). Those arrays are replaced on every change, never mutated in place, so
   nothing is missed.
-- It fires one microtask after a change, once per changed page per flush, for pages in an
-  open tab (`doc` is that tab's document). A page is skipped when its `layers` and
-  `objects` arrays are the same ones last reported for it (or, before its first report,
-  the ones it had before it changed). No two events in a row for a page show the same
-  state.
+- It fires one microtask after a change, for pages in an open tab (`doc` is that tab's
+  document). Whether a subscriber is told is decided **per subscriber**: it gets the event
+  whenever the page's `layers` and `objects` arrays differ from the ones *that subscriber*
+  last saw (or, if it never saw the page, from the ones the page had before its first
+  change). So no subscriber ever gets the same state twice in a row, and every
+  subscriber's last event matches the page's final state, whatever other subscribers do
+  to the page in between.
 - **Intermediate states are possible.** Nothing waits for an operation to finish. An
   erase that bakes objects and then awaits its fill patch can give one event for the
   baked page and another once the patch is in. A lasso move gives one when the piece is
@@ -217,12 +236,15 @@ What `page-edited` promises:
   it back.
 - Listeners must be idempotent (the same page can come several times during one user
   action) and should debounce expensive work (search re-indexing, OCR) themselves.
-- A listener that edits pages during a flush: those changes are reported in the next
-  flush, a microtask later. A page whose turn in the current flush comes after the change
-  is reported once, already changed, and not again with the same state. Nothing is lost.
-- Pages that left the document before the flush are skipped. A page that comes back (undo
-  of a delete) arrives with `pages-changed`.
-- The bookkeeping is a WeakMap keyed by page, so it never keeps a page or document alive.
+- Writes made by listeners during a flush start the next flush, a microtask later. A
+  listener that already read the new arrays live (another listener changed the page just
+  before it) is skipped for them then. Nothing is lost.
+- Pages that left the document before the flush are skipped. When pages come back
+  (`pages-changed`, e.g. undo of a delete), every page that ever changed goes through the
+  same per-subscriber check. A page edited and then deleted before the flush gets its
+  event when undo brings it back.
+- The bookkeeping is WeakMaps (per subscriber, dropped when it unsubscribes; and the
+  pages' first state), so it never keeps a page or document alive.
 
 Text, under this contract:
 
@@ -283,6 +305,9 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   touches visible views.
 - `view.paintedAt` is the `performance.now()` of the view's last paint (0 when
   released). Tests wait on it.
+- Positions come from the layout model (`pageRect`, `viewFromPoint`): page sizes stacked
+  in the `#pages` column. Use `window.__ls.toClient` / `ctx.unitsToClient` rather than a
+  page box's `getBoundingClientRect()`: a far page's box is a spacer or out of the DOM.
 - Page boxes and thumbnails sit in groups of 8 (`.page-chunk`, `.thumb-chunk`). Only
   the groups within about a screen of what is shown (and any group holding a page with
   work in progress, or the current page) are in the DOM; the others are replaced by
@@ -348,14 +373,97 @@ that report changes, with the arrays kept in a private store), so `{ ...page }`,
 `Object.assign` and `structuredClone` give plain objects with `layers` and `objects` as
 before. Replace the arrays, never push into them.
 
-## Drags
+## Drags and dialogs
 
-A drag in progress is `app.drag` (pointer down to pointer up); the viewport captures the
-pointer while it lasts. Escape, `pointercancel`, window blur, a lost pointer capture and
-the dragged page leaving its document all end it through `cancelDrag(true)`, which also
-puts the document back as it was before the drag (a lifted selection is rolled back if
-nothing was checkpointed after the lift). Undo and redo during a drag only drop it; the
-undo does the rest.
+A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds.
+
+- **Pure until release.** Lasso and marquee drawing, the remove-brush stroke, and panning
+  (the hand tool, space or the middle button). Nothing in the document changes until the
+  button comes up; until then it is only an overlay. A pure drag starts at once, whatever
+  the edit queue is doing, and its edit joins the queue on release, so two quick strokes
+  both land, in order. Cancelling one only drops the overlay. There is nothing to roll back,
+  so an earlier stroke still in the queue is never touched.
+- **Provisional.** Object move and ⌥-copy, resize and rotate handles, selection move and
+  copy (the lift), and a piece carried to another page or tab. The document changes while
+  the button is down, so each is a transaction. It takes a snapshot when it starts (the tab
+  and document, the owning page, `history.snap()`, both undo stacks, the state id, and the
+  selection), and `cancelDrag(true)` restores exactly that, including the source tab's
+  selection and the window's edited state.
+  - A transaction only begins on an idle edit queue. If an edit is still running at
+    pointer-down, the cursor shows "wait". The drag starts when the queue goes idle, and
+    only if everything still holds: the same pointer is still down, the same tab (open,
+    not closing), document and tool, and the same object, handle or selection under the
+    original down point. Otherwise it is dropped: no click, no drag. Nothing is recorded
+    or replayed.
+- **Clicks that are not drags** happen when they happen, in event order, as they always
+  did: a text click (and type-ahead), signature placement, plain selection clicks, a
+  double-click to edit text, a wand click.
+
+Rules for every live drag:
+
+- It belongs to its pointer: moves, release, cancel, carrying over tabs and the "no button
+  down" check only count for the pointer that started it. Another pointer's pointer-down is
+  ignored until it ends.
+- It commits into the document it started in, unless the user carried it to another tab
+  on purpose (hovered a tab until it came forward, or released over one). A drag whose page
+  or tab is gone at mouse-up is cancelled, not committed.
+- Window blur does not end it. Releasing outside the window still delivers the pointer-up
+  (the viewport captures the pointer), and a release we never saw shows up as a move with
+  no button down, which cancels.
+- An ordinary drag commits exactly one undo step; a marquee or lasso drawing commits none.
+
+**Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
+woken when the edit queue goes idle, when a drag ends, when a dialog closes, or when a page's
+raster analysis (its work scale, `rasterInfo`) arrives. There are no timers. Analysis runs for
+pages as they show or are hovered (idle slices, nearest first), so a tool rarely meets a page
+without it; when one does:
+
+- a provisional drag waits for it as it waits for an idle queue (the same waiter);
+- a pure drag starts at once and its release awaits it before it reads the work scale;
+- a click that needs it (the wand) runs when it arrives, for its own gesture only: a newer
+  pointer-down, a real tool change, a tab switch or a dialog opening drops it (`whenAnalyzed`);
+- a text click starts type-ahead at once; keys typed while it waits are kept. A provisional drag waits for an idle queue. An external open waits for "no drag
+and no dialog" twice: before it loads the file, and again at the moment its tab would come
+forward. Escape, the pointer coming up, or a dialog opening drops a waiting drag and its
+waiter.
+
+While a dialog is open, see Dialogs under `ctx` above: it owns the keyboard, the app behind
+it is inert, and commands are refused.
+
+What happens when a second thing comes along (each row has a check in
+`p100_registry.mjs`; search for the quoted name):
+
+| while a drag is live (or about to start), this happens | rule | check |
+| --- | --- | --- |
+| an edit is still running at pointer-down, pure drag | starts at once; its edit queues behind | "two fast strokes both landed", "Escape during the second stroke" |
+| an edit is still running at pointer-down, provisional drag | waits (wait cursor), starts on an idle queue if nothing changed, else dropped | "an object drag waits for a busy queue", "waiting drag dropped: released first / tool change / scroll / Escape", "a waiting drag after a tab switch", "a waiting drag whose document closed", "Escape after an earlier edit" |
+| a click (text, signature, double-click) with an edit running | handled at once, in order | "text click and typing while an edit runs", "double-click with Move while an edit runs" |
+| Escape, `pointercancel`, lost capture, a move with no button | cancels (a provisional one is restored) | "after the cancel" loop |
+| Undo / Redo (keys, native menu) | only cancels the drag, like Escape; redo branch kept | "native Redo during an ⌥-drag", "native Undo during a carry" |
+| any other command (menu, key, button), other keys, paste, cut | refused | "commands and keys during a drag" |
+| the close prompt's Save (`save-and-close`) | cancels, then runs | "save-and-close during a drag" |
+| an external open (Finder, second instance, menu Open, files dropped) | waits; checked again when its tab would come forward | "an external open during a drag waits", "a document that finished loading during a stroke waits for it" |
+| quit while an external open is still queued | quit goes ahead; the queued open is dropped with the window | (by design; no test, quitting ends the run) |
+| a feature's `ctx.mutate` (e.g. OCR results arriving) | cancels (restored), then runs | "a feature edit during a drag" |
+| a feature's `ctx.addImageObject` / `ctx.editTextObject` | cancels (restored), then runs | "addImageObject during a drag" |
+| a dialog opens (`ctx.modal`, `ctx.askText`, ...) | cancels (restored), then shows | "a dialog opening during a drag" |
+| the dragged page leaves its document | cancels | "resize whose page vanished" |
+| a tab switch by keyboard (Ctrl+Tab, ⇧⌘]) or by another pointer | refused | "tab switches during a drag" |
+| another pointer hovers a tab, moves, releases, cancels | ignored | "a second pointer over the tab strip", "another pointer ended the drag" |
+| the drag's own pointer hovers another tab (carry) | that tab comes forward; the drop may commit there | "source tab after cancelling a carry" |
+| zoom (⌘-wheel) | harmless: drags work in page units | "zoom (⌘-wheel) during a drag is harmless" |
+| window blur, leaving the window and coming back | harmless | "selection move with blur / leave and return / release outside" |
+| the text editor opening | only through a feature (`ctx.editTextObject`, cancels first); keys and clicks can't open it | as above |
+
+| while a dialog is open, this happens | rule | check |
+| --- | --- | --- |
+| a menu or key command | refused; Undo, Redo, Select All go to the focused field | "commands while a dialog is open", "menu Undo in a dialog field" |
+| Escape, Tab, ⇧Tab | close it / cycle inside it, wherever focus is | "Escape with focus on body", "Tab order inside the dialog" |
+| a click or focus on the app behind it | inert; a click on the backdrop cancels the dialog | "a tab click under a dialog" |
+| another dialog opens | the open one resolves as cancelled | "two prompts on screen", "Go to Page replacing New Signature" |
+| an external open | waits until it closes, also when the file finished loading meanwhile | "an external open under a dialog waits", "a document that finished loading under a dialog waits for it" |
+| a feature's `ctx.mutate` | goes ahead (the dialog stays) | "a feature edit under a dialog" |
+| the close prompt's Save (`save-and-close`) | runs | (same path as above) |
 
 ## Main-process modules
 

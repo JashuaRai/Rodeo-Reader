@@ -1,8 +1,14 @@
-// A pointer gesture that has to wait (the page's raster analysis isn't in yet)
-// acts on the tab, page and tool it started on, or not at all: a tab switch, a
-// tool change or a newer click while it waits drops it; a button released
-// meanwhile is replayed as a click, never as a drag. Also: handles that stick out
-// of the page (the rotation handle of an object at the top edge) still work.
+// Gestures on a page whose raster analysis isn't in yet (docs/ARCHITECTURE.md
+// "Drags and dialogs": one set of waiters, nothing recorded or replayed):
+// - a provisional drag (object move, ⌥-copy) waits and starts from where the
+//   pointer is when the analysis arrives, if the same pointer still holds the
+//   button over the same thing on the same tab and tool; released, tab or tool
+//   changed: dropped;
+// - a click that needs it (the wand) runs when it arrives, for its own gesture:
+//   a newer pointer-down (a Move drag), a dialog or a tool round trip drops it;
+// - a text click keeps what is typed while it waits.
+// Also: handles that stick out of the page (the rotation handle of an object at
+// the top edge) still work.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -60,7 +66,7 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.showTab(0));
   await t.idle(300);
 
-  // 2. ⌥-click released while waiting, same tab: replayed as a click (a duplicate in place, no drag)
+  // 2. ⌥-click released while waiting, same tab: dropped (no copy, no drag, nothing replayed)
   s0 = await setup();
   c = await objPt();
   await t.win.mouse.move(c.x, c.y);
@@ -72,11 +78,9 @@ export default async ({ launch }) => {
   await t.eval(() => window.__openGate());
   await t.idle(300);
   s1 = await state();
-  assert(s1.objs === s0.objs + 1 && s1.x === 200 && s1.undo === s0.undo + 1 && !s1.drag, 'released click replayed as a click: ' + JSON.stringify({ s0, s1 }));
-  await t.eval(() => window.__ls.run('undo'));
-  await t.idle();
+  assert(s1.objs === s0.objs && s1.x === 200 && s1.undo === s0.undo && !s1.drag, 'released before the analysis: ' + JSON.stringify({ s0, s1 }));
 
-  // 3. still held when the analysis arrives: the drag goes on
+  // 3. still held when the analysis arrives: the drag starts then
   s0 = await setup();
   c = await objPt();
   await t.win.mouse.move(c.x, c.y);
@@ -117,6 +121,66 @@ export default async ({ launch }) => {
   assert(!selAll.sel && !selAll.other, 'select all across a tab switch: ' + JSON.stringify(selAll));
   await t.eval(() => window.__ls.showTab(0));
   await t.idle(300);
+
+  // 6. a wand click waiting for the analysis, then a Move drag on the object: the wand click
+  //    never runs; the drag waits too, then starts with the object grabbed at the down
+  //    point (main's waitForQueue), so it lands under the pointer
+  await setup();
+  await t.tool('wand');
+  const w0 = await t.pt(0, 120, 130);
+  await t.win.mouse.click(w0.x, w0.y);
+  await t.tool('move');
+  c = await objPt();
+  await t.win.mouse.move(c.x, c.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(c.x + 30, c.y, { steps: 3 });
+  const waiting = await t.eval(() => window.__ls._held().waiting);
+  await t.eval(() => window.__openGate());
+  await t.idle(100);
+  await t.win.mouse.move(c.x + 50, c.y, { steps: 3 });
+  await t.win.mouse.up();
+  await t.idle();
+  const r6 = await t.eval(() => { const a = window.__ls, o = a.doc.pages[0].objects.at(-1); return { sel: !!a.sel, x: o.x, zoom: a.zoom }; });
+  assert(waiting && !r6.sel && Math.abs(r6.x - (200 + 50 / r6.zoom)) < 2, 'wand click then a waiting Move drag: ' + JSON.stringify({ waiting, r6 }));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+
+  // 7. a cold text click: what is typed while it waits for the analysis goes into the text
+  await setup();
+  await t.tool('text');
+  const tc = await t.pt(0, 120, 704 - 2 * 14.5 + 3);
+  await t.win.mouse.click(tc.x, tc.y);
+  await t.win.keyboard.type('QQZ', { delay: 20 });
+  await t.eval(() => window.__openGate());
+  await t.win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });
+  await t.idle(200);
+  const typed = await t.eval(() => document.querySelector('.text-editor').innerText);
+  assert(typed.includes('QQZ'), 'cold text click lost typing: ' + typed);
+  await t.eval(() => window.__ls.features.commitText());
+  await t.idle();
+  await t.tool('move');
+
+  // 8. a waiting wand click is dropped by a dialog opening, and by a tool round trip
+  for (const how of ['dialog', 'tools']) {
+    await setup();
+    await t.tool('wand');
+    await t.win.mouse.click(w0.x, w0.y);
+    if (how === 'dialog') {
+      await t.eval(() => window.__ls.run('page.goto'));
+      await t.win.waitForSelector('#modal-root [data-in]', { timeout: 5000 });
+    } else {
+      await t.key('l');
+      await t.key('w');
+    }
+    await t.eval(() => window.__openGate());
+    await t.win.waitForTimeout(400); // (no idle wait: the dialog's command is pending until it closes)
+    const r8 = await t.eval(() => !!window.__ls.sel);
+    if (how === 'dialog') await t.win.keyboard.press('Escape');
+    await t.idle(300);
+    const r8b = await t.eval(() => !!window.__ls.sel); // nor after it closed
+    assert(!r8 && !r8b, `waiting wand click survived a ${how}`);
+  }
+  await t.tool('move');
 
   // 5. the rotation handle of an object at the top edge (outside the page box) rotates it
   await t.eval(() => window.__ls.setTool('move'));
