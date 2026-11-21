@@ -131,12 +131,43 @@ const padded = (pw) => cat(pw.subarray(0, 32), PAD.subarray(0, Math.max(0, 32 - 
 const bytesOf = (o) => (o instanceof PDFString || o instanceof PDFHexString ? o.asBytes() : new Uint8Array(0));
 const num = (o, d) => (o instanceof PDFNumber ? o.asNumber() : d);
 
+// The password as bytes, in every form pdf.js tries for this revision (so a password pdf.js
+// accepted unlocks here too): R6 SASLprep'd then raw, R5 read as UTF-8, older ones Latin-1.
+const NON_ASCII_SPACES = new Set([0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x202f, 0x205f, 0x3000]);
+const TO_NOTHING = new Set([0xad, 0x34f, 0x1806, 0x180b, 0x180c, 0x180d, 0x200b, 0x200c, 0x200d, 0x2060, 0xfe00, 0xfe01, 0xfe02, 0xfe03, 0xfe04, 0xfe05, 0xfe06, 0xfe07, 0xfe08, 0xfe09, 0xfe0a, 0xfe0b, 0xfe0c, 0xfe0d, 0xfe0e, 0xfe0f, 0xfeff]);
+function saslPrep(str) {
+  let out = '';
+  for (const ch of str) {
+    const c = ch.codePointAt(0);
+    if (NON_ASCII_SPACES.has(c)) out += ' ';
+    else if (!TO_NOTHING.has(c)) out += ch;
+  }
+  return out.normalize('NFKC');
+}
+const latin1 = (s) => new Uint8Array([...s].map((c) => c.charCodeAt(0) & 255));
+// pdf.js utf8PasswordToBytes: the string read as UTF-8 bytes if it is that, then Latin-1
+const pdfjsUtf8 = (s) => { try { s = decodeURIComponent(escape(s)); } catch {} return latin1(s); };
+const utf8 = (s) => new TextEncoder().encode(s);
+function passwordForms(password, R) {
+  const forms = R >= 6 ? [pdfjsUtf8(saslPrep(password)), pdfjsUtf8(password), utf8(saslPrep(password)), utf8(password)]
+    : R === 5 ? [pdfjsUtf8(password), utf8(password)] : [latin1(password)];
+  const seen = new Set();
+  return forms.map((b) => b.subarray(0, R >= 5 ? 127 : b.length)).filter((b) => !seen.has(b.join()) && seen.add(b.join()));
+}
+
 // the file key for `password` (user or owner), or null if it is wrong
 async function fileKey(enc, id0, password) {
+  const R0 = num(enc.get(PDFName.of('R')), 2);
+  for (const pw of passwordForms(password, R0)) {
+    const k = await fileKeyBytes(enc, id0, pw);
+    if (k) return k;
+  }
+  return null;
+}
+async function fileKeyBytes(enc, id0, pw) {
   const V = num(enc.get(PDFName.of('V')), 0), R = num(enc.get(PDFName.of('R')), 2);
   const O = bytesOf(enc.get(PDFName.of('O'))), U = bytesOf(enc.get(PDFName.of('U')));
   if (R >= 5) {
-    const pw = new TextEncoder().encode(password).subarray(0, 127);
     const h = R === 5 ? (p, s, u) => sha('SHA-256', cat(p, s, u)) : hash2B;
     const zero = new Uint8Array(16), u48 = U.subarray(0, 48);
     if (eq(await h(pw, U.subarray(32, 40), new Uint8Array(0)), U, 32)) return aesDecryptNoPad(await h(pw, U.subarray(40, 48), new Uint8Array(0)), zero, bytesOf(enc.get(PDFName.of('UE'))));
@@ -157,7 +188,6 @@ async function fileKey(enc, id0, password) {
     for (let i = 1; i <= 19; i++) x = rc4(k.map((b) => b ^ i), x);
     return eq(x, U, 16);
   };
-  const pw = new Uint8Array([...password].map((c) => c.charCodeAt(0) & 255));
   let k = keyFor(pw);
   if (userOk(k)) return k;
   // as the owner password: it unlocks the user password stored in O

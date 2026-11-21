@@ -1534,7 +1534,8 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
     // and rotation (decrypt.js); a protected file opened as a tab keeps its protection
     let src = bytes;
     if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
-      src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => (console.debug('kept encrypted:', e), bytes)); // (an unknown handler: flattened at Save, as before)
+      // never a silent fallback to the encrypted bytes (Save would flatten the pages): the insert fails, saying why
+      src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => { throw new Error(`${f.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was added.`); });
     for (const p of pages) p.source.bytes = src;
     sources.push({ key, bytes: src, pdf, path: f.path });
     return pages;
