@@ -827,12 +827,15 @@ function save(as) {
     return run;
   });
 }
-// Text clicks still opening. Keys typed after a text click belong to that
-// click (its own buffer) and are never dropped or given to another paragraph.
-// A newer click cancels an older pending one only if nothing was typed for it;
-// one with keys finishes first (opens, takes its keys, commits when the next
-// one opens), then the newer one opens. A tool change cancels the ones
-// without keys; the others still open, take their keys and commit.
+// Text clicks form one first-in, first-out line. Only the click at the head
+// is ever being opened, and its paragraph (which lines open) is worked out
+// when its turn comes, from the point captured at the click: every earlier
+// click has committed by then. While any click waits, keys go to the buffer of
+// the latest click (the type-ahead field keeps the focus). An editor opened
+// for an earlier click takes only its own buffer and commits at once; only
+// the latest click's editor keeps the focus. A click with no keys is
+// cancelled by a newer click or a tool change; one with keys always opens,
+// takes its keys and commits.
 const pendingText = new Set(); // { ops, doc, cancelled, urgent, prev, done }
 function newTextRequest() {
   for (const r of pendingText) if (!r.ops.length) r.cancelled = true;
@@ -1165,7 +1168,7 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (app.tool === 'text' && !app.drag) textHover(hit);
+    if (app.tool === 'text' && !app.drag) textHover(hit, e.altKey);
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
@@ -1847,14 +1850,21 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   const textAt = () => hitObject(page, u, (x) => x.kind === 'text');
   // opening happens in the edit queue, after the click before it finished, and
   // not under a dialog (its keys wait for it) unless something must settle it
+  const blocked = () => dialogOpen() && !req.urgent;
   const openNow = async (fn) => {
     for (;;) {
       await req.prev?.done;
       await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
-      const r = await mutate(() => (!live() ? null : dialogOpen() && !req.urgent ? 'wait' : fn()), owner);
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : fn()), owner);
       if (r === 'wait') continue;
-      // the Text tool was left while it opened (it had keys): they're in, it commits
-      if (app.tool !== 'text' && editor.isOpen && live()) commitText();
+      if (!editor.isOpen || !live() || r === 'none') return r;
+      // a newer click is waiting (or the Text tool was left): this one has its
+      // keys, it commits now and the focus goes back to the latest click's keys
+      const latest = [...pendingText].at(-1) === req;
+      if (!latest || app.tool !== 'text') {
+        commitText();
+        if (!latest) typeAhead?.ta.focus({ preventScroll: true });
+      } else if (!inView(page)) toast(`Text added on page ${app.doc.pages.indexOf(page) + 1}.`);
       return r;
     }
   };
@@ -1871,23 +1881,22 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   // meanwhile (a second click on the same paragraph)
   const holds = (lines) => app.doc?.pages.includes(page) && app.views.get(page) && !lines.some((l) => isConsumed(page, l));
   if (ln) {
-    // the untouched lines around the click: a line taken by an earlier edit,
-    // erased or covered is a boundary (none of its words come back, and the
-    // paragraph never reaches past it)
-    const lines = editableRun(page, ln, e.altKey);
-    if (!lines) {
-      toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
-      return;
-    }
-    // decided in the queue, where nothing changes underneath: the paragraph
-    // not opened meanwhile (then it's an object: open that) nor taken
+    // its turn: what is under the click point now (an earlier click may have
+    // made it an object), and the untouched lines around it: a line taken by
+    // an earlier edit, erased or covered is a boundary (none of its words come
+    // back, and the paragraph never reaches past it)
+    let refused = false;
     await openNow(async () => {
       if (textAt()) return openTextObject(page, textAt(), req.ops);
-      if (!holds(lines)) return;
+      const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
+      if (!lines) return (refused = !!at || isConsumed(page, ln) || erasedPart(page, ln)), 'none';
+      if (!holds(lines)) return 'none';
       app.history.push();
       try {
-        const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
+        const { patches, obj } = await busy('Matching the font…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, lines))); // (tests: a slow match)
         if (!live() || !holds(lines)) return app.history.revertLast();
+        // a dialog opened while the font was matched: wait for it, then again
+        if (blocked()) return app.history.revertLast(), 'wait';
         page.layers = [...page.layers, ...patches];
         page.objects = [...page.objects, obj];
         refresh(page);
@@ -1898,6 +1907,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
         throw err;
       }
     });
+    if (refused && !textAt()) toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
     return;
   }
   if (existingOnly) return;
@@ -1972,10 +1982,12 @@ function trackPress(e, hit) {
 // the click, from the page's text model (only pages the tool rested on have
 // one: nothing is computed for pages off screen).
 let textHoverTimer = 0, hoverBox = null, lastHover = null;
-function textHover(hit) {
+let hoverAlt = false;
+function textHover(hit, alt = hoverAlt) {
   clearTimeout(textHoverTimer);
   const page = hit.page;
   lastHover = hit;
+  hoverAlt = alt;
   showTextHover(hit);
   textHoverTimer = setTimeout(() => {
     if (lastHover !== hit || app.tool !== 'text' || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
@@ -1991,7 +2003,7 @@ function showTextHover(hit) {
     if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
     else if (page._textModel) {
       // exactly what a click here would open (nothing, if it would open nothing)
-      const ln = hitLine(page, page._textModel, u.x, u.y), run = ln && editableRun(page, ln, false);
+      const ln = hitLine(page, page._textModel, u.x, u.y), run = ln && editableRun(page, ln, hoverAlt);
       if (run) r = linesBox(run);
     }
   }
@@ -2011,6 +2023,12 @@ function textHoverOff() {
   hideTextHover();
 }
 viewport.addEventListener('pointerleave', textHoverOff);
+// ⌥ changes what a click opens (one line): the outline follows the key
+for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
+  if (e.key !== 'Alt' || !lastHover || app.tool !== 'text') return;
+  hoverAlt = type === 'keydown';
+  showTextHover(lastHover);
+}, true);
 viewport.addEventListener('scroll', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); }, { passive: true });
 
 // spelling is checked in the text editor only (it sets its own spellcheck)
@@ -2231,12 +2249,25 @@ function typeAheadOp(e) {
   return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
 }
 // The keys typed for one click, replayed in the editor that just opened for it
-// (focused, the selection in it).
+// (focused, the selection in it). The view stays where the user is: an
+// editor on a page scrolled away doesn't bring it back.
 function flushTypeAhead(ops) {
   if (!editor.isOpen || !ops) return;
   const ta = typeAhead?.ta;
   if (ta?.value && typeAhead.buf === ops) ops.push({ text: ta.value }); // a composition the editor's focus ended
   if (ta && typeAhead.buf === ops) ta.value = '';
+  const scroll = [viewport.scrollLeft, viewport.scrollTop];
+  try {
+    replayKeys(ops);
+  } finally {
+    [viewport.scrollLeft, viewport.scrollTop] = scroll;
+  }
+}
+const inView = (page) => {
+  const r = app.views.get(page)?.el.getBoundingClientRect(), v = viewport.getBoundingClientRect();
+  return !!r && r.bottom > v.top && r.top < v.bottom;
+};
+function replayKeys(ops) {
   editor.refocus();
   const sel = getSelection();
   for (const op of ops.splice(0)) {

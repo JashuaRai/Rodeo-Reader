@@ -677,6 +677,9 @@ export function atSourceScale(page, l) {
 // own Tj text isn't kerned either.
 const kctx = makeCanvas(4, 4).getContext('2d');
 kctx.fontKerning = 'none';
+// and without optional ligatures (fi, fl): CSS drops them as soon as a run
+// has letter spacing, canvas wouldn't; a PDF's Tj draws one glyph per code
+kctx.textRendering = 'optimizeSpeed';
 export function textWidth(text, style, size = style.size) {
   kctx.font = cssFont(style, size * 10);
   return kctx.measureText(text).width / 10;
@@ -798,6 +801,7 @@ export function drawObject(ctx, o, scale, raw = false) {
         if (!r.text) continue;
         ctx.font = cssFont(r.style, r.style.size);
         ctx.fontKerning = 'none';
+        ctx.textRendering = 'optimizeSpeed'; // no ligatures (see textWidth)
         ctx.letterSpacing = `${r.style.spacing || 0}px`;
         ctx.wordSpacing = `${r.style.wordSpacing || 0}px`;
         ctx.fillStyle = r.style.color || '#000';

@@ -93,26 +93,61 @@ async function linesFrom(page, items, angle) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
-  // A raised or lowered mark (a footnote number, a subscript) belongs to the
-  // line it sits on, decided by where it is, whatever its size: a short run
-  // (a few characters) whose baseline is off the line's by less than 0.6 of
-  // the line's size, whose glyphs overlap the line's height, and which sits
-  // between or right after the line's glyphs (within 0.3 of its size). Its
-  // items join that band with their baseline offset (rise, up is positive).
-  const textLen = (b) => b.items.reduce((n, it) => n + it.str.trim().length, 0);
-  for (let i = 0; i < bands.length; i++) {
-    const b = bands[i];
-    if (textLen(b) > 3) continue;
-    const host = bands.find((h) => {
-      if (h === b || textLen(h) <= textLen(b) || Math.abs(h.base - b.base) >= 0.6 * h.size) return false;
-      const hTop = h.base - 0.85 * h.size, hBot = h.base + 0.25 * h.size;
-      return b.items.every((it) => it.base - 0.85 * it.size < hBot && it.base + 0.25 * it.size > hTop
-        && h.items.some((o) => it.x >= o.x - 0.3 * h.size && it.x <= o.x + o.w + 0.3 * h.size));
-    });
-    if (!host) continue;
-    for (const it of b.items) host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
-    bands.splice(i--, 1);
+  // Raised and lowered marks (footnote numbers, ordinals, units, subscripts)
+  // belong to the line they sit on, as runs with their baseline offset (rise,
+  // up is positive). A run of marks is one when: (a) its size is at most 0.85
+  // of the line's; (b) its baseline is off the line's by 0.15 to 0.6 of the
+  // line's size; (c) it overlaps the line's height; (d) it is attached: its
+  // left edge within 0.15 em of the right edge of the line's glyphs or of a
+  // mark already attached (marks in a row chain), or, at the start of a line,
+  // its right edge within 0.6 em before the line's first glyph (a leading
+  // footnote number and a space). Anything else stays its own line.
+  for (const b of bands) {
+    // a shallow mark can share its line's band: its own offset is kept
+    const big = Math.max(...b.items.map((it) => it.size));
+    const hb = median(b.items.filter((it) => it.size > 0.85 * big).map((it) => it.base));
+    for (const it of b.items) {
+      const off = hb - it.base;
+      if (it.size <= 0.85 * big && Math.abs(off) >= 0.15 * big) Object.assign(it, { rise: off, base: hb });
+    }
+    b.base = hb;
+    b.size = big;
   }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const b of bands) {
+      if (!b.items.length) continue;
+      const items = [...b.items].sort((p, q) => p.x - q.x);
+      // runs of adjacent items in this band
+      const runs = [];
+      for (const it of items.filter((x) => x.str.trim())) {
+        const r = runs.at(-1);
+        if (r && it.x - r.x1 < 0.3 * it.size) (r.items.push(it), (r.x1 = Math.max(r.x1, it.x + it.w)));
+        else runs.push({ items: [it], x0: it.x, x1: it.x + it.w });
+      }
+      for (const run of runs) {
+        const size = Math.max(...run.items.map((it) => it.size)), base = run.items[0].base;
+        const host = bands.find((h) => {
+          if (h === b || !h.items.length || size > 0.85 * h.size) return false;
+          const off = Math.abs(h.base - base);
+          if (off < 0.15 * h.size || off > 0.6 * h.size) return false;
+          if (!(base - 0.85 * size < h.base + 0.25 * h.size && base + 0.25 * size > h.base - 0.85 * h.size)) return false;
+          // (glyphs only: pdf.js puts a whitespace item in a gap, it is no edge)
+          const em = h.size, ink = h.items.filter((o) => o.str.trim()), first = Math.min(...ink.map((o) => o.x));
+          const after = ink.some((o) => run.x0 - (o.x + o.w) >= -0.1 * em && run.x0 - (o.x + o.w) <= 0.15 * em);
+          const leading = run.x1 <= first + 0.1 * em && first - run.x1 <= 0.6 * em;
+          return after || leading;
+        });
+        if (!host) continue;
+        for (const it of run.items) {
+          b.items.splice(b.items.indexOf(it), 1);
+          host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
+        }
+        changed = true;
+      }
+    }
+  }
+  for (let i = bands.length - 1; i >= 0; i--) if (!bands[i].items.length) bands.splice(i, 1);
   for (const band of bands) band.items.sort((a, b) => a.x - b.x);
   const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
@@ -547,7 +582,6 @@ export function linesBox(lines) {
 // by its own pixels, or a placed image over it)? Retyping the line would
 // bring that word back. Words are placed evenly along each run (close enough
 // to tell which words a patch took).
-const patchPixels = new WeakMap();
 export function erasedPart(page, ln) {
   const b = pageBox(ln);
   const covers = [...page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas), ...page.objects.filter((o) => o.kind === 'image')]
@@ -580,6 +614,7 @@ export function erasedPart(page, ln) {
 }
 
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
+const patchPixels = new WeakMap(); // a patch canvas's pixels, read once
 export function isConsumed(page, ln) {
   const b = pageBox(ln);
   const area = b.w * b.h;
@@ -587,9 +622,25 @@ export function isConsumed(page, ln) {
     if (l.srcLines?.includes(ln.id)) return true;
     const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
     const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);
-    if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5 && !l.srcLines) return true;
+    // (a pixel edit's patch covers what it paints, not its rectangle's transparent margins)
+    if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5 && !l.srcLines && paintedShare(l, b) > 0.5) return true;
   }
   return false;
+}
+// The share of a page rect that patch `l` paints (its own pixels, sampled).
+function paintedShare(l, b) {
+  if (!l.canvas) return 1;
+  let d = patchPixels.get(l.canvas);
+  if (!d) patchPixels.set(l.canvas, (d = ctxOf(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height).data));
+  let hit = 0, n = 0;
+  for (let i = 0; i < 12; i++) for (let j = 0; j < 4; j++) {
+    const px = b.x + ((i + 0.5) / 12) * b.w, py = b.y + ((j + 0.5) / 4) * b.h;
+    n++;
+    if (px < l.x || px > l.x + l.w || py < l.y || py > l.y + l.h) continue;
+    const X = Math.min(l.canvas.width - 1, Math.floor(((px - l.x) / l.w) * l.canvas.width)), Y = Math.min(l.canvas.height - 1, Math.floor(((py - l.y) / l.h) * l.canvas.height));
+    if (d[(Y * l.canvas.width + X) * 4 + 3] > 128) hit++;
+  }
+  return hit / n;
 }
 
 export function hitLine(page, model, px, py) {

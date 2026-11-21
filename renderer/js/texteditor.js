@@ -408,7 +408,7 @@ export class TextEditor {
     document.addEventListener('selectionchange', onSel);
     this.active.offSel = () => document.removeEventListener('selectionchange', onSel);
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
-    el.focus();
+    el.focus({ preventScroll: true });
     // put the caret at the end
     const sel = getSelection();
     sel.selectAllChildren(el);
@@ -499,7 +499,7 @@ export class TextEditor {
   refocus() {
     const { el } = this.active;
     const inside = el.contains(getSelection().anchorNode);
-    el.focus();
+    el.focus({ preventScroll: true });
     if (!inside) this.caretToEnd();
   }
 
@@ -681,7 +681,7 @@ export class TextEditor {
   // Put the editor's last selection back (a panel field took the focus).
   restoreSelection() {
     const a = this.active;
-    a.el.focus();
+    a.el.focus({ preventScroll: true });
     if (a.range && a.el.contains(a.range.startContainer)) {
       const sel = getSelection();
       sel.removeAllRanges();
@@ -700,7 +700,7 @@ export class TextEditor {
       for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch.set);
       a.obj = { ...a.obj, lines, style: { ...a.obj.style, ...(patch.toggle ? patch.toggle(a.obj.style) : patch.set) } };
       this.render(a.obj);
-      a.el.focus();
+      a.el.focus({ preventScroll: true });
       return this.checkOverlapSoon();
     }
     this.restoreSelection();

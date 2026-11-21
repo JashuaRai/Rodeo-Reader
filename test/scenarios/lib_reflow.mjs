@@ -189,3 +189,43 @@ export const inkLost = (t, page, rects, key = 'orig') => t.eval(async ([p, rects
 }, [page, rects, key]);
 // The erase patches an open edit put down (where the original glyphs were).
 export const patchRects = (t, page) => t.eval((p) => window.__ls.doc.pages[p].layers.filter((l) => l.srcLines).map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })), page);
+
+// The source PDF's words on a page (pdfplumber: x0 is the first glyph's
+// origin, top-left page units), and the open editor's words with the left
+// edge of their first glyph; the editor's words must start where the
+// source's did. Returns the largest difference and the word.
+export async function wordsMatchSource(t, pdf, page) {
+  const { py } = await import('../pdfcheck.mjs');
+  const src = py(`import sys,json,pdfplumber
+p=pdfplumber.open(sys.argv[1]).pages[int(sys.argv[2])]
+print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom']] for w in p.extract_words(use_text_flow=True,keep_blank_chars=False)]))`, pdf, String(page));
+  const ed = await t.eval(() => {
+    const a = window.__ls.editor.active, out = [], r = document.createRange();
+    let n, prevSpace = true, block = null;
+    const w = document.createTreeWalker(a.el, NodeFilter.SHOW_TEXT);
+    while ((n = w.nextNode())) for (let i = 0; i < n.data.length; i++) {
+      // (a new block is a new line: its first word starts fresh)
+      let b = n.parentElement;
+      while (b.parentElement !== a.el) b = b.parentElement;
+      if (b !== block) (block = b), (prevSpace = true);
+      const sp = !n.data[i].trim();
+      if (!sp && prevSpace) {
+        r.setStart(n, i); r.setEnd(n, i + 1);
+        const b = r.getBoundingClientRect(), p = a.view.toUnits(b.left, (b.top + b.bottom) / 2);
+        out.push({ x: p.x, y: p.y, text: '' });
+      }
+      if (!sp) out.at(-1).text += n.data[i];
+      prevSpace = sp;
+    }
+    return out;
+  });
+  // each editor word against the source word with the same text nearest to it
+  let worst = 0, at = null;
+  for (const e of ed) {
+    const cands = src.filter(([text, , top, bottom]) => text === e.text && e.y > top - 2 && e.y < bottom + 2);
+    if (!cands.length) return { worst: Infinity, at: e.text + ' (not in the source)' };
+    const d = Math.min(...cands.map(([, x0]) => Math.abs(x0 - e.x)));
+    if (d > worst) (worst = d), (at = e.text);
+  }
+  return { worst, at, words: ed.length };
+}
