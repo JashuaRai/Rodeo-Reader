@@ -75,11 +75,24 @@ function toArrayBuffer(data) {
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 }
 
-// A glyph's outline box in em units ([x0, y0, x1, y1], y up) from the PDF's
-// own font program (as pdf.js hands it over), or null when it has none.
-const parsed = new WeakMap();
+// A glyph's outline box in em units ([x0, y0, x1, y1], y up), [] for a blank
+// glyph, or null when
+// it can't be known (Type3, no face): measured on the face pdf.js draws it
+// with (its own font program, or the system font standing in for a
+// standard one), else read from the font program.
+const parsed = new WeakMap(), gctx = document.createElement('canvas').getContext('2d');
 export function glyphBox(fo, ch) {
-  if (!fo?.data || ch == null || ch === '') return null;
+  if (!fo || ch == null || ch === '') return null;
+  const c = typeof ch === 'string' ? ch : String.fromCodePoint(ch);
+  const sys = fo.systemFontInfo, fam = sys?.css || (fo.loadedName && `"${fo.loadedName}"`);
+  const font = fam && `${sys?.style?.style === 'italic' ? 'italic ' : ''}${sys?.style?.weight || 'normal'} 100px ${fam}`;
+  if (font && document.fonts.check(font, c)) {
+    gctx.font = font;
+    const m = gctx.measureText(c), b = [-m.actualBoundingBoxLeft / 100, -m.actualBoundingBoxDescent / 100, m.actualBoundingBoxRight / 100, m.actualBoundingBoxAscent / 100];
+    if (b[2] > b[0] && b[3] > b[1] && b[3] - b[1] <= 2 && b[2] - b[0] <= 3) return b;
+    if (!(b[2] > b[0]) && !(b[3] > b[1])) return []; // (a blank glyph: a space)
+  }
+  if (!fo.data) return null;
   let f = parsed.get(fo);
   if (f === undefined) {
     try { f = opentype.parse(toArrayBuffer(fo.data)); } catch { f = null; }
@@ -87,7 +100,7 @@ export function glyphBox(fo, ch) {
   }
   if (!f) return null;
   try {
-    const gi = f.charToGlyphIndex(typeof ch === 'string' ? ch : String.fromCodePoint(ch));
+    const gi = f.charToGlyphIndex(c);
     if (!gi) return null;
     const b = f.glyphs.get(gi).getBoundingBox(), u = f.unitsPerEm || 1000;
     if (!(b.x2 > b.x1 && b.y2 > b.y1) || (b.y2 - b.y1) / u > 2 || (b.x2 - b.x1) / u > 3) return null;

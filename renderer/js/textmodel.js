@@ -818,6 +818,7 @@ async function readInk(page, lines) {
         const u1 = x + (pen / 1000) * fs * th;
         const q = [at(u0, y - 0.25 * fs), at(u1, y - 0.25 * fs), at(u1, y + Math.max(asc, 0.75) * fs), at(u0, y + Math.max(asc, 0.75) * fs)];
         const ob = glyphBox(font, chars[k]);
+        if (ob?.length === 0) return; // (blank: nothing to erase)
         const tight = ob && [[ob[0], ob[1]], [ob[2], ob[1]], [ob[2], ob[3]], [ob[0], ob[3]]].map(([gx, gy]) => at(u0 + gx * fs * th + Math.sign(gx - (ob[0] + ob[2]) / 2) * pad, y + gy * fs + Math.sign(gy - (ob[1] + ob[3]) / 2) * pad));
         const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
         let best = null, bd = Infinity;

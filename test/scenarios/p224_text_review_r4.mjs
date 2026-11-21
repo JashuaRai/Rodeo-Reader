@@ -3,7 +3,8 @@
 // earlier click's object opens it with the caret at the point. Erased text
 // never comes back, judged on each glyph's own ink (wordErased): a whole or
 // half word erased by rectangle, lasso, wand or the remove brush keeps its
-// line from opening and stays gone after edits next to it; a speck doesn't.
+// line from opening and stays gone after edits next to it; a speck in empty
+// space doesn't (one inside a glyph's box, taking its ink or not, does).
 // Raised marks attach link by link (a label past the limit stays out), at
 // the start of a column's line, when slightly overlapping, and to the line
 // below them rather than a tight line above.
@@ -94,7 +95,9 @@ export default async ({ launch }) => {
     await t.idle(70);
     await t.tool(method);
     let x0 = x - 0.2, x1 = ei === 0 ? xend + 0.2 : x + (xend - x) * 0.5, y0 = 131, y1 = 144;
-    if (ei === 2) { x0 = x + 0.9; x1 = x + 4.0; y0 = 132; y1 = 134.8; } // (a speck at cap height, above the line's core band: by design a speck in the core band refuses)
+    // (a speck in the word gap before "ER", above the core band and outside
+    // every glyph's box: by design a speck in the band or in a glyph's box refuses)
+    if (ei === 2) { x0 = x - 2.4; x1 = x + 0.4; y0 = 132; y1 = 134.8; }
     if (method === 'marquee') await t.drag(p, [[x0, y0], [x1, y1]]);
     if (method === 'lasso') await t.lassoRect(p, x0, y0, x1 - x0, y1 - y0);
     if (method === 'wand') {
@@ -111,14 +114,15 @@ export default async ({ launch }) => {
     if (method === 'heal') {
       await t.eval((ei) => (window.__ls.opts.brush = ei === 2 ? 1.5 : 5.75), ei);
       if (ei < 2) await t.drag(p, [[x0 + 2, 137.8], [x1 - 3, 137.8]]);
-      else await t.click(p, x + 1.6, 133.2); // (at cap height: by design a speck in the core band refuses)
+      else await t.click(p, x + 1.6, 133.2); // (on the E's top: inside its box, so it refuses)
     } else await t.eval(() => window.__ls.run('delete'));
     await t.idle(100);
     await t.tool('text');
     await snapPage(t, p, 'erased');
     await t.click(p, 115, 140);
     const s = await shown(t);
-    if (ei < 2) {
+    // (the wand's and the brush's specks take ink of the E itself: inside its box)
+    if (ei < 2 || method === 'wand' || method === 'heal') {
       assert(lineRefused(s), `${what}: the line with the erased word does not open: ` + JSON.stringify(s?.lines));
       await t.key('Escape');
       // an edit next to it: the erased word stays gone
