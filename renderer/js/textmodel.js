@@ -212,7 +212,7 @@ async function linesFrom(page, items, angle) {
         asc,
         desc,
         // (its attached marks, in its frame: their glyphs are this line's, for coreEdited and wordErased)
-        marks: seg.items.filter((i) => i.rise && i.str.trim()).map((i) => ({ x0: i.x, x1: i.x + i.w, y0: base - i.rise - i.size * i.asc, y1: base - i.rise + i.size * i.desc })),
+        marks: seg.items.filter((i) => i.rise && i.str.trim()).map((i) => ({ x0: i.x, x1: i.x + i.w, base: base - i.rise, size: i.size, y0: base - i.rise - i.size * i.asc, y1: base - i.rise + i.size * i.desc })),
         // (a raised or lowered mark reaches past the line's own type)
         top: Math.min(base - seg.size * asc, ...seg.items.map((i) => base - (i.rise || 0) - i.size * i.asc)),
         bottom: Math.max(base + seg.size * desc, ...seg.items.map((i) => base - (i.rise || 0) + i.size * i.desc)),
@@ -726,8 +726,8 @@ function ringBackground(g, W, H, s, ln) {
 // reaching more than 0.3 of the size past the line's box (a rule, a border, a
 // glyph of the next line), one wider than 2 sizes or taller than 1.6 sizes
 // (no glyph is that big), one under 6 pixels (noise), one not touching the
-// line's box.
-function inkGroups(g, W, H, s, ln) {
+// line's box, one that is wholly a mark another line has attached.
+function inkGroups(g, W, H, s, ln, others = []) {
   const m = 0.3 * ln.size, big = 0.6 * ln.size; // (searched a little wider than allowed)
   const b = pageRect(ln.x - m - big, ln.top - m - big, ln.w + 2 * (m + big), ln.bottom - ln.top + 2 * (m + big), ln.angle);
   const X0 = Math.max(0, Math.floor(b.x * s)), X1 = Math.min(W, Math.ceil((b.x + b.w) * s));
@@ -761,6 +761,9 @@ function inkGroups(g, W, H, s, ln) {
     if (fx0 < ln.x - m || fx1 > ln.x + ln.w + m || fy0 < ln.top - m || fy1 > ln.bottom + m) continue;
     // (it must touch the line's own box: the middle of the line's band)
     if (fx1 < ln.x || fx0 > ln.x + ln.w || fy1 < ln.top || fy0 > ln.bottom) continue;
+    // (wholly a mark another line has attached: that line's ink)
+    const corners = [[px0 - e, py0 - e], [px1 + e, py0 - e], [px1 + e, py1 + e], [px0 - e, py1 + e]];
+    if (others.some((o) => o.marks.some((r) => corners.every(([cx, cy]) => { const f = deskew(cx, cy, o.angle); return f.x >= r.x0 - 0.5 && f.x <= r.x1 + 0.5 && f.y >= r.y0 - 0.5 && f.y <= r.y1 + 0.5; })))) continue;
     const ink = new Float32Array(pix.length * 2);
     pix.forEach((i, k) => ((ink[2 * k] = (X0 + (i % w) + 0.5) / s), (ink[2 * k + 1] = (Y0 + ((i / w) | 0) + 0.5) / s)));
     out.push({ box: { x: px0 - e, y: py0 - e, w: px1 - px0 + 2 * e, h: py1 - py0 + 2 * e }, ink });
@@ -831,7 +834,7 @@ async function readInk(page, lines) {
         const tight = ob && [[ob[0], ob[1]], [ob[2], ob[1]], [ob[2], ob[3]], [ob[0], ob[3]]].map(([gx, gy]) => at(u0 + gx * fs * th + Math.sign(gx - (ob[0] + ob[2]) / 2) * pad, y + gy * fs + Math.sign(gy - (ob[1] + ob[3]) / 2) * pad));
         const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
         // its line: the one it is an attached mark of, else the one whose frame holds its middle
-        let best = markOwner(vector, cx, cy);
+        let best = markOwner(vector, at(u0, y), at(u1, y), Math.abs(fs) * (Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1));
         if (!best) {
           let bd = Infinity;
           for (const ln of vector) {
@@ -858,7 +861,7 @@ async function readInk(page, lines) {
       });
     }
   }
-  for (const ln of todo) ln._groups = inkGroups(g, W, H, s, ln);
+  for (const ln of todo) ln._groups = inkGroups(g, W, H, s, ln, lines.filter((o) => o !== ln && o.marks?.length));
   for (const ln of todo) {
     // (no glyph of its own known, or recognized: the line's box at full height)
     if (ln.source === 'vector' && ln._bounds.length) continue;
@@ -948,16 +951,27 @@ function spacingFor(text, style, targetW, justified = false) {
 
 // Each text op belongs to the vector line whose middle is closest to it
 // (on a tie, the one it overlaps most: neighbors across a narrow gutter).
-// The line a point belongs to as an attached mark (raised or lowered: the
-// line that retypes it, whichever line is nearer), or null.
-function markOwner(lines, x, y) {
-  return lines.find((ln) => { const f = deskew(x, y, ln.angle); return ln.marks?.some((r) => f.x >= r.x0 && f.x <= r.x1 && f.y >= r.y0 && f.y <= r.y1); }) || null;
+// The line whose attached mark (raised or lowered) this text is, or null:
+// the text from baseline point p0 to p1 (page units) at `size` is a mark when
+// it sits on the mark's own baseline (within 0.15 of its size), has its size
+// (within 10%), and spans no more than the mark's advance (0.3 either side).
+// Never by where its middle falls: a letter under a deep subscript isn't it.
+function markOwner(lines, p0, p1, size) {
+  return lines.find((ln) => {
+    const a = deskew(p0[0], p0[1], ln.angle), b = deskew(p1[0], p1[1], ln.angle);
+    return ln.marks?.some((r) => Math.abs(a.y - r.base) <= 0.15 * r.size && Math.abs(b.y - r.base) <= 0.15 * r.size && Math.abs(size - r.size) <= 0.1 * r.size
+      && Math.min(a.x, b.x) >= r.x0 - 0.3 && Math.max(a.x, b.x) <= r.x1 + 0.3);
+  }) || null;
 }
 function opsForLines(ops, lines, allLines) {
   const mine = new Set(lines);
   const skip = new Set();
   for (const b of ops) {
-    const owner = markOwner(allLines.filter((l) => l.source === 'vector'), (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    // (the op's baseline from its first pen position to its last)
+    const g = b.geo, sc = g && (Math.sqrt(Math.abs(g.m[0] * g.m[3] - g.m[1] * g.m[2])) || 1);
+    const atg = g && ((u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]]);
+    const adv = b.gl ? b.gl.parts.reduce((n, v) => n + v, 0) : null;
+    const owner = g && adv !== null ? markOwner(allLines.filter((l) => l.source === 'vector'), atg(g.x), atg(g.x - (adv / 1000) * g.fs * g.th), Math.abs(g.fs) * sc) : null;
     if (owner) {
       if (mine.has(owner)) skip.add(b.op);
       continue;
