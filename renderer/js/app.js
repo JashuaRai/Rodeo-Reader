@@ -2843,46 +2843,40 @@ function afterHistory() {
   for (const p of app.doc.pages) app.views.get(p)?.layout();
   renderPanel();
 }
-// A close or quit asked (main.js, question `ask`) while edits run: answer once the edit queue
-// and the tab requests are both done, checked again a macrotask later (finishing one can
-// queue another), with the edited state they leave. Escape cancels the close or quit; after
-// CLOSE_WAIT_MS a dialog offers to close anyway.
+// A close or quit asked (main.js, question `ask`) while edits or tab requests run: answer
+// once both are done, checked again a macrotask later (finishing one can queue another), with
+// the edited state they leave. Escape cancels the close or quit; main cancels the wait when
+// that quit ends elsewhere (another window's Cancel, a failed save): `wait-cancel`.
 let closeWait = null;
-app._closeWaitMs = 30000; // (tests shorten it)
 async function waitIdleForClose(ask) {
   if (closeWait) closeWait.cancelled = 'replaced';
-  const w = (closeWait = { cancelled: false, force: false });
+  const w = (closeWait = { ask, cancelled: false });
   const settled = () => !editsQueued && !tabsPending;
-  const offer = () => setTimeout(async () => {
-    if (closeWait !== w || w.cancelled) return;
-    const v = await featureCtx.modal({ title: 'Edits are still running', body: '<p>Close anyway? Edits that have not finished are lost.</p>', buttons: [{ label: 'Keep waiting', value: false }, { label: 'Close anyway', value: true, primary: true }] });
-    if (closeWait !== w || w.cancelled) return;
-    if (v) w.force = true;
-    else w.timer = offer();
-    wake();
-  }, app._closeWaitMs);
-  w.timer = offer();
   await busy('Finishing edits… (Esc to cancel)', async () => {
     for (;;) {
-      await whenP(() => w.cancelled || w.force || settled());
-      if (w.cancelled || w.force) return;
+      await whenP(() => w.cancelled || settled());
+      if (w.cancelled) return;
       await new Promise((r) => setTimeout(r, 0));
       if (settled()) return;
     }
   });
-  clearTimeout(w.timer);
   if (closeWait !== w) return; // a newer question took over
   closeWait = null;
-  if (w.cancelled) return host.cancelClose();
+  if (w.cancelled === 'user') return host.cancelClose(ask);
+  if (w.cancelled) return; // main ended it
   updateTitle(); // the edited state the close decides on
-  host.idleForClose(ask, busySeq, w.force);
+  host.idleForClose(ask, busySeq);
 }
 // commands that run with no file open (features add theirs with `noDoc`)
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
 function runCommand(cmd, arg) {
   // a close or quit is waiting for pending edits (main.js): finish them, then report back
-  if (cmd.startsWith('wait-idle')) return void waitIdleForClose(+cmd.split(':')[1]);
+  if (cmd.startsWith('wait-idle:')) return void waitIdleForClose(+cmd.split(':')[1]);
+  if (cmd.startsWith('wait-cancel:')) {
+    if (closeWait?.ask === +cmd.split(':')[1]) (closeWait.cancelled = 'main'), wake();
+    return;
+  }
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -2933,7 +2927,7 @@ const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t
 window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
   if (e.key === 'Escape' && closeWait && !dialogOpen()) {
-    closeWait.cancelled = true; // the close or quit waiting for edits: cancelled
+    closeWait.cancelled = 'user'; // the close or quit waiting for edits: cancelled
     return wake();
   }
   if (e.key === 'Escape' && waitingDrag) return cancelDrag();
