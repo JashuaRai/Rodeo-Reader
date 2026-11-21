@@ -2018,17 +2018,24 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
     // (glyphs in the order the page shows them: right-to-left runs reversed)
     ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
   };
+  // each word (each stretch of kept characters of it) on its own, from where
+  // the layout puts its first character to where its last one ends (without
+  // the letter spacing after it): its place on the page, whatever the
+  // glyphless font's own advances; a right-to-left run is written whole
   lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
     if (!r.text?.trim()) return;
     const k = keep?.get(`${li}|${ri}`);
-    if (!k) return write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
-    // stretches of kept characters (code units of r.text)
+    if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
+      if (!k || k.every(Boolean)) write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
+      return;
+    }
+    const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
     for (let i = 0; i < r.text.length;) {
-      if (!k[i]) { i++; continue; }
+      if (/\s/.test(r.text[i]) || (k && !k[i])) { i++; continue; }
       let j = i;
-      while (j < r.text.length && k[j]) j++;
-      const x0 = i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0, x1 = j < r.text.length ? runWidth({ ...r, text: r.text.slice(0, j) }) : r.w;
-      write(r.text.slice(i, j), ln.x + r.x + x0, x1 - x0, ln.baseline, r.style.size);
+      while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
+      const x0 = at(i), x1 = at(j) - (r.style.spacing || 0);
+      write(r.text.slice(i, j), ln.x + r.x + x0, Math.max(0.01, x1 - x0), ln.baseline, r.style.size);
       i = j;
     }
   }));
