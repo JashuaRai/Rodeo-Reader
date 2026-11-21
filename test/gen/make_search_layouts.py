@@ -292,6 +292,14 @@ row(420, 730 - 2 * 14, 'Call bell in reach')
 row(420, 730 - 5 * 14, 'Fall risk: high')
 c.showPage()
 
+# mixed sizes on one baseline (from the round-5 review): a 32 pt hit on the right, an 11 pt hit on the left
+start('mixed font sizes on one baseline', ('FINDME', 6))
+for i in range(3):
+    y = 720 - 94 * i
+    row(275, y, 'FINDME right', size=32)
+    row(62, y, 'FINDME left label', size=11)
+c.showPage()
+
 c.save()
 
 # only what must be found (counts >= 1); the reviewer's 0s were joins across cells or fields

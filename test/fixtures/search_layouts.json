@@ -381,5 +381,14 @@
     1
    ]
   ]
+ },
+ {
+  "name": "mixed font sizes on one baseline",
+  "find": [
+   [
+    "FINDME",
+    6
+   ]
+  ]
  }
 ]

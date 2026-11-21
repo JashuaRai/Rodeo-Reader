@@ -517,6 +517,26 @@ export function uniqueMatches(entry, m) {
   return { m: out, keys };
 }
 
+// What a match is, beyond its offsets (which change when the page is
+// indexed again): the source of its first and last glyph (a PDF text item, a
+// text object by id with its line and run, an OCR word, a text span) and the
+// character there.
+export function matchIdentity(entry, s, e) {
+  const unit = (k) => {
+    const sg = entry.seg[k], off = entry.off[k];
+    if (sg < 0) return '-';
+    if (sg < entry.nItems) return 'p' + sg + ':' + off;
+    const x = entry.extra[sg - entry.nItems];
+    if (x.kind === 'obj') return 'o' + x.o.id + ':' + x.li + ':' + x.ri + ':' + off;
+    if (x.kind === 'ocr') return 'w' + x.x.toFixed(1) + ',' + x.y.toFixed(1) + ':' + off;
+    return 's' + x.quad.join(',') + ':' + off;
+  };
+  let a = s, z = e - 1;
+  while (a < e && entry.seg[a] < 0) a++;
+  while (z > a && entry.seg[z] < 0) z--;
+  return unit(a) + '|' + unit(z);
+}
+
 export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr;
 
 // Approximate bytes held by an entry (for the memory budget).

@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches } from './search-index.js';
+import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, matchIdentity } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -158,6 +158,7 @@ function searchPage(idx, p) {
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
   else S.res.delete(p), S.keys.delete(p);
+  if (S.cur?.page === p) reconcileCur(e, m, u?.keys);
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
@@ -311,9 +312,33 @@ function step(dir) {
   }
 }
 
+// The selected match keeps who it is (matchIdentity) and where it was shown
+// (key), so a re-index of its page finds the same hit again, whatever its new
+// offsets; when it's gone, the hit nearest where it was is selected.
+function identify(cur) {
+  if (!cur || cur.id) return cur;
+  const e = S.doc && indexes.get(S.doc)?.entries.get(cur.page);
+  return e ? { ...cur, id: matchIdentity(e, cur.s, cur.e), key: keyOf(cur) } : cur;
+}
+function reconcileCur(e, m, keys) {
+  const cur = S.cur;
+  if (!cur.id || !e) return;
+  let best = -1, bd = Infinity;
+  for (let j = 0; j < m.length; j += 2) {
+    if (matchIdentity(e, m[j], m[j + 1]) === cur.id) {
+      best = j;
+      break;
+    }
+    if (cur.key && keys) {
+      const d = Math.abs(keys[j] - cur.key[0]) * 4 + Math.abs(keys[j + 1] - cur.key[1]);
+      if (d < bd) (bd = d), (best = j);
+    }
+  }
+  S.cur = best >= 0 ? identify({ page: cur.page, s: m[best], e: m[best + 1] }) : null;
+}
 function setCur(cur, reveal) {
   const prev = S.cur?.page;
-  S.cur = cur;
+  S.cur = cur = identify(cur);
   if (S.open && prev && prev !== cur?.page) ctx.redrawOverlays(prev);
   if (cur) {
     if (S.open) ctx.redrawOverlays(cur.page);
@@ -407,7 +432,8 @@ function sweepNow() {
   if (!idx.done) idx.build(idx.anchor);
   if (S.doc === doc && S.cur && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0) {
     // the current match was edited away: the next one from there
-    S.cur = S.total ? firstFrom(doc.pages.includes(S.cur.page) ? S.cur : { page: doc.pages[0], s: -1 }).cur : null;
+    S.cur = S.total ? identify(firstFrom(doc.pages.includes(S.cur.page) ? S.cur : { page: doc.pages[0], s: -1 }).cur) : null;
+    if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
   update(true);
 }
@@ -429,7 +455,7 @@ function flush() {
     const { cur, certain } = firstFrom(S.anchor);
     if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
       const prev = S.cur?.page;
-      S.cur = cur;
+      S.cur = identify(cur);
       autoReveal();
       if (S.open) {
         if (prev && prev !== cur.page) ctx.redrawOverlays(prev);
