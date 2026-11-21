@@ -121,6 +121,7 @@ function mutate(fn, owner = here()) {
   queue.then(() => {
     if (--editsQueued) return;
     reportBusy();
+    if (currentPending) (currentPending = false), noteCurrent();
     wake();
   });
   return run;
@@ -1385,9 +1386,13 @@ Object.defineProperty(app, 'current', {
     if (!holdCurrent) noteCurrent();
   },
 });
+let currentPending = false;
 function noteCurrent() {
   updatePageBox();
   if (currentPage === lastCurrent) return;
+  // while edits are queued, the news waits for the queue to be idle: an action and its Undo
+  // pressed together give one answer (app.current itself is already up to date)
+  if (editsQueued) return void (currentPending = true);
   if (currentPage && app.views.get(currentPage)?.paintedAt) {
     wantInfo(currentPage);
     if (!renderBusy) queueMicrotask(pumpIdle);
