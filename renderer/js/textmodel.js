@@ -211,6 +211,8 @@ async function linesFrom(page, items, angle) {
         size: seg.size,
         asc,
         desc,
+        // (its attached marks, in its frame: their glyphs are this line's, for coreEdited and wordErased)
+        marks: seg.items.filter((i) => i.rise && i.str.trim()).map((i) => ({ x0: i.x, x1: i.x + i.w, y0: base - i.rise - i.size * i.asc, y1: base - i.rise + i.size * i.desc })),
         // (a raised or lowered mark reaches past the line's own type)
         top: Math.min(base - seg.size * asc, ...seg.items.map((i) => base - (i.rise || 0) - i.size * i.asc)),
         bottom: Math.max(base + seg.size * desc, ...seg.items.map((i) => base - (i.rise || 0) + i.size * i.desc)),
@@ -773,6 +775,8 @@ function inkGroups(g, W, H, s, ln) {
 // turned text, /Rotate pages and narrow glyphs alike) and their outline's
 // bounds from the font program; recognized text (OCR) has no glyphs, its
 // characters are spread evenly over the line and its bounds are its box.
+// (operators that paint: a Type3 procedure with none of them is blank)
+const PAINTS = new Set(['constructPath', 'fill', 'eoFill', 'stroke', 'closeStroke', 'fillStroke', 'eoFillStroke', 'closeFillStroke', 'closeEOFillStroke', 'shadingFill', 'paintImageXObject', 'paintInlineImageXObject', 'paintInlineImageXObjectGroup', 'paintImageMaskXObject', 'paintImageMaskXObjectGroup', 'paintImageMaskXObjectRepeat', 'paintImageXObjectRepeat', 'paintSolidColorImageMask', 'paintFormXObjectBegin', 'showText', 'showSpacedText'].map((n) => OPS[n]).filter((v) => v !== undefined));
 async function readInk(page, lines) {
   const todo = lines.filter((l) => !l._ink);
   if (!todo.length) return;
@@ -806,7 +810,9 @@ async function readInk(page, lines) {
     for (const ln of vector) (ln._ink = []), (ln._bounds = []);
     for (const b of await textOpBoxes(page)) {
       if (!b.gl || !b.geo) continue;
-      const { m, x, y, fs, th, asc } = b.geo, { parts, chars, font } = b.gl;
+      const { m, x, y, fs, th, asc, bbox } = b.geo, { parts, chars, procs, font } = b.gl;
+      // (the font's declared box, FontBBox through the font matrix, when it is believable)
+      const fb = bbox && bbox[3] > bbox[1] && bbox[3] - bbox[1] <= 3 && bbox[3] > 0.3 ? bbox : null;
       const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
       // (a stroked outline paints half its width past it, in text space)
       const pad = b.stroke / 2 / (Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1);
@@ -815,20 +821,38 @@ async function readInk(page, lines) {
         const u0 = x + (pen / 1000) * fs * th;
         pen -= part;
         if (chars[k] == null) return;
+        // (a Type3 procedure that paints nothing: a blank glyph)
+        if (procs[k] && !procs[k].fnArray.some((fn) => PAINTS.has(fn))) return;
         const u1 = x + (pen / 1000) * fs * th;
-        const q = [at(u0, y - 0.25 * fs), at(u1, y - 0.25 * fs), at(u1, y + Math.max(asc, 0.75) * fs), at(u0, y + Math.max(asc, 0.75) * fs)];
+        const quad = (v0, v1) => [at(u0, y + v0 * fs), at(u1, y + v0 * fs), at(u1, y + v1 * fs), at(u0, y + v1 * fs)];
+        let q = quad(-0.25, Math.max(asc, 0.75));
         const ob = glyphBox(font, chars[k]);
         if (ob?.length === 0) return; // (blank: nothing to erase)
         const tight = ob && [[ob[0], ob[1]], [ob[2], ob[1]], [ob[2], ob[3]], [ob[0], ob[3]]].map(([gx, gy]) => at(u0 + gx * fs * th + Math.sign(gx - (ob[0] + ob[2]) / 2) * pad, y + gy * fs + Math.sign(gy - (ob[1] + ob[3]) / 2) * pad));
         const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
-        let best = null, bd = Infinity;
-        for (const ln of vector) {
-          const f = deskew(cx, cy, ln.angle), pd = 0.3 * ln.size;
-          if (f.x < ln.x - pd || f.x > ln.x + ln.w + pd || f.y < ln.top - pd || f.y > ln.bottom + pd) continue;
-          const dist = Math.abs(f.y - (ln.top + ln.bottom) / 2);
-          if (dist < bd) (bd = dist), (best = ln);
+        // its line: the one it is an attached mark of, else the one whose frame holds its middle
+        let best = markOwner(vector, cx, cy);
+        if (!best) {
+          let bd = Infinity;
+          for (const ln of vector) {
+            const f = deskew(cx, cy, ln.angle), pd = 0.3 * ln.size;
+            if (f.x < ln.x - pd || f.x > ln.x + ln.w + pd || f.y < ln.top - pd || f.y > ln.bottom + pd) continue;
+            const dist = Math.abs(f.y - (ln.top + ln.bottom) / 2);
+            if (dist < bd) (bd = dist), (best = ln);
+          }
         }
         if (!best) return;
+        // (no outline known: the larger of the font's declared box and the
+        // line's full height; neither believable: the line's box grown by 0.3 size)
+        if (!tight) {
+          const la = (best.baseline - best.top) / best.size, ld = (best.bottom - best.baseline) / best.size;
+          q = quad(Math.min(-0.25, -ld, fb ? fb[1] : 0), Math.max(asc, 0.75, la, fb ? fb[3] : 0));
+          if (!fb && !best._grown) {
+            best._grown = true;
+            const r = 0.3 * best.size;
+            best._bounds.push([[best.x - r, best.top - r], [best.x + best.w + r, best.top - r], [best.x + best.w + r, best.bottom + r], [best.x - r, best.bottom + r]].map(([u, v]) => { const p = reskew(u, v, best.angle); return [p.x, p.y]; }));
+          }
+        }
         best._bounds.push(tight || q);
         if (b.glyph?.[k] || !b.parts) best._ink.push({ box: quadBox(q), ink: inkIn(q, best._bg, tight) });
       });
@@ -924,10 +948,20 @@ function spacingFor(text, style, targetW, justified = false) {
 
 // Each text op belongs to the vector line whose middle is closest to it
 // (on a tie, the one it overlaps most: neighbors across a narrow gutter).
+// The line a point belongs to as an attached mark (raised or lowered: the
+// line that retypes it, whichever line is nearer), or null.
+function markOwner(lines, x, y) {
+  return lines.find((ln) => { const f = deskew(x, y, ln.angle); return ln.marks?.some((r) => f.x >= r.x0 && f.x <= r.x1 && f.y >= r.y0 && f.y <= r.y1); }) || null;
+}
 function opsForLines(ops, lines, allLines) {
   const mine = new Set(lines);
   const skip = new Set();
   for (const b of ops) {
+    const owner = markOwner(allLines.filter((l) => l.source === 'vector'), (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    if (owner) {
+      if (mine.has(owner)) skip.add(b.op);
+      continue;
+    }
     let best = null, bd = Infinity, bov = -Infinity;
     for (const ln of allLines) {
       if (ln.source !== 'vector') continue;
