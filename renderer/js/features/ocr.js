@@ -5,7 +5,7 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, acquireEdit, fontObject, OPS as pdfjsOps, withPage } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
@@ -59,21 +59,15 @@ async function realBoxes(page, visible) {
     // for this is closed when the run settles or its document closes, dropReaders)
     const pdf = page.source.pdf, mine = !hasEditDoc(pdf);
     if (mine) opened.add(pdf);
+    // (each glyph's own width and whether it's a space come with its bounds, from the
+    // same rendering list: textOpBoxes' gl.widths, null for a space; post/kept-layer)
     const boxes = await textOpBoxes(page);
-    // (each glyph's own width, and whether it's a space, from the same operator list)
-    const { p2, release } = await acquireEdit(page);
-    let ol;
-    try {
-      ol = await p2.getOperatorList();
-    } finally {
-      release();
-    }
     // (its document closed while this read: dropReaders found nothing open yet)
     if (mine && !opened.has(pdf)) dropEditDoc(pdf);
     const out = [];
     for (const b of boxes) {
       if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
-      const g = glyphRects(b, ol.argsArray[b.op]?.[0], fontObject(p2, b.font));
+      const g = glyphRects(b);
       if (g) out.push(...g);
       else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
     }
@@ -103,13 +97,12 @@ function dropReaders(pdfs = [...opened]) {
 // Each painted glyph's box of text op `b` (its own width, from the font's descent to its
 // ascent, through the op's text space; a TJ array's numbers, space glyphs and character
 // or word spacing move the pen and paint nothing), or null when pdf.js gave no per-glyph
-// advances. `els`: the op's glyph objects, `font` its font.
-// ponytail: as exporter.js glyphBoxes ('full'), which it doesn't export
-function glyphRects(b, els, font) {
-  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph;
+// advances. Widths and spaces from textOpBoxes' gl, which comes from the same list as
+// the bounds (with repeated image tiles a second operator list's indices differ).
+function glyphRects(b) {
+  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph, widths = b.gl?.widths;
   if (!parts || !glyph || !b.geo) return null;
   const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
-  const fm = font?.fontMatrix ? font.fontMatrix[0] * 1000 : 1;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
   let pen = 0;
@@ -117,9 +110,8 @@ function glyphRects(b, els, font) {
     const u0 = x + (pen / 1000) * fs * th;
     pen -= p;
     if (!glyph[k]) return;
-    const g = els?.[k];
-    if (g && (g.isSpace || (g.unicode != null && !g.unicode.trim()))) return;
-    const u1 = g?.width != null ? u0 + ((g.width * fm) / 1000) * fs * th : x + (pen / 1000) * fs * th;
+    if ((widths && widths[k] == null) || (b.uni?.[k] != null && !b.uni[k].trim()) || b.gl?.chars?.[k] === ' ') return; // (a space paints nothing)
+    const u1 = widths ? u0 + (widths[k] / 1000) * fs * th : x + (pen / 1000) * fs * th;
     const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
