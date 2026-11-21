@@ -145,38 +145,76 @@ export function unitsToPdf(pg, page) {
   };
 }
 
+// The length-weighted median direction of the lines (radians, y down).
+function mainAngle(lines) {
+  const a = lines.map((l) => ({ a: Math.atan2(l.quad[3] - l.quad[1], l.quad[2] - l.quad[0]), w: Math.hypot(l.quad[2] - l.quad[0], l.quad[3] - l.quad[1]) })).sort((p, q) => p.a - q.a);
+  let half = a.reduce((s, x) => s + x.w, 0) / 2;
+  for (const x of a) if ((half -= x.w) <= 0) return x.a;
+  return 0;
+}
+
 // Content-stream operators for `ocr` on `page`, with font resource `font`.
 export function ocrOps(ocr, toPdf, font) {
   let ops = '';
+  const main = mainAngle(ocr.lines);
   for (const ln of ocr.lines) {
     const q = ln.quad;
-    let ux = q[2] - q[0], uy = q[3] - q[1];
-    const len = Math.hypot(ux, uy);
+    const len = Math.hypot(q[2] - q[0], q[3] - q[1]);
     if (!len) continue;
-    ux /= len;
-    uy /= len;
+    // Vision's quads of short lines can be degrees off: a line within 3 degrees
+    // of the page's main direction takes that, turned about its middle
+    let a = Math.atan2(q[3] - q[1], q[2] - q[0]);
+    const d = Math.atan2(Math.sin(a - main), Math.cos(a - main));
+    if (Math.abs(d) < (3 * Math.PI) / 180) a = main;
+    const ux = Math.cos(a), uy = Math.sin(a);
     // down: perpendicular to the baseline, toward the bottom-left corner
     let nx = -uy, ny = ux;
     if (nx * (q[6] - q[0]) + ny * (q[7] - q[1]) < 0) (nx = -nx), (ny = -ny);
     const H = nx * (q[6] - q[0]) + ny * (q[7] - q[1]);
     if (!(H > 0)) continue;
+    const cx = (q[0] + q[2] + q[4] + q[6]) / 4, cy = (q[1] + q[3] + q[5] + q[7]) / 4;
+    const ox0 = cx - (ux * len) / 2 - (nx * H) / 2, oy0 = cy - (uy * len) / 2 - (ny * H) / 2; // top-left, on the line's own axes
+    // a slightly skewed scan (under 3 degrees) gets level words, each on the tilted
+    // baseline at its middle: viewers then read words and lines as horizontal text
+    const level = ux > Math.cos((3 * Math.PI) / 180);
+    // each word, as [start, end] along the line (level: x), then its Tj; a space
+    // glyph fills the gap to the next word so every reader sees a word break
+    const placed = [];
     for (const w of ln.words) {
       const { hex, n } = encode(w.text);
       if (!n) continue;
-      let s0 = Infinity, s1 = -Infinity;
-      for (const [x, y] of [[w.x, w.y], [w.x + w.w, w.y], [w.x, w.y + w.h], [w.x + w.w, w.y + w.h]]) {
-        const t = (x - q[0]) * ux + (y - q[1]) * uy;
-        s0 = Math.min(s0, t);
-        s1 = Math.max(s1, t);
+      let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span;
+      if (level) {
+        const t = (w.x + w.w / 2 - ox0) * ux + (w.y + w.h / 2 - oy0) * uy;
+        px = w.x;
+        py = oy0 + uy * t + ny * 0.8 * H;
+        span = w.w;
+        (dx = 1), (dy = 0), (ex = 0), (ey = 1);
+      } else {
+        let s0 = Infinity, s1 = -Infinity;
+        for (const [x, y] of [[w.x, w.y], [w.x + w.w, w.y], [w.x, w.y + w.h], [w.x + w.w, w.y + w.h]]) {
+          const t = (x - ox0) * ux + (y - oy0) * uy;
+          s0 = Math.min(s0, t);
+          s1 = Math.max(s1, t);
+        }
+        s0 = Math.max(0, s0);
+        s1 = Math.min(len, s1);
+        px = ox0 + ux * s0 + nx * 0.8 * H;
+        py = oy0 + uy * s0 + ny * 0.8 * H;
+        span = s1 - s0;
       }
-      s0 = Math.max(0, s0);
-      s1 = Math.min(len, s1);
-      if (!(s1 > s0)) continue;
-      const px = q[0] + ux * s0 + nx * 0.8 * H, py = q[1] + uy * s0 + ny * 0.8 * H;
-      const [ox, oy] = toPdf(px, py), [ax, ay] = toPdf(px + ux, py + uy), [bx, by] = toPdf(px - nx, py - ny);
+      if (!(span > 0)) continue;
+      const [ox, oy] = toPdf(px, py), [ax, ay] = toPdf(px + dx, py + dy), [bx, by] = toPdf(px - ex, py - ey);
       const tm = [(ax - ox) * H, (ay - oy) * H, (bx - ox) * H, (by - oy) * H, ox, oy].map(num).join(' ');
-      ops += `${num((100 * (s1 - s0)) / (n * H))} Tz ${tm} Tm ${hex} Tj\n`;
+      const start = level ? px : (px - nx * 0.8 * H - ox0) * ux + (py - ny * 0.8 * H - oy0) * uy;
+      placed.push({ start, end: start + span, op: `${num((100 * span) / (n * H))} Tz ${tm} Tm ${hex} Tj` });
     }
+    placed.forEach((p, i) => {
+      ops += p.op;
+      const next = placed[i + 1];
+      if (next) ops += ` ${num(Math.max(1, (100 * (next.start - p.end)) / H))} Tz <0020> Tj`;
+      ops += '\n';
+    });
   }
   return ops && `BT 3 Tr ${font} 1 Tf\n${ops}ET\n`;
 }

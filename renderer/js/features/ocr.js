@@ -16,19 +16,20 @@ import { writeOcrLayer } from '../ocrlayer.js';
 // is that result minus the words under layers added since (lasso, erase, heal,
 // text edits), computed from page.layers, so undo/redo (which restore
 // page.layers) bring the words back, and tab switches keep them (it's the page).
-const store = new WeakMap(); // page -> { raw, base: Set(layer), hadText, view, viewLayers }
+// It's an own property (page._ocr), so Save's frozen page copies (app.js
+// frozenDoc, Object.assign) carry it, with their own layers.
+// page._ocr = { raw, base: Set(layer), hadText, view, viewLayers }
+const store = { get: (p) => p._ocr, has: (p) => !!p._ocr, set: (p, r) => (p._ocr = r) };
 Object.defineProperty(Page.prototype, 'ocr', {
   configurable: true,
   get() {
-    const r = store.get(this);
-    return r && viewOf(this, r);
+    return this._ocr && viewOf(this, this._ocr);
   },
   set(v) {
-    if (v) store.set(this, { raw: v, base: new Set(this.layers), hadText: false });
-    else store.delete(this);
+    this._ocr = v ? { raw: v, base: new Set(this.layers), hadText: false } : undefined;
   },
 });
-export const ocrInfo = (page) => store.get(page);
+export const ocrInfo = (page) => page._ocr;
 
 function viewOf(page, r) {
   if (r.viewLayers !== page.layers) {
