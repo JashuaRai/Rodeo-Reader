@@ -3,7 +3,7 @@
 // stamp is found again after reopening only once the text writer can tag
 // its own content (planned after the branches merge).
 import { FONT_CHOICES, familyStyle } from '../fonts.js';
-import { withBox, objectBounds } from '../render.js';
+import { withBox, objectBounds, paintBounds } from '../render.js';
 import { uid } from '../model.js';
 
 export const SLOTS = ['tl', 'tc', 'tr', 'bl', 'bc', 'br'];
@@ -114,7 +114,12 @@ export function buildSet(doc, s, set, only = null, annots = null) {
         return;
       }
       const t = { ...o, tag: { kind: 'hf', set, slot } };
-      if (annots?.get(page)?.some((a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)) {
+      // what Save flattens against is the stamp's painted area (paintBounds:
+      // its box plus a third of a line, snapped out to whole pixels at 450
+      // dpi, under 0.2 pt): that, and 3 pt more to be safe
+      const pb = paintBounds(t), e = 3 / (page.ptPerUnit || 1);
+      const q = { x: pb.x - e, y: pb.y - e, w: pb.w + 2 * e, h: pb.h + 2 * e };
+      if (annots?.get(page)?.some((a) => a.x < q.x + q.w && q.x < a.x + a.w && a.y < q.y + q.h && q.y < a.y + a.h)) {
         if (blocked.at(-1) !== i) blocked.push(i);
         (out.blockedObjs ||= new Map()).set(page, [...(out.blockedObjs.get(page) || []), t]);
         continue;
