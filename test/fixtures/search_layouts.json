@@ -190,5 +190,196 @@
     1
    ]
   ]
+ },
+ {
+  "name": "lab table, right-aligned column with ragged starts",
+  "find": [
+   [
+    "was collected",
+    1
+   ],
+   [
+    "stayed within",
+    1
+   ],
+   [
+    "increased after",
+    1
+   ],
+   [
+    "unchanged compared",
+    1
+   ],
+   [
+    "dropped with",
+    1
+   ],
+   [
+    "result repeat",
+    1
+   ],
+   [
+    "sample showed",
+    1
+   ],
+   [
+    "pending review",
+    1
+   ],
+   [
+    "arm after",
+    1
+   ],
+   [
+    "called to the charge nurse",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "sidebar line inside a body drawn in order",
+  "find": [
+   [
+    "patient walks",
+    1
+   ],
+   [
+    "morning with a therapist",
+    1
+   ],
+   [
+    "focuses on balance and safe transfers",
+    1
+   ],
+   [
+    "chairs. Until he can use",
+    1
+   ],
+   [
+    "help the nurse must observe",
+    1
+   ],
+   [
+    "evening team checks the call bell and places",
+    1
+   ],
+   [
+    "Contact the ward desk",
+    1
+   ],
+   [
+    "Additional instructions",
+    1
+   ],
+   [
+    "family plans to visit",
+    1
+   ],
+   [
+    "chairs. Until he can use the walker without help the nurse must observe each transfer. The evening team checks the call bell",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "values drawn before labels",
+  "find": [
+   [
+    "Ana Luz",
+    1
+   ],
+   [
+    "First name: Ana Luz",
+    1
+   ],
+   [
+    "Gomez Blake",
+    1
+   ],
+   [
+    "Last name: Gomez Blake",
+    1
+   ],
+   [
+    "North Ward",
+    1
+   ],
+   [
+    "Medical unit: North Ward",
+    1
+   ],
+   [
+    "Morgan Carter",
+    1
+   ],
+   [
+    "Care manager: Morgan Carter",
+    1
+   ],
+   [
+    "Soft solids",
+    1
+   ],
+   [
+    "Diet order: Soft solids",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "stepping: a wrap-only hit between two row-order hits",
+  "find": [
+   [
+    "alpha beta",
+    3
+   ]
+  ]
+ },
+ {
+  "name": "a letter-spaced word inside a sentence",
+  "find": [
+   [
+    "respiratory status",
+    1
+   ],
+   [
+    "check respiratory status",
+    1
+   ],
+   [
+    "RESPIRATORY",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "right-aligned and centred columns with wrapped cells",
+  "find": [
+   [
+    "heart rate steady",
+    1
+   ],
+   [
+    "pressure trending down",
+    1
+   ],
+   [
+    "mild swelling noted",
+    1
+   ],
+   [
+    "oxygen weaned off",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "a long passage crossing two joins",
+  "find": [
+   [
+    "The resident walked twice in the hallway this morning with standby assistance and a front wheeled walker, rested in the lounge for twenty minutes, then returned to the room without shortness of breath and asked for a second blanket before lunch was served at noon in the dining room near the nurses",
+    1
+   ]
+  ]
  }
 ]

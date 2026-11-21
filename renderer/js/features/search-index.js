@@ -175,7 +175,8 @@ function objQuad(o, lay, li, ri, xa, xb) {
 //    everything on one line and every wrap of single-column text (indents,
 //    hanging indents, justified text, lists, signature blocks);
 // 2. column order (only on pages that have columns): lines split at column
-//    boundaries, each column read top to bottom. Column boundaries come from
+//    boundaries; each part continues on the nearest part below it that
+//    overlaps it (a column or a table cell, read top to bottom). Column boundaries come from
 //    the page: x positions where parts of two or more lines start after white
 //    space, and gaps much wider than the line's word spacing. This finds the
 //    wraps inside a column of a multi-column page and inside a table cell;
@@ -225,49 +226,23 @@ export function readingOrders(raw) {
     cols.push(...columns);
   }
   for (const v of vertical) (rows.push(v), (rank[v[0][0].i] = r++));
-  // Column order and content order repeat row order's text inside every run
-  // they share with it; what they add is where they join text row order
-  // doesn't. So only a window around each such join is kept (about 30
-  // characters of whole items on each side), or the whole order when that's
-  // smaller.
-  const len = (x) => raw.str[x.i].length;
-  const windowed = (seq) => {
-    // seq: lines of { i, space }; joins: between consecutive entries not adjacent in row order
-    const flat = [];
-    seq.forEach((line, li) => line.forEach((x, k) => flat.push({ ...x, wrap: li > 0 && k === 0 })));
-    const blocks = [];
-    let full = 0, win = 0;
-    for (const x of flat) full += len(x);
-    for (let k = 1; k < flat.length; k++) {
-      if (rank[flat[k].i] === rank[flat[k - 1].i] + 1) continue;
-      let a = k - 1, b = k, ca = len(flat[a]), cb = len(flat[b]);
-      while (a > 0 && ca < 30) ca += len(flat[--a]);
-      while (b < flat.length - 1 && cb < 30) cb += len(flat[++b]);
-      const lines = [];
-      for (let j = a; j <= b; j++) {
-        const x = flat[j];
-        if (j === a || x.wrap || (j === k && lineOf[x.i] !== lineOf[flat[j - 1].i])) lines.push([{ i: x.i, space: false }]);
-        else lines[lines.length - 1].push({ i: x.i, space: x.space });
-      }
-      blocks.push(lines);
-      win += ca + cb;
-    }
-    return win < full ? blocks : [seq];
-  };
-  const extra = [];
-  for (const col of cols) extra.push(...windowed(col));
+  // the alternate orders are kept whole, so a query of any length can run
+  // through their joins (most of their text repeats row order's; matches on
+  // the same glyphs count once)
+  const extra = [...cols];
   // 3. content order: the PDF's own drawing order (what pdftotext-style tools
   // read); a new visual line is a wrap
   const content = [];
-  let prev = -1, line = null;
+  let prev = -1, line = null, sameOrder = true;
   for (let i = 0; i < raw.n; i++) {
     if (lineOf[i] < 0) continue;
+    if (prev >= 0 && rank[i] !== rank[prev] + 1) sameOrder = false;
     if (!line || lineOf[i] !== lineOf[prev]) content.push((line = []));
     const gap = line.length ? gapAlong(raw, prev, i) : 0;
     line.push({ i, space: line.length > 0 && (gap > 0.15 * emOf(raw, i) || !!(raw.flags[prev] & 4)) });
     prev = i;
   }
-  extra.push(...windowed(content));
+  if (!sameOrder) extra.push(content);
   return { rows, extra, rank, ncols: cols.length };
 }
 // gap along the baseline from the end of item p to the start of item i
@@ -317,60 +292,74 @@ function layoutGroup(raw, f, idx) {
   const spaceBefore = (L, k) => k > 0 && L.gaps[k - 1] > L.letter + 0.15 * L.items[k].size;
   // (and where pdf.js ended a line after the previous item: at least a word break)
   const asRow = (L, from = 0, to = L.items.length) => L.items.slice(from, to).map((x, j) => ({ i: x.i, space: j > 0 && (spaceBefore(L, from + j) || !!(raw.flags[L.items[from + j - 1].i] & 4)) }));
-  // column boundaries: starts after white space recurring on two or more lines
-  const starts = [];
-  // (white space wider than the line's own word spacing: a word placed after an ordinary space is no column)
+  // column gutters: vertical bands of white space that two or more lines share
+  // (inside a gap wider than the line's own word spacing). Left-, right- and
+  // centre-aligned columns all leave one, whatever their edges look like.
   const wide = (L, k) => L.gaps[k - 1] > Math.max(0.5 * L.size, 1.8 * L.ws);
-  for (const L of lines) L.items.forEach((x, k) => k && wide(L, k) && starts.push({ a: x.a, size: x.size, L }));
-  starts.sort((x, y) => x.a - y.a);
-  const bounds = [];
-  for (let k = 0; k < starts.length; ) {
-    let j = k;
-    const ls = new Set([starts[k].L]);
-    while (j + 1 < starts.length && starts[j + 1].a - starts[k].a < 0.3 * starts[k].size) ls.add(starts[++j].L);
-    if (ls.size >= 2) bounds.push(median(starts.slice(k, j + 1).map((x) => x.a)));
-    k = j + 1;
+  const ev = [];
+  for (const L of lines) {
+    let end = -Infinity;
+    L.items.forEach((x, k) => {
+      if (k && wide(L, k)) ev.push([end, 1], [x.a, -1]);
+      end = Math.max(end, x.e);
+    });
   }
-  const isBound = (x) => bounds.some((b) => Math.abs(b - x.a) < 0.3 * x.size);
-  // segments: cut at a boundary (with white space before it) or a gap much wider than the word spacing
+  ev.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const gutters = [];
+  let depth = 0, from = 0;
+  for (const [x, d] of ev) {
+    if (d > 0 && ++depth === 2) from = x;
+    if (d < 0 && depth-- === 2 && x > from) gutters.push([from, x]);
+  }
+  const inGutter = (g0, g1) => gutters.some(([u, v]) => g0 < v && g1 > u);
+  // segments: cut at a gap that crosses a gutter, or one much wider than the word spacing
   const segs = [];
   let cut = false;
-  for (const L of lines) {
-    let from = 0;
+  lines.forEach((L, li) => {
+    let at = 0, end = -Infinity;
     L.items.forEach((x, k) => {
-      if (!k) return;
-      const gp = L.gaps[k - 1];
-      if ((wide(L, k) && isBound(x)) || gp > Math.max(0.6 * L.size, 2.5 * L.ws)) {
-        segs.push({ L, a0: L.items[from].a, items: asRow(L, from, k) });
-        from = k;
-        cut = true;
+      if (k) {
+        const gp = L.gaps[k - 1];
+        if ((wide(L, k) && inGutter(end, x.a)) || gp > Math.max(0.6 * L.size, 2.5 * L.ws)) {
+          segs.push({ li, a0: L.items[at].a, a1: end, size: L.size, items: asRow(L, at, k) });
+          at = k;
+          cut = true;
+        }
       }
+      end = Math.max(end, x.e);
     });
-    segs.push({ L, a0: L.items[from].a, items: asRow(L, from) });
-  }
+    segs.push({ li, a0: L.items[at].a, a1: end, size: L.size, items: asRow(L, at) });
+  });
   const columns = [];
   if (cut) {
-    // a segment belongs to the column whose boundary it starts at (or right of); read top to bottom
-    const edges = [-Infinity, ...bounds];
-    const colOf = (sg) => {
-      let c = 0;
-      for (let k = 1; k < edges.length; k++) if (sg.a0 >= edges[k] - 0.3 * sg.L.size) c = k;
-      return c;
-    };
-    const byCol = new Map();
-    for (const sg of segs) {
-      const c = colOf(sg);
-      if (!byCol.has(c)) byCol.set(c, []);
-      byCol.get(c).push(sg.items);
+    // a column: each segment continues on the nearest segment below it (within
+    // four lines' height) that overlaps it, read top to bottom
+    const below = new Map(), above = new Set();
+    for (const S of segs) {
+      let best = null;
+      for (const T of segs) {
+        if (T.li <= S.li || above.has(T) || T.a0 >= S.a1 || T.a1 <= S.a0) continue;
+        const dc = lines[T.li].top - lines[S.li].top;
+        if (dc > 4 * S.size) continue;
+        if (!best || T.li < best.li) best = T;
+      }
+      if (best) below.set(S, best), above.add(best);
     }
-    for (const c of [...byCol.keys()].sort((x, y) => x - y)) columns.push(byCol.get(c));
+    for (const S of segs) {
+      if (above.has(S)) continue;
+      const chain = [S.items];
+      for (let T = below.get(S); T; T = below.get(T)) chain.push(T.items);
+      columns.push(chain);
+    }
   }
   return { lines: lines.map((L) => asRow(L)), columns };
 }
 
 // Runs of four or more single letters with spaces between ("R E S P I R A T O
-// R Y": letter spacing pdf.js read as words), also indexed joined up.
-const SPACED = /(?:\p{L}\p{M}* ){3,}\p{L}\p{M}*/gu;
+// R Y": letter spacing pdf.js read as words), also indexed joined up, within
+// their own run only (it starts and ends at a word boundary) and in their
+// line's context ("Check RESPIRATORY status").
+const SPACED = /(?<![\p{L}\p{M}])(?:\p{L}\p{M}* ){3,}\p{L}\p{M}*(?![\p{L}\p{M}])/gu;
 
 // ---------- one page's entry ----------
 // Blocks: the PDF's own text in its two reading orders (readingOrders()), one
@@ -410,13 +399,20 @@ export function buildEntry(page, raw) {
   };
   for (const lines of orders.rows) emit(lines);
   for (const lines of orders.extra) emit(lines);
-  // letter-spaced runs, joined
-  for (let i = 0; i < nItems; i++) {
-    for (const m of raw.str[i].matchAll(SPACED)) {
-      const a0 = m.index, a1 = m.index + m[0].length;
-      b.add(raw.str[i], i, skipOf(i), (k) => k < a0 || k >= a1 || raw.str[i][k] === ' ');
-      b.bound();
+  // letter-spaced runs, joined, with the rest of their row line around them
+  for (const lines of orders.rows) for (const line of lines) {
+    const runs = new Map(); // item -> [a0, a1, ...] spans of spaced runs
+    for (const { i } of line) for (const m of raw.str[i].matchAll(SPACED)) {
+      if (!runs.has(i)) runs.set(i, []);
+      runs.get(i).push(m.index, m.index + m[0].length);
     }
+    if (!runs.size) continue;
+    for (const { i, space } of line) {
+      if (space) b.space(-1, 0, 0);
+      const r = runs.get(i);
+      b.add(raw.str[i], i, skipOf(i), r && ((k) => raw.str[i][k] === ' ' && r.some((_, j) => j % 2 === 0 && k > r[j] && k < r[j + 1])));
+    }
+    b.bound();
   }
   if (page.ocr) for (let i = 0; i < nItems; i++) if (raw.str[i].trim() && !skipOf(i)) itemBoxes.push(bboxOf(itemQuad(raw, i)));
   // 2. text objects; any object's textSpans

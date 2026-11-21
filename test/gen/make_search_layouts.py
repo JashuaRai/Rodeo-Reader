@@ -1,8 +1,10 @@
 """Layouts the audit packets have, for search (reportlab). Usage:
 test/.venv/bin/python test/gen/make_search_layouts.py
 
-Ported from the round-3 review's independent layouts (layouts.py), plus the
-round-2 review's page rebuilt from its text positions. Writes
+Ported from the round-3 review's independent layouts (layouts.py), the
+round-2 review's page rebuilt from its text positions, and the round-4
+review's layouts (lab table, sidebar, values first, stepping, letter spacing),
+plus right-aligned and centred wrapped cells and a long passage across two joins. Writes
 test/fixtures/search_layouts.pdf and search_layouts.json: per page its name
 and the phrases that must be found there (count), as the reviewer listed them;
 phrases that would join two cells or fields are left out: they may match.
@@ -196,6 +198,100 @@ for x, top, s in [(72, 94, 'Left column concludes'), (310, 94, 'Right column con
 row(72, H2 - 380.8 - 11, 'ABCDEFGH', size=14)
 row(152.6, H2 - 380.8 - 11, 'IJKLMNOPQRSTUVWXYZ', size=14)
 c.showPage()
+
+# ---------- the round-4 review's layouts ----------
+c.setPageSize((612, 792))
+start('lab table, right-aligned column with ragged starts',
+    ('was collected', 1), ('stayed within', 1), ('increased after', 1), ('unchanged compared', 1), ('dropped with', 1),
+    ('result repeat', 1), ('sample showed', 1), ('pending review', 1), ('arm after', 1), ('called to the charge nurse', 1))
+c.setFont('Helvetica', 10)
+row(72, 744, 'Chemical analysis', size=10)
+for x in (65, 301, 530):
+    c.line(x, 738, x, 480)
+for i, ((a, b), (d, e)) in enumerate(zip(
+    [('Sodium sample was', 'collected before breakfast'), ('Potassium value stayed', 'within the reference interval'), ('Creatinine increased', 'after the procedure'), ('Albumin was unchanged', 'compared with last week'), ('Glucose level dropped', 'with fasting')],
+    [('Borderline result', 'repeat in one week'), ('Prior sample', 'showed clotting'), ('Final result pending', 'review by clinical team'), ('Drawn from right arm', 'after fluids'), ('Urgent result called', 'to the charge nurse')])):
+    y = 720 - 45 * i
+    c.line(65, y + 12, 530, y + 12)
+    for j, (left, right) in enumerate(((a, d), (b, e))):
+        yy = y - 12 * j
+        row(72, yy, left, size=10)
+        c.drawRightString(520, yy, right)
+c.showPage()
+
+start('sidebar line inside a body drawn in order',
+    ('patient walks', 1), ('morning with a therapist', 1), ('focuses on balance and safe transfers', 1), ('chairs. Until he can use', 1),
+    ('help the nurse must observe', 1), ('evening team checks the call bell and places', 1), ('Contact the ward desk', 1),
+    ('Additional instructions', 1), ('family plans to visit', 1),
+    ('chairs. Until he can use the walker without help the nurse must observe each transfer. The evening team checks the call bell', 1))
+body = ['On weekdays the patient walks in the morning', 'with a therapist or an aide from the ward.', 'The first session focuses on balance',
+        'and safe transfers between chairs.', 'Until he can use the walker without help', 'the nurse must observe each transfer.',
+        'The evening team checks the call bell', 'and places it near his right hand.', 'Additional instructions are in the file.',
+        'The family plans to visit each Wednesday.']
+for i, s in enumerate(body):
+    row(65, 730 - i * 14, s)
+row(420, 730 - 4 * 14, 'Contact the ward desk')
+c.showPage()
+
+start('values drawn before labels', *[(q, 1) for k, v in [('First name:', 'Ana Luz'), ('Last name:', 'Gomez Blake'), ('Medical unit:', 'North Ward'), ('Care manager:', 'Morgan Carter'), ('Diet order:', 'Soft solids')] for q in (v, k + ' ' + v)])
+pairs = [('First name:', 'Ana Luz'), ('Last name:', 'Gomez Blake'), ('Medical unit:', 'North Ward'), ('Care manager:', 'Morgan Carter'), ('Diet order:', 'Soft solids')]
+for i, (_, v) in reversed(list(enumerate(pairs))):
+    row(200, 734 - 25 * i, v, size=10)
+for i, (k, _) in enumerate(pairs):
+    row(72, 734 - 25 * i, k, size=10)
+c.showPage()
+
+start('stepping: a wrap-only hit between two row-order hits', ('alpha beta', 3))
+for x, y, s in [(72, 740, 'alpha beta FIRST'), (72, 716, 'Left alpha'), (300, 716, 'Right heading'), (72, 704, 'beta middle'), (300, 704, 'Right continuation'), (72, 680, 'alpha beta LAST')]:
+    row(x, y, s, size=10)
+c.showPage()
+
+start('a letter-spaced word inside a sentence',
+    ('respiratory status', 1), ('check respiratory status', 1), ('RESPIRATORY', 1))
+tx = c.beginText(60, 700)
+tx.setFont('Helvetica', 11)
+tx.textOut('Check ')
+tx.setCharSpace(4)
+tx.textOut('RESPIRATORY')
+tx.setCharSpace(0)
+tx.textOut(' status')
+c.drawText(tx)
+c.showPage()
+
+# right-aligned and centred table columns whose cells wrap (no shared left edges)
+start('right-aligned and centred columns with wrapped cells',
+    ('heart rate steady', 1), ('pressure trending down', 1), ('mild swelling noted', 1), ('oxygen weaned off', 1))
+cells = [('Vitals', 'heart rate', 'steady overnight', 'Monitor', 'pressure trending', 'down today'),
+         ('Skin', 'mild swelling', 'noted on ankle', 'Breathing', 'oxygen weaned', 'off this morning')]
+for i, (lab, r1, r2, lab2, c1, c2) in enumerate(cells):
+    y = 700 - 50 * i
+    row(60, y, lab, size=10)
+    c.setFont('Helvetica', 10)
+    c.drawRightString(300, y, r1)
+    c.drawRightString(300, y - 12, r2)
+    c.drawCentredString(450, y, c1)
+    c.drawCentredString(450, y - 12, c2)
+c.showPage()
+
+# a long passage crossing two joins (two sidebar lines interrupt the body's rows)
+LONG = ('The resident walked twice in the hallway this morning with standby assistance and a front wheeled walker, '
+        'rested in the lounge for twenty minutes, then returned to the room without shortness of breath and asked '
+        'for a second blanket before lunch was served at noon in the dining room near the nurses station.')
+start('a long passage crossing two joins', (LONG[:300].rsplit(' ', 1)[0], 1))
+words, lines, cur = LONG.split(), [], ''
+for w in words:
+    if cur and stringWidth(cur + ' ' + w, 'Helvetica', 11) > 300:
+        lines.append(cur)
+        cur = w
+    else:
+        cur = (cur + ' ' + w).strip()
+lines.append(cur)
+for i, s in enumerate(lines):
+    row(65, 730 - i * 14, s)
+row(420, 730 - 2 * 14, 'Call bell in reach')
+row(420, 730 - 5 * 14, 'Fall risk: high')
+c.showPage()
+
 c.save()
 
 # only what must be found (counts >= 1); the reviewer's 0s were joins across cells or fields
