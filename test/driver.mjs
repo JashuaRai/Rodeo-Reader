@@ -9,7 +9,8 @@ mkdirSync(OUT, { recursive: true });
 
 // tests never share the real app's profile (zoom, signatures, window state),
 // and each checkout has its own (TMP is per repo root)
-export async function launch(file, { userData = TMP + 'profile', timeout = 30000 } = {}) {
+// dpr: render as a display with that pixel ratio (the perf probes use 2, like a Retina screen)
+export async function launch(file, { userData = TMP + 'profile', timeout = 30000, dpr = 0 } = {}) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   if (!process.env.LS_VISIBLE) env.LS_HIDDEN = '1'; // run in the background unless asked
@@ -28,7 +29,11 @@ export async function launch(file, { userData = TMP + 'profile', timeout = 30000
   win.on('console', (m) => { if (m.type() !== 'debug') logs.push(`[${m.type()}] ${m.text()}`); });
   win.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}\n${e.stack}`));
   await win.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
-  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10, null, { timeout });
+  // hidden windows report a pixel ratio of 1 whatever the screen; emulate one
+  if (dpr) await (await win.context().newCDPSession(win)).send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: dpr, mobile: false });
+  // painted, and the raster analysis that tools rely on (work scale) has run
+  // (polled on a timer: animation frames come seldom in a hidden window, ~4 s apart at times)
+  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10 && (window.__ls.current?._infoDone || window.__ls.current?.source.type !== 'pdf'), null, { timeout, polling: 50 });
   await win.waitForTimeout(800);
   const t = makeHelpers(app, win, logs, proc);
   return t;
@@ -42,7 +47,15 @@ function makeHelpers(app, win, logs, proc) {
       await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000 });
       await win.waitForTimeout(ms);
     },
-    pt: (page, x, y) => win.evaluate(([p, x, y]) => window.__ls.toClient(p, x, y), [page, x, y]),
+    // page views outside the render window have no layers: bring the page there first
+    pt: (page, x, y) => win.evaluate(async ([p, x, y]) => {
+      const a = window.__ls, pg = a.doc.pages[p], v = a.views.get(pg);
+      if (v && !v.visible) {
+        a.scrollToPage(pg, false);
+        for (let i = 0; i < 500 && !(v.visible && v.paintedAt); i++) await new Promise((r) => setTimeout(r, 10));
+      }
+      return a.toClient(p, x, y);
+    }, [page, x, y]),
     async tool(name) { await win.evaluate((n) => window.__ls.setTool(n), name); },
     async move(page, x, y) { const c = await t.pt(page, x, y); await win.mouse.move(c.x, c.y); },
     async click(page, x, y, mods = []) {

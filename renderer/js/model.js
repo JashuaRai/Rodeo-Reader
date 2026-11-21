@@ -164,13 +164,41 @@ export class History {
   }
   // Drop the oldest checkpoints once the canvases only they keep alive pass the
   // budget. The newest checkpoint always stays, so the last edit can be undone.
+  // A cheap upper bound comes first: the bytes of every canvas the document has
+  // shown since the last full count (only arrays not seen before are looked at).
+  // Nothing can be over budget while that bound isn't, so the full count (pages
+  // times checkpoints) only runs near the budget.
+  // (undo and redo add the state they move into the redo / undo stacks too: it
+  // may never have been current at a checkpoint)
+  track() {
+    if (this.bound == null) return;
+    const add = (c) => {
+      if (c?.width && !this.seenCanvas.has(c)) this.seenCanvas.add(c), (this.bound += c.width * c.height * 4);
+    };
+    for (const p of this.doc.pages) {
+      add(p.source.canvas);
+      for (const arr of [p.layers, p.objects]) {
+        if (this.seenArr.has(arr)) continue;
+        this.seenArr.add(arr);
+        for (const x of arr) add(x.canvas), add(x.orig);
+      }
+    }
+  }
   trim(budget = HISTORY_BYTES) {
+    this.track();
+    if (this.bound != null && this.bound <= budget) return;
     const seen = new Set(), arrays = new Set();
-    let bytes = 0;
+    let bytes = 0, total = 0;
     const count = (c, free) => {
       if (!c?.width || seen.has(c)) return;
       seen.add(c);
+      total += c.width * c.height * 4;
       if (free) bytes += c.width * c.height * 4;
+    };
+    const done = () => {
+      this.bound = total;
+      this.seenCanvas = new WeakSet(seen);
+      this.seenArr = new WeakSet(arrays);
     };
     const visit = (p, layers, objects, free) => {
       count(p.source.canvas, free);
@@ -184,8 +212,9 @@ export class History {
     for (let i = this.undoStack.length - 1; i >= 0; i--) {
       const s = this.undoStack[i];
       for (const x of [s, ...(s.redo || [])]) for (const [p, l, o] of x.states) visit(p, l, o, true);
-      if (bytes > budget && i < this.undoStack.length - 1) return void this.undoStack.splice(0, i + 1);
+      if (bytes > budget && i < this.undoStack.length - 1) return void (this.undoStack.splice(0, i + 1), done());
     }
+    done();
   }
   // Roll back to the last checkpoint and forget it (cancelled / no-op edits).
   revertLast() {
@@ -199,6 +228,7 @@ export class History {
   }
   undo() {
     if (!this.undoStack.length) return false;
+    this.track();
     const cur = this.snap();
     cur.id = this.stateId;
     this.redoStack.push(cur);
@@ -210,6 +240,7 @@ export class History {
   }
   redo() {
     if (!this.redoStack.length) return false;
+    this.track();
     const cur = this.snap();
     cur.id = this.stateId;
     cur.redo = null;

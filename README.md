@@ -36,4 +36,5 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 - A form field widget with no appearance stream gets one generated (with its /DA font if that's a standard font, else Helvetica) when it's painted into a page, so it can differ slightly from a viewer's own rendering. Check boxes and radio buttons keep their state names; a widget that still can't be painted becomes a second widget of its field.
 - Images whose ICC profile can't be embedded with their pixels (gray PNGs, mismatched profiles) are saved as the colors the app shows (sRGB, 8 bit).
 - Horizontally scaled PDF text (`Tz`) is edited at normal width.
+- JPEG images are decoded with pdf.js's own decoder (as in Firefox), on screen and for every edit. On colour JPEGs with 4:2:0 chroma (most colour scans) it blends colour edges slightly differently from libjpeg, Preview and Acrobat (up to about 100/255 in single pixels right at a colour edge): pieces moved off such an edge and Export Flattened PDF carry those pixels. Untouched images are saved as they were.
 - Saving an Office document produces a PDF, not a .docx.

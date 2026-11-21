@@ -97,6 +97,8 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   renderer keydown path when the user is not typing in an input or the text editor.
   `Mod` is ⌘ (or Ctrl). Letters, digits and punctuation match the physical key, so ⌥
   combos work. Don't bind the same combo in both `menu` and `keys`, or it runs twice.
+  The plain tool letters (`v l m w b t s h`) belong to the tools: registering one of
+  them, in `keys` or as a single-key `menu` accelerator, throws.
 - `css: true` loads `renderer/js/features/<id>.css`.
 - `on: { event: (ctx, ...args) => ... }` and `init(ctx)`, which runs once after the app is
   ready. A feature registered later (from a test) is installed right away.
@@ -125,7 +127,7 @@ function or object, by reference.
 
 | name | what |
 | --- | --- |
-| `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView), `tabs`, `history`, `tool`, `sel`, `selObj` |
+| `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView, see "Page views"), `tabs`, `history`, `tool`, `sel`, `selObj`; `pageSelection()` (sidebar-selected pages in document order, or the current page), `goToPage(n)` (1-based) |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
 | `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command. Refused while a dialog is open or a drag is live (see Dialogs and Drags) |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
@@ -134,7 +136,7 @@ function or object, by reference.
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
 | `toast(msg, ms)` / `fail(err)` | messages |
 | `withTabLock(fn)` | work bound to the current file; tab switches wait for it |
-| `refresh(page)` / `refreshAll()` | recompose one page / rebuild every view after an edit |
+| `refresh(page)` / `refreshAll()` | recompose one page / after an edit that may touch any page: views follow `doc.pages`, boxes follow rotations, the views on screen recompose (cheap on 1000 pages) |
 | `scrollToPage(page, smooth = true)` | scroll there and make it current |
 | `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
 | `askText(message, value, password)` | text prompt, resolves the string (OK, Enter) or null (Cancel, Escape) |
@@ -143,7 +145,7 @@ function or object, by reference.
 | `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
 | `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
 | `renderPanel()` | redraw the right-hand panel |
-| `redrawOverlays(page?)` | redraw the overlay of one page view, or all |
+| `redrawOverlays(page?)` | redraw the overlay of one page view, or of every visible one |
 | `addOverlayPainter(fn)` | see below, returns a remove function |
 | `addSidebarTab(def)` / `showSidebarTab(id)` | see below |
 | `on(event, fn)` | subscribe, returns an unsubscribe function |
@@ -211,13 +213,13 @@ await ctx.mutate(() => {
 | `doc-open` | doc | a file finished opening in a tab |
 | `doc-close` | doc | its tab was closed |
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
-| `page-current` | page | the current page changed (scrolling, Go to Page, tab switch) |
-| `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt) |
+| `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
+| `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt). Only for a real change: undo/redo of an object edit restores a new array with the same pages in the same order and fires nothing |
 | `history` | none | a checkpoint was taken (`history.push()`, **before** the edit changes anything), or an undo, redo or rollback (`revertLast`) restored a checkpoint (**after** the restore) |
 | `page-edited` | page, doc | this page's `objects` or `layers` changed since you were last told: look at the page now (details below) |
 | `saved` | doc, path | the checkpoint frozen for the write is on disk at `path` |
-| `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px) |
-| `zoom` | zoom | the zoom changed (setting the same zoom again fires nothing; a tab switch fires it) |
+| `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
+| `zoom` | zoom | the zoom on screen changed: setting the same zoom again fires nothing, and a tab switch fires it only when the new tab shows another zoom than the old one |
 | `sidebar-tab` | id | a sidebar tab was shown |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
@@ -282,7 +284,7 @@ file is being written keeps the tab dirty.
 ## Overlay painters
 
 `ctx.addOverlayPainter(fn)`, with `fn(g, page, view)` called at the end of
-`PageView.drawOverlay` for every visible page view.
+`PageView.drawOverlay` for every visible (mounted) page view.
 
 - `g` is the overlay canvas 2D context, transformed so **one unit is one page unit**:
   the same units as `page.width` / `page.height`, object `x/y/w/h`, and
@@ -307,9 +309,63 @@ file is being written keeps the tab dirty.
   (without painters, pages with nothing to show free theirs). Off-screen views
   are released and repainted when they come back.
 
+## Page views (big documents)
+
+Every page of the active document has a `PageView` in `app.views`, but only the
+views inside the render window (viewport plus 600 px, `view.visible`) are mounted
+(`view.mounted`): their layers (`base`, `objs`, `overlay`, `handles`) are in the DOM
+and hold bitmaps. The others are empty boxes of the right size. So:
+
+- Don't keep references to `view.base` / `view.overlay` pixels of a page that isn't
+  visible; listen to `view-visible` and draw then. `ctx.redrawOverlays()` only
+  touches visible views.
+- `view.paintedAt` is the `performance.now()` of the view's last paint (0 when
+  released). Tests wait on it.
+- Positions come from the layout model (`pageRect`, `viewFromPoint`): page sizes stacked
+  in the `#pages` column. Use `window.__ls.toClient` / `ctx.unitsToClient` rather than a
+  page box's `getBoundingClientRect()`: a far page's box is a spacer or out of the DOM.
+- Page boxes and thumbnails sit in groups of 8 (`.page-chunk`, `.thumb-chunk`). Only
+  the groups within about a screen of what is shown (and any group holding a page with
+  work in progress, or the current page) are in the DOM; the others are replaced by
+  spacers of the same size, and only boxes in the DOM are observed. So a page's
+  `view.el` (and its thumbnail's element) may be out of the document:
+  `ctx.scrollToPage` brings it in. Don't count `#thumbs .thumb` to get the page count,
+  and don't read a far page's position from its box. In a group the browser still
+  skips (`content-visibility: auto`), a page box can report a stale position right
+  after its group comes in; `offsetTop` is relative to the group.
+- Each tab keeps its views while in the background; switching tabs re-attaches them.
+- Renders run one at a time, nearest the middle of the viewport first. The raster
+  analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after
+  it paints, and on demand: tools await it on pointer down.
+- Thumbnails exist for every page, but only those near the visible part of the
+  sidebar hold pixels.
+- A page with work in progress is pinned: its view keeps its layers and bitmaps
+  outside the render window while a text edit is open or loading on it, it holds
+  the pixel selection, a drag uses it, or a click on it waits for its analysis.
+
+### pdf.js page holds (`pdfengine.js`)
+
+pdf.js keeps a page's decoded images and operator lists until `cleanup()`, and a
+`PDFPageProxy` can be shared by two tabs (Extract). Code that needs a page's
+decoded objects to stay while it works holds the proxy:
+
+```js
+import { holdPage, withPage } from './pdfengine.js';
+const release = holdPage(page.pdfPage); try { /* ... */ } finally { release(); }
+await withPage(page.pdfPage, () => readSomething(page)); // the same
+```
+
+The page is cleaned up when the last hold is released, once pdf.js has no render
+or operator list in flight for it (otherwise it retries). Shown views, `rasterInfo`
+and thumbnail renders hold. Save/export, OCR, search text extraction and the text
+model should hold a page while they wait on its objects, and must not call
+`pdfPage.cleanup()` themselves: release the hold instead, so pages read in bulk
+(OCR of a page range) are freed as soon as each is done. `pageHeld(pp)` tells
+whether anyone holds it.
+
 ## Sidebar tabs
 
-`ctx.addSidebarTab({ id, title, icon, render(el) })` returns the pane element.
+`ctx.addSidebarTab({ id, title, icon, render(el), minWidth })` returns the pane element.
 
 - The thumbnails (`#thumbs`, id `thumbs`) stay the default tab. Until a second tab
   is added there is no strip and the sidebar looks as it always did.
@@ -318,8 +374,13 @@ file is being written keeps the tab dirty.
   Without one, the button shows `title`.
 - `render(el)` is called each time the tab is shown. `ctx.showSidebarTab(id)` shows
   one from code (for example, search shows its results tab on ⌘F).
-- The sidebar is 132 px wide. A feature that needs it wider sets
-  `#sidebar { width: ... }` in its CSS while its tab is shown.
+- The user sets the sidebar width by dragging its right edge (132 px by default,
+  remembered; double-click the edge for the default). A tab that needs more room
+  passes `minWidth` (px): while it is shown the sidebar is at least that wide
+  (`--side-min` on `#main`), and back at the user's width when another tab shows.
+- The thumbnails tab is also the page organizer: click selects, Shift-click a range,
+  Cmd-click toggles; dragging moves the selection; the context menu and the Page
+  menu act on `app.pageSelection()`.
 
 ## Pages
 
@@ -359,8 +420,9 @@ Every path that changes the active tab, the tab or page list, or a history:
 | closing a window, quitting | main waits while the renderer reports `busy` (an edit queued or running), then decides with the state it leaves | at the decision, after the edits | "a window close while an edit runs waits", s29_quit_save |
 | a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | at its turn | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
 | page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | the current page at the command | "on a page that a queued Delete Page removed", "queued edits for a removed page are skipped", s24_page_queue |
-| thumbnail drag reorder | in the queue | the pages at the drop | s24_page_queue |
-| Insert Pages from File | in the queue, after the page current when the file was chosen | after the file dialog, before loading | s8_misc |
+| thumbnail drag reorder (`movePagesTo`), sidebar actions on a page selection (`pagesOp`: rotate, delete) | in the queue, owned by the tab they were asked in (taken before any wait for a loading text click) | the pages at the drop / the selection at the command | s24_page_queue, p113_organize |
+| Insert Pages from File | in the queue, owned by the tab it was asked in; the files are read into a staging list and the pages and their sources go in together in one undo step (a failed or skipped insert destroys the staged readers) | the target page at the command (the right-clicked selection, else the current page) | s8_misc, p113_organize |
+| Extract to New Tab | built and added in the queue, owned by the tab it was asked in; comes forward like an opened file (`untilFree`, `activate(t, isFree)`) | the selection at the command | p113_organize ("a dialog opens while it waits") |
 | undo, redo | in the queue | at its turn (the history itself) | "undo", "redo" checks |
 | a cancelled drag's restore | in the queue (no owner; it checks its own tab) | the drag's snapshot | "after the cancel" loop |
 | lift, erase, remove brush | in the queue, owned by their page | the selection / stroke at the user's action | opCheck block, "two fast strokes both landed" |
@@ -430,8 +492,16 @@ Rules for every live drag:
   (the hand tool, space, the middle button), commit none.
 
 **Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
-woken when the edit queue goes idle, when a drag ends, or when a dialog closes. There are no
-timers. A provisional drag waits for an idle queue. An external open waits for "no drag
+woken when the edit queue goes idle, when a drag ends, when a dialog closes, or when a page's
+raster analysis (its work scale, `rasterInfo`) arrives. There are no timers. Analysis runs for
+pages as they show or are hovered (idle slices, nearest first), so a tool rarely meets a page
+without it; when one does:
+
+- a provisional drag waits for it as it waits for an idle queue (the same waiter);
+- a pure drag starts at once and its release awaits it before it reads the work scale;
+- a click that needs it (the wand) runs when it arrives, for its own gesture only: a newer
+  pointer-down, a real tool change, a tab switch or a dialog opening drops it (`whenAnalyzed`);
+- a text click starts type-ahead at once; keys typed while it waits are kept. A provisional drag waits for an idle queue. An external open waits for "no drag
 and no dialog" twice: before it loads the file, and again at the moment its tab would come
 forward. Escape, the pointer coming up, or a dialog opening drops a waiting drag and its
 waiter.

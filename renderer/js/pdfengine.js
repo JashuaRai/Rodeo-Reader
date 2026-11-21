@@ -6,8 +6,14 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 
-export async function openPdf(bytes) {
+// One JPEG decoder for every document the app opens: pdf.js's own (as in
+// Firefox). The browser's (WebCodecs ImageDecoder) is closer to libjpeg at
+// colour edges of 4:2:0 JPEGs, but keeps ~0.6 GB of native memory per pass over
+// a scan packet that nothing gives back, and screen and edit pixels must come
+// from the same decoder (a lifted piece left in place changes nothing). p118.
+export async function openPdf(bytes, { password } = {}) {
   return pdfjsLib.getDocument({
+    ...(password != null ? { password } : {}),
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
     cMapPacked: true,
@@ -16,7 +22,57 @@ export async function openPdf(bytes) {
     fontExtraProperties: true,
     isEvalSupported: false,
     enableXfa: false,
+    isImageDecoderSupported: false,
   }).promise;
+}
+
+// ---------- page holds ----------
+// pdf.js keeps a page's decoded images and operator lists until cleanup(). Every
+// user of a PDFPageProxy that needs them to stay (an on-screen view in any tab,
+// raster analysis, a thumbnail render; save/export, OCR, text extraction and the
+// text model when they wait on decoded objects) holds the proxy while it works:
+//   const release = holdPage(pp); try { ... } finally { release(); }
+// or withPage(pp, () => ...). Two tabs can share a proxy (extracted pages).
+// When the last hold is released the page is cleaned up, but only once pdf.js
+// has nothing in flight for it (a cleanup it has to defer would fire later,
+// under a newer holder); until then it is retried.
+const holds = new Map(); // pp -> count
+const cleanLater = new Set();
+let cleanTimer = 0;
+export function holdPage(pp) {
+  if (!pp) return () => {};
+  holds.set(pp, (holds.get(pp) || 0) + 1);
+  cleanLater.delete(pp);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = holds.get(pp) - 1;
+    if (n > 0) return void holds.set(pp, n);
+    holds.delete(pp);
+    tryClean(pp);
+  };
+}
+export async function withPage(pp, fn) {
+  const release = holdPage(pp);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+export const pageHeld = (pp) => holds.has(pp);
+function tryClean(pp) {
+  if (holds.has(pp) || pp.destroyed) return void cleanLater.delete(pp);
+  const busy = [...(pp._intentStates?.values() || [])].some((st) => st.renderTasks?.size || (st.operatorList && !st.operatorList.lastChunk));
+  if (!busy) {
+    cleanLater.delete(pp);
+    pp.cleanup();
+    return;
+  }
+  cleanLater.add(pp);
+  clearTimeout(cleanTimer);
+  cleanTimer = setTimeout(() => [...cleanLater].forEach(tryClean), 500);
 }
 
 // Viewport at 1 unit = 1 PDF point, honoring the page's own /Rotate.
@@ -55,9 +111,21 @@ const editDocs = new WeakMap();
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
+// The text-edit reader of a document goes when its last tab closes (app.js
+// forgetDoc), worker and all.
+export function dropEditDoc(pdf) {
+  const d = editDocs.get(pdf);
+  if (!d) return;
+  editDocs.delete(pdf);
+  d.then((x) => x.loadingTask.destroy()).catch(() => {});
+}
+// page holds of a closed document's pages (their proxies are destroyed)
+export function forgetPageHolds(pps) {
+  for (const pp of pps) holds.delete(pp), cleanLater.delete(pp);
+}
 export async function editPage(page) {
   const pdf = page.source.pdf;
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes));
+  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { password: pdf._lsPassword }));
   const doc2 = await editDocs.get(pdf);
   return doc2.getPage(page.index + 1);
 }

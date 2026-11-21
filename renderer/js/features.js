@@ -60,6 +60,8 @@ function on(event, fn) {
 }
 
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
+// the built-in single-letter tool keys (app.js TOOL_KEYS) stay the tools' (check refuses them)
+const TOOL_LETTERS = new Set(['v', 'l', 'm', 'w', 'b', 't', 's', 'h']);
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
 const menuItems = [];
@@ -76,6 +78,8 @@ function check(def) {
     if (m.separatorBefore != null && typeof m.separatorBefore !== 'boolean') throw new Error(`feature ${def.id}: separatorBefore must be true or false on "${m.label}"`);
   }
   for (const combo of Object.keys(def.keys || {})) if (!parseAccel(combo)) throw new Error(`feature ${def.id}: unsupported key "${combo}"`);
+  const bareKeys = [...Object.keys(def.keys || {}), ...(def.menu || []).map((m) => m.accelerator).filter((a) => a != null)];
+  for (const k of bareKeys) if (TOOL_LETTERS.has(parseAccel(k).combo)) throw new Error(`feature ${def.id}: key ${k} is a tool key`);
 }
 
 function install(def) {
@@ -131,7 +135,7 @@ export function startFeatures(c) {
 // #thumbs is the default tab. The strip appears once a second tab is added.
 const sideTabs = [];
 let activeSide = 'thumbs';
-function addSidebarTab({ id, title, icon, render }) {
+function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
   if (!sideTabs.length) {
     const thumbs = document.getElementById('thumbs');
     const bar = document.createElement('div');
@@ -149,7 +153,7 @@ function addSidebarTab({ id, title, icon, render }) {
   pane.dataset.side = id;
   pane.hidden = true;
   document.getElementById('sidebar').appendChild(pane);
-  const t = { id, title, icon, el: pane, render };
+  const t = { id, title, icon, el: pane, render, minWidth };
   sideTabs.push(t);
   tabButton(t);
   return pane;
@@ -171,6 +175,8 @@ function showSidebarTab(id) {
   activeSide = id;
   for (const x of sideTabs) x.el.hidden = x !== t;
   for (const b of document.querySelectorAll('#side-strip .side-tab')) b.classList.toggle('active', b.dataset.side === id);
+  // the sidebar is at least as wide as the shown tab asks (app.js owns the width)
+  document.getElementById('main')?.style.setProperty('--side-min', (t.minWidth || 0) + 'px');
   t.render?.(t.el);
   emit('sidebar-tab', id);
 }
