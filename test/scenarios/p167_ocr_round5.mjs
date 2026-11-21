@@ -17,6 +17,8 @@
 // skewed scan, measured inside their turned boxes; 7.3 overlapping painted boxes once
 // Round 8: 8.1 a narrow letter erased whole at 30 degrees; 8.2 a painted TJ's gap hides
 // nothing; 8.3 combining accents pair; 8.4 the second pdf.js reader closes
+// Round 9: 9.1 space characters and character spacing paint nothing; 9.2 kept pieces
+// pair once (a piece joined into a matched word is used up)
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -152,6 +154,16 @@ page(im, b'BT /F1 24 Tf 1 0 0 1 72 492 Tm [(A) -6000 (B)] TJ ET\\n')
 im, d, b18 = scan([('CAFÉ RÉSUMÉ', 72, 200, 20, (0,0,0))])
 F2=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica,Encoding=pikepdf.Dictionary(Type=pikepdf.Name.Encoding,Differences=[128, pikepdf.Name.acutecomb]))
 page(im, vec('KEPTHEAD', 72, 60) + b'BT 3 Tr /F2 20 Tf 1 0 0 1 72 592 Tm (CAFE\\200) Tj 1 0 0 1 150 592 Tm (RE\\200SUME\\200) Tj ET\\n')
+out.pages[-1].Resources.Font.F2=F2
+# round 9
+# 19, 20: painted A and B with the gap made of space characters (19) or of character spacing (20); a scanned PAID between
+im, d, b19 = scan([('PAID', 130, 300, 24, (0,0,0))])
+page(im, b'BT /F1 24 Tf 1 0 0 1 72 492 Tm (A' + b' ' * 22 + b'B) Tj ET\\n')
+page(im, b'BT /F1 24 Tf 140 Tc 1 0 0 1 72 492 Tm (AB) Tj ET\\n')
+# 21: DEPART printed with its accent and a separate PART below; the kept layer has only
+#     the decomposed DEPART (an acute as its own glyph)
+im, d, b21 = scan([('DÉPART', 72, 200, 20, (0,0,0)), ('PART', 120, 226, 20, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + b'BT 3 Tr /F2 20 Tf 1 0 0 1 72 592 Tm (DE\\200PART) Tj ET\\n')
 out.pages[-1].Resources.Font.F2=F2
 out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const t = await launch(f);
@@ -335,6 +347,24 @@ out.save(sys.argv[1]); print(json.dumps(g))`, f);
     const c = (w) => t18.split(w).length - 1 + t18.split(w.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).length - 1 - (w === w.normalize('NFD').replace(/[\u0300-\u036f]/g, '') ? t18.split(w).length - 1 : 0);
     console.log(`8.3 ${name}: CAFÉ x${c('CAFÉ')}, RÉSUMÉ x${c('RÉSUMÉ')} (accents or not)`);
     if (c('CAFÉ') !== 1 || c('RÉSUMÉ') !== 1) fails.push(`8.3: ${name}: a kept word with combining accents and its recognized twin both written`);
+  }
+  // round 9: 9.1 space characters and character spacing paint nothing (pages 19, 20);
+  // 9.2 a kept piece used up by the joined word it is part of (page 21)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[18], window.__ls.doc.pages[19]])).promise);
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[20]], { redo: true })).promise);
+  const s9 = `${TMP}p167_9.pdf`, f9 = `${TMP}p167_9_flat.pdf`;
+  await t.save(s9);
+  await t.save(f9, true);
+  for (const [i, how] of [[18, 'space characters'], [19, 'character spacing']]) {
+    const w = await ws(i);
+    console.log(`9.1 PAID in a gap of ${how}: page.ocr ${JSON.stringify(w)}, saved ${txt(s9, i + 1).includes('PAID')}, flattened ${txt(f9, i + 1).includes('PAID')}`);
+    if (!w.includes('PAID') || !txt(s9, i + 1).includes('PAID') || !txt(f9, i + 1).includes('PAID')) fails.push(`9.1: a gap of ${how} hid the scanned PAID`);
+  }
+  for (const [file, name] of [[s9, 'saved'], [f9, 'flattened']]) {
+    const t21 = txt(file, 21).normalize('NFC').toUpperCase(), toks = t21.split(/\s+/);
+    const dep = toks.filter((x) => x === 'DÉPART' || x === 'DEPART').length, part = toks.filter((x) => x === 'PART').length;
+    console.log(`9.2 ${name}: DÉPART x${dep}, separate PART x${part}`);
+    if (dep !== 1 || part !== 1) fails.push(`9.2: ${name}: a kept piece of DÉPART also cancelled the separate PART (DÉPART x${dep}, PART x${part})`);
   }
   if (t.errors().length) fails.push(...t.errors());
   await t.close();

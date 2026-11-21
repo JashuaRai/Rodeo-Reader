@@ -5,7 +5,7 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, acquireEdit, fontObject, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
@@ -57,11 +57,23 @@ async function realBoxes(page, visible) {
   try {
     // (textOpBoxes reads the page through the exporter's second pdf.js reader: one opened
     // for this is closed when the run settles or its document closes, dropReaders)
-    if (!hasEditDoc(page.source.pdf)) opened.add(page.source.pdf);
+    const pdf = page.source.pdf, mine = !hasEditDoc(pdf);
+    if (mine) opened.add(pdf);
+    const boxes = await textOpBoxes(page);
+    // (each glyph's own width, and whether it's a space, from the same operator list)
+    const { p2, release } = await acquireEdit(page);
+    let ol;
+    try {
+      ol = await p2.getOperatorList();
+    } finally {
+      release();
+    }
+    // (its document closed while this read: dropReaders found nothing open yet)
+    if (mine && !opened.has(pdf)) dropEditDoc(pdf);
     const out = [];
-    for (const b of await textOpBoxes(page)) {
+    for (const b of boxes) {
       if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
-      const g = glyphRects(b);
+      const g = glyphRects(b, ol.argsArray[b.op]?.[0], fontObject(p2, b.font));
       if (g) out.push(...g);
       else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
     }
@@ -88,14 +100,16 @@ const opened = new Set(); // pdf.js documents whose second reader recognition op
 function dropReaders(pdfs = [...opened]) {
   for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
 }
-// Each glyph's box of text op `b` (its advance, from the font's descent to its ascent,
-// through the op's text space; the gaps a TJ array's numbers make are no glyph), or null
-// when pdf.js gave no per-glyph advances.
-// ponytail: the same boxes as exporter.js glyphBoxes ('full'), which it doesn't export
-function glyphRects(b) {
+// Each painted glyph's box of text op `b` (its own width, from the font's descent to its
+// ascent, through the op's text space; a TJ array's numbers, space glyphs and character
+// or word spacing move the pen and paint nothing), or null when pdf.js gave no per-glyph
+// advances. `els`: the op's glyph objects, `font` its font.
+// ponytail: as exporter.js glyphBoxes ('full'), which it doesn't export
+function glyphRects(b, els, font) {
   const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph;
   if (!parts || !glyph || !b.geo) return null;
   const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
+  const fm = font?.fontMatrix ? font.fontMatrix[0] * 1000 : 1;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
   let pen = 0;
@@ -103,7 +117,9 @@ function glyphRects(b) {
     const u0 = x + (pen / 1000) * fs * th;
     pen -= p;
     if (!glyph[k]) return;
-    const u1 = x + (pen / 1000) * fs * th;
+    const g = els?.[k];
+    if (g && (g.isSpace || (g.unicode != null && !g.unicode.trim()))) return;
+    const u1 = g?.width != null ? u0 + ((g.width * fm) / 1000) * fs * th : x + (pen / 1000) * fs * th;
     const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
@@ -381,19 +397,20 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   if (flat) {
     // (pieces that butt end to start on one baseline also count as the word they spell
     // together: the carried text can split a word at a combining accent)
-    const st = sourceText || [], joined = [];
+    // (each own word names the pieces it is made of: a match uses them all up)
+    const st = (sourceText || []).map((w, i) => ({ ...w, parts: [i] })), joined = [];
     for (let i = 0; i < st.length; i++) {
       let q = st[i].quad, text = st[i].text, j = i;
       while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) text += st[++j].text, (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
-      if (j > i) joined.push({ text, quad: q });
+      if (j > i) joined.push({ text, quad: q, parts: Array.from({ length: j - i + 1 }, (_, n) => i + n) });
     }
-    own = [...st, ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
+    own = [...st, ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: w.parts }));
     at = (x, y) => toPdf(x, y);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
     const srcLines = await sourceLines(page), src = srcLines.flatMap((l) => l.words);
     const gone = page.layers.length ? await stillShows(page, src, [], page.layers, { quads: srcLines.flatMap((l) => l.words.map(() => l.quad)) }) : [];
-    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2] }));
+    own = src.filter((_, n) => !gone[n]).map((b, n) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2], parts: [n] }));
     at = (x, y) => [x, y];
     release(page);
   }
@@ -414,7 +431,7 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   }
   pairs.sort((a, b) => a.d - b.d);
   const taken = new Set(), dup = new Set();
-  for (const { w, o } of pairs) if (!dup.has(w) && !taken.has(o)) dup.add(w), taken.add(o);
+  for (const { w, o } of pairs) if (!dup.has(w) && !o.parts.some((n) => taken.has(n))) dup.add(w), o.parts.forEach((n) => taken.add(n));
   return lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }));
 }
 // (letters only: canonically equal forms one (NFC), then case, accents and punctuation
