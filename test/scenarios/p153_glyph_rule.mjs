@@ -326,8 +326,8 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
   }
   // rows marked poppler (plain paper): where the word was, Poppler (288 dpi)
   // shows blank paper, not one pixel more than 24 levels off white (scan
-  // layouts; on patterned paper Poppler's own softer drawing of the scan
-  // leaves a faint outline around an erase, a known limit)
+  // layouts; on striped paper Poppler draws the stripes under an erase half
+  // a pixel off, a known limit)
   for (const a of rowsSpec.filter((r) => r.poppler)) for (let i = 1; i < 4; i++) {
     const png = TMP + `p153_${tag}_pop${i}`;
     execFileSync('pdftoppm', ['-r', '288', '-f', String(i + 1), '-l', String(i + 1), '-png', '-singlefile', out, png]);
