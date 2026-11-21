@@ -4,7 +4,9 @@
 // saved as a picture); editable (8) is, and the subset keeps fsType 8. The
 // flags are those of the font the edited text uses: in one file with both an
 // editable and a no-subsetting Carlito under the same name, each page's edit
-// follows its own font's flags.
+// follows its own font's flags; so does each line's edit on one page with
+// both fonts, also after a soft mask whose group draws text, and with a Tf
+// split between two content streams.
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
@@ -54,7 +56,51 @@ p.save(sys.argv[1])`, out, ...order.map(fixture)]);
   return out;
 }
 
+// one page: line 1 in the no-subsetting font, line 2 in the editable one
+// (same name), after a text-drawing soft mask or with line 1's Tf split
+function onePage(kind) {
+  const out = `${TMP}p148_one_${kind}.pdf`;
+  execFileSync(root + 'test/.venv/bin/python', ['-c', `import pikepdf,sys
+from pikepdf import Name,Array,Dictionary as D
+p=pikepdf.open(sys.argv[1]); q=pikepdf.open(sys.argv[2])
+pg=p.pages[0]
+pg.Resources.Font.F3=p.copy_foreign(q.pages[0].Resources.Font['/F2+0'])
+lines=b'BT /F2+0 14 Tf 1 0 0 1 72 700 Tm (Custom glyphs abcdefg here) Tj ET\\nBT /F3 14 Tf 1 0 0 1 72 620 Tm (Second editable font) Tj ET\\n'
+if sys.argv[4]=='mask':
+  form=p.make_stream(b'1 g BT /F1 14 Tf 400 740 Td (mask) Tj ET',Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,612,792]),Resources=D(Font=D(F1=pg.Resources.Font.F1)),Group=D(S=Name.Transparency,CS=Name.DeviceGray))
+  pg.Resources.ExtGState=D(GS=D(Type=Name.ExtGState,SMask=D(S=Name.Alpha,G=form)))
+  pg.obj.Contents=p.make_stream(b'q /GS gs 0 g 380 710 100 60 re f Q\\n'+lines)
+else:
+  pg.obj.Contents=Array([p.make_stream(b'BT /F2+0 14 T'),p.make_stream(lines[len(b'BT /F2+0 14 T'):])])
+p.save(sys.argv[3],min_version='1.4')`, fixture(0x100), fixture(8), out, kind]);
+  return out;
+}
+
 export default async ({ launch, OUT }) => {
+  for (const kind of ['mask', 'split']) {
+    const src = onePage(kind);
+    const t = await launch(src);
+    const flags = await t.eval(async () => {
+      const pg = window.__ls.doc.pages[0], { originalFontInfo } = await import('./js/fonts.js');
+      const items = (await pg.pdfPage.getTextContent()).items.filter((i) => /abcdefg|editable/.test(i.str));
+      return Promise.all(items.map(async (i) => [i.str.slice(0, 6), (await originalFontInfo(pg, i.fontName))?.fsType]));
+    });
+    console.log(kind, JSON.stringify(flags));
+    assert(JSON.stringify(flags.map((f) => f[1])) === '[256,8]', `${kind}: each line's font flags: ` + JSON.stringify(flags));
+    await t.tool('text');
+    await t.click(0, 110, 87);
+    assert(await t.selectText('abcdefg'), 'no abcdefg in the editor');
+    await t.type('gfedcba');
+    await t.key('Escape');
+    const out = `${OUT}p148_one_${kind}.pdf`;
+    await t.save(out);
+    await t.close();
+    qpdfCheck(out);
+    const info = pageInfo(out, 1);
+    const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || ''));
+    assert(!ours.length && info.images >= 1, `${kind}: the no-subsetting font was re-embedded: ` + JSON.stringify(Object.keys(info.fonts)));
+  }
+
   for (const order of [[0x100, 8], [8, 0x100]]) {
     const src = combined(order);
     for (const [i, fs] of order.entries()) {
