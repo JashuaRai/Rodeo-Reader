@@ -107,6 +107,17 @@ export default async ({ launch }) => {
   s1 = await state();
   assert(s1.objs === s0.objs && s1.x === 200 && s1.undo === s0.undo && !s1.drag && !(await t.eval(() => !!window.__ls.sel)), 'tool change while waiting: ' + JSON.stringify({ s0, s1 }));
 
+  // 4b. ⌘A waiting for the analysis, then a tab switch: no selection anywhere
+  await setup();
+  await t.eval(() => { window.__ls.setTool('marquee'); window.__ls.run('selectAll'); });
+  await t.eval(() => window.__ls.showTab(1));
+  await t.eval(() => window.__openGate());
+  await t.idle(300);
+  const selAll = await t.eval(() => ({ sel: !!window.__ls.sel, other: !!window.__ls.tabs[0].sel }));
+  assert(!selAll.sel && !selAll.other, 'select all across a tab switch: ' + JSON.stringify(selAll));
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(300);
+
   // 5. the rotation handle of an object at the top edge (outside the page box) rotates it
   await t.eval(() => window.__ls.setTool('move'));
   await t.eval(async () => {

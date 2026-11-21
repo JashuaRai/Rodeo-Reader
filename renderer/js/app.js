@@ -3142,8 +3142,12 @@ const commands = {
   },
   selectAll: async () => {
     if (!app.doc) return;
-    const page = app.current;
-    if (!page._infoDone) await rasterInfo(page);
+    const page = app.current, tab = activeTab;
+    if (!page._infoDone) {
+      await rasterInfo(page);
+      // another tab, page or document by now: the key press is dropped
+      if (activeTab !== tab || app.current !== page || !app.doc?.pages.includes(page)) return;
+    }
     const { W, H } = pageWork(page);
     if (!['lasso', 'marquee', 'wand'].includes(app.tool)) setTool('marquee');
     setSelection(page, maskFromRect(0, 0, W, H));
