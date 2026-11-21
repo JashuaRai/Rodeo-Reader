@@ -211,13 +211,26 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     if (!ls.length) return r;
     ls.sort((a, b) => a - b);
     const cut = ls[ls.length >> 1] - 80;
-    let a = -1, b = -1;
+    let a = -1, b = -1, left = Infinity, right = -Infinity;
     for (let y = y0; y < y1; y++) {
       let n = 0;
-      for (let x = x0; x < x1; x++) if (lum(y * W + x) < cut) n++;
+      for (let x = x0; x < x1; x++) if (lum(y * W + x) < cut) n++, (left = Math.min(left, x)), (right = Math.max(right, x));
       if (n >= 2) (a < 0 && (a = y)), (b = y + 1);
     }
-    return a < 0 || b - a < 3 ? r : [r[0], r[1], a, b];
+    // (only ink that reaches across the word is its strokes: a dark mark in a faint word isn't)
+    return a < 0 || b - a < 3 || right - left < 0.5 * (x1 - x0) ? r : [r[0], r[1], a, b];
+  };
+  // how far the edits inside box r reach along the word (x, or y for an upright one),
+  // as a share of its length
+  const span = (r, upright) => {
+    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
+    let lo = Infinity, hi = -Infinity;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
+      const t = upright ? y : x;
+      lo = Math.min(lo, t);
+      hi = Math.max(hi, t);
+    }
+    return hi < lo ? 0 : (hi - lo + 1) / Math.max(1, upright ? y1 - y0 : x1 - x0);
   };
   // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
   // cell's only; none of it is paper)
@@ -228,6 +241,10 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
   }
   const isText = (x, y) => (grid.get((y >> 6) * 1e5 + (x >> 6)) || []).some((r) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3]);
   return words.map((w) => {
+    // gone needs both: the edits reach across at least half the word (a speck erased
+    // in a faint word, its strokes too pale to count as ink, leaves it), and its ink is
+    // under them (a thin strike-through across it leaves it)
+    if (span(px(w), w.h > 1.5 * w.w && [...w.text].length > 1) < 0.5) return false;
     const r = inkRows(px(w));
     // (the word's real ink: what differs from the paper expected there, striped or plain)
     const ex = paperInk(area, r, isText).expected || null;
@@ -236,7 +253,7 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
 }
 
 // the line cut down to `words`: its quad keeps its angle, spanning only them
-function shrink(ln, words) {
+export function shrink(ln, words) {
   const q = ln.quad;
   const ux = q[2] - q[0], uy = q[3] - q[1], len = Math.hypot(ux, uy) || 1;
   const along = (x, y) => ((x - q[0]) * ux + (y - q[1]) * uy) / len;
