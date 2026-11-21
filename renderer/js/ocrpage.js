@@ -131,7 +131,7 @@ export async function exactView(page, R, layers = page.layers) {
 // judged on the result (the ink pixel still differs from that colour with the fresh
 // layers drawn over it), not on the layers' alpha alone: an erase that paints paper
 // over exactly the ink (a magic-wand mask, partly transparent once resampled) hides it,
-// and a layer that redraws the same ink (Whiten) doesn't.
+// and a layer that repaints the same ink doesn't.
 export async function inkHidden(page, boxes, base, fresh) {
   if (!boxes.length) return [];
   const pad = Math.max(2, Math.max(...boxes.map((b) => Math.min(b.w, b.h))) * 0.6);
