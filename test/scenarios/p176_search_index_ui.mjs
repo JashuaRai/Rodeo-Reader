@@ -55,21 +55,22 @@ export default async ({ launch }) => {
   }
 
   if (on(2)) {
-    // 2. erase the match: its highlight goes
-    assert((await find('Zebra')) === 1, 'Zebra');
+    // 2. a match removed by a change that repaints nothing itself (objects
+    // replaced, page-edited only): its highlight goes once the index sees it
+    await addText(0, 300, 500, 'Quetzal');
+    await t.eval(() => window.__ls.features.refresh(window.__ls.doc.pages[0]));
+    assert((await find('Quetzal')) === 1, 'Quetzal');
     await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
     await t.idle(300);
-    const lit = await pixel(0, 177.9, 117);
-    assert(lit[3] > 60, 'Zebra not highlighted: ' + lit);
-    await t.tool('marquee');
-    await t.drag(0, [[163, 110], [192, 123]]);
-    await t.key('Backspace');
-    await t.tool('move');
-    await t.idle(500);
-    const s = await state(), px = await pixel(0, 177.9, 117);
+    const at = await t.eval(() => { const q = window.__ls.search.quads(0)[0][0]; return [(q[0] + q[4]) / 2, (q[1] + q[5]) / 2]; });
+    const lit = await pixel(0, ...at);
+    assert(lit[3] > 60, 'Quetzal not highlighted: ' + lit);
+    await t.eval(() => { const p = window.__ls.doc.pages[0]; p.objects = p.objects.filter((o) => !o.lines?.[0]?.runs[0]?.text.includes('Quetzal')); });
+    await t.win.waitForTimeout(500);
+    const s = await state(), px = await pixel(0, ...at);
     console.log('2.', s.total, px);
-    assert(s.total === 0, 'erased Zebra still counted');
-    assert(px[3] === 0 || (px[0] !== 255 && px[1] < 180), 'the erased match is still highlighted: ' + px);
+    assert(s.total === 0, 'removed Quetzal still counted');
+    assert(px[3] === 0, 'the removed match is still highlighted: ' + px);
   }
 
   if (on(3)) {
@@ -153,7 +154,7 @@ export default async ({ launch }) => {
   await t.close();
 
   if (on(5)) {
-    // 5. a closed document is collected (search held its pages and bytes before)
+    // 5. a closed document, its pages and its bytes are collected
     const collected = async (useSearch) => {
       const u = await launch('test/fixtures/search_text.pdf');
       if (useSearch) {
@@ -164,7 +165,7 @@ export default async ({ launch }) => {
         await u.eval(() => window.__ls.search.step(1));
         await u.idle(300);
       }
-      await u.eval(() => { window.__wr = new WeakRef(window.__ls.doc); });
+      await u.eval(() => { const d = window.__ls.doc; window.__wr = [d, ...d.pages, d.pages[0].source.bytes].map((x) => new WeakRef(x)); });
       await u.eval(() => window.__ls.run('closeTab'));
       await u.idle(800);
       const cdp = await u.win.context().newCDPSession(u.win);
@@ -172,14 +173,18 @@ export default async ({ launch }) => {
         await cdp.send('HeapProfiler.collectGarbage');
         await u.win.waitForTimeout(200);
       }
-      const r = await u.eval(() => ({ gone: window.__wr.deref() === undefined, held: window.__ls.search.held() }));
+      const r = await u.eval(() => ({ gone: window.__wr.map((w) => w.deref() === undefined) /* doc, pages, bytes */, held: window.__ls.search.held?.() ?? {} }));
       await u.close();
       return r;
     };
     const control = await collected(false), withSearch = await collected(true);
     console.log('5. control', JSON.stringify(control), 'with search', JSON.stringify(withSearch));
     assert(!Object.values(withSearch.held).some(Boolean), 'search still holds state of the closed document: ' + JSON.stringify(withSearch.held));
-    assert(withSearch.gone || !control.gone, 'search keeps the closed document alive');
+    // the app itself may keep some of it for a while (its own caches): search
+    // must not keep anything the app lets go
+    const kept = control.gone.map((g, i) => g && !withSearch.gone[i]).map((k, i) => k && ['the document', ...Array(control.gone.length - 2).fill(0).map((_, j) => 'page ' + (j + 1)), 'its bytes'][i]).filter(Boolean);
+    assert(!kept.length, 'search keeps these of a closed document alive: ' + kept.join(', '));
+    assert(control.gone[0] && withSearch.gone[0], 'the closed document itself is not collected');
   }
   console.log('p176 ok');
 };

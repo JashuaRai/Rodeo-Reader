@@ -135,10 +135,12 @@ export default async ({ launch }) => {
     await t.eval(() => window.__ls.run('search.findReplace'));
     await t.win.fill('#find-q', 'patient');
     await t.win.fill('#find-r', 'NURSE');
+    // a fresh index: results start coming in, the index isn't complete yet
+    await t.eval(() => { window.__ls.search.reset(); window.__ls.search.setOptions({}); });
+    await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.total > 0 && !s.done; }, null, { timeout: 10000, polling: 5 });
     await t.eval(() => {
-      window.__ls.search.reset(); // a fresh index: Replace All has to wait for it
-      window.__ls.search.replaceAll('NURSE');
-      window.__ls.showTab(0); // the small document comes forward
+      window.__ls.search.replaceAll('NURSE'); // has to wait for the whole index
+      window.__ls.showTab(0); // the small document (it has 'patient' too) comes forward
     });
     await t.win.waitForTimeout(300);
     await t.idle(500);
