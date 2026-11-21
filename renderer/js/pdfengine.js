@@ -6,14 +6,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 
-// accurate: decode JPEGs with the browser's decoder (WebCodecs ImageDecoder),
-// within 1/255 of libjpeg; pdf.js's own decoder differs by up to ~100/255 at
-// colour edges of 4:2:0 JPEGs (p118). The accurate one keeps native memory that
-// neither GC, cleanup() nor destroying the document gives back (~2.5 MB per scan
-// page render; ~0.6 GB per pass over a 500-page scan packet), so the document on
-// screen uses pdf.js's decoder, and render.js renders the pixels that end up in
-// edits and exports from a separate accurate document (renderAccurate).
-export async function openPdf(bytes, { accurate = false, password } = {}) {
+// One JPEG decoder for every document the app opens: pdf.js's own (as in
+// Firefox). The browser's (WebCodecs ImageDecoder) is closer to libjpeg at
+// colour edges of 4:2:0 JPEGs, but keeps ~0.6 GB of native memory per pass over
+// a scan packet that nothing gives back, and screen and edit pixels must come
+// from the same decoder (a lifted piece left in place changes nothing). p118.
+export async function openPdf(bytes, { password } = {}) {
   return pdfjsLib.getDocument({
     ...(password != null ? { password } : {}),
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
@@ -24,7 +22,7 @@ export async function openPdf(bytes, { accurate = false, password } = {}) {
     fontExtraProperties: true,
     isEvalSupported: false,
     enableXfa: false,
-    isImageDecoderSupported: accurate,
+    isImageDecoderSupported: false,
   }).promise;
 }
 
@@ -115,8 +113,7 @@ const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
 export async function editPage(page) {
   const pdf = page.source.pdf;
-  // accurate: its renders (renderWithout) are combined with renderPristine pixels
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { accurate: true, password: pdf._lsPassword }));
+  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { password: pdf._lsPassword }));
   const doc2 = await editDocs.get(pdf);
   return doc2.getPage(page.index + 1);
 }

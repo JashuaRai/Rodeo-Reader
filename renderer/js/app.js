@@ -1209,7 +1209,7 @@ async function pdfPagesFrom(bytes, key) {
       const pw = await askText('This PDF is password protected. Enter the password:', '', true);
       if (pw == null) throw new Error('No password given.');
       pdf = await openPdf(bytes, { password: pw });
-      pdf._lsPassword = pw; // the accurate and edit documents (render.js, pdfengine.js) open the same bytes
+      pdf._lsPassword = pw; // the text-edit document (pdfengine.js editPage) opens the same bytes
     } else throw e;
   }
   // all page requests at once: the worker answers them back to back instead of

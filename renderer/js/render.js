@@ -1,6 +1,6 @@
 // Compositing: base page + patches + objects. Display, export and pixel tools
 // all go through these functions so what you see is what you save.
-import { renderRegion, baseViewport, OPS, Util, withPage, openPdf } from './pdfengine.js';
+import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { cssFont, measure, fontMetrics } from './fonts.js';
 
@@ -97,9 +97,8 @@ const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(i
 // scan, or tiles of one resolution) becomes its work scale and export
 // resolution, unless vector ink covers more than a tenth of it (a vector form
 // over a background image).
-// tests: `info` set to a promise holds every analysis until it settles;
-// `render(page)`, when set, is awaited before each accurate render (renderAccurate)
-export const testGates = { info: null, render: null };
+// tests: `info` set to a promise holds every analysis until it settles
+export const testGates = { info: null };
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (testGates.info) await testGates.info;
@@ -911,47 +910,10 @@ function textRaster(o) {
 const pristineLRU = [];
 const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina
 
-// Pixels that end up in edits and exports (work regions, lifted pieces, the
-// text model's renders, flattened pages) are decoded accurately (see openPdf):
-// from a second pdf.js document of the same bytes, opened on first use. Its
-// pages are cleaned up after each render, and the document (with its copy of
-// the bytes) is destroyed 15 s after its last use. What its JPEG decoder keeps
-// natively (~2.5 MB per scan page render) is not given back even then: that
-// cost is per page rendered for an edit or export, not per page viewed.
-const accurateDocs = new WeakMap(); // display PDFDocumentProxy -> { doc, users, timer }
-export async function renderAccurate(page, opts) {
-  const key = page.source.pdf;
-  let a = accurateDocs.get(key);
-  if (!a) accurateDocs.set(key, (a = { doc: null, users: 0, timer: 0 }));
-  a.users++;
-  clearTimeout(a.timer);
-  try {
-    a.doc ||= openPdf(page.source.bytes, { accurate: true, password: key._lsPassword });
-    const p2 = await (await a.doc).getPage(page.index + 1);
-    if (testGates.render) await testGates.render(page);
-    try {
-      return await renderRegion(p2, opts);
-    } finally {
-      p2.cleanup();
-    }
-  } finally {
-    if (--a.users === 0) {
-      a.timer = setTimeout(() => {
-        if (a.users || !a.doc) return;
-        const d = a.doc;
-        a.doc = null;
-        d.then((x) => x.loadingTask.destroy()).catch(() => {});
-      }, 15000);
-    }
-  }
-}
-export const accurateOpen = (page) => !!accurateDocs.get(page.source?.pdf)?.doc; // tests
-
 // Untouched page pixels at `scale`, uncached: the caller owns the canvas
 // (page views keep theirs and free it when the page leaves the screen).
-// accurate: from the accurate document (pixels for edits and exports).
-export async function renderFresh(page, scale, { accurate = false } = {}) {
-  if (page.source.type === 'pdf') return accurate ? renderAccurate(page, { scale }) : renderRegion(page.pdfPage, { scale });
+export async function renderFresh(page, scale) {
+  if (page.source.type === 'pdf') return renderRegion(page.pdfPage, { scale });
   const c = makeCanvas(page.width * scale, page.height * scale);
   const ctx = ctxOf(c);
   ctx.fillStyle = '#fff';
@@ -968,7 +930,7 @@ export function renderPristine(page, scale) {
   const key = scale.toFixed(4);
   let p = page._pristine.get(key);
   if (!p) {
-    p = renderFresh(page, scale, { accurate: true });
+    p = renderFresh(page, scale);
     page._pristine.set(key, p);
     pristineLRU.push([page, key]);
     while (pristineLRU.length > MAX_PRISTINE) {
@@ -1008,7 +970,7 @@ export async function renderComposite(page, scale, { objects = true, cache = tru
 // A unit rectangle of the page composite at any scale (renders only that area).
 export async function areaRegion(page, r, scale, { objects = false } = {}) {
   let c;
-  if (page.source.type === 'pdf') c = await renderAccurate(page, { scale, rect: r });
+  if (page.source.type === 'pdf') c = await renderRegion(page.pdfPage, { scale, rect: r });
   else {
     c = makeCanvas(r.w * scale, r.h * scale);
     const ctx = ctxOf(c);
