@@ -104,6 +104,29 @@ export default async ({ launch }) => {
   await t.win.waitForTimeout(500);
   await cdp.send('HeapProfiler.collectGarbage');
   assert(await t.eval(() => !window.__wr.deref()), 'the closed document was freed');
+
+  // review r2, item 4: a gap menu open when its tab closes goes with it, and so do the pages
+  await t.eval((f) => window.__ls.openPath(f), other);
+  await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 40);
+  await t.eval((f) => window.__ls.openPath(f), file);
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc?.pages.length === 12);
+  await t.idle(300);
+  await open(t);
+  await t.eval(() => (window.__o.scroller().scrollTop = 0));
+  const g3 = await t.eval(() => window.__o.gapPoint(3));
+  await t.win.mouse.move(g3.x - 30, g3.y);
+  await t.win.mouse.move(g3.x + 1, g3.y, { steps: 3 });
+  await t.win.waitForSelector('.org-plus:not([hidden])');
+  await t.win.click('.org-plus');
+  await t.win.waitForSelector('.org-menu');
+  await t.eval(() => (window.__wr2 = new WeakRef(window.__ls.doc)));
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(500);
+  assert(!(await t.eval(() => !!document.querySelector('.org-menu'))), 'the gap menu closed with its tab');
+  await cdp.send('HeapProfiler.collectGarbage');
+  await t.win.waitForTimeout(500);
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert(await t.eval(() => !window.__wr2.deref()), 'the closed tab\'s document was freed (the menu kept nothing)');
   const errs = t.errors();
   assert(!errs.length, 'errors: ' + errs.join('\n'));
 };
