@@ -18,7 +18,7 @@
 // was replaced but whose answer is held is settled as saved by the watchdog,
 // and the next queued command runs.
 import { symlinkSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, chmodSync } from 'node:fs';
-import { pdftext } from '../pdfcheck.mjs';
+import { py } from '../pdfcheck.mjs';
 import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -161,7 +161,11 @@ export default async ({ launch }) => {
   await w.eval(async () => { window.released = true; window.release(); await Promise.all([window.first, window.second, window.third]); window.__unhook(); });
   const order = await w.eval(() => window.calls.filter((c, i, a) => c !== a[i - 1]));
   console.log('order', JSON.stringify(order));
-  assert(JSON.stringify(order) === '["normal","flat"]' && !/Harborview/.test(pdftext(shared)), 'Save As and Export Flattened out of order: ' + JSON.stringify(order) + ' ' + JSON.stringify(pdftext(shared).slice(0, 40)));
+  // (the flattened file: its pages are pictures, no font but the invisible layer's)
+  const fonts = JSON.stringify(py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1])
+print(json.dumps(sorted(set(str(f.get('/BaseFont')) for pg in p.pages for f in (pg.Resources.get('/Font') or {}).values()))))`, shared));
+  assert(JSON.stringify(order) === '["normal","flat"]' && fonts === '["/LassoGlyphless"]', 'Save As and Export Flattened out of order: ' + JSON.stringify(order) + ' ' + fonts);
 
   // 7. a Save waiting in main for its destination (held by a chunked write)
   // is given up on: when the destination frees, it doesn't replace the file

@@ -362,8 +362,9 @@ async function accent({ launch, OUT }, rows) {
 async function typed({ launch, OUT }, rows) {
   const t = await launch('test/fixtures/word_letter.pdf');
   const cases = [['WI', 48, true, 0, 'W'], ['WWI', 26, true, -1.5, 'WW'], ['SMALL', 6, false, 0, 'SM']];
-  await t.eval(async (cases) => {
+  const baselines = await t.eval(async (cases) => {
     const pg = window.__ls.doc.pages[0];
+    const at = [];
     const { familyStyle } = await import('./js/fonts.js');
     const { newTextObject } = await import('./js/textmodel.js');
     const { layoutText, runWidth, withBox } = await import('./js/render.js');
@@ -381,17 +382,17 @@ async function typed({ launch, OUT }, rows) {
       g.fillStyle = 'white';
       g.fillRect(0, 0, 200, 200);
       window.__ls.addImageObject(c, runWidth(r) - runWidth({ ...r, text: keep }) + 4, size * 1.4, { page: pg, x: edge + 0.2, y: line.baseline - size * 1.1 });
+      at.push((pg.height - line.baseline) * pg.ptPerUnit);
     });
+    return at;
   }, cases);
   await t.idle();
   const out = OUT + 'p153_typed_flat.pdf';
   await t.save(out, true);
-  // (each case's line: its items, top to bottom as the cases were placed)
-  const lines = new Map();
-  for (const j of (await items(t, out, [1]))[0]) if (j[1] > 300) lines.set(Math.round(j[2]), (lines.get(Math.round(j[2])) || '') + j[0].replace(/\s/g, ''));
-  const byY = [...lines].sort((a, b) => b[0] - a[0]).map((l) => l[1]);
+  // (each case by its baseline: the page's own words are in the flattened text too)
+  const text = (await items(t, out, [1]))[0];
   for (const [k, [word, size, , , keep]] of cases.entries()) {
-    const got = byY[k] ?? '';
+    const got = text.filter((j) => j[1] >= 325 && Math.abs(j[2] - baselines[k]) < 2).map((j) => j[0].replace(/\s/g, '')).join('');
     rows.push(`${got === keep ? 'ok  ' : 'FAIL'} typed, flattened | ${size} pt ${word}, covered letters under an image: ${JSON.stringify(got)} (want ${JSON.stringify(keep)})`);
   }
   await t.close();

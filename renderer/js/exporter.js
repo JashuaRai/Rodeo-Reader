@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -159,22 +159,111 @@ function rotateCanvas(src, deg) {
   return c;
 }
 
-// A flattened page's text objects stay searchable: their invisible layer
-// over the picture, where the page shows them (glyphless font), with only the
-// characters still showing in it (objects placed over them hide them: see
-// showingChars). Returns pg.
+// A flattened page stays searchable: an invisible layer over the picture
+// (glyphless font) with the page's own text that still shows in it
+// (sourceWords) and its text objects' characters that still show
+// (showingChars), each where the page shows it. Returns { pg, words }: the
+// own text's words, with their quads in pg's PDF space, for hooks.
 async function flatTextLayer(out, st, pg, page) {
+  const own = await sourceWords(page).catch((e) => (console.debug('page text not carried:', e), []));
   const texts = page.objects.filter((o) => o.kind === 'text');
-  if (!texts.length) return pg;
+  if (!texts.length && !own.length) return { pg, words: [] };
   const font = glyphlessFont(out, st.fontCache);
   const name = String(pg.node.newFontDictionary('LsText', font.ref));
+  const toPdf = flatToPdf(page);
   let ops = '';
+  const words = [];
+  for (const w of own) {
+    const P = (x, y) => toPdf(x, y);
+    const [sx, sy] = P(...w.s), [ex, ey] = P(...w.e), [ux, uy] = P(w.s[0] + w.up[0], w.s[1] + w.up[1]);
+    const len = Math.hypot(ex - sx, ey - sy), size = Math.hypot(ux - sx, uy - sy);
+    const { hex, n } = font.encode(w.text);
+    if (!n || !size) continue;
+    const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
+    const tm = [dx * size, dy * size, vx * size, vy * size, sx, sy].map(num).join(' ');
+    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+    const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
+    words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
+  }
   for (const o of texts) {
     await st.breathe();
-    ops += textLayer(page, o, flatToPdf(page), font, name, await showingChars(page, o));
+    ops += textLayer(page, o, toPdf, font, name, await showingChars(page, o));
   }
   addContent(out, pg, 'q\n' + ops + 'Q\n');
-  return pg;
+  return { pg, words };
+}
+
+// The page's own text (printed, and any invisible layer it has) that still
+// shows on the finished flattened page, as words: a printed glyph must paint
+// something in the source's own render (not one its own fill already hides),
+// and no glyph may be gone under the pixel edits or the placed objects
+// (hiddenGlyphs). A word runs from its first glyph's baseline start to its
+// last glyph's end (that glyph's own advance, without character spacing),
+// through the glyph's whole matrix (forms included), in page units:
+// [{ text, s, e, up }] (up: one em up from s). An exact overprint (the same
+// text from the same start to the same end) is one word.
+async function sourceWords(page) {
+  if (page.source.type !== 'pdf') return [];
+  const boxes = (await textOpBoxes(page)).filter((b) => b.parts && !b.annot);
+  if (!boxes.length) return [];
+  const gone = await hiddenGlyphs(page, boxes, { objects: true });
+  const { p2, release } = await acquireEdit(page);
+  let ol;
+  try {
+    ol = await p2.getOperatorList();
+  } finally {
+    release();
+  }
+  // printed glyphs that paint something: the page against itself without text
+  const s = 2, R = { x: 0, y: 0, w: page.width, h: page.height };
+  const W = Math.round(R.w * s), H = Math.round(R.h * s);
+  const printed = new Set(boxes.filter((b) => ![3, 7].includes(b.tr)).map((b) => b.op));
+  let base = null, bare = null;
+  if (printed.size) {
+    base = pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: new Set() }), W, H);
+    bare = pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: printed }), W, H);
+  }
+  const paints = (g) => {
+    const x0 = Math.max(0, Math.floor(g.x0 * s)), x1 = Math.min(W, Math.ceil(g.x1 * s)), y0 = Math.max(0, Math.floor(g.y0 * s)), y1 = Math.min(H, Math.ceil(g.y1 * s));
+    let n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (inQuad(g.quad.map(([a, b]) => [a * s, b * s]), x + 0.5, y + 0.5) && maxDiff(base, bare, (y * W + x) * 4) > SAME && ++n >= 2) return true;
+    return false;
+  };
+  const words = [], seen = new Set();
+  for (const b of boxes) {
+    const els = ol.argsArray[b.op]?.[0];
+    if (!Array.isArray(els)) continue;
+    const core = glyphBoxes(b), hidden = gone.get(b);
+    const f = fontObject(p2, b.font), fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+    const { m, x, y, fs, th } = b.geo;
+    const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+    let word = null, pen = 0, j = 0;
+    const flush = () => {
+      if (word?.text.trim()) {
+        const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
+        if (!seen.has(key)) seen.add(key), words.push(word);
+      }
+      word = null;
+    };
+    b.parts.forEach((part, k) => {
+      const u0 = x + (pen / 1000) * fs * th;
+      pen -= part;
+      if (!b.glyph[k]) {
+        if (Math.abs(part) > 250) flush(); // (a wide gap in a TJ array: a new word)
+        return;
+      }
+      const g = els[k], box = core[j], show = !(hidden === true || (hidden && !hidden.keep[j]));
+      j++;
+      const ch = g?.unicode ?? '';
+      if (!show || !ch || /^\s+$/.test(ch) || (printed.has(b.op) && !paints(box))) return flush();
+      const u1 = u0 + (((g.width || 0) * fm) / 1000) * fs * th;
+      if (!word) word = { text: '', s: at(u0, y), up: [at(u0, y + fs)[0] - at(u0, y)[0], at(u0, y + fs)[1] - at(u0, y)[1]] };
+      word.text += ch;
+      word.e = at(u1, y);
+    });
+    flush();
+  }
+  return words;
 }
 
 // Which characters of text object `o` still show on the finished page, by
@@ -641,13 +730,19 @@ const pixelsOf = (c, W, H) => c.getContext('2d', { willReadFrequently: true }).g
 // The edited area of unit rect R of `page` at s px/unit: { R, s, W, H, base,
 // now, K }: the original render (`base`, rendered here unless given), the
 // page with its pixel layers over it, and K (1 = edited) per pixel.
-export async function editedArea(page, R, s, { base = null } = {}) {
+export async function editedArea(page, R, s, { base = null, objects = false } = {}) {
   const W = Math.max(1, Math.round(R.w * s)), H = Math.max(1, Math.round(R.h * s));
   base ??= pixelsOf(await renderWithout(page, { scale: s, rect: R, skip: new Set() }), W, H);
+  // (objects: the page's placed objects cover too, over the layers, as a
+  // flattened export paints them)
   const draw = (c) => {
     const g = c.getContext('2d', { willReadFrequently: true });
     g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
     drawLayers(g, page, s);
+    if (objects) {
+      g.scale(s, s);
+      for (const o of page.objects) drawObject(g, o, s);
+    }
     g.setTransform(1, 0, 0, 1, 0, 0);
     return g.getImageData(0, 0, W, H).data;
   };
@@ -817,14 +912,16 @@ function inQuad(q, x, y) {
   return true;
 }
 
-// Which glyphs of the page's text ops (textOpBoxes) its pixel layers hide:
-// Map op box -> true (all of it) or { keep } (a flag per glyph). Only glyphs
+// Which glyphs of the page's text ops (textOpBoxes) its pixel layers hide
+// (with `objects`, its placed objects too, as a flattened export paints
+// them): Map op box -> true (all of it) or { keep } (a flag per glyph of it,
+// in glyphBoxes order). Only glyphs
 // whose ink box touches a layer are looked at; printed ones are taken out in
 // a few passes of glyphs whose ink boxes don't overlap, one render of the
 // region per pass, so each one's ink is exactly what disappears.
-async function hiddenGlyphs(page, boxes) {
+export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   const out = new Map();
-  const L = page.layers.map((l) => [l.x, l.x + l.w, l.y, l.y + l.h]);
+  const L = [...page.layers, ...(objects ? page.objects.map(paintBounds) : [])].map((l) => [l.x, l.x + l.w, l.y, l.y + l.h]);
   const hit = (g) => L.some(([a, b, c, d]) => a < g.x1 && g.x0 < b && c < g.y1 && g.y0 < d);
   const ops = [];
   for (const b of boxes) {
@@ -843,7 +940,7 @@ async function hiddenGlyphs(page, boxes) {
   // (on the page's pixel grid at that scale, as layers are: none is resampled)
   const gx0 = Math.floor(R.x * s) / s, gy0 = Math.floor(R.y * s) / s;
   Object.assign(R, { x: gx0, y: gy0, w: Math.ceil((R.x + R.w) * s) / s - gx0, h: Math.ceil((R.y + R.h) * s) / s - gy0 });
-  const area = await editedArea(page, R, s);
+  const area = await editedArea(page, R, s, { objects });
   const { W, H, base } = area;
   const px = (g) => [Math.floor((g.x0 - R.x) * s), Math.ceil((g.x1 - R.x) * s), Math.floor((g.y0 - R.y) * s), Math.ceil((g.y1 - R.y) * s)];
   // printed glyphs: passes of non-overlapping ink boxes (greedy, on a grid)
@@ -1353,6 +1450,11 @@ function addContent(out, pg, ops) {
 //   sourceTextKept  true when the source page's own text operators are in pg's
 //             content (a copied PDF page); false for flattened pages, the
 //             raster fallback of an encrypted source, and image/blank pages
+//   sourceText  for a flattened page (and the raster fallback): the words of
+//             the page's own text Save wrote into its invisible layer, those
+//             still showing in its picture, [{ text, quad }] with quad the
+//             four corners [x, y] in pg's PDF space (baseline start, baseline
+//             end, then the top corners); null for other pages
 // pg has its own /Contents array and /Resources dictionary (not shared with
 // another page, even a second copy of the same source page), so adding to them
 // touches only this page. Returns a function that unregisters the hook.
@@ -2441,7 +2543,8 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     await st.breathe();
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      st.outPages.push({ pg: await flatTextLayer(out, st, await flatPage(out, page, dpi), page), page, kept: false, toPdf: flatToPdf(page) });
+      const f = await flatTextLayer(out, st, await flatPage(out, page, dpi), page);
+      st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -2449,7 +2552,8 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        st.outPages.push({ pg: await flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
+        const f = await flatTextLayer(out, st, await flatPage(out, page, 300), page);
+        st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
@@ -2555,12 +2659,12 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
   if (pageHooks.length) {
-    for (const { pg, page, kept, toPdf } of st.outPages) {
+    for (const { pg, page, kept, toPdf, sourceText = null } of st.outPages) {
       await st.breathe();
       // (balanced only when a hook writes to it: its output then starts from
       // the page's own starting state)
       const before = contentRefs(pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept }), onProgress?.();
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText }), onProgress?.();
       const after = contentRefs(pg);
       // (a hook that replaced the page's own streams has its own reasons: left as it made it)
       if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) balanceContent(out, pg, before);
