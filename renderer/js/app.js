@@ -1680,8 +1680,9 @@ async function closeTabNow(t) {
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   const inUse = new Set(tabs.flatMap((x) => x.doc?.sources.map((s) => s.pdf) || []));
-  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.(), dropEditDoc(src.pdf);
-  if (t.doc) forgetDoc(t.doc, t.history);
+  const destroyed = new Set();
+  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.(), dropEditDoc(src.pdf), destroyed.add(src.pdf);
+  if (t.doc) forgetDoc(t.doc, t.history, destroyed);
   return true;
 }
 function cycleTab(step) {
@@ -1694,11 +1695,12 @@ function cycleTab(step) {
 
 // A closed document leaves nothing behind that keeps its pages (and through
 // them its source bytes) alive: caches and queues that hold pages, page holds.
-function forgetDoc(doc, history) {
+function forgetDoc(doc, history, destroyed) {
   const pages = new Set(doc.pages);
   for (const st of [history?.undoStack || [], history?.redoStack || []]) for (const sn of st) for (const p of sn.pages || []) pages.add(p);
   forgetPages(pages);
-  forgetPageHolds([...pages].map((p) => p.pdfPage).filter(Boolean));
+  // proxy holds only of readers destroyed now: a proxy another tab shares keeps that tab's holds
+  forgetPageHolds([...pages].filter((p) => destroyed.has(p.source?.pdf)).map((p) => p.pdfPage).filter(Boolean));
   for (const p of pages) infoWant.delete(p);
   for (const t of [...thumbWant]) if (pages.has(t.page)) thumbWant.delete(t);
   for (const v of [...renderWant]) if (pages.has(v.page)) renderWant.delete(v);
