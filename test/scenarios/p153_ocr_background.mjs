@@ -47,10 +47,11 @@ export default async ({ launch }) => {
   // the page erased mid-run: its result (read before or after the erase) has no words in the erased block
   const inBlock = await t.eval(() => window.__ls.doc.pages[0].ocr?.lines.filter((l) => l.y + l.h / 2 > 300 && l.y + l.h / 2 < 340).length);
   if (inBlock) throw new Error('OCR words left under the erased block');
-  // failed pages can be read again (the rest are skipped as done)
+  // failed pages are read again (the rest are skipped as done)
   const again = await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages); await j.promise; return { ocred: j.ocred, skipped: j.skipped, failed: j.failed.length }; });
   console.log('second run:', JSON.stringify(again));
-  if (again.ocred !== res.failed.length || again.failed) throw new Error('retry of failed pages');
+  // (plus page 1 when it was read before the erase: pixels changed since, so it's read again)
+  if (again.ocred < res.failed.length || again.ocred > res.failed.length + 1 || again.failed) throw new Error('retry of failed pages');
   // Stop: a fresh run with redo stops promptly and leaves the status bar
   const stop = await t.eval(async () => {
     const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true });
