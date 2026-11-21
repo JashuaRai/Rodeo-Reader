@@ -558,8 +558,11 @@ export function textModelFor(app, page, opts = {}) {
 const WARM_KEEP = 6;
 const warmed = [];
 let warming = null;
-// A closed document's pages leave the warmed list (app.js forgetDoc).
+// A closed document's pages leave the warmed list (app.js forgetDoc), and a
+// warm-up still running for one of them doesn't put it back (integ)
+const forgotten = new WeakSet();
 export function forgetWarmed(pages) {
+  for (const p of pages) forgotten.add(p);
   for (let i = warmed.length - 1; i >= 0; i--) if (pages.has(warmed[i])) warmed.splice(i, 1);
 }
 export function warmText(app, page) {
@@ -570,6 +573,7 @@ export function warmText(app, page) {
       // the page's fonts, matched and loaded (the editor and patches use them)
       const fonts = new Set(m.lines.flatMap((l) => (l.runs || []).map((r) => r.font)).filter(Boolean));
       for (const f of fonts) await pdfFontStyle(page, f);
+      if (forgotten.has(page)) return;
       page._textWarmed = true;
       warmed.push(page);
       while (warmed.length > WARM_KEEP) {
