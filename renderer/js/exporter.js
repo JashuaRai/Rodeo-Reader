@@ -301,59 +301,141 @@ export function contentOps(s) {
     i = j;
     if (tok[0] === '/' || /^[+\-.\d]/.test(tok) || tok === 'true' || tok === 'false' || tok === 'null') continue;
     if (tok === 'BI') bi = i;
-    ops.push({ op: tok, start, end: i });
+    const op = { op: tok, start, end: i };
+    ops.push(op);
     start = -1;
-    if (tok === 'ID') i = inlineImageEnd(s, i, bi >= 0 ? s.slice(bi, i - 2) : '');
+    if (tok === 'ID') {
+      // image data read to its own end, or not at all: what follows can't
+      // be told apart from it, so reading stops there (ops.unreadable: the
+      // offset of that data; the ID operator says exact: false)
+      const k = inlineImageEnd(s, i, bi >= 0 ? s.slice(bi, i - 2) : '');
+      op.exact = k >= 0;
+      if (k < 0) {
+        ops.unreadable = i;
+        break;
+      }
+      i = k;
+    }
   }
   return ops;
 }
 
+// The keys of an inline image's dictionary (the text between BI and ID),
+// read as PDF tokens: comments, names with #xx escapes, numbers, booleans,
+// strings, arrays and nested dictionaries. Values: { name } for a name,
+// numbers, booleans, null, strings, arrays, and Maps for dictionaries.
+function inlineDict(src) {
+  let i = 0;
+  const n = src.length;
+  const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
+  const skip = () => {
+    for (;;) {
+      while (i < n && ws(src.charCodeAt(i))) i++;
+      if (src[i] !== '%') return;
+      while (i < n && src[i] !== '\n' && src[i] !== '\r') i++;
+    }
+  };
+  const regular = (c) => !ws(src.charCodeAt(c)) && !DELIMS.includes(src[c]);
+  const value = () => {
+    skip();
+    if (i >= n) return undefined;
+    const c = src[i];
+    if (c === '/') {
+      let j = i + 1;
+      while (j < n && regular(j)) j++;
+      const name = src.slice(i + 1, j).replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      i = j;
+      return { name };
+    }
+    if (src.startsWith('<<', i)) {
+      i += 2;
+      const m = new Map();
+      for (;;) {
+        skip();
+        if (i >= n) return m;
+        if (src.startsWith('>>', i)) return (i += 2), m;
+        const k = value();
+        if (!k?.name) return m;
+        m.set(k.name, value());
+      }
+    }
+    if (c === '[') {
+      i++;
+      const a = [];
+      for (;;) {
+        skip();
+        if (i >= n) return a;
+        if (src[i] === ']') return i++, a;
+        a.push(value());
+      }
+    }
+    if (c === '(') {
+      let d = 0, out = '';
+      for (; i < n; i++) {
+        if (src[i] === '\\') out += src[++i];
+        else if (src[i] === '(' && d++ === 0) continue;
+        else if (src[i] === ')' && --d === 0) { i++; break; }
+        else out += src[i];
+      }
+      return out;
+    }
+    if (c === '<') {
+      const j = src.indexOf('>', i);
+      const out = src.slice(i + 1, j < 0 ? n : j);
+      i = j < 0 ? n : j + 1;
+      return out;
+    }
+    let j = i;
+    while (j < n && regular(j)) j++;
+    if (j === i) j++;
+    const t = src.slice(i, j);
+    i = j;
+    return t === 'true' ? true : t === 'false' ? false : t === 'null' ? null : isNaN(+t) ? { op: t } : +t;
+  };
+  const out = new Map();
+  for (;;) {
+    skip();
+    if (i >= n) return out;
+    const k = value();
+    if (!k?.name) continue;
+    out.set(k.name, value());
+  }
+}
+
 // Where an inline image's data ends (the index of its EI), given the text
-// after BI and ID's end: the exact size of unfiltered data, the filter's own
-// end marker (DCT, ASCII85, ASCIIHex), else the first whitespace + EI that is
-// followed by text, not binary (as pdf.js decides).
-function inlineImageEnd(s, i, dict) {
+// after BI and ID's end: the exact size of unfiltered data, or the outermost
+// filter's own end marker (see filteredEnd); -1 when it can't be read to its
+// own end (damaged or truncated data, CCITT fax data, an unfiltered image
+// whose size can't be told): never a guess.
+function inlineImageEnd(s, i, src) {
   const n = s.length, start = i + 1; // (one white-space after ID)
   const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
-  const val = (...keys) => {
-    for (const k of keys) {
-      const m = new RegExp('/' + k + '(?![A-Za-z])\\s*(\\[[^\\]]*\\]|/[^\\s/\\[\\]()<>]+|[\\d.]+|true|false)').exec(dict);
-      if (m) return m[1];
-    }
-    return null;
-  };
+  const d = inlineDict(src);
+  const get = (...keys) => keys.map((k) => d.get(k)).find((v) => v !== undefined);
   const eiAfter = (k) => {
     while (k < n && ws(s.charCodeAt(k))) k++;
-    return s.startsWith('EI', k) ? k : -1;
+    return s.startsWith('EI', k) && (k + 2 >= n || ws(s.charCodeAt(k + 2)) || DELIMS.includes(s[k + 2])) ? k : -1;
   };
-  const filter = val('F', 'Filter');
+  let filter = get('F', 'Filter');
+  if (Array.isArray(filter)) filter = filter[0];
   if (!filter) {
-    const w = +val('W', 'Width'), h = +val('H', 'Height'), mask = val('IM', 'ImageMask') === 'true';
-    const bpc = mask ? 1 : +(val('BPC', 'BitsPerComponent') || 8);
-    const cs = val('CS', 'ColorSpace') || '';
-    const comps = mask ? 1 : /^\/(G|DeviceGray|CalGray)$/.test(cs) || /^\[\s*\/(I|Indexed)\b/.test(cs) ? 1 : /^\/(RGB|DeviceRGB|CalRGB)$/.test(cs) ? 3 : /^\/(CMYK|DeviceCMYK)$/.test(cs) ? 4 : 0;
-    if (w > 0 && h > 0 && bpc > 0 && comps) {
-      const k = eiAfter(start + Math.ceil((w * comps * bpc) / 8) * h);
-      if (k >= 0) return k;
-    }
-  } else {
-    // a chain is decoded outermost first: the first filter's own end marker
-    // says where the data ends
-    const first = filter.match(/\/([A-Za-z0-9]+)/)?.[1];
-    const parms = /\/(?:DP|DecodeParms)(?![A-Za-z])\s*\[?\s*(<<(?:[^<>]|<<[^<>]*>>)*>>|null)?/.exec(dict)?.[1] || '';
-    const early = /\/EarlyChange\s+0\b/.test(parms) ? 0 : 1;
-    const end = filteredEnd(s, start, FILTERS[first] || first, early);
-    if (end >= 0) {
-      const k = eiAfter(end);
-      if (k >= 0) return k;
-    }
+    const w = +get('W', 'Width'), h = +get('H', 'Height'), mask = get('IM', 'ImageMask') === true;
+    const bpc = mask ? 1 : +(get('BPC', 'BitsPerComponent') ?? 8);
+    const cs = get('CS', 'ColorSpace');
+    const csName = cs?.name ?? (Array.isArray(cs) ? cs[0]?.name : null);
+    const known = { G: 1, DeviceGray: 1, CalGray: 1, I: 1, Indexed: 1, RGB: 3, DeviceRGB: 3, CalRGB: 3, Lab: 3, CMYK: 4, DeviceCMYK: 4 }[csName];
+    if (!(w > 0 && h > 0 && bpc > 0)) return -1;
+    // (a color space named in the resources: the one size of 1, 3 or 4
+    // components that ends at EI with content after it, or none)
+    const sizes = mask ? [1] : known ? [known] : [1, 3, 4];
+    const ends = sizes.map((c) => eiAfter(start + Math.ceil((w * c * bpc) / 8) * h)).filter((k) => k >= 0 && (known || mask || readsAsContent(s, k + 2)));
+    return ends.length === 1 ? ends[0] : -1;
   }
-  // (CCITT fax data, or data that doesn't decode: where the next EI reads on as content)
-  for (let k = s.indexOf('EI', start); k >= 0; k = s.indexOf('EI', k + 1)) {
-    if (!ws(s.charCodeAt(k - 1)) || (k + 2 < n && !ws(s.charCodeAt(k + 2)))) continue;
-    if (readsAsContent(s, k + 2)) return k;
-  }
-  return n;
+  let parms = get('DP', 'DecodeParms');
+  if (Array.isArray(parms)) parms = parms[0];
+  const early = parms instanceof Map && parms.get('EarlyChange') === 0 ? 0 : 1;
+  const end = filteredEnd(s, start, FILTERS[filter.name] || filter.name, early);
+  return end >= 0 ? eiAfter(end) : -1;
 }
 
 const FILTERS = { AHx: 'ASCIIHexDecode', A85: 'ASCII85Decode', LZW: 'LZWDecode', Fl: 'FlateDecode', RL: 'RunLengthDecode', CCF: 'CCITTFaxDecode', DCT: 'DCTDecode' };
@@ -467,16 +549,41 @@ function readsAsContent(s, i) {
   return seen > 0 || n === s.length;
 }
 
-// The q depth a content stream leaves open, and whether it ends inside BT.
-function openState(s) {
-  let depth = 0, inText = false;
-  for (const o of contentOps(s)) {
+// What to put before and after content `s` so that whatever it leaves open
+// or undoes, what comes after starts from the state before it: a q for each
+// Q it has more of than q (and one more), and after it an ET if it ends in a
+// text object, an EMC for each open marked-content section, an EX for each
+// open BX, and a Q for each q still open. Content that can't be read to its
+// end (ops.unreadable) counts at worst: every q, Q, BDC, BMC and BX after
+// that point. { head, tail }
+function wrapping(s) {
+  let depth = 0, low = 0, text = false, marked = 0, compat = 0;
+  const ops = contentOps(s);
+  for (const o of ops) {
     if (o.op === 'q') depth++;
-    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
-    else if (o.op === 'BT') inText = true;
-    else if (o.op === 'ET') inText = false;
+    else if (o.op === 'Q') low = Math.min(low, --depth);
+    else if (o.op === 'BT') text = true;
+    else if (o.op === 'ET') text = false;
+    else if (o.op === 'BDC' || o.op === 'BMC') marked++;
+    else if (o.op === 'EMC') marked = Math.max(0, marked - 1);
+    else if (o.op === 'BX') compat++;
+    else if (o.op === 'EX') compat = Math.max(0, compat - 1);
   }
-  return { depth, inText };
+  if (ops.unreadable != null) {
+    const rest = s.slice(ops.unreadable), count = (re) => (rest.match(re) || []).length;
+    const tok = (t) => new RegExp(`(?<![^\\s\\]\\)>/])${t}(?![^\\s\\[\\(<\\/%])`, 'g');
+    depth += count(tok('q'));
+    low -= count(tok('Q'));
+    marked += count(tok('BDC')) + count(tok('BMC'));
+    compat += count(tok('BX'));
+    text = true; // (an ET outside a text object is harmless)
+  }
+  const head = 'q\n'.repeat(1 - low);
+  // (unreadable: first end whatever image data a viewer may still be reading,
+  // hex or ASCII85 data at the ~> in a string, other data at an EI followed by
+  // content; read as content, that is a string and an unknown operator)
+  const end = ops.unreadable != null ? '\n(~>) EI\n' : '';
+  return { head, tail: end + (text ? '\nET' : '') + '\nEMC'.repeat(marked) + '\nEX'.repeat(compat) + '\nQ'.repeat(depth - low + 1) + '\n' };
 }
 
 // A page's content as a viewer reads it: its streams' bytes back to back
@@ -975,6 +1082,15 @@ async function rewriteContent(out, pg, page, st) {
     return i;
   };
   const ops = contentOps(s);
+  if (ops.unreadable != null) {
+    // image data that can't be read to its end: nothing after it can be
+    // placed, so nothing on the page is rewritten (said once per save)
+    const { head, tail } = wrapping(s);
+    pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(head)), ...streams.map((x) => x.ref), ctx.register(ctx.flateStream(tail))]));
+    balancedPages.add(pg.node);
+    st?.unreadable.add(page);
+    return removed;
+  }
   // forms painted by the page and by those forms, in pdf.js's painting order
   const pageRes = pg.node.Resources();
   const tree = [];
@@ -990,6 +1106,7 @@ async function rewriteContent(out, pg, page, st) {
   const clones = new Map(), pending = new Map(), kidsIn = new Map();
   for (const e of [...tree].reverse()) {
     if (!need.has(e.k) || e.content == null) continue;
+    if (e.ops.unreadable != null) { st?.unreadable.add(page); continue; } // (its edits are reported)
     const edits = showEdits(e.content, e.ops, remove.get(e.k), boxes.shows[e.k + 1]) || [];
     pending.set(e.k, edits);
     const kids = tree.filter((c) => c.parent === e.k && clones.has(c.k));
@@ -1033,10 +1150,9 @@ async function rewriteContent(out, pg, page, st) {
     per[i].push({ ...ed, start: ed.start - at[i], end: ed.end - at[i] });
     done.push(ed);
   }
-  const { depth, inText } = openState(s);
-  const tail = (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n';
+  const { head, tail } = wrapping(s);
   pg.node.set(N('Contents'), ctx.obj([
-    ctx.register(ctx.flateStream('q\n')),
+    ctx.register(ctx.flateStream(head)),
     ...streams.map((x, i) => (per[i].length ? ctx.register(ctx.flateStream(bytesOf(applyEdits(x.s, per[i])))) : x.ref)),
     ctx.register(ctx.flateStream(tail)),
   ]));
@@ -1156,22 +1272,24 @@ export function registerPageExportHook(fn) {
 // Pages whose content is known to leave the graphics state as it found it.
 const balancedPages = new WeakSet();
 
-// Make pg's content end in the graphics state it started with: wrap it in
-// q ... Q, closing whatever q or text object it leaves open. The source
-// streams are kept as they are (only read, to count).
-function balanceContent(out, pg) {
+// Make pg's content end in the graphics state it started with (wrapping):
+// `before`, the streams it had before hooks added theirs, between a head and
+// a tail stream, then the added ones. The source streams are kept as they
+// are (only read, to count); nothing read is kept.
+const contentRefs = (pg) => {
+  const refs = pg.node.get(N('Contents'));
+  return refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
+};
+function balanceContent(out, pg, before = contentRefs(pg)) {
   if (balancedPages.has(pg.node)) return;
   const ctx = out.context;
-  const refs = pg.node.get(N('Contents'));
-  let list = refs instanceof PDFArray ? refs.asArray() : refs ? [refs] : [];
-  let tail = '\nQ\n';
+  const added = contentRefs(pg).filter((r) => !before.includes(r));
+  let head = 'q\n', tail = '\nQ\n', list = before;
   try {
-    const c = pageContent(ctx, pg);
-    list = c.list;
-    const { depth, inText } = openState(c.s);
-    tail = (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n';
+    list = before.filter((r) => ctx.lookup(r) instanceof PDFStream);
+    ({ head, tail } = wrapping(list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('')));
   } catch {} // unreadable: the q ... Q wrap alone
-  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream(tail))]));
+  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(head)), ...list, ctx.register(ctx.flateStream(tail)), ...added]));
   balancedPages.add(pg.node);
 }
 
@@ -2179,7 +2297,7 @@ async function writePdf(doc, opts) {
 }
 async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now() };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
   st.breathe = async () => {
     onProgress?.();
@@ -2320,10 +2438,16 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
   if (pageHooks.length) {
     for (const { pg, page, kept, toPdf } of st.outPages) {
       await st.breathe();
-      balanceContent(out, pg);
+      // (balanced only when a hook writes to it: its output then starts from
+      // the page's own starting state)
+      const before = contentRefs(pg);
       for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept }), onProgress?.();
+      const after = contentRefs(pg);
+      // (a hook that replaced the page's own streams has its own reasons: left as it made it)
+      if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) balanceContent(out, pg, before);
     }
   }
+  if (st.unreadable.size) st.warnings.push(`${st.unreadable.size} page${st.unreadable.size === 1 ? ' has' : 's have'} image data that couldn't be read; ${st.unreadable.size === 1 ? 'its' : 'their'} original text was left unchanged.`);
   finishGlyphless(out, st.fontCache);
   // the source documents aren't needed any more: let them go before the
   // file's bytes are made
