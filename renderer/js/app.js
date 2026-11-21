@@ -1947,8 +1947,13 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     editor.open(page, app.views.get(page), obj, { fresh: true });
     flushTypeAhead(req.ops);
   };
-  // (a click on a text object that was there already: as always, the caret at its end)
-  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops, null, burst(textAt())));
+  // (a click on a text object that was there already: as always, the caret at
+  // its end; gone by its turn (an earlier click deleted it), a click on
+  // whatever is there now)
+  if (textAt()) {
+    const r = await openNow(() => { const o = textAt(); return o ? openTextObject(page, o, req.ops, null, burst(o)) : 'gone'; });
+    if (r !== 'gone') return r;
+  }
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = live() && hitLine(page, model, u.x, u.y);

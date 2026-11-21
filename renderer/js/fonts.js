@@ -75,6 +75,28 @@ function toArrayBuffer(data) {
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 }
 
+// A glyph's outline box in em units ([x0, y0, x1, y1], y up) from the PDF's
+// own font program (as pdf.js hands it over), or null when it has none.
+const parsed = new WeakMap();
+export function glyphBox(fo, ch) {
+  if (!fo?.data || ch == null || ch === '') return null;
+  let f = parsed.get(fo);
+  if (f === undefined) {
+    try { f = opentype.parse(toArrayBuffer(fo.data)); } catch { f = null; }
+    parsed.set(fo, f);
+  }
+  if (!f) return null;
+  try {
+    const gi = f.charToGlyphIndex(typeof ch === 'string' ? ch : String.fromCodePoint(ch));
+    if (!gi) return null;
+    const b = f.glyphs.get(gi).getBoundingBox(), u = f.unitsPerEm || 1000;
+    if (!(b.x2 > b.x1 && b.y2 > b.y1) || (b.y2 - b.y1) / u > 2 || (b.x2 - b.x1) / u > 3) return null;
+    return [b.x1 / u, b.y1 / u, b.x2 / u, b.y2 / u];
+  } catch {
+    return null;
+  }
+}
+
 // Build a font whose cmap maps real Unicode to the embedded glyph outlines,
 // so the browser can type with the PDF's own font.
 async function rebuildFont(fo, glyphMap, family, bold, italic) {
