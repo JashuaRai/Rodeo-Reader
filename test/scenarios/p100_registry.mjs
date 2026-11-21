@@ -219,6 +219,20 @@ export default async ({ launch, OUT }) => {
   same(seq, ['a', 'b', 'Cancel', 'OK', 'a'], 'tab order with tabindex=-1, inert and disabled controls');
   await t.win.keyboard.press('Escape');
   await t.win.waitForTimeout(100);
+  // the browser's own order inside the dialog: positive tabindex first, a contenteditable field included
+  await t.eval(() => { window.__ls.features.modal({ title: 'Order', body: '<input data-n="z"><input data-n="p" tabindex="1"><div data-n="ce" contenteditable="true" style="min-height:16px"></div>' }).then((v) => (window.__mres = v)); });
+  const seq2 = [await nameOf()];
+  for (let i = 0; i < 5; i++) {
+    await t.win.keyboard.press('Tab');
+    seq2.push(await nameOf());
+  }
+  same(seq2, ['z', 'ce', 'Cancel', 'OK', 'p', 'z'], 'tab order with a positive tabindex and a contenteditable field');
+  await t.win.keyboard.press('Shift+Tab');
+  same(await nameOf(), 'p', 'shift+Tab in that order');
+  await t.win.keyboard.press('Shift+Tab');
+  same(await nameOf(), 'OK', 'shift+Tab wraps to the end');
+  await t.win.keyboard.press('Escape');
+  await t.win.waitForTimeout(100);
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   // drawing on the signature pad leaves focus outside any field: Escape still closes the
@@ -716,7 +730,8 @@ export default async ({ launch, OUT }) => {
   await events();
   await t.eval(() => window.__pe.splice(0));
 
-  // a gesture waits for earlier edits: hold the edit queue with a feature edit on a gate
+  // pure and provisional drags while an earlier edit runs: hold the edit queue with a
+  // feature edit waiting on a gate
   const hold = (edit) => t.eval(([i, edit]) => {
     const ls = window.__ls;
     ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => {
@@ -736,18 +751,19 @@ export default async ({ launch, OUT }) => {
   };
   await t.tool('heal');
   {
-    // two fast strokes while an edit is running: both land, in order, one undo step each
+    // two fast strokes (pure: they start at once) while an edit is running: both land, in
+    // order, one undo step each
     const before = await st(dp);
     const layers0 = await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp);
     await hold(false);
     await stroke(480);
     await stroke(510);
-    same(await t.eval(() => window.__ls._held().gestures), 2, 'strokes made while an edit runs wait');
+    same((await st(dp)).undo, before.undo, 'strokes made while an edit runs are queued behind it');
     await release();
     await t.idle();
     const after = await st(dp);
     same([after.undo - before.undo, (await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp)) >= layers0 + 2], [2, true], 'two fast strokes both landed');
-    // Escape during the second stroke (the first still waiting): the first lands, the second never does
+    // Escape during the second stroke (the first's edit still queued): the first lands, the second never does
     await hold(false);
     await stroke(540);
     await stroke(570, false);
@@ -760,7 +776,8 @@ export default async ({ launch, OUT }) => {
     same([after2.undo - after.undo, (await t.eval((i) => window.__ls.doc.pages[i].layers.length, dp)) > layers0 + 2], [1, true], 'Escape during the second stroke: the first landed, alone');
   }
   {
-    // an earlier feature edit still running, a lift drag, Escape: the edit stays, the lift goes
+    // an earlier feature edit still running, a lift drag (provisional: it waits for the
+    // queue, then starts with the button still down), Escape: the edit stays, the lift goes
     await t.eval(() => window.__ls.selectObject(null));
     await t.tool('marquee');
     await t.drag(dp, [[100, 300], [180, 380]]);
@@ -768,9 +785,12 @@ export default async ({ launch, OUT }) => {
     await hold(true);
     await t.move(dp, 140, 340);
     await t.win.mouse.down();
+    same(await t.eval(() => [window.__ls._held().waiting, document.getElementById('viewport').style.cursor, !!window.__ls.drag]), [true, 'wait', false], 'a provisional drag waits for a busy queue');
     await t.move(dp, 160, 360);
-    await t.move(dp, 180, 380);
     await release();
+    await t.win.waitForFunction(() => !!window.__ls.drag);
+    await t.move(dp, 170, 370);
+    await t.move(dp, 180, 380);
     await t.win.waitForFunction(([i, n]) => window.__ls.history.undoStack.length > n + 1 && window.__ls.doc.pages[i].objects.some((o) => o.fromSelection) && !window.__ls.pending && !!window.__ls.drag, [dp, before.undo]);
     await t.win.keyboard.press('Escape');
     await t.idle();
@@ -831,19 +851,139 @@ export default async ({ launch, OUT }) => {
   }
   // a plain click keeps no gesture snapshot (it would keep a closed document alive)
   await t.click(dp, 600, 300);
-  same(await t.eval(() => window.__ls._held()), { from: false, drag: false, gestures: 0, edits: 0 }, 'state held after a plain click');
-  // an external open during a drag or a dialog waits; the drag commits into its own document
+  same(await t.eval(() => window.__ls._held()), { from: false, drag: false, waiting: false, waiters: 0 }, 'state held after a plain click');
   const openExternal = (name) => t.app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', p), new URL('../fixtures/' + name, import.meta.url).pathname);
+  // a provisional drag pressed while the edit queue is busy
+  const sqCenter = () => t.eval(([i, id]) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.id === id); return [o.x + o.w / 2, o.y + o.h / 2]; }, [dp, sqId]);
+  const pressSquare = async () => {
+    const [x, y] = await sqCenter();
+    await t.move(dp, x, y);
+    await t.win.mouse.down();
+    return [x, y];
+  };
+  await t.tool('move');
+  await t.eval(() => window.__ls.selectObject(null));
+  {
+    // the button is still down when the queue clears: the drag starts there and commits once
+    const before = await st(dp);
+    await hold(false);
+    const [x, y] = await pressSquare();
+    same(await t.eval(() => [window.__ls._held().waiting, !!window.__ls.drag]), [true, false], 'an object drag waits for a busy queue');
+    await release();
+    await t.win.waitForFunction(() => !!window.__ls.drag);
+    await t.move(dp, x + 20, y + 20);
+    await t.move(dp, x + 30, y + 30);
+    await endMouse(false);
+    same((await st(dp)).undo - before.undo, 1, 'a waiting drag that started commits once');
+  }
+  // ...and is dropped (no click, no drag) when anything changed before the queue cleared
+  for (const how of ['released first', 'tool change', 'scroll', 'Escape']) {
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+    await t.tool('move');
+    await t.eval(() => window.__ls.selectObject(null));
+    const before = await st(dp);
+    await hold(false);
+    await pressSquare();
+    assert(await t.eval(() => window.__ls._held().waiting), how + ': not waiting');
+    if (how === 'released first') await t.win.mouse.up();
+    if (how === 'tool change') await t.win.keyboard.press('l');
+    if (how === 'scroll') await t.eval(() => (document.getElementById('viewport').scrollTop += 300));
+    if (how === 'Escape') {
+      await t.win.keyboard.press('Escape');
+      same(await t.eval(() => window.__ls._held()), { from: false, drag: false, waiting: false, waiters: 0 }, 'no waiter left after Escape');
+    }
+    await release();
+    await t.idle();
+    const after = await st(dp);
+    same([await dragOn(), after.undo - before.undo, after.sig, after.selObj], [false, 0, before.sig, null], 'waiting drag dropped: ' + how);
+    if (how !== 'released first') await t.win.mouse.up();
+    await t.idle();
+    same([await dragOn(), (await st(dp)).sig], [false, before.sig], 'and the release after it: ' + how);
+  }
+  await t.tool('move');
+  await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+  await t.idle();
+  // clicks are handled as they happen, even with an edit running: double-click opens the
+  // text editor once and it stays open
+  await t.tool('text');
+  await t.click(dp, 230, 450);
+  await t.type('Dbl');
+  await t.eval(() => window.__ls.features.commitText());
+  await t.idle();
+  await t.tool('move');
+  await t.eval(() => window.__ls.selectObject(null));
+  {
+    const o = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return [o.x + o.w / 2, o.y + o.h / 2]; }, dp);
+    await hold(false);
+    const c = await t.pt(dp, o[0], o[1]);
+    await t.win.mouse.dblclick(c.x, c.y);
+    await t.win.waitForTimeout(200);
+    await release();
+    await t.idle();
+    same([!!(await t.eval(() => document.querySelector('.text-editor'))), await dragOn()], [true, false], 'double-click with Move while an edit runs: the editor opens and stays open');
+    await t.win.click('#panel [data-pcmd=textCancel]');
+    await t.idle();
+  }
+  // an external open whose file is still loading when a drag or a dialog starts: the new
+  // document comes forward only after it ends
+  const gateLoad = () => t.app.evaluate(({ ipcMain }) => {
+    const fs = process.getBuiltinModule('fs'), path = process.getBuiltinModule('path');
+    globalThis.__loadGate = new Promise((r) => (globalThis.__openLoad = r));
+    ipcMain.removeHandler('load-file');
+    ipcMain.handle('load-file', async (_e, p) => { await globalThis.__loadGate; return { name: path.basename(p), path: p, kind: 'pdf', bytes: fs.readFileSync(p) }; });
+  });
+  const openLoad = () => t.app.evaluate(() => globalThis.__openLoad());
   {
     const docName = await t.eval(() => window.__ls.doc.name);
     const before = await st(dp);
-    await t.move(dp, 640, 140);
+    await gateLoad();
+    await openExternal('rotated.pdf');
+    await t.win.waitForTimeout(300); // the request is in, the file loading
+    await t.tool('heal');
+    await t.move(dp, 380, 590);
     await t.win.mouse.down();
-    await t.move(dp, 660, 160);
+    await t.move(dp, 420, 590);
+    await openLoad();
+    await t.win.waitForTimeout(800);
+    same([await t.eval(() => window.__ls.doc.name), await dragOn()], [docName, true], 'a document that finished loading during a stroke waits for it');
+    await t.move(dp, 460, 590);
+    await t.win.mouse.up();
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'rotated.pdf', null, { timeout: 15000 });
+    await t.idle();
+    await t.eval(() => window.__ls.run('closeTab'));
+    await t.win.waitForFunction((n) => window.__ls.doc?.name === n, docName);
+    await t.idle();
+    same((await st(dp)).undo - before.undo, 1, 'the stroke landed in its own document');
+    // the other order: a dialog opens while the file loads
+    await gateLoad();
+    await openExternal('rotated.pdf');
+    await t.win.waitForTimeout(300);
+    await t.eval(() => { window.__ls.features.modal({ title: 'Feature dialog' }); });
+    await openLoad();
+    await t.win.waitForTimeout(800);
+    same([await t.eval(() => window.__ls.doc.name), await modalOpen()], [docName, 1], 'a document that finished loading under a dialog waits for it');
+    await t.win.keyboard.press('Escape');
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'rotated.pdf', null, { timeout: 15000 });
+    await t.idle();
+    await t.eval(() => window.__ls.run('closeTab'));
+    await t.win.waitForFunction((n) => window.__ls.doc?.name === n, docName);
+    await t.idle();
+    await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
+    await t.idle();
+    await t.tool('move');
+  }
+  // an external open during a drag or a dialog waits; the drag commits into its own document
+  {
+    const docName = await t.eval(() => window.__ls.doc.name);
+    await t.eval(() => window.__ls.selectObject(null));
+    const before = await st(dp);
+    const [sx, sy] = await pressSquare();
+    await t.move(dp, sx + 20, sy + 20);
     await openExternal('rotated.pdf');
     await t.win.waitForTimeout(800);
     same([await t.eval(() => window.__ls.doc.name), await dragOn()], [docName, true], 'an external open during a drag waits');
-    await t.move(dp, 680, 180);
+    await t.move(dp, sx + 40, sy + 40);
     await t.win.mouse.up();
     await t.win.waitForFunction(() => window.__ls.doc?.name === 'rotated.pdf', null, { timeout: 15000 });
     await t.idle();
@@ -1049,9 +1189,74 @@ export default async ({ launch, OUT }) => {
   // (the click lands on the dialog's backdrop, which cancels the dialog; the tab never sees it)
   same([await t.eval(() => window.__ls.doc.name), await modalOpen(), await t.eval(() => document.getElementById('titlebar').inert)], ['word_letter.pdf', 0, false], 'a tab click under a dialog');
   await t.eval(() => window.__ls.run('deselect'));
-  assert(await t.eval(() => window.__ls.history.undoStack.length === 0), 'word_letter tab not clean before closing');
+  // only the drag's own pointer can carry it: a pen hovering over the other tab changes nothing
+  await t.tool('marquee');
+  await t.drag(0, [[400, 100], [480, 160]]);
+  {
+    const s0 = await srcState();
+    await t.move(0, 440, 130);
+    await t.win.mouse.down();
+    await t.move(0, 450, 140);
+    await t.move(0, 470, 150);
+    await t.win.waitForFunction(() => window.__ls.history.undoStack.length > 0 && !window.__ls.pending && !!window.__ls.drag);
+    for (let i = 0; i < 8; i++) {
+      await t.eval((p) => document.elementFromPoint(p.x, p.y).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 2, pointerType: 'pen', buttons: 0, clientX: p.x, clientY: p.y })), tabEl);
+      await t.win.waitForTimeout(80);
+    }
+    same([await t.eval(() => window.__ls.doc.name), await dragOn()], ['word_letter.pdf', true], 'a second pointer over the tab strip');
+    await t.win.keyboard.press('Escape');
+    await t.idle();
+    await t.win.mouse.up();
+    await t.idle();
+    same(await srcState(), s0, 'after the pen hover');
+  }
+  // a selection drag waiting for a busy queue is dropped when a tab switch comes first
+  {
+    const s0 = await srcState();
+    await hold(false);
+    await t.move(0, 440, 130);
+    await t.win.mouse.down();
+    assert(await t.eval(() => window.__ls._held().waiting), 'selection drag not waiting');
+    await t.win.keyboard.press('Control+Tab');
+    await release();
+    await t.win.waitForFunction(() => window.__ls.doc?.name !== 'word_letter.pdf');
+    await t.idle();
+    same(await dragOn(), false, 'a waiting drag after a tab switch: dropped');
+    await t.win.mouse.up();
+    await t.eval(() => window.__ls.run('nextTab'));
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'word_letter.pdf');
+    await t.idle();
+    same(await srcState(), s0, 'the source after the dropped drag');
+  }
+  // clicks are handled as they happen: a text click and typing while an edit runs
+  await t.tool('text');
+  {
+    await hold(false);
+    const tp = await t.pt(0, 130, 792 - 607);
+    await t.win.mouse.click(tp.x, tp.y);
+    await t.win.keyboard.type('X');
+    await release();
+    await t.idle();
+    same(await t.eval(() => [!!document.querySelector('.text-editor'), (document.querySelector('.text-editor')?.textContent || '').includes('X')]), [true, true], 'text click and typing while an edit runs');
+    await t.win.click('#panel [data-pcmd=textCancel]');
+    await t.idle();
+  }
+  // closing the document while a selection drag waits for the queue: the drag is dropped
+  await t.eval(() => window.__ls.run('deselect'));
+  await t.tool('marquee');
+  await t.drag(0, [[400, 100], [480, 160]]);
+  assert(await t.eval(() => !!window.__ls.sel && window.__ls.history.undoStack.length === 0), 'word_letter tab not clean before closing (or no selection)');
+  await hold(false);
+  await t.move(0, 440, 130);
+  await t.win.mouse.down();
+  assert(await t.eval(() => window.__ls._held().waiting), 'selection drag not waiting before the close');
+  await t.eval(() => { window.__ls.run('closeTab'); }); // (its promise waits behind the held queue)
+  await release();
+  await t.win.waitForFunction(() => window.__ls.doc?.name !== 'word_letter.pdf');
+  await t.idle();
+  same(await dragOn(), false, 'a waiting drag whose document closed: dropped');
+  await t.win.mouse.up();
   await t.tool('move');
-  await t.eval(() => window.__ls.run('closeTab'));
   await t.idle();
   same((await events()).filter((e) => e[0].startsWith('doc-')), [['doc-close', 'word_letter.pdf']], 'doc-close');
   assert(await t.eval(() => window.__ls.doc?.name === 'text_rotated.pdf' || window.__ls.doc?.name === 'p100_saved.pdf'), 'first tab not back');
