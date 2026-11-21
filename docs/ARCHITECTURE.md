@@ -283,9 +283,15 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   touches visible views.
 - `view.paintedAt` is the `performance.now()` of the view's last paint (0 when
   released). Tests wait on it.
-- Page boxes and thumbnails sit in groups of 32 (`.page-chunk`, `.thumb-chunk`) with
-  `content-visibility: auto`. `offsetTop` of a `.page` is relative to its group: use
-  `getBoundingClientRect()` (or `ctx.scrollToPage`) for document positions.
+- Page boxes and thumbnails sit in groups of 8 (`.page-chunk`, `.thumb-chunk`). Only
+  the groups within about a screen of what is shown (and any group holding a page with
+  work in progress, or the current page) are in the DOM; the others are replaced by
+  spacers of the same size, and only boxes in the DOM are observed. So a page's
+  `view.el` (and its thumbnail's element) may be out of the document:
+  `ctx.scrollToPage` brings it in. Don't count `#thumbs .thumb` to get the page count,
+  and don't read a far page's position from its box. In a group the browser still
+  skips (`content-visibility: auto`), a page box can report a stale position right
+  after its group comes in; `offsetTop` is relative to the group.
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
   analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after

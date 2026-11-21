@@ -10,19 +10,17 @@ export default async ({ launch }) => {
     const a = window.__ls, page = a.current;
     const { maskFromRect } = await import('./js/raster.js');
     a.applySelection(page, maskFromRect(280, 280, 600, 120));
-    // hold the erase's page render until the rotation has been asked for
-    const render = page.pdfPage.render.bind(page.pdfPage);
+    // hold the erase's page render until the rotation has been asked for (the
+    // pixels edits use are rendered by render.js renderAccurate: its test gate)
+    const { testGates } = await import('./js/render.js');
     let release, held;
     const holding = new Promise((r) => (held = r));
-    page.pdfPage.render = (...args) => {
-      const task = render(...args);
-      return { promise: task.promise.then((v) => new Promise((r) => { release = () => r(v); held(); })) };
-    };
+    testGates.render = () => new Promise((r) => { release = r; held(); });
     const erase = a.eraseSelection();
     await holding;
     const rot = a.commands.rotatePage();
     const del = a.commands.blankPage();
-    page.pdfPage.render = render;
+    testGates.render = null;
     release();
     await Promise.all([erase, rot, del]);
     const before = { layers: page.layers.length, rot: page.userRotation, pages: a.doc.pages.length };

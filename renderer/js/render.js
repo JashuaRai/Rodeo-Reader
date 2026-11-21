@@ -97,8 +97,9 @@ const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(i
 // scan, or tiles of one resolution) becomes its work scale and export
 // resolution, unless vector ink covers more than a tenth of it (a vector form
 // over a background image).
-// tests: `info` set to a promise holds every analysis until it settles
-export const testGates = { info: null };
+// tests: `info` set to a promise holds every analysis until it settles;
+// `render(page)`, when set, is awaited before each accurate render (renderAccurate)
+export const testGates = { info: null, render: null };
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (testGates.info) await testGates.info;
@@ -927,6 +928,7 @@ export async function renderAccurate(page, opts) {
   try {
     a.doc ||= openPdf(page.source.bytes, { accurate: true });
     const p2 = await (await a.doc).getPage(page.index + 1);
+    if (testGates.render) await testGates.render(page);
     try {
       return await renderRegion(p2, opts);
     } finally {

@@ -99,28 +99,36 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
     await t.win.waitForTimeout(500);
   }
 
-  // edit costs on page ~400; the same pages cut down to a 5-page document are
-  // measured first, so the big run is the one with the longer undo history
+  // edit costs on page ~400 against the same pages cut down to a 5-page
+  // document. Load from other work on the machine drifts, and the first text
+  // edit of a session leaves every later pointer event ~1 ms slower (any page
+  // count; see the W1-A report), so: one discarded warm-up call, then rounds
+  // that alternate which document goes first, compared by the median of all
+  // their samples.
   const at = Math.min(editPage, pages - 1);
-  await t.eval((at) => {
+  const samples = { big: {}, small: {} };
+  const add = (side, r) => { for (const k in r) (samples[side][k] ||= []).push(...r[k]); };
+  const useSmall = (on) => t.eval(([at, on]) => {
     const a = window.__ls;
-    window.__allPages = a.doc.pages;
-    a.doc.pages = a.doc.pages.slice(at - 4, at + 1);
-    a.current = a.doc.pages[4];
+    window.__allPages ||= a.doc.pages;
+    a.doc.pages = on ? window.__allPages.slice(at - 4, at + 1) : window.__allPages;
+    a.current = a.doc.pages.at(on ? 4 : at);
     a.features.refreshAll();
-  }, at);
-  await t.win.waitForTimeout(1500);
-  const smallDoc = await editCosts(t, 4);
-  await t.eval(() => {
-    const a = window.__ls;
-    a.doc.pages = window.__allPages;
-    a.features.refreshAll();
-  });
-  await t.win.waitForTimeout(1500);
-  const big = await editCosts(t, at);
-  num.edit = { big, small: smallDoc };
+  }, [at, on]);
+  await editCosts(t, at, 2);
+  for (let round = 0; round < 4; round++) {
+    for (const side of round % 2 ? ['big', 'small'] : ['small', 'big']) {
+      await useSmall(side === 'small');
+      await t.win.waitForTimeout(800);
+      add(side, await editCosts(t, side === 'small' ? 4 : at, 4));
+    }
+  }
+  await useSmall(false);
+  const med2 = (xs) => Math.round(median(xs) * 100) / 100;
+  const big = {}, smallDoc = {};
+  for (const k in samples.big) (big[k] = med2(samples.big[k])), (smallDoc[k] = med2(samples.small[k]));
+  num.edit = { big, small: smallDoc, n: samples.big.lasso.length };
   for (const k of Object.keys(big)) {
-    if (big[k] == null || smallDoc[k] == null) continue;
     const limit = Math.max(smallDoc[k] * B.editRatio, smallDoc[k] + B.editPlusMs);
     if (big[k] > limit) miss(`edit ${k} ms (small ${smallDoc[k]})`, big[k], Math.round(limit * 10) / 10);
   }

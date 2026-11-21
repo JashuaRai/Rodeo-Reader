@@ -7,7 +7,7 @@ import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
   const file = await makeBig(TMP + 'big40.pdf', 40);
-  const profile = TMP + 'profile-p114';
+  const profile = TMP + 'profile-p114-' + process.pid; // fresh: a failed run can't leave its width behind
   const t = await launch(file, { userData: profile });
   await t.idle();
   const cur = () => t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
@@ -66,7 +66,8 @@ export default async ({ launch }) => {
   const w1 = await sideW();
   assert(Math.abs(w1 - 250) <= 3, 'dragged sidebar width ' + w1);
   // thumbnails still line up with pages after the resize
-  assert((await t.eval(() => document.querySelectorAll('#thumbs .thumb').length)) === 40, 'thumbnails after resize');
+  // (groups far from view are out of the DOM: the ones in it are numbered in order from 1)
+  assert(await t.eval(() => { const l = [...document.querySelectorAll('#thumbs .thumb span')].map((x) => +x.textContent); return l.length >= 8 && l.every((n, i) => n === i + 1); }), 'thumbnails after resize');
 
   // a sidebar tab with minWidth widens the sidebar while shown, then the user's width is back
   await t.eval(() => window.__ls.features.addSidebarTab({ id: 'wide', title: 'Wide', minWidth: 320, render: (el) => (el.textContent = 'wide tab') }));

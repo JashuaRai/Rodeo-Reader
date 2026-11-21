@@ -443,6 +443,8 @@ function refreshPins() {
   for (const v of [...shown]) if (!v.inWindow && !isPinned(v.page)) setVisible(v, false);
 }
 app.isPinned = isPinned; // tests
+// tests: nothing rendering or queued (page renders, analysis, thumbnails)
+app.quiet = () => !renderBusy && !idleBusy && !renderWant.size && !infoWant.size && ![...thumbWant].some((t) => t.visible);
 const io = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
@@ -552,6 +554,7 @@ function buildViews() {
     if (!v) {
       v = new PageView(p);
       u.views.set(p, v);
+      // (observed when its group is in the DOM: buildViews attaches every group, then windowChunks trims)
       if (u.observed) io.observe(v.el);
     }
     v.layout();
@@ -561,41 +564,131 @@ function buildViews() {
     th.label.textContent = String(i + 1);
     thumbs[i] = th.el;
   });
-  u.box.replaceChildren(...chunked(els, 'page-chunk'));
-  u.thumbBox.replaceChildren(...chunked(thumbs, 'thumb-chunk'));
+  u.chunks = chunked(els, 'page-chunk');
+  u.tchunks = chunked(thumbs, 'thumb-chunk');
+  u.box.replaceChildren(...u.chunks);
+  u.thumbBox.replaceChildren(...u.tchunks);
   if (u.anchor && !keep.has(u.anchor)) u.anchor = null;
   sizeChunks();
   updatePageBox();
 }
-// Boxes in groups of 32 with content-visibility: auto, so Chrome skips the
+// Boxes in groups of 8 with content-visibility: auto, so Chrome skips the
 // groups that are off screen. Without that, every pointer event after any DOM
 // change walks all 1000 page and thumbnail boxes (0.3 ms per event at 600 pages).
 // A skipped group is as big as its contain-intrinsic-size, which is set to its
 // exact size here (in the gap and padding geometry of styles.css).
 const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margins
+// Groups far from what is on screen are not in the DOM at all: a spacer of the
+// same size stands in (windowChunks). Even skipped, 1000 page and thumbnail
+// boxes cost every real pointer event ~1 ms in the browser's own work (hit
+// testing, paint), about 60% more per lasso drag at 600 pages than at 5.
 function sizeChunks() {
   const u = app.doc && uiOf(app.doc);
-  if (!u) return;
-  for (const c of u.box.children) {
+  if (!u?.chunks) return;
+  for (const c of u.chunks) {
     let w = 0, h = 0;
     for (const e of c.children) (w = Math.max(w, e._view.bw)), (h += e._view.bh);
-    c.style.containIntrinsicSize = `${w}px ${h + PAGE_GAP * (c.children.length - 1)}px`;
+    h += PAGE_GAP * (c.children.length - 1);
+    c._w = w;
+    c._h = h;
+    c.style.containIntrinsicSize = `${w}px ${h}px`;
+    Object.assign(c._spacer.style, { width: w + 'px', height: h + 'px' });
   }
-  for (const c of u.thumbBox.children) {
+  for (const c of u.tchunks) {
     let h = 0;
     for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
+    c._h = h;
     c.style.containIntrinsicSize = `auto ${h}px`;
+    c._spacer.style.height = h + 'px';
   }
+  windowChunks();
 }
+const CHUNK = 8; // boxes per group (the groups near the screen are all that is in the DOM)
 function chunked(els, cls) {
   const out = [];
-  for (let i = 0; i < els.length; i += 32) {
+  for (let i = 0; i < els.length; i += CHUNK) {
     const c = el('div', cls);
-    c.append(...els.slice(i, i + 32));
+    c.append(...els.slice(i, i + CHUNK));
+    c._spacer = el('div', cls + '-spacer');
+    c._attached = true;
     out.push(c);
   }
   return out;
 }
+const PAGES_PAD = 32, THUMBS_PAD = 10; // #pages / #thumbs top padding (styles.css)
+// A group out of the DOM has its boxes taken off the observers too (so they
+// track the few groups near the screen, not every page): its shown views are
+// hidden (a pinned page's group never leaves), its thumbnails released.
+function setAttached(c, on) {
+  if (c._attached === on) return;
+  c._attached = on;
+  if (on) c._spacer.replaceWith(c);
+  else c.replaceWith(c._spacer);
+  const observed = app.doc && uiOf(app.doc).observed;
+  for (const e of c.children) {
+    if (e._view) {
+      const v = e._view;
+      if (on) observed && io.observe(e);
+      else {
+        io.unobserve(e);
+        v.inWindow = false;
+        if (v.visible && !isPinned(v.page)) setVisible(v, false);
+      }
+    } else if (e._thumb) {
+      const t = e._thumb;
+      if (on) observed && !t.observed && (tio.observe(e), (t.observed = true));
+      else {
+        tio.unobserve(e);
+        t.observed = false;
+        t.visible = false;
+        releaseThumb(t);
+      }
+    }
+  }
+}
+// Keep the groups within a screen of what is shown (and any holding a
+// page with work in progress) in the DOM; the rest become spacers.
+function windowChunks() {
+  const u = app.doc && uiOf(app.doc);
+  if (!u?.chunks || !u.box.isConnected) return;
+  const d = app.drag;
+  const keep = new Set([editor.active?.page, textPending, app.sel?.page, pendingGesture?.page, d?.view?.page, d?.carry?.page, d?.page, app.current].filter(Boolean).map((p) => u.views.get(p)?.el.parentNode));
+  const run = (chunks, scroller, pad, gap) => {
+    const top = scroller.scrollTop, h = scroller.clientHeight || 1000;
+    const lo = top - h, hi = top + 2 * h;
+    let y = pad;
+    for (const c of chunks) {
+      setAttached(c, (y + c._h >= lo && y <= hi) || keep.has(c));
+      y += c._h + gap;
+    }
+  };
+  run(u.chunks, viewport, PAGES_PAD, PAGE_GAP);
+  if (u.thumbBox.isConnected) run(u.tchunks, thumbsEl, THUMBS_PAD, 0);
+}
+// Client y of a page view's top. Inside a group the browser still skips
+// (content-visibility), the page's own box can report a stale position right
+// after the group comes into the DOM; the group's box is always laid out, so the
+// page's place is the group's top (+ its 16 px padding) plus the pages before it.
+function pageTop(v) {
+  const c = v.el.parentNode;
+  if (!c?._spacer) return v.el.getBoundingClientRect().top;
+  let y = c.getBoundingClientRect().top + 16;
+  for (const e of c.children) {
+    if (e === v.el) break;
+    y += e._view.bh + PAGE_GAP;
+  }
+  return y;
+}
+// the groups of `page` (view and thumbnail) in the DOM now
+function ensureChunk(page) {
+  const v = app.views.get(page), th = thumbState.get(page);
+  if (v?.el.parentNode?._spacer) setAttached(v.el.parentNode, true);
+  if (th?.el.parentNode?._spacer) setAttached(th.el.parentNode, true);
+}
+app.thumbEl = (i) => { const p = app.doc.pages[i]; ensureChunk(p); return thumbOf(p).el; }; // tests
+let windowQueued = false;
+const windowSoon = () => windowQueued || ((windowQueued = true), requestAnimationFrame(() => ((windowQueued = false), windowChunks())));
+thumbsEl.addEventListener('scroll', windowSoon);
 // Attach / detach the active document's views (tab switches).
 function attachDoc() {
   const u = uiOf(app.doc);
@@ -608,12 +701,9 @@ function observeDoc() {
   const u = uiOf(app.doc);
   if (u.observed) return;
   u.observed = true;
-  for (const v of u.views.values()) io.observe(v.el);
-  for (const p of app.doc.pages) {
-    const th = thumbOf(p);
-    tio.observe(th.el);
-    th.observed = true;
-  }
+  // only the boxes in the DOM (windowChunks / setAttached keep that so)
+  for (const c of u.chunks || []) if (c._attached) for (const e of c.children) io.observe(e);
+  for (const c of u.tchunks || []) if (c._attached) for (const e of c.children) (tio.observe(e), (e._thumb.observed = true));
 }
 function detachDoc() {
   for (const v of [...shown]) setVisible(v, false);
@@ -706,6 +796,8 @@ function thumbOf(p) {
 }
 function sizeThumb(t) {
   const p = t.page, swap = p.userRotation % 180 !== 0;
+  if (t.h && t.rot === p.userRotation) return t;
+  t.rot = p.userRotation;
   t.h = Math.round((THUMB_W * (swap ? p.width : p.height)) / (swap ? p.height : p.width));
   if (t.canvas.style.height !== t.h + 'px') t.canvas.style.height = t.h + 'px';
   return t;
@@ -968,8 +1060,9 @@ function viewFromPoint(x, y) {
 function scrollToPage(p, smooth = true) {
   const v = app.views.get(p);
   if (!v) return;
+  ensureChunk(p);
   // (offsetTop is relative to the page's group, see chunked)
-  const top = v.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop - 24;
+  const top = pageTop(v) - viewport.getBoundingClientRect().top + viewport.scrollTop - 24;
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
   viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'instant' });
   app.current = p;
@@ -1024,6 +1117,7 @@ function updateCurrentPage(force, keepOnScreen = false) {
   noteCurrent();
 }
 viewport.addEventListener('scroll', () => {
+  windowSoon();
   refreshPins();
   if (jumpedTo !== null && Math.abs(viewport.scrollTop - jumpedTo) < 2) return;
   jumpedTo = null;
@@ -1215,6 +1309,7 @@ function showTab(t) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
       }
+      windowChunks();
       observeDoc();
       updateCurrentPage(true);
       updateTitle();
@@ -1372,8 +1467,15 @@ function cycleTab(step) {
 // Dragging a moved piece over a tab opens that tab so it can be dropped into
 // the other file. A floating copy follows the pointer once the source page is gone.
 let hoverTab = null, hoverTimer = 0, carryGhost = null;
+// The tab under the pointer: a hit test only when the pointer is over the tab
+// strip (on every move of a drag, elementFromPoint costs more the bigger the file).
+function tabAt(e) {
+  const r = tabsEl.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) return null;
+  return document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab') || null;
+}
 function trackTabHover(e) {
-  const tabEl = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab');
+  const tabEl = tabAt(e);
   const t = tabEl?._tab?.doc ? tabEl._tab : null;
   if (t === hoverTab) return;
   hoverTab = t;
@@ -1607,7 +1709,7 @@ async function onPointerUp(e) {
   const d = app.drag;
   if (!d) return;
   app.drag = null;
-  const overTab = d.carry && document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab')?._tab?.doc ? document.elementFromPoint(e.clientX, e.clientY).closest('.tab')._tab : null;
+  const overTab = (d.carry && tabAt(e)?._tab?.doc && tabAt(e)._tab) || null;
   removeCarryGhost();
   if (overTab && overTab !== activeTab) await activate(overTab);
   await d.up?.(e, app.doc && !overTab ? pagePoint(e) : null);
@@ -2308,6 +2410,7 @@ function textGone(page) {
 // The page view an edit opens in: it must hold its layers (a page that was
 // never on screen is brought into the render window, and the editor pins it).
 function editView(page) {
+  ensureChunk(page);
   const v = app.views.get(page);
   if (v && !v.visible) setVisible(v, true);
   return v;
@@ -2831,7 +2934,7 @@ const deletePages = pagesOp((pages) => {
   const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
   let keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
   const ref = app.views.get(gone.has(app.current) ? app.current : keep);
-  const top0 = ref?.el.getBoundingClientRect().top;
+  const top0 = ref && pageTop(ref);
   holdCurrent++;
   try {
     app.doc.pages = old.filter((p) => !gone.has(p));
@@ -2841,7 +2944,11 @@ const deletePages = pagesOp((pages) => {
     refreshAll();
     const kv = app.views.get(keep);
     if (top0 != null && kv) {
-      viewport.scrollTop += kv.el.getBoundingClientRect().top - top0;
+      // twice: the first move can bring other page groups in or out of the DOM
+      for (let i = 0; i < 2; i++) {
+        viewport.scrollTop += pageTop(kv) - top0;
+        windowChunks();
+      }
       jumpedTo = viewport.scrollTop; // (scroll events at this spot keep `keep` current)
     }
   } finally {

@@ -85,7 +85,8 @@ export default async ({ launch }) => {
   await t.win.mouse.move(d0.x, d0.y);
   await t.win.mouse.down();
   await t.win.mouse.move(d0.x + 10, d0.y + 10, { steps: 2 });
-  await t.eval(() => { const vp = document.getElementById('viewport'); const v = window.__ls.views.get(window.__ls.doc.pages[24]); vp.scrollTop += v.el.getBoundingClientRect().top - vp.getBoundingClientRect().top - 24; });
+  // (the viewport scrolls to page 25 under the held button; page boxes far away are out of the DOM, so by the app's scroll)
+  await t.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[24], false));
   await t.win.waitForTimeout(400);
   assert((await view(3)).mounted, 'drag source page released while dragging');
   const d1 = await t.eval(() => { const v = window.__ls.views.get(window.__ls.doc.pages[24]); const r = v.el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; });

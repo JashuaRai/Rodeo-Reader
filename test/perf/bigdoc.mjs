@@ -126,7 +126,7 @@ export async function thumbPass(t, steps = 40) {
   }, steps);
 }
 
-// Main-thread ms (median of `reps`) for each edit action on page `pageIdx`,
+// Main-thread ms samples (`reps` of each) for each edit action on page `pageIdx`,
 // driven with real input (Playwright mouse / keyboard, as a user's events
 // arrive). An action's time is the run time of the tasks its input events
 // started (each measured from the event to the end of its task, microtasks
@@ -147,8 +147,16 @@ export async function editCosts(t, pageIdx, reps = 9) {
         window.addEventListener(type, () => (starts.push(performance.now()), ch.port2.postMessage(0)), true);
     }
   }, pageIdx);
+  // the page as it was: the objects added here are taken out again at the end,
+  // so later calls (and the other document, which shares the page) start alike
+  await win.evaluate((i) => { const p = window.__ls.doc.pages[i]; window.__probeStart = { page: p, objects: p.objects, layers: p.layers }; }, pageIdx);
   await win.waitForTimeout(300);
-  const begin = () => win.evaluate(() => (window.__busy = 0));
+  // background work (neighbour renders, thumbnails) would land in the measured
+  // tasks' queue: start each repetition with the app quiet
+  const begin = () => win.evaluate(async () => {
+    for (let i = 0; i < 500 && !window.__ls.quiet(); i++) await new Promise((r) => setTimeout(r, 10));
+    window.__busy = 0;
+  });
   const finish = () => win.evaluate(async () => {
     const a = window.__ls, t0 = performance.now();
     for (let i = 0; i < 400; i++) {
@@ -162,7 +170,13 @@ export async function editCosts(t, pageIdx, reps = 9) {
   const pt = (x, y) => win.evaluate(([i, x, y]) => window.__ls.toClient(i, x, y), [pageIdx, x, y]);
   const check = async (what, fn, v) => {
     const ok = await win.evaluate(fn, [pageIdx, v]);
-    if (!ok) throw new Error(`edit probe: ${what} had no effect on page ${pageIdx + 1}`);
+    if (!ok) {
+      const diag = await win.evaluate((i) => {
+        const a = window.__ls, v = a.views.get(a.doc.pages[i]), r = v.el.getBoundingClientRect(), c = a.toClient(i, 100, 100);
+        return { tool: a.tool, sel: !!a.sel, cur: a.doc.pages.indexOf(a.current), visible: v.visible, connected: v.el.isConnected, rect: [Math.round(r.top), Math.round(r.height)], at: [Math.round(c.x), Math.round(c.y)], hit: document.elementFromPoint(c.x, c.y)?.className, st: document.getElementById('viewport').scrollTop, zoom: a.zoom };
+      }, pageIdx);
+      throw new Error(`edit probe: ${what} had no effect on page ${pageIdx + 1}: ${JSON.stringify(diag)}`);
+    }
   };
   const res = {};
 
@@ -182,7 +196,7 @@ export async function editCosts(t, pageIdx, reps = 9) {
     await check('lasso', ([i]) => { const s = window.__ls.sel; return s && s.page === window.__ls.doc.pages[i] && s.mask.w > 10 && s.mask.h > 10; });
     await win.evaluate(() => window.__ls.commands.deselect());
   }
-  res.lasso = med(lasso);
+  res.lasso = lasso;
 
   // object move: a placed image dragged 30 units right / left; its x must change
   await win.evaluate(async (i) => {
@@ -206,7 +220,7 @@ export async function editCosts(t, pageIdx, reps = 9) {
     move.push(await finish());
     await check('object move', ([i, want]) => Math.abs(window.__ls.doc.pages[i].objects.at(-1).x - want) < 1, x0 + dx);
   }
-  res.move = med(move);
+  res.move = move;
 
   // undo / redo of those moves: each must change the object's x
   for (const cmd of ['undo', 'redo']) {
@@ -221,7 +235,7 @@ export async function editCosts(t, pageIdx, reps = 9) {
       }, cmd));
       await check(cmd, ([i, x0]) => window.__ls.doc.pages[i].objects.at(-1)?.x !== x0, x0);
     }
-    res[cmd] = med(xs);
+    res[cmd] = xs;
   }
 
   // typing into a new text box, one key at a time; the text must grow
@@ -238,11 +252,18 @@ export async function editCosts(t, pageIdx, reps = 9) {
     typing.push(await finish());
     await check('typing', ([, n0]) => document.querySelector('.text-editor').innerText.split('x').length === n0 + 1, n0);
   }
-  res.typing = med(typing);
+  res.typing = typing;
   await win.evaluate(() => { window.__ls.features.commitText(); window.__ls.setTool('move'); });
   await finish();
-  for (const k in res) res[k] = Math.round(res[k] * 100) / 100;
-  return res;
+  await win.evaluate(async () => {
+    const a = window.__ls, st = window.__probeStart;
+    await a.mutate(() => {
+      st.page.objects = st.objects;
+      st.page.layers = st.layers;
+      a.features.refreshAll();
+    });
+  });
+  return res; // raw samples (ms) per action; callers take medians
 }
 
 // switch between tab i and tab j `reps` times; ms until the target's first visible page has painted

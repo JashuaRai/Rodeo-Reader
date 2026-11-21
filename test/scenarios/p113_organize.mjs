@@ -13,7 +13,7 @@ export default async ({ launch }) => {
   // in-page helpers: thumbnail element of page index i, a click with modifiers
   await t.eval(() => {
     const a = window.__ls;
-    window.__th = (i) => document.querySelectorAll('#thumbs .thumb')[i];
+    window.__th = (i) => a.thumbEl(i); // (thumbnail groups far from view are out of the DOM)
     window.__clickThumb = (i, mods = {}) => window.__th(i).dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
     window.__sel = () => a.pageSelection().map((p) => a.doc.pages.indexOf(p) + 1);
     window.__ids = () => a.doc.pages.map((p) => p.id);
@@ -51,7 +51,7 @@ export default async ({ launch }) => {
   let ids = await t.eval(() => window.__ids());
   const want = [ids0[2], ids0[3], ids0[5], ids0[0], ids0[1], ids0[4], ...ids0.slice(6)];
   assert(ids.join() === want.join(), 'drag moved: ' + ids.slice(0, 8) + ' want ' + want.slice(0, 8));
-  assert((await t.eval(() => document.querySelectorAll('#thumbs .thumb span')[0].textContent)) === '1', 'labels renumbered');
+  assert((await t.eval(() => window.__th(0).querySelector('span').textContent)) === '1' && (await t.eval(() => window.__th(5).querySelector('span').textContent)) === '6', 'labels renumbered');
   assert((await sel()).join() === '1,2,3', 'selection follows the moved pages: ' + (await sel()));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
