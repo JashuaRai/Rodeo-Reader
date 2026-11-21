@@ -1,6 +1,6 @@
 // Runs every W1-A budget against one file and returns { numbers, misses }.
 // A miss is re-measured once before it counts (the machine is shared).
-import { statSync } from 'node:fs';
+import { statSync, writeFileSync } from 'node:fs';
 import { BUDGET as B, fileHoldMB, memory, openTimed, scrollPass, thumbPass, editCosts, tabSwitch, zoomCost, median } from './bigdoc.mjs';
 
 export async function runBudgets(launch, file, { small, label = file.split('/').pop(), editPage = 399, log = console.log } = {}) {
@@ -119,5 +119,7 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   num.errors = t.errors();
   await t.close();
   log(JSON.stringify(num));
+  // the numbers of the last run, per file (npm test only shows output on failure)
+  writeFileSync(new URL('../out/', import.meta.url).pathname + `budgets-${label.replace(/\W+/g, '_')}.json`, JSON.stringify({ ...num, errors: undefined, misses }, null, 1));
   return { num, misses };
 }

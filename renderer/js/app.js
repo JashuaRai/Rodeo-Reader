@@ -973,10 +973,13 @@ function scrollToPage(p, smooth = true) {
   // (offsetTop is relative to the page's group, see chunked)
   const top = v.el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop - 24;
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
-  viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'auto' });
+  viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'instant' });
   app.current = p;
+  // the last pages can't scroll to the top: scroll events at this position keep p
+  jumpedTo = smooth && !far ? null : viewport.scrollTop;
   updateCurrentPage(true);
 }
+let jumpedTo = null;
 
 // The current page: every assignment goes through here, and listeners hear
 // once per real change (null included). showTab holds the news until it's done.
@@ -1022,7 +1025,11 @@ function updateCurrentPage(force, keepOnScreen = false) {
   }
   noteCurrent();
 }
-viewport.addEventListener('scroll', () => updateCurrentPage());
+viewport.addEventListener('scroll', () => {
+  if (jumpedTo !== null && Math.abs(viewport.scrollTop - jumpedTo) < 2) return;
+  jumpedTo = null;
+  updateCurrentPage();
+});
 viewport.addEventListener(
   'wheel',
   (e) => {
