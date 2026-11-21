@@ -233,18 +233,21 @@ export function readingOrders(raw) {
   // the same glyphs count once)
   const extra = [...cols];
   // 3. content order: the PDF's own drawing order (what pdftotext-style tools
-  // read); a new visual line is a wrap
-  const content = [];
+  // read); a new visual line is a wrap, but a step back to an earlier line starts a
+  // block of its own (a phrase never runs from a later line into an earlier one)
+  const blocks = [];
+  let content = null;
   let prev = -1, line = null, sameOrder = true;
   for (let i = 0; i < raw.n; i++) {
     if (lineOf[i] < 0) continue;
     if (prev >= 0 && rank[i] !== rank[prev] + 1) sameOrder = false;
+    if (!content || (prev >= 0 && lineOf[i] < lineOf[prev])) blocks.push((content = [])), (line = null);
     if (!line || lineOf[i] !== lineOf[prev]) content.push((line = []));
     const gap = line.length ? gapAlong(raw, prev, i) : 0;
     line.push({ i, space: line.length > 0 && (gap > 0.15 * emOf(raw, i) || !!(raw.flags[prev] & 4)) });
     prev = i;
   }
-  if (!sameOrder) extra.push(content);
+  if (!sameOrder) extra.push(...blocks);
   return { rows, extra, rank, ncols: cols.length };
 }
 // gap along the baseline from the end of item p to the start of item i
@@ -367,6 +370,47 @@ const SPACED = /(?<![\p{L}\p{M}])(?:\p{L}\p{M}* ){3,}\p{L}\p{M}*(?![\p{L}\p{M}])
 // text object, one object's textSpans, one paragraph of OCR lines. Sources
 // never run into each other. Synchronous given the PDF text, so edits
 // re-index right away.
+// A recognized word as an item: its baseline start and end and its up vector (page
+// units), in its line's direction (the line quad: top-left, top-right, bottom-right,
+// bottom-left; a line without one is upright). The word's box is axis-aligned: its
+// length along a turned line is solved from the box and the line's height.
+function ocrItem(ln, w) {
+  const q = ln.quad;
+  let ux = 1, uy = 0, H = w.h || 1;
+  if (q?.length === 8) {
+    const L = Math.hypot(q[2] - q[0], q[3] - q[1]);
+    if (L) (ux = (q[2] - q[0]) / L), (uy = (q[3] - q[1]) / L);
+    H = Math.hypot(q[6] - q[0], q[7] - q[1]) || H;
+  }
+  const c = Math.abs(ux), sn = Math.abs(uy), d = c * c - sn * sn;
+  let len = Math.abs(d) > 0.3 ? (c * w.w - sn * w.h) / d : Math.hypot(w.w, w.h) - H;
+  if (!(len > 0.3 * H)) len = Math.max(0.3 * H, Math.max(w.w, w.h) - H * Math.min(c, sn));
+  // (down: the normal on the line's lower side; the baseline a fifth of the height up from the bottom)
+  const dx = -uy, dy = ux, cx = w.x + w.w / 2, cy = w.y + w.h / 2;
+  const base = [cx - (ux * len) / 2 + dx * 0.3 * H, cy - (uy * len) / 2 + dy * 0.3 * H];
+  return { base, end: [base[0] + ux * len, base[1] + uy * len], up: [-dx * 0.8 * H, -dy * 0.8 * H] };
+}
+// items { text, base, end, up } as a raw text list readingOrders reads (one em = the up
+// vector / 0.8: ascent 0.8, descent 0.2)
+function wordRaw(items) {
+  const n = items.length, str = new Array(n), geo = new Float32Array(n * G);
+  items.forEach((it, i) => {
+    const L = Math.hypot(it.end[0] - it.base[0], it.end[1] - it.base[1]), size = Math.hypot(...it.up) / 0.8 || 1;
+    const ux = L ? (it.end[0] - it.base[0]) / L : 1, uy = L ? (it.end[1] - it.base[1]) / L : 0;
+    str[i] = it.text;
+    geo.set([ux * size, uy * size, (it.up[0] / 0.8), (it.up[1] / 0.8), it.base[0], it.base[1], L, 0.8, 0.2], i * G);
+  });
+  // (an end of line after an item, as pdf.js marks one: the next item, in the order Save
+  // writes them, is on another line)
+  const flags = new Uint8Array(n);
+  for (let i = 0; i + 1 < n; i++) {
+    const o = i * G, q = (i + 1) * G, size = Math.hypot(geo[o + 2], geo[o + 3]) || 1, ux = geo[o] / (Math.hypot(geo[o], geo[o + 1]) || 1), uy = geo[o + 1] / (Math.hypot(geo[o], geo[o + 1]) || 1);
+    const dx = geo[q + 4] - geo[o + 4], dy = geo[q + 5] - geo[o + 5], along = dx * ux + dy * uy, across = -dx * uy + dy * ux;
+    if (Math.abs(across) > 0.5 * size) flags[i] |= 4; // (pdf.js: only a move to another line, never a step back along one)
+  }
+  return { n, str, geo, flags, font: new Uint16Array(n), fonts: [] };
+}
+
 export function buildEntry(page, raw) {
   const b = new Builder();
   const extra = []; // segments after the pdf items
@@ -439,68 +483,43 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3. a recognized page: the recognized words Save writes (findLines: its duplicate and
-  // erase rules; objects never take part), each line as the recognizer gave it, and the
-  // page's own words a normal Save keeps (findOwn) placed into the line whose band holds
-  // them (or the nearest within two text heights), in that line's own frame, so a phrase
-  // can run from a kept word into a new one; the others on their own (post/kept-layer).
-  // null while being worked out: the page is indexed again on `ocr-page`. Lines that
-  // follow each other closely (one paragraph) are one block.
+  // 3. a recognized page: its own words a normal Save keeps (findOwn: ocrpage.js ownWords,
+  // where their glyphs are) and the recognized words Save writes (findLines: its
+  // duplicate and erase rules; objects never take part), one item each, in the order
+  // Save writes them, put in reading order by readingOrders, the function Find runs on
+  // the saved file's text when it is reopened, so the session and the reopened file read
+  // the same lines (post/kept-layer). null while being worked out: the page is indexed
+  // again on `ocr-page`.
   const rec = findLines(page);
-  const own = recognized ? findOwn(page) || [] : [];
-  const into = new Map(); // line -> [{ w, along }]
-  const alone = [];
-  for (const w of own) {
-    const c = w.c, best = { d: Infinity, ln: null, along: 0 };
-    for (const ln of rec || []) {
-      // (the line's frame: its top edge's direction and its height, from its quad
-      // (top-left, top-right, bottom-right, bottom-left); a line without one is upright)
-      const q = ln.quad, h = (q?.length === 8 ? Math.hypot(q[6] - q[0], q[7] - q[1]) : ln.h) || 1;
-      const [x0, y0, x1, y1] = q?.length === 8 ? [q[0], q[1], q[2], q[3]] : [ln.x, ln.y, ln.x + ln.w, ln.y];
-      const L = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
-      const along = (c[0] - x0) * ux + (c[1] - y0) * uy, across = (c[0] - x0) * -uy + (c[1] - y0) * ux - h / 2;
-      if (along < -2 * h || along > L + 2 * h) continue;
-      const d = Math.max(0, Math.abs(across) - h / 2);
-      if (d < best.d && d <= 2 * h) Object.assign(best, { d, ln, along });
+  if (recognized) {
+    const items = [];
+    // (each item's text as a reader of the saved file gets it: a kept word followed by a
+    // space when the next one is in the same text operator (a space or a gap pdf.js reads
+    // as one), a recognized word always, as the text layer ends each with one)
+    const own = findOwn(page) || [];
+    own.forEach((w, n) => {
+      const [b0, b1, , t0] = w.quad; // (baseline start, baseline end, top end, top start)
+      items.push({ text: w.text + (own[n + 1]?.op0 === w.op ? ' ' : ''), base: b0, end: b1, up: [t0[0] - b0[0], t0[1] - b0[1]], s: { kind: 'span', text: w.text, quad: [...w.quad[3], ...w.quad[2], ...w.quad[1], ...w.quad[0]] } });
+    });
+    for (const ln of rec || []) for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
+      if (w.text?.trim()) items.push({ ...ocrItem(ln, w), text: w.text + ' ', s: { kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h } });
     }
-    if (best.ln) (into.get(best.ln) || into.set(best.ln, []).get(best.ln)).push({ w, along: best.along });
-    else alone.push(w);
-  }
-  const ownSeg = (w) => { const q = w.quad; return seg({ kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] }); }; // (baseline start, baseline end, top end, top start)
-  for (const w of alone) {
-    b.add(w.text, ownSeg(w));
-    b.space(-1, 0, 0);
-  }
-  if (alone.length) b.bound();
-  let prev = null;
-  for (const ln of rec || []) {
-    const h = ln.h || 1;
-    if (prev && !(ln.y - prev.y > 0.7 * prev.h && ln.y - prev.y < 2.5 * prev.h && ln.x < prev.x + prev.w && ln.x + ln.w > prev.x - 2 * h)) b.bound();
-    else if (prev) b.eol();
-    prev = ln;
-    const ws = (ln.words || [ln]).filter((w) => w.text?.trim()); // (its words, as Save writes them: a line whose words all went adds nothing)
-    const extra = into.get(ln);
-    if (!extra) {
-      for (const w of ws) {
-        b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
-        b.space(-1, 0, 0);
-      }
-      continue;
-    }
-    // (kept words among the line's own, by where they fall along it)
-    const q = ln.quad, [x0, y0, x1, y1] = q?.length === 8 ? [q[0], q[1], q[2], q[3]] : [ln.x, ln.y, ln.x + ln.w, ln.y];
-    const L = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
-    // (the recognizer's words keep their order; a kept word goes before the first whose
-    // centre lies further along)
-    const items = ws.map((w) => ({ along: (w.x + w.w / 2 - x0) * ux + (w.y + w.h / 2 - y0) * uy, add: () => b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h })) }));
-    for (const { w, along } of extra.sort((p, q) => p.along - q.along)) {
-      const k = items.findIndex((it) => !it.own && it.along > along);
-      items.splice(k < 0 ? items.length : k, 0, { along, own: true, add: () => b.add(w.text, ownSeg(w)) });
-    }
-    for (const it of items) {
-      it.add();
-      b.space(-1, 0, 0);
-    }
+    const wr = wordRaw(items), ids = items.map((it) => seg(it.s));
+    const order = readingOrders(wr);
+    const emitW = (lines) => {
+      lines.forEach((line, li) => {
+        if (li) b.eol();
+        let prev = -1;
+        for (const { i, space } of line) {
+          if (prev >= 0 && (space || wr.str[prev].endsWith(' '))) b.space(-1, 0, 0);
+          b.add(wr.str[i].trimEnd(), ids[i]);
+          prev = i;
+        }
+      });
+      b.bound();
+    };
+    for (const lines of order.rows) emitW(lines);
+    for (const lines of order.extra) emitW(lines);
   }
   const out = b.done();
   // the order matches are listed in: row order of the PDF's text, then objects, then OCR
@@ -612,6 +631,7 @@ export function sourceText(entry, keep) {
     const sg = entry.seg[k];
     if (sg < 0) {
       gap = text.length > 0;
+      prev = null; // (a separator: the glyph after it is never "the same one again")
       continue;
     }
     if (!keep(k)) continue;
