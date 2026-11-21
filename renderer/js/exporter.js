@@ -249,24 +249,49 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     g.setTransform(1, 0, 0, 1, 0, 0);
     return (fin = g.getImageData(0, 0, W, H).data);
   };
-  const pixelsIn = (g, fn) => {
-    const q = g.quad.map(([a, b]) => [a * s, b * s]);
-    const x0 = Math.max(0, Math.floor(g.x0 * s)), x1 = Math.min(W, Math.ceil(g.x1 * s)), y0 = Math.max(0, Math.floor(g.y0 * s)), y1 = Math.min(H, Math.ceil(g.y1 * s));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (inQuad(q, x + 0.5, y + 0.5) && fn((y * W + x) * 4)) return true;
-    return false;
-  };
-  const paints = (g) => {
+  // How many pixels of glyph box g (its quad) show it: printed, where the
+  // page and the page without its text differ at all (an exact comparison:
+  // faint print counts); invisible, where the finished picture holds ink
+  // (more than 24 from the paper around). At `S` px/unit over just its
+  // neighbourhood when S isn't the page's scale.
+  const count = async (g, ocr, S = s) => {
+    let img = ocr ? finished() : base, ref = bare, w = W, h = H, x0 = 0, y0 = 0;
+    if (S !== s) {
+      const Rg = { x: g.x0 - 1, y: g.y0 - 1, w: g.x1 - g.x0 + 2, h: g.y1 - g.y0 + 2 };
+      const c = await renderWithout(page, { scale: S, rect: Rg, skip: new Set() });
+      (w = c.width), (h = c.height), (x0 = Rg.x * S), (y0 = Rg.y * S);
+      if (ocr) {
+        const k = c.getContext('2d', { willReadFrequently: true });
+        k.setTransform(1, 0, 0, 1, -x0, -y0);
+        drawLayers(k, page, S);
+        k.scale(S, S);
+        for (const o of page.objects) drawObject(k, o, S);
+        k.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      img = pixelsOf(c, w, h);
+      if (!ocr) ref = pixelsOf(await renderWithout(page, { scale: S, rect: Rg, skip: printed }), w, h);
+    }
+    const q = g.quad.map(([a, b]) => [a * S - x0, b * S - y0]);
+    const bx0 = Math.max(0, Math.floor(g.x0 * S - x0)), bx1 = Math.min(w, Math.ceil(g.x1 * S - x0)), by0 = Math.max(0, Math.floor(g.y0 * S - y0)), by1 = Math.min(h, Math.ceil(g.y1 * S - y0));
+    const paper = ocr ? paperColor({ base: img }, (f) => {
+      for (let y = Math.max(0, by0 - 4 * S); y < Math.min(h, by1 + 4 * S); y++) for (let x = Math.max(0, bx0 - 4 * S); x < Math.min(w, bx1 + 4 * S); x++) f(y * w + x);
+    }) : null;
     let n = 0;
-    return pixelsIn(g, (i) => maxDiff(base, bare, i) > SAME && ++n >= 2);
+    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+      if (!inQuad(q, x + 0.5, y + 0.5)) continue;
+      const i = (y * w + x) * 4;
+      if (ocr ? Math.max(Math.abs(img[i] - paper[0]), Math.abs(img[i + 1] - paper[1]), Math.abs(img[i + 2] - paper[2])) > 24 : maxDiff(img, ref, i) > 2) n++;
+    }
+    return n;
   };
-  const onInk = (g) => {
-    const img = finished();
-    const paper = paperColor({ base: img }, (f) => {
-      const x0 = Math.max(0, Math.floor(g.x0 * s) - 4), x1 = Math.min(W, Math.ceil(g.x1 * s) + 4), y0 = Math.max(0, Math.floor(g.y0 * s) - 4), y1 = Math.min(H, Math.ceil(g.y1 * s) + 4);
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) f(y * W + x);
-    });
-    let n = 0;
-    return pixelsIn(g, (i) => Math.max(Math.abs(img[i] - paper[0]), Math.abs(img[i + 1] - paper[1]), Math.abs(img[i + 2] - paper[2])) > 24 && ++n >= 3);
+  // does glyph box g show: clearly (12 pixels or more), clearly not, or for
+  // little ink (punctuation, an i's dot) on a 4x render of its
+  // neighbourhood; null when even that can't tell (it then follows the
+  // nearest glyph of its operator)
+  const shows = async (g, ocr) => {
+    if ((await count(g, ocr)) >= 12) return true;
+    const n4 = await count(g, ocr, 4);
+    return n4 >= 3 ? true : n4 === 0 ? false : null;
   };
   const words = [], seen = new Set();
   let word = null, joint = null; // (joint: where a word could go on in the next operator)
@@ -286,6 +311,24 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
     const em = Math.hypot(at(0, fs)[0] - at(0, 0)[0], at(0, fs)[1] - at(0, 0)[1]) || 1;
     const space = (els.find((g) => g?.isSpace)?.width ?? 250) * fm / 1000 * em * th;
+    // (which of its glyphs show, decided first: an undecided one as the
+    // nearest decided one of this operator)
+    const vis = [];
+    for (let jj = 0, k = 0; k < v.parts.length; k++) {
+      if (!v.glyph[k]) continue;
+      const g = els[k], ch = g?.unicode ?? '';
+      const show = !(hidden === true || (hidden && !hidden.keep[jj]));
+      vis.push(!show || !ch || /^\s+$/.test(ch) ? false : await shows(full[jj], !printed.has(b.op)));
+      jj++;
+    }
+    for (let jj = 0; jj < vis.length; jj++) if (vis[jj] === null) {
+      for (let d = 1; d < vis.length; d++) {
+        const l = vis[jj - d], r = vis[jj + d];
+        if (typeof l === 'boolean' && l !== null) { vis[jj] = l; break; }
+        if (typeof r === 'boolean' && r !== null) { vis[jj] = r; break; }
+      }
+      if (vis[jj] === null) vis[jj] = true; // (carry when in doubt)
+    }
     let pen = 0, j = 0, first = true;
     v.parts.forEach((part, k) => {
       const u0 = x + (pen / 1000) * fs * th;
@@ -294,8 +337,7 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
         if (Math.abs(part) > 250) flush(); // (a wide gap in a TJ array: a new word)
         return;
       }
-      const g = els[k], show = !(hidden === true || (hidden && !hidden.keep[j]));
-      const box = full[j];
+      const g = els[k], visible = vis[j];
       j++;
       const ch = g?.unicode ?? '';
       const start = at(u0, y);
@@ -307,7 +349,7 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
         if (!(along > -0.05 * em && along < joint.space / 3 && across < 0.05 * em)) flush();
       }
       first = false;
-      if (!show || !ch || /^\s+$/.test(ch) || (printed.has(b.op) ? !paints(box) : !onInk(box))) return flush();
+      if (!visible) return flush();
       const u1 = u0 + (((g.width || 0) * fm) / 1000) * fs * th;
       if (!word) word = { text: '', s: start, up: [at(u0, y + fs)[0] - start[0], at(u0, y + fs)[1] - start[1]] };
       word.text += ch;
