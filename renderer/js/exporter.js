@@ -2096,9 +2096,11 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
   lay.lines.forEach((ln, li) => {
     let between = '', left = null; // (the text since the last word, and that word)
+    const unit = []; // (the line's words: placed as one)
     const word = (text, x0, x1, size) => {
       const y = ln.baseline, [ox, oy] = U(x0, y), [ax, ay] = U(x0 + 1, y), [bx, by] = U(x0, y - 1);
-      words.push((left = { text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, ws: !!left && /^\s+$/.test(between) }));
+      words.push((left = { text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, unit, ws: !!left && /^\s+$/.test(between) }));
+      unit.push(left);
       between = '';
     };
     ln.runs.forEach((r, ri) => {
@@ -2171,25 +2173,36 @@ function textLayerOps(words, font, fontName, own = []) {
   // baseline (by the gap between their facing edges): after it when that
   // word is to its left, before it when to its right; typed words placed
   // left to right, so several beside one word keep their order
-  const seq = [...own], tail = [];
-  for (const L of lines) for (const w of L) {
-    const on = own.filter((p) => sameLine(p, w));
+  // (where w's start lies from printed word p's baseline, across it, at w:
+  // positive above it)
+  const rel = (p, w) => -(w.s[0] - p.s[0]) * p.dir[1] + (w.s[1] - p.s[1]) * p.dir[0];
+  const seq = [...own], tail = [], done = new Set();
+  for (const L of lines) for (const w0 of L) {
+    // each typed line (an object's line, whatever its sizes) once, by its
+    // own baseline (within 0.1 of the smaller size, at its own place)
+    const U = w0.unit || [w0];
+    if (done.has(U)) continue;
+    done.add(U);
+    const z = Math.min(...U.map((w) => w.pt));
+    const on = own.filter((p) => dot(p.dir, w0.dir) > 0.999 && Math.abs(rel(p, w0)) < 0.1 * Math.min(z, p.pt));
     if (!on.length) {
-      // (a line with none of them: after the last word of the nearest line
-      // of theirs above it, or before their first; none that way up: last)
-      const up = own.filter((p) => dot(p.dir, w.dir) > 0.999);
-      if (!up.length) { tail.push(w); continue; }
-      const near = up.filter((p) => p.b > w.b).reduce((m, p) => (!m || p.b < m.b ? p : m), null);
+      // (a line with none of them: whole, after the last word of their
+      // nearest line above it, or before their first; none that way up: last)
+      const up = own.filter((p) => dot(p.dir, w0.dir) > 0.999);
+      if (!up.length) { tail.push(...U); continue; }
+      const near = up.filter((p) => rel(p, w0) < 0).reduce((m, p) => (!m || rel(p, w0) > rel(m, w0) ? p : m), null);
       let i = near ? Math.max(...seq.map((q, k) => (q.src && sameLine(q, near) ? k : -1))) + 1 : seq.indexOf(up[0]);
-      while (seq[i] && !seq[i].src && (seq[i].b > w.b || (sameLine(seq[i], w) && seq[i].a < w.a))) i++;
-      seq.splice(i, 0, w);
+      while (seq[i] && !seq[i].src && (seq[i].b > w0.b || (sameLine(seq[i], w0) && seq[i].a < w0.a))) i++;
+      seq.splice(i, 0, ...U);
       continue;
     }
-    const gap = (p) => (p.a < w.a ? dot([w.s[0] - p.e[0], w.s[1] - p.e[1]], w.dir) : dot([p.s[0] - w.e[0], p.s[1] - w.e[1]], w.dir));
-    const p = on.reduce((m, q) => (Math.abs(gap(q)) < Math.abs(gap(m)) ? q : m));
-    let i = seq.indexOf(p);
-    if (p.a < w.a) for (i++; seq[i] && !seq[i].src && seq[i].a < w.a && sameLine(seq[i], w); i++);
-    seq.splice(i, 0, w);
+    for (const w of U) {
+      const gap = (p) => (p.a < w.a ? dot([w.s[0] - p.e[0], w.s[1] - p.e[1]], w.dir) : dot([p.s[0] - w.e[0], p.s[1] - w.e[1]], w.dir));
+      const p = on.reduce((m, q) => (Math.abs(gap(q)) < Math.abs(gap(m)) ? q : m));
+      let i = seq.indexOf(p);
+      if (p.a < w.a) for (i++; seq[i] && !seq[i].src && seq[i].a < w.a && sameLine(seq[i], w); i++);
+      seq.splice(i, 0, w);
+    }
   }
   seq.push(...tail);
   // the word before each spaced one

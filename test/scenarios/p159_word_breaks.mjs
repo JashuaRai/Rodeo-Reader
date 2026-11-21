@@ -14,7 +14,8 @@
 // baseline: in its phrase before the printed line below, each in its own
 // blank of a printed line (Pay John before Friday please), with the right
 // column's line it starts, not the left's; a typed line with no printed
-// word on its baseline after the printed line above it. On a vector page
+// word on its baseline after the printed line above it, whole (a 36 pt word
+// and 14 pt ones 3 pt above a printed baseline). On a vector page
 // (typed text is real text) a normal Save keeps the order typed (date, then
 // Due left of it, reads date Due in Poppler's file order; flattened, Due
 // date), and the painting order with it: an image over an italic word's
@@ -76,6 +77,12 @@ export default async ({ launch, OUT }) => {
   p7.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
   p7.drawText('First printed line', { x: 35, y: 445, font: sf, size: 14 });
   p7.drawText('Third printed line', { x: 35, y: 395, font: sf, size: 14 });
+  // page 8: printed lines at 70 and 106 from the top; a typed line of 36
+  // and 14 pt words at x 300, its baseline 3 pt above the second's
+  const p8 = s.addPage([500, 500]);
+  p8.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  p8.drawText('Printed line one', { x: 35, y: 430, font: sf, size: 14 });
+  p8.drawText('Printed line two', { x: 35, y: 394, font: sf, size: 14 });
   const src = TMP + 'p159_source.pdf';
   writeFileSync(src, await s.save());
   const t = await launch(src);
@@ -144,6 +151,10 @@ export default async ({ launch, OUT }) => {
     lab.y += 60 - layoutText(lab).lines[0].baseline;
     q6.objects.push(withBox(lab));
     window.__p159img = ix;
+    const q8 = window.__ls.doc.pages[7], big = { ...r, size: 36 };
+    const rv = withBox({ ...newTextObject(300, 0, r), lines: [{ dx: 0, runs: [{ text: 'Review', style: big }, { text: ' this note', style: r }] }] });
+    rv.y += (q8.height - 397) - layoutText(rv).lines[0].baseline;
+    q8.objects.push(withBox(rv));
   }, [printedEnd, blanks, urgent, dueX]);
   await t.idle();
   // (mixed sizes and the angled line: not in Poppler's default and -layout
@@ -189,7 +200,7 @@ print(json.dumps(extract_text(sys.argv[1])))`, out).split('\n').map((l) => l.rep
     // typed before Due reads Due date
     // (page 5 in a normal Save: in the order typed, date Due, in Poppler's
     // file order; page 7 flattened: the typed line between the printed ones)
-    for (const [n, phrase, lineOnly] of [[2, 'Printed total Footnote', 'Printed total'], [3, 'Pay John before Friday please', 'Pay John before Friday please'], [4, 'Urgent response needed', 'Urgent response needed'], [5, fl ? 'Due date' : 'date Due', 'Due date'], [7, 'First printed line Second typed line Third printed line', 'Second typed line']]) {
+    for (const [n, phrase, lineOnly] of [[2, 'Printed total Footnote', 'Printed total'], [3, 'Pay John before Friday please', 'Pay John before Friday please'], [4, 'Urgent response needed', 'Urgent response needed'], [5, fl ? 'Due date' : 'date Due', 'Due date'], [7, 'First printed line Second typed line Third printed line', 'Second typed line'], [8, 'Review this note', 'Review this note']]) {
       if (n !== 5 && !fl) continue;
       const page = {
         'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', String(n), '-l', String(n), out, '-']).toString()),
