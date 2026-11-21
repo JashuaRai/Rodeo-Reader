@@ -254,8 +254,19 @@ export async function editCosts(t, pageIdx, reps = 9) {
   for (let r = 0; r < reps; r++) {
     const n0 = await win.evaluate(() => document.querySelector('.text-editor').innerText.split('x').length);
     await begin();
+    // a key's time: from its keydown to the end of its input event's handlers (the frames the
+    // browser paints between keys are not the app's work, and they made this mostly noise)
+    await win.evaluate(() => {
+      window.__keyBusy = 0;
+      if (window.__keyOn) return;
+      window.__keyOn = true;
+      let t0 = 0;
+      window.addEventListener('keydown', () => (t0 = performance.now()), true);
+      window.addEventListener('input', () => t0 && queueMicrotask(() => ((window.__keyBusy += performance.now() - t0), (t0 = 0))));
+    });
     for (let k = 0; k < 50; k++) await win.keyboard.press('x');
-    typing.push(await finish());
+    await finish();
+    typing.push(await win.evaluate(() => window.__keyBusy));
     await check('typing', ([, n0]) => document.querySelector('.text-editor').innerText.split('x').length === n0 + 50, n0);
   }
   res.typing = typing;
