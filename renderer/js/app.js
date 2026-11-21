@@ -2427,17 +2427,49 @@ function frozenDoc(d, snap) {
   const pages = snap.states.map(([p, layers, objects, userRotation]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation }));
   return Object.assign(Object.create(Object.getPrototypeOf(d)), d, { pages, sources: d.sources.slice() });
 }
-async function writeDoc(path, { flatten = false, doc, page } = {}) {
+// Every write (Save, Save As, Export Flattened, Export Image, the saves of
+// save-and-close) runs whole, encoding and hooks included, one at a time per
+// window. One that stops making progress for app.writeStall ms fails (its
+// tab stays edited) and lets the next one go; it writes nothing after that.
+let writing = Promise.resolve();
+app.writeStall = 60000;
+function writeDoc(path, opts) {
+  const run = writing.then(() => writeDocNow(path, opts));
+  writing = run.catch(() => {});
+  return run;
+}
+async function writeDocNow(path, { flatten = false, doc, page } = {}) {
   await queue;
   doc ??= app.doc;
   page ??= app.current;
   const ext = path.split('.').pop().toLowerCase();
-  const bytes = await busy('Saving…', async () => {
-    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
-    return exportPdf(doc, { flatten });
+  const job = { cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()) };
+  let timer;
+  const stalled = new Promise((_, fail) => {
+    timer = setInterval(() => {
+      if (Date.now() - job.at < app.writeStall) return;
+      job.cancelled = true;
+      fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
+    }, Math.min(1000, app.writeStall / 4));
   });
-  await writeFileInPieces(path, bytes);
-  return bytes.warnings || [];
+  const work = async () => {
+    const bytes = await exportOrImage();
+    await writeFileInPieces(path, bytes, job);
+    return bytes.warnings || [];
+  };
+  const exportOrImage = () => {
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
+    return exportPdf(doc, { flatten, onProgress: job.tick });
+  };
+  try {
+    return await busy('Saving…', () => {
+      const w = work();
+      w.catch(() => {}); // (once given up on, how it ends doesn't matter)
+      return Promise.race([w, stalled]);
+    });
+  } finally {
+    clearInterval(timer);
+  }
 }
 app.writeDoc = writeDoc;
 // A message that stays until dismissed.
@@ -2453,16 +2485,25 @@ async function exportFlatNow() {
   if (editor.isOpen) commitText();
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return;
-  await writeDoc(path, { flatten: true });
-  toast('Exported ' + path.split('/').pop());
+  if (await writeOrSay(path, { flatten: true })) toast('Exported ' + path.split('/').pop());
+}
+// writeDoc for exports: false (and said) when it fails
+async function writeOrSay(path, opts) {
+  try {
+    await writeDoc(path, opts);
+    return true;
+  } catch (e) {
+    console.warn(e);
+    toast(`Couldn't export ${path.split('/').pop()}: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 6000);
+    return false;
+  }
 }
 async function exportPageImageNow() {
   if (editor.isOpen) commitText();
   const idx = app.doc.pages.indexOf(app.current) + 1;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} page ${idx}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg'] }] });
   if (!path) return;
-  await writeDoc(path);
-  toast('Exported ' + path.split('/').pop());
+  if (await writeOrSay(path)) toast('Exported ' + path.split('/').pop());
 }
 
 // ---------- commands ----------
@@ -2473,6 +2514,7 @@ async function saveAllForClose() {
     if (t !== activeTab || !(await save(false))) return false;
   }
   await whenTabFree();
+  await writing;
   await queue;
   // only close if nothing changed while the files were being written
   if (tabs.some(tabDirty) || editor.isOpen) return toast('Changes were made while saving. Save again before closing.'), false;

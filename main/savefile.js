@@ -7,30 +7,39 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Saves of one file, in the order they started, across both write routes
-// (main.js's write-file uses these too): a save may only commit while no
-// newer save of the same file (its resolved path) has started; an older one
-// fails instead of replacing newer bytes.
-const order = new Map(); // resolved destination -> newest start number
-let started = 0;
-const dest = (p) => {
+// One write at a time per destination: the real path of its folder plus its
+// file name (for a symlinked file, of the file it points to, which is what
+// gets replaced), resolved once when the write starts (main.js's write-file
+// uses this too). A write waits for the one before it to finish; a chunked
+// save holds the destination from save-open to save-close.
+const locks = new Map(); // destination -> the last write's end
+exports.destination = (p) => {
   try {
     return fs.realpathSync(p);
+  } catch {}
+  let dir;
+  try {
+    dir = fs.realpathSync(path.dirname(p));
   } catch {
-    return path.resolve(p);
+    dir = path.resolve(path.dirname(p));
   }
+  return path.join(dir, path.basename(p));
 };
-exports.beginSave = (p) => {
-  const n = ++started;
-  order.set(dest(p), n);
-  return n;
-};
-exports.mayCommit = (p, n) => {
-  if (order.get(dest(p)) !== n) throw new Error('Not saved: a newer save of this file started after this one, and its version is kept.');
+// resolves, once the destination is free, to its release()
+exports.lock = async (key) => {
+  const before = locks.get(key);
+  let release;
+  const done = new Promise((r) => (release = r));
+  locks.set(key, done);
+  await before;
+  return () => {
+    release();
+    if (locks.get(key) === done) locks.delete(key);
+  };
 };
 
 exports.register = (api) => {
-  const open = new Map(); // token -> { fd, tmp, dest, mode, p, sender }
+  const open = new Map(); // token -> { fd, tmp, dest, mode, p, sender, release }
   let next = 1;
   const forget = (w) => w.sender.isDestroyed() || w.sender.removeListener('destroyed', w.gone);
   const abort = (token) => {
@@ -40,22 +49,30 @@ exports.register = (api) => {
     forget(w);
     try { fs.closeSync(w.fd); } catch {}
     fs.rmSync(w.tmp, { force: true });
+    w.release();
   };
-  api.handle('save-open', (e, p) => {
+  api.handle('save-open', async (e, p) => {
     if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('bad path');
-    let dest = p, mode = null;
-    if (fs.existsSync(p)) {
-      dest = fs.realpathSync(p);
-      mode = fs.statSync(dest).mode & 0o7777;
-      fs.accessSync(dest, fs.constants.W_OK);
+    const release = await exports.lock(exports.destination(p));
+    try {
+      if (e.sender.isDestroyed()) throw new Error('window closed');
+      let dest = p, mode = null;
+      if (fs.existsSync(p)) {
+        dest = fs.realpathSync(p);
+        mode = fs.statSync(dest).mode & 0o7777;
+        fs.accessSync(dest, fs.constants.W_OK);
+      }
+      const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.${next}.lasso-tmp`);
+      const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
+      const token = next++;
+      const w = { fd, tmp, dest, mode, p, sender: e.sender, release, gone: () => abort(token) };
+      open.set(token, w);
+      e.sender.once('destroyed', w.gone);
+      return token;
+    } catch (err) {
+      release();
+      throw err;
     }
-    const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.${next}.lasso-tmp`);
-    const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
-    const token = next++;
-    const w = { fd, tmp, dest, mode, p, sender: e.sender, seq: exports.beginSave(p), gone: () => abort(token) };
-    open.set(token, w);
-    e.sender.once('destroyed', w.gone);
-    return token;
   });
   api.handle('save-chunk', (_e, token, bytes) => {
     const w = open.get(token);
@@ -74,13 +91,13 @@ exports.register = (api) => {
       fs.closeSync(w.fd);
       open.delete(token);
       forget(w);
-      exports.mayCommit(w.p, w.seq);
       fs.renameSync(w.tmp, w.dest);
     } catch (err) {
-      abort(token);
-      fs.rmSync(w.tmp, { force: true });
+      if (open.has(token)) abort(token);
+      else fs.rmSync(w.tmp, { force: true }), w.release();
       throw err;
     }
+    w.release();
     api.app.addRecentDocument(w.p);
     return true;
   });

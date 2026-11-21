@@ -352,9 +352,12 @@ export async function runMatches(r, glyphs) {
   });
 }
 
-// Let the page breathe during long work (no task over ~25 ms of it).
+// Let the page breathe during long work (no task over ~25 ms of it), and
+// tell the running save it is moving (progress.tick: exporter.js).
+export const progress = { tick: null };
 let lastBreath = 0;
 async function breathe() {
+  progress.tick?.();
   if (performance.now() - lastBreath < 25) return;
   await new Promise((r) => setTimeout(r, 0));
   lastBreath = performance.now();

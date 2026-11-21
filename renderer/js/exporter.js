@@ -3,14 +3,14 @@ import {
   PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees,
   PDFWidgetAnnotation, createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
-  PDFParser, PDFRawStream, ParseSpeeds,
+  PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
-import { textWriter } from './textpdf.js';
+import { textWriter, progress as textProgress } from './textpdf.js';
 import { loadShared } from './pdfsource.js';
 import { glyphlessFont, finishGlyphless, visualOrder } from './glyphless.js';
 import inflateRaw from '../vendor/tiny-inflate.mjs';
@@ -721,6 +721,7 @@ async function rewriteContent(out, pg, page, st) {
     boxes = await textOpBoxes(page);
     for (const b of boxes) {
       if (b.adv == null || b.annot || !b.parts) continue;
+      await st.breathe?.();
       const hidden = await hiddenByLayers(page, b, boxes);
       if (!hidden) continue;
       const v = hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) };
@@ -1911,9 +1912,37 @@ export async function exportPdf(doc, opts = {}) {
     }
   }
 }
-async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
+// The running save's progress callback: every step of it calls it (pdf-lib
+// writing the file's objects too), so a save that stops moving can be told
+// from a slow one (app.js's watchdog). One save runs at a time per window.
+let saveTick = null;
+for (const W of [PDFWriter, PDFStreamWriter]) {
+  const make = W.forContext;
+  W.forContext = function (...a) {
+    const w = make.apply(this, a);
+    const wait = w.shouldWaitForTick;
+    w.shouldWaitForTick = (n) => (saveTick?.(), wait(n));
+    return w;
+  };
+}
+async function writePdf(doc, opts) {
+  const tick = opts.onProgress || null;
+  saveTick = textProgress.tick = tick;
+  try {
+    return await writePdfNow(doc, opts);
+  } finally {
+    // (a save given up on by the watchdog may end after the next one began)
+    if (saveTick === tick) saveTick = textProgress.tick = null;
+  }
+}
+async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now() };
+  // (yields so a task never runs over ~25 ms, and says the save is moving)
+  st.breathe = async () => {
+    onProgress?.();
+    if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
+  };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1929,9 +1958,8 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   }
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
-    onProgress?.(i, doc.pages.length);
     // (cached work resolves without ever yielding: give the page its turn)
-    if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
+    await st.breathe();
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
       st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, dpi), page), page, kept: false, toPdf: flatToPdf(page) });
@@ -2043,15 +2071,15 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   }
   for (const job of st.deferred) {
     await drawOverlays(out, st, job, failed);
-    if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
+    await st.breathe();
   }
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
   if (pageHooks.length) {
     for (const { pg, page, kept, toPdf } of st.outPages) {
-      if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
+      await st.breathe();
       balanceContent(out, pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept });
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept }), onProgress?.();
     }
   }
   finishGlyphless(out, st.fontCache);
@@ -2070,11 +2098,19 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
 // 8 MB at a time (each piece its own copy: IPC would carry a view's whole
 // buffer), so it isn't copied whole through IPC; a small one in one call.
 const PIECE = 8 * 1024 * 1024;
-export async function writeFileInPieces(path, bytes) {
+// `job`: { cancelled, tick() } from the save's watchdog (app.js): a cancelled
+// save writes nothing more and doesn't replace the file.
+export async function writeFileInPieces(path, bytes, job = null) {
+  const go = () => {
+    if (job?.cancelled) throw new Error('cancelled');
+    job?.tick();
+  };
+  go();
   if (bytes.length <= 2 * PIECE) return window.host.writeFile(path, bytes);
   const token = await window.host.feat('save-open', path);
   try {
-    for (let i = 0; i < bytes.length; i += PIECE) await window.host.feat('save-chunk', token, bytes.slice(i, i + PIECE));
+    for (let i = 0; i < bytes.length; i += PIECE) go(), await window.host.feat('save-chunk', token, bytes.slice(i, i + PIECE));
+    go();
   } catch (e) {
     await window.host.feat('save-close', token, false).catch(() => {});
     throw e;

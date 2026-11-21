@@ -368,30 +368,33 @@ ipcMain.handle('save-dialog', async (e, { defaultPath, filters }) => {
 });
 // Written to a temp file next to the target and renamed over it only once
 // complete, so a failed save (disk full, ejected drive) leaves the old file intact.
-const saveOrder = require('./main/savefile.js');
-ipcMain.handle('write-file', (_e, p, bytes) => {
-  let dest = p, mode = null; // a new file gets the default mode (0666 minus umask)
-  if (fs.existsSync(p)) {
-    dest = fs.realpathSync(p); // saving through a symlink replaces its target, not the link
-    mode = fs.statSync(dest).mode & 0o7777;
-    fs.accessSync(dest, fs.constants.W_OK); // a locked / read-only file stays untouched (EACCES)
-  }
-  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.lasso-tmp`);
-  const seq = saveOrder.beginSave(p); // (an older save of this file can't win: main/savefile.js)
+const saveFile = require('./main/savefile.js');
+ipcMain.handle('write-file', async (_e, p, bytes) => {
+  const release = await saveFile.lock(saveFile.destination(p)); // one write per destination at a time
   try {
-    const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
-    try {
-      fs.writeFileSync(fd, Buffer.from(bytes));
-      if (mode != null) fs.fchmodSync(fd, mode); // replacing a file keeps its permissions
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+    let dest = p, mode = null; // a new file gets the default mode (0666 minus umask)
+    if (fs.existsSync(p)) {
+      dest = fs.realpathSync(p); // saving through a symlink replaces its target, not the link
+      mode = fs.statSync(dest).mode & 0o7777;
+      fs.accessSync(dest, fs.constants.W_OK); // a locked / read-only file stays untouched (EACCES)
     }
-    saveOrder.mayCommit(p, seq);
-    fs.renameSync(tmp, dest);
-  } catch (err) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
+    const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.lasso-tmp`);
+    try {
+      const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
+      try {
+        fs.writeFileSync(fd, Buffer.from(bytes));
+        if (mode != null) fs.fchmodSync(fd, mode); // replacing a file keeps its permissions
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, dest);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  } finally {
+    release();
   }
   app.addRecentDocument(p);
   return true;
