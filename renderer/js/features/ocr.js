@@ -4,8 +4,8 @@
 // text tool reads them (textmodel.js ocrLines), search listens to `ocr-page`, and
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
-import { Page } from '../model.js';
-import { rasterInfo, drawLayers } from '../render.js';
+import { Page, uid } from '../model.js';
+import { rasterInfo, drawLayers, renderComposite } from '../render.js';
 import { renderRegion, textContent, baseViewport } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook } from '../exporter.js';
@@ -114,7 +114,8 @@ function shrink(ln, words) {
 // skip: 'blank' | 'done' (has results) | 'vector' (raster covers < 15%) | 'text' (has an invisible text layer)
 async function plan(page, redo) {
   if (page.source.type === 'blank') return { skip: 'blank' };
-  if (store.has(page) && !redo) return { skip: 'done' };
+  // (read again when pixels changed since)
+  if (store.has(page) && !redo && page.layers.every((l) => page._ocr.base.has(l))) return { skip: 'done' };
   if (page.source.type === 'image') return { raster: null, hadText: false };
   await rasterInfo(page);
   const ims = (page.images || []).map((im) => im.vis || im);
@@ -134,7 +135,7 @@ async function plan(page, redo) {
     if (!inRaster(x, y) || shown.some((b) => x >= b.x - 1 && x <= b.x + b.w + 1 && y >= b.y - 1 && y <= b.y + b.h + 1)) continue;
     chars += it.str.replace(/\s+/g, '').length;
   }
-  const hadText = chars >= 20;
+  const hadText = chars >= 20 && !page.layers.some((l) => l.scanFix); // (a full-page patch drops it on save)
   if (hadText && !redo) return { skip: 'text' };
   return { raster: inRaster, hadText };
 }
@@ -312,19 +313,19 @@ function warm(ctx) {
   return ctx.host.feat('ocr-warm', { w: 600, h: 80, gray });
 }
 
-async function askRange(ctx) {
-  warm(ctx);
+async function askRange(ctx, { title = 'Recognize Text', button = 'Recognize', redo = true } = {}) {
+  if (redo) warm(ctx);
   const n = ctx.app.doc.pages.length;
   const cur = ctx.app.doc.pages.indexOf(ctx.app.current) + 1;
   const body = document.createElement('div');
   body.className = 'ocr-dialog';
   body.innerHTML = `
-    <label><input type="radio" name="ocr-r" value="all" checked> All pages (${n})</label>
-    <label><input type="radio" name="ocr-r" value="cur"> Current page (${cur})</label>
+    <label><input type="radio" name="ocr-r" value="all" ${redo ? 'checked' : ''}> All pages (${n})</label>
+    <label><input type="radio" name="ocr-r" value="cur" ${redo ? '' : 'checked'}> Current page (${cur})</label>
     <label><input type="radio" name="ocr-r" value="range"> Pages <input class="ocr-from" type="number" min="1" max="${n}" value="1"> to <input class="ocr-to" type="number" min="1" max="${n}" value="${n}"></label>
-    <label class="ocr-redo"><input type="checkbox" class="ocr-redo-box"> Redo pages that already have text</label>`;
+    ${redo ? '<label class="ocr-redo"><input type="checkbox" class="ocr-redo-box"> Redo pages that already have text</label>' : ''}`;
   for (const i of body.querySelectorAll('input[type=number]')) i.onfocus = () => (body.querySelector('[value=range]').checked = true);
-  const ok = await ctx.modal({ title: 'Recognize Text', body, buttons: [{ label: 'Cancel', value: null }, { label: 'Recognize', value: true, primary: true }] });
+  const ok = await ctx.modal({ title, body, buttons: [{ label: 'Cancel', value: null }, { label: button, value: true, primary: true }] });
   if (!ok) return null;
   const which = body.querySelector('input[name=ocr-r]:checked').value;
   let from = 1, to = n;
@@ -333,7 +334,148 @@ async function askRange(ctx) {
     from = Math.max(1, Math.min(n, Math.round(+body.querySelector('.ocr-from').value) || 1));
     to = Math.max(from, Math.min(n, Math.round(+body.querySelector('.ocr-to').value) || n));
   }
-  return { from, to, redo: body.querySelector('.ocr-redo-box').checked };
+  return { from, to, redo: !!body.querySelector('.ocr-redo-box')?.checked };
+}
+
+// ---------- scan clean-up: Straighten Pages, Whiten Background ----------
+// Each is one undoable edit: a full-page patch (layer) per changed page, at the
+// page's work scale. A full-page patch hides the page's own text on save (the
+// exporter's rule), so pages that had text are read again afterwards.
+
+// The text's tilt (radians, y down; lines run along (cos a, sin a)), from the
+// projection profile of the dark pixels: the angle whose rows are sharpest.
+// ponytail: +-6 degrees, coarse then fine; a sideways page is Rotate Page's job
+function skewOf(c) {
+  const k = Math.min(1, 1100 / c.height);
+  const w = Math.max(1, Math.round(c.width * k)), h = Math.max(1, Math.round(c.height * k));
+  const sm = makeCanvas(w, h);
+  const g = sm.getContext('2d', { willReadFrequently: true });
+  g.drawImage(c, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const xs = [], ys = [];
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 < 110) xs.push(x - w / 2), ys.push(y - h / 2);
+  if (xs.length < 200) return 0;
+  const step = Math.max(1, Math.floor(xs.length / 150000));
+  const bins = new Float64Array(2 * (w + h));
+  // rows (or, with X and Y swapped, columns) at angle a: sum of squared counts
+  const sharp = (X, Y, a) => {
+    bins.fill(0);
+    const sn = Math.sin(a), cs = Math.cos(a), off = w + h;
+    for (let i = 0; i < X.length; i += step) bins[Math.round(Y[i] * cs - X[i] * sn) + off]++;
+    let q = 0;
+    for (const b of bins) q += b * b;
+    return q;
+  };
+  const best = (X, Y, from, to, by) => {
+    let a0 = 0, q0 = -1;
+    for (let a = from; a <= to + 1e-9; a += by) {
+      const q = sharp(X, Y, a);
+      if (q > q0) (q0 = q), (a0 = a);
+    }
+    return { a: a0, q: q0 };
+  };
+  const r = Math.PI / 180;
+  const fit = (X, Y) => {
+    const c = best(X, Y, -6 * r, 6 * r, 0.25 * r);
+    const f = best(X, Y, c.a - 0.3 * r, c.a + 0.3 * r, 0.02 * r);
+    return { a: f.a, sharp: f.q / sharp(X, Y, 30 * r) }; // against a blurred, off-axis profile
+  };
+  // text running down the page (scanned sideways) has sharp columns, not rows;
+  // swapping X and Y mirrors the angle
+  const rows = fit(xs, ys), cols = fit(ys, xs);
+  return cols.sharp > rows.sharp ? -cols.a : rows.a;
+}
+
+async function straightened(page) {
+  const s = page.workScale;
+  const src = await renderComposite(page, s, { objects: false });
+  const a = skewOf(src);
+  if (Math.abs(a) < (0.15 * Math.PI) / 180) return null;
+  const c = makeCanvas(src.width, src.height);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingQuality = 'high';
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate(-a);
+  g.drawImage(src, -src.width / 2, -src.height / 2);
+  return { canvas: c, angle: (a * 180) / Math.PI };
+}
+
+// Paper to white, ink kept: each pixel divided by the local paper colour (a
+// max-filtered low-resolution copy), so uneven light and tinted paper go too.
+async function whitened(page) {
+  const s = page.workScale;
+  const src = await renderComposite(page, s, { objects: false });
+  const W = src.width, H = src.height;
+  const bw = Math.max(4, Math.round(W / 24)), bh = Math.max(4, Math.round(H / 24));
+  const sm = makeCanvas(bw, bh);
+  const sg = sm.getContext('2d', { willReadFrequently: true });
+  sg.imageSmoothingQuality = 'high';
+  sg.drawImage(src, 0, 0, bw, bh);
+  let bg = sg.getImageData(0, 0, bw, bh);
+  for (let pass = 0; pass < 3; pass++) {
+    const o = new ImageData(bw, bh), a = bg.data, b = o.data;
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      const i = (y * bw + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        let m = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const yy = Math.min(bh - 1, Math.max(0, y + dy)), xx = Math.min(bw - 1, Math.max(0, x + dx));
+          m = Math.max(m, a[(yy * bw + xx) * 4 + ch]);
+        }
+        b[i + ch] = m;
+      }
+      b[i + 3] = 255;
+    }
+    bg = o;
+  }
+  sg.putImageData(bg, 0, 0);
+  const full = makeCanvas(W, H);
+  const fg = full.getContext('2d', { willReadFrequently: true });
+  fg.imageSmoothingQuality = 'high';
+  fg.drawImage(sm, 0, 0, W, H);
+  const back = fg.getImageData(0, 0, W, H).data;
+  const c = makeCanvas(W, H);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0);
+  const im = g.getImageData(0, 0, W, H), d = im.data;
+  for (let i = 0; i < d.length; i += 4) {
+    for (let ch = 0; ch < 3; ch++) {
+      const v = (d[i + ch] * 255) / Math.max(1, back[i + ch]);
+      d[i + ch] = v > 232 ? 255 : v; // paper speckle goes white
+    }
+    d[i + 3] = 255;
+  }
+  g.putImageData(im, 0, 0);
+  return { canvas: c };
+}
+
+async function scanFix(ctx, pages, make, verb) {
+  const doc = ctx.app.doc;
+  // pages whose text would be lost on save under a full-page patch: read again after
+  const hadText = [];
+  for (const p of pages) if (p._ocr || (p.source.type === 'pdf' && (await plan(p, false)).skip === 'text')) hadText.push(p);
+  let changed = 0;
+  await ctx.mutate(() => ctx.busy(`${verb}…`, async () => {
+    if (ctx.app.doc !== doc) return;
+    ctx.history().push();
+    for (const [i, page] of pages.entries()) {
+      const el = document.getElementById('busy-text');
+      if (el) el.textContent = `${verb} page ${i + 1} of ${pages.length}…`;
+      if (!doc.pages.includes(page)) continue;
+      const r = await make(page);
+      if (!r) continue;
+      page.layers = [...page.layers, { kind: 'patch', id: uid(), x: 0, y: 0, w: page.width, h: page.height, canvas: r.canvas, scanFix: true }];
+      ctx.refresh(page);
+      changed++;
+    }
+    if (!changed) ctx.history().revertLast();
+  }));
+  const again = hadText.filter((p) => doc.pages.includes(p) && p.layers.some((l) => l.scanFix));
+  ctx.toast(`${verb}: ${changed} of ${pages.length} page${pages.length === 1 ? '' : 's'} changed${again.length ? ', reading their text again' : ''}.`, 4000);
+  if (again.length && !job) start(ctx, again, { redo: true });
+  return changed;
 }
 
 // ---------- the feature ----------
@@ -344,18 +486,29 @@ registerFeature({
     { menu: 'Document', label: 'Recognize Text…', accelerator: 'CmdOrCtrl+Alt+R', cmd: 'ocr.recognize' },
     { menu: 'Document', label: 'Recognize Text on This Page', cmd: 'ocr.page' },
     { menu: 'Document', label: 'Stop Recognizing Text', cmd: 'ocr.stop' },
+    { menu: 'Document', label: 'Straighten Pages…', cmd: 'scan.straighten', separatorBefore: true },
+    { menu: 'Document', label: 'Whiten Background…', cmd: 'scan.whiten' },
   ],
   commands: {
     // arg (tests, other features): { from, to, redo } skips the dialog. Returns the job;
     // job.promise settles when it's over. The command itself returns right away.
     'ocr.recognize': async (ctx, arg) => {
-      const r = arg && typeof arg === 'object' && 'from' in arg ? arg : await askRange(ctx);
+      const r = arg?.from ? arg : await askRange(ctx);
       if (!r || !ctx.app.doc) return null;
       const pages = ctx.app.doc.pages.slice(r.from - 1, r.to);
       return start(ctx, pages, { redo: !!r.redo });
     },
     'ocr.page': (ctx) => start(ctx, [ctx.app.current], { redo: true }),
     'ocr.stop': (ctx) => cancel(ctx),
+    // arg { from, to } skips the dialog; resolves the number of pages changed
+    'scan.straighten': async (ctx, arg) => {
+      const r = arg?.from ? arg : await askRange(ctx, { title: 'Straighten Pages', button: 'Straighten', redo: false });
+      return r && ctx.app.doc ? scanFix(ctx, ctx.app.doc.pages.slice(r.from - 1, r.to), straightened, 'Straighten') : 0;
+    },
+    'scan.whiten': async (ctx, arg) => {
+      const r = arg?.from ? arg : await askRange(ctx, { title: 'Whiten Background', button: 'Whiten', redo: false });
+      return r && ctx.app.doc ? scanFix(ctx, ctx.app.doc.pages.slice(r.from - 1, r.to), whitened, 'Whiten Background') : 0;
+    },
   },
   init(ctx) {
     const tb = document.createElement('button');
@@ -386,6 +539,6 @@ registerFeature({
       // a page that already had a text layer keeps it, and gets no second one
       if (r && !r.hadText) return writeOcrLayer({ ...a, ocr: viewOf(a.page, r) });
     });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx) }; // tests, probes
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf }; // tests, probes
   },
 });
