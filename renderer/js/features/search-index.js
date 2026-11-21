@@ -165,159 +165,160 @@ function objQuad(o, lay, li, ri, xa, xb) {
   return q;
 }
 
-// ---------- layout: items -> visual lines -> segments -> paragraphs ----------
-// Independent of drawing order (a PDF can draw two columns row by row):
-// 1. visual lines: items of one direction on the same baseline;
-// 2. segments: a line splits at gaps much wider than its own word spacing
-//    (column gutters, table cells): wider than 2.5 times it and than 0.6 em.
-//    Word spacing is about 0.3 em when the items carry their own spaces, else
-//    the usual gap between its items (justified words placed one by one);
-// 3. paragraphs: a segment continues on the segment below it when that one is
-//    at normal leading (0.75 to 2.2 em), of a similar size, overlapping it, not
-//    starting more than an em right of it (an indented first line is fine), the paragraph's
-//    leading stays the same, and the next line's first word would not have
-//    fit on this line (a short line ends a paragraph or a cell). When the line
-//    below starts a new row of the same columns (a table), only prose (four
-//    words or more) continues.
+// ---------- layout: two reading orders ----------
+// Finding beats precision: a phrase the reader sees must be found, and a match
+// that also joins two neighbouring cells is harmless. So the page's own text
+// is read twice, and both are searched (matches covering the same glyphs
+// count once):
+// 1. row order: visual lines top to bottom, each left to right, every line
+//    continuing the one above (one block per text direction). This finds
+//    everything on one line and every wrap of single-column text (indents,
+//    hanging indents, justified text, lists, signature blocks);
+// 2. column order (only on pages that have columns): lines split at column
+//    boundaries, each column read top to bottom. Column boundaries come from
+//    the page: x positions where parts of two or more lines start after white
+//    space, and gaps much wider than the line's word spacing. This finds the
+//    wraps inside a column of a multi-column page and inside a table cell.
+// Visual lines are items whose heights overlap (by 40% of the smaller), so
+// raised and lowered runs (superscripts, subscripts, mixed sizes) join the
+// line they sit on. Between two items of a line goes a space when the gap is
+// wider than the line's typical letter gap plus 0.15 em (letter-spaced words
+// stay whole).
 const emOf = (raw, i) => Math.hypot(raw.geo[i * G + 2], raw.geo[i * G + 3]) || 1;
 function frameOf(raw, i) {
   const g = raw.geo, o = i * G;
   const sx = Math.hypot(g[o], g[o + 1]) || 1, size = emOf(raw, i);
   return { ux: g[o] / sx, uy: g[o + 1] / sx, nx: -g[o + 2] / size, ny: -g[o + 3] / size, size };
 }
-// gap along the baseline between the end of item p and the start of item i
-function gapAfter(raw, p, i) {
-  const g = raw.geo, f = frameOf(raw, p);
-  const ep = (g[p * G + 4] * f.ux + g[p * G + 5] * f.uy) + g[p * G + 6];
-  return g[i * G + 4] * f.ux + g[i * G + 5] * f.uy - ep;
-}
-export function paragraphs(raw) {
+const median = (v) => (v.length ? [...v].sort((x, y) => x - y)[Math.floor(v.length / 2)] : 0);
+
+// { rows: [lines], cols: [[segments]], rank } where a line or segment is
+// [{ i, space }] (space: a word break before item i)
+export function readingOrders(raw) {
   const groups = new Map(); // direction -> items
-  const out = [];
-  // whitespace items stay out: pdf.js also fills gutters with made-up ones.
-  // ponytail: so a run of several literal spaces (wider than 2.5 word spaces)
-  // separates phrases like a narrow table gutter does; telling them apart needs
-  // the content stream's own spaces
+  const rows = [], cols = [], vertical = [];
+  // whitespace items stay out: pdf.js also fills gutters with made-up ones
   for (let i = 0; i < raw.n; i++) {
     if (!raw.str[i].trim()) continue;
     if (raw.flags[i] & 1) {
-      out.push({ first: i, lines: [[i]] }); // vertical text: one item, one paragraph
+      vertical.push([[{ i, space: false }]]);
       continue;
     }
     const f = frameOf(raw, i), key = Math.round((Math.atan2(f.uy, f.ux) * 180) / Math.PI / 2);
     if (!groups.has(key)) groups.set(key, { f, items: [] });
     groups.get(key).items.push(i);
   }
-  for (const { f, items } of groups.values()) out.push(...groupParagraphs(raw, f, items));
-  out.sort((x, y) => x.first - y.first);
-  return out.map((p) => p.lines);
+  const rank = new Int32Array(raw.n).fill(raw.n);
+  let r = 0;
+  for (const { f, items } of groups.values()) {
+    const { lines, columns } = layoutGroup(raw, f, items);
+    rows.push(lines);
+    for (const L of lines) for (const x of L) rank[x.i] = r++;
+    cols.push(...columns);
+  }
+  for (const v of vertical) (rows.push(v), (rank[v[0][0].i] = r++));
+  return { rows, cols, rank };
 }
-function groupParagraphs(raw, f, idx) {
+
+function layoutGroup(raw, f, idx) {
   const g = raw.geo;
   const it = idx.map((i) => {
-    const o = i * G, a = g[o + 4] * f.ux + g[o + 5] * f.uy;
-    return { i, a, e: a + g[o + 6], c: g[o + 4] * f.nx + g[o + 5] * f.ny, size: emOf(raw, i) };
+    const o = i * G, a = g[o + 4] * f.ux + g[o + 5] * f.uy, c = g[o + 4] * f.nx + g[o + 5] * f.ny, size = emOf(raw, i);
+    return { i, a, e: a + g[o + 6], c, size, top: c - g[o + 7] * size, bot: c + g[o + 8] * size };
   });
-  // 1. visual lines
+  // visual lines by vertical overlap; a line's band is its largest item's
   it.sort((x, y) => x.c - y.c || x.a - y.a);
   const lines = [];
   for (const x of it) {
-    const L = lines[lines.length - 1];
-    if (L && Math.abs(x.c - L.c) <= 0.4 * Math.min(x.size, L.size)) L.items.push(x);
-    else lines.push({ c: x.c, size: x.size, items: [x] });
+    let L = null;
+    for (let k = lines.length - 1; k >= 0 && k >= lines.length - 3; k--) {
+      const M = lines[k], ov = Math.min(M.bot, x.bot) - Math.max(M.top, x.top);
+      if (ov >= 0.4 * Math.min(M.bot - M.top, x.bot - x.top)) {
+        L = M;
+        break;
+      }
+    }
+    if (!L) lines.push((L = { top: x.top, bot: x.bot, size: x.size, items: [] }));
+    else if (x.size > L.size) Object.assign(L, { top: x.top, bot: x.bot, size: x.size });
+    L.items.push(x);
   }
-  // 2. segments: split where a gap is much wider than the line's own word spacing
-  const median = (v) => (v.length ? [...v].sort((x, y) => x - y)[Math.floor(v.length / 2)] : 0);
+  lines.sort((x, y) => x.top + x.bot - y.top - y.bot);
   for (const L of lines) {
     L.items.sort((x, y) => x.a - y.a);
-    L.size = Math.max(...L.items.map((x) => x.size));
-    const gaps = [];
+    // gaps, and the line's own letter gap (single-letter items placed one by one) and word spacing
+    L.gaps = [];
     let end = -Infinity;
     for (const [k, x] of L.items.entries()) {
-      if (k) gaps.push(x.a - end);
+      if (k) L.gaps.push(x.a - end);
       end = Math.max(end, x.e);
     }
-    // items that carry their own spaces: about 0.3 em; words placed one by one: their usual gap
-    const spaced = L.items.some((x) => /\S\s+\S/.test(raw.str[x.i]) || !raw.str[x.i].trim());
-    const pos = gaps.filter((gp) => gp > 0);
-    const ws = Math.max(0.2 * L.size, spaced || pos.length < 2 ? 0.3 * L.size : median(pos));
-    const cut = Math.max(0.6 * L.size, 2.5 * ws);
-    L.segs = [];
-    let cur = null;
+    const singles = L.gaps.filter((gp, k) => raw.str[L.items[k].i].trim().length === 1 && raw.str[L.items[k + 1].i].trim().length === 1);
+    L.letter = singles.length >= 3 ? Math.max(0, median(singles)) : 0;
+    const spaced = L.items.some((x) => /\S\s+\S/.test(raw.str[x.i]));
+    const pos = L.gaps.filter((gp) => gp > 0);
+    L.ws = Math.max(0.2 * L.size, spaced || pos.length < 2 ? 0.3 * L.size : median(pos));
+  }
+  const spaceBefore = (L, k) => k > 0 && L.gaps[k - 1] > L.letter + 0.15 * L.items[k].size;
+  // (and where pdf.js ended a line after the previous item: at least a word break)
+  const asRow = (L, from = 0, to = L.items.length) => L.items.slice(from, to).map((x, j) => ({ i: x.i, space: j > 0 && (spaceBefore(L, from + j) || !!(raw.flags[L.items[from + j - 1].i] & 4)) }));
+  // column boundaries: starts after white space recurring on two or more lines
+  const starts = [];
+  for (const L of lines) L.items.forEach((x, k) => k && L.gaps[k - 1] >= 0.25 * x.size && starts.push({ a: x.a, size: x.size, L }));
+  starts.sort((x, y) => x.a - y.a);
+  const bounds = [];
+  for (let k = 0; k < starts.length; ) {
+    let j = k;
+    const ls = new Set([starts[k].L]);
+    while (j + 1 < starts.length && starts[j + 1].a - starts[k].a < 0.3 * starts[k].size) ls.add(starts[++j].L);
+    if (ls.size >= 2) bounds.push(median(starts.slice(k, j + 1).map((x) => x.a)));
+    k = j + 1;
+  }
+  const isBound = (x) => bounds.some((b) => Math.abs(b - x.a) < 0.3 * x.size);
+  // segments: cut at a boundary (with white space before it) or a gap much wider than the word spacing
+  const segs = [];
+  let cut = false;
+  for (const L of lines) {
+    let from = 0;
     L.items.forEach((x, k) => {
-      if (!cur || gaps[k - 1] > cut) L.segs.push((cur = { line: L, items: [], a0: Infinity, a1: -Infinity, size: 0, first: Infinity }));
-      cur.items.push(x);
-      if (!raw.str[x.i].trim()) return; // spaces fill a gap but don't place a segment
-      cur.a0 = Math.min(cur.a0, x.a);
-      cur.a1 = Math.max(cur.a1, x.e);
-      cur.size = Math.max(cur.size, x.size);
-      cur.first = Math.min(cur.first, x.i);
-    });
-    L.segs = L.segs.filter((sg) => sg.first < Infinity);
-  }
-  // 3. paragraphs
-  const words = (sg) => sg.items.reduce((n, x) => n + raw.str[x.i].split(/\s+/).filter(Boolean).length, 0);
-  const firstWordW = (sg) => {
-    const x = sg.items.find((y) => raw.str[y.i].trim()), s = raw.str[x.i], m = /^\s*\S+/.exec(s);
-    return ((x.e - x.a) * (m ? m[0].length : s.length)) / Math.max(1, s.length);
-  };
-  // the column's right edge: the 90th percentile of where nearby parts overlapping it end
-  // (left of the next part on its line, if there is one)
-  const rightBound = (S) => {
-    const L = S.line, nxt = L.segs[L.segs.indexOf(S) + 1];
-    const limit = nxt ? nxt.a0 - 0.3 * S.size : Infinity;
-    const ends = [];
-    for (const M of lines) {
-      if (Math.abs(M.c - L.c) > 12 * L.size) continue;
-      for (const sg of M.segs) if (sg.a0 < S.a1 && sg.a1 > S.a0 && sg.a1 <= limit) ends.push(sg.a1);
-    }
-    ends.sort((x, y) => x - y);
-    return Math.min(limit, ends[Math.floor(0.9 * (ends.length - 1))] ?? S.a1);
-  };
-  const newRow = (L, M, S) => {
-    // the parts of L after S start again on M: the next row of a table (or of columns)
-    const k = L.segs.indexOf(S), right = L.segs.slice(k + 1);
-    return right.length > 0 && right.every((sg) => M.segs.some((t) => Math.abs(t.a0 - sg.a0) < 0.5 * S.size));
-  };
-  const next = new Map(), prev = new Map();
-  lines.forEach((L, li) => {
-    for (const S of L.segs) {
-      let best = null;
-      for (let mj = li + 1; mj < lines.length && !best; mj++) {
-        const M = lines[mj], dc = M.c - L.c;
-        if (dc > 2.2 * S.size) break;
-        for (const T of M.segs) {
-          if (prev.has(T) || T.a0 >= S.a1 || T.a1 <= S.a0) continue; // must overlap
-          best = { T, dc, M };
-          break;
-        }
+      if (!k) return;
+      const gp = L.gaps[k - 1];
+      if ((gp >= 0.25 * x.size && isBound(x)) || gp > Math.max(0.6 * L.size, 2.5 * L.ws)) {
+        segs.push({ L, a0: L.items[from].a, items: asRow(L, from, k) });
+        from = k;
+        cut = true;
       }
-      if (!best) continue;
-      const { T, dc, M } = best;
-      const before = prev.get(S);
-      if (dc < 0.75 * S.size || Math.abs(T.size - S.size) > 0.25 * S.size) continue;
-      if (T.a0 > S.a0 + S.size) continue; // the line below starts right of this one: a new (indented) paragraph
-      if (before && Math.abs(dc - before.dc) > 0.35 * S.size) continue; // the leading changed
-      if (S.a1 + 0.25 * S.size + firstWordW(T) <= rightBound(S)) continue; // it would have fit: S ends here
-      if (newRow(L, M, S) && words(S) < 4) continue; // a table row below: cells don't run on
-      next.set(S, T);
-      prev.set(T, { S, dc });
-    }
-  });
-  const out = [];
-  for (const L of lines) for (const S of L.segs) {
-    if (prev.has(S)) continue;
-    const chain = [S];
-    while (next.has(chain[chain.length - 1])) chain.push(next.get(chain[chain.length - 1]));
-    out.push({ first: Math.min(...chain.map((x) => x.first)), lines: chain.map((x) => x.items.map((y) => y.i)) });
+    });
+    segs.push({ L, a0: L.items[from].a, items: asRow(L, from) });
   }
-  return out;
+  const columns = [];
+  if (cut) {
+    // a segment belongs to the column whose boundary it starts at (or right of); read top to bottom
+    const edges = [-Infinity, ...bounds];
+    const colOf = (sg) => {
+      let c = 0;
+      for (let k = 1; k < edges.length; k++) if (sg.a0 >= edges[k] - 0.3 * sg.L.size) c = k;
+      return c;
+    };
+    const byCol = new Map();
+    for (const sg of segs) {
+      const c = colOf(sg);
+      if (!byCol.has(c)) byCol.set(c, []);
+      byCol.get(c).push(sg.items);
+    }
+    for (const c of [...byCol.keys()].sort((x, y) => x - y)) columns.push(byCol.get(c));
+  }
+  return { lines: lines.map((L) => asRow(L)), columns };
 }
 
+// Runs of four or more single letters with spaces between ("R E S P I R A T O
+// R Y": letter spacing pdf.js read as words), also indexed joined up.
+const SPACED = /(?:\p{L}\p{M}* ){3,}\p{L}\p{M}*/gu;
+
 // ---------- one page's entry ----------
-// Blocks: one paragraph of the PDF's own text (see paragraphs()), one text
-// object, one object's textSpans, one paragraph of OCR lines. Synchronous
-// given the PDF text, so edits re-index right away.
+// Blocks: the PDF's own text in its two reading orders (readingOrders()), one
+// text object, one object's textSpans, one paragraph of OCR lines. Sources
+// never run into each other. Synchronous given the PDF text, so edits
+// re-index right away.
 export function buildEntry(page, raw) {
   const b = new Builder();
   const extra = []; // segments after the pdf items
@@ -325,27 +326,41 @@ export function buildEntry(page, raw) {
   const seg = (s) => nItems + extra.push(s) - 1;
   const test = consumedTest(page);
   const itemBoxes = [];
-  // 1. the page's own text, minus what edits consumed, paragraph by paragraph
-  for (const para of nItems ? paragraphs(raw) : []) {
-    para.forEach((line, li) => {
+  // 1. the page's own text, minus what edits consumed, in both reading orders
+  const orders = nItems ? readingOrders(raw) : { rows: [], cols: [], rank: new Int32Array(0) };
+  const skips = new Map(); // item -> skip(off) for its consumed characters
+  const skipOf = (i) => {
+    if (!test) return null;
+    if (!skips.has(i)) {
+      const ranges = consumedRanges(raw, i, test);
+      skips.set(i, ranges && ((k) => {
+        for (let j = 0; j < ranges.length; j += 2) if (k >= ranges[j] && k < ranges[j + 1]) return true;
+        return false;
+      }));
+    }
+    return skips.get(i);
+  };
+  const emit = (lines) => {
+    lines.forEach((line, li) => {
       if (li) b.eol();
-      let prev = -1;
-      for (const i of line) {
-        const s = raw.str[i];
-        // within a line: a space where the glyphs leave one, or where pdf.js ended a line
-        if (prev >= 0 && (gapAfter(raw, prev, i) > 0.15 * emOf(raw, i) || raw.flags[prev] & 4)) b.space(-1, 0, 0);
-        const ranges = test ? consumedRanges(raw, i, test) : null;
-        const skip = ranges && ((k) => {
-          for (let j = 0; j < ranges.length; j += 2) if (k >= ranges[j] && k < ranges[j + 1]) return true;
-          return false;
-        });
-        b.add(s, i, skip);
-        if (page.ocr && !ranges) itemBoxes.push(bboxOf(itemQuad(raw, i)));
-        prev = i;
+      for (const { i, space } of line) {
+        if (space) b.space(-1, 0, 0);
+        b.add(raw.str[i], i, skipOf(i));
       }
     });
     b.bound();
+  };
+  for (const lines of orders.rows) emit(lines);
+  for (const col of orders.cols) emit(col);
+  // letter-spaced runs, joined
+  for (let i = 0; i < nItems; i++) {
+    for (const m of raw.str[i].matchAll(SPACED)) {
+      const a0 = m.index, a1 = m.index + m[0].length;
+      b.add(raw.str[i], i, skipOf(i), (k) => k < a0 || k >= a1 || raw.str[i][k] === ' ');
+      b.bound();
+    }
   }
+  if (page.ocr) for (let i = 0; i < nItems; i++) if (raw.str[i].trim() && !skipOf(i)) itemBoxes.push(bboxOf(itemQuad(raw, i)));
   // 2. text objects; any object's textSpans
   const objBoxes = [];
   for (const o of page.objects) {
@@ -388,7 +403,37 @@ export function buildEntry(page, raw) {
     }
   }
   const out = b.done();
-  return { ...out, extra, nItems, raw, layers: page.layers, objects: page.objects, ocr: page.ocr };
+  // the order matches are listed in: row order of the PDF's text, then objects, then OCR
+  const rank = new Int32Array(nItems + extra.length);
+  rank.set(orders.rank);
+  for (let k = 0; k < extra.length; k++) rank[nItems + k] = nItems + k;
+  return { ...out, extra, nItems, raw, rank, layers: page.layers, objects: page.objects, ocr: page.ocr };
+}
+
+// Matches of one entry, once per set of glyphs (the reading orders find the
+// same phrase twice), in row order: Int32Array [s, e, ...].
+export function uniqueMatches(entry, m) {
+  if (m.length <= 2) return m;
+  const seen = new Set(), keep = [];
+  const first = (s, e) => {
+    for (let k = s; k < e; k++) if (entry.seg[k] >= 0) return k;
+    return s;
+  };
+  const last = (s, e) => {
+    for (let k = e - 1; k >= s; k--) if (entry.seg[k] >= 0) return k;
+    return e - 1;
+  };
+  for (let j = 0; j < m.length; j += 2) {
+    const a = first(m[j], m[j + 1]), z = last(m[j], m[j + 1]);
+    const key = entry.seg[a] + ':' + entry.off[a] + ':' + entry.seg[z] + ':' + (entry.off[z] + entry.len[z]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keep.push([entry.seg[a] >= 0 ? entry.rank[entry.seg[a]] : 0, entry.off[a], m[j], m[j + 1]]);
+  }
+  keep.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const out = new Int32Array(keep.length * 2);
+  keep.forEach((k, j) => ((out[j * 2] = k[2]), (out[j * 2 + 1] = k[3])));
+  return out;
 }
 
 export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr;
@@ -407,13 +452,17 @@ export function entryBytes(e) {
 // Where each glyph of a page is drawn, from its content stream: for every
 // text-showing operator, textOpBoxes gives the text matrix, the pen start and
 // each element's advance (glyph widths with TJ numbers, Tc, Tw and Tz), and
-// the operator list gives each glyph's character. The glyphs are then lined
-// up with pdf.js's text items character by character, and an item counts as
-// placed only when every glyph it got sits on the item's own baseline, within
-// its length. Anything else (clipping text modes, vertical fonts, characters
-// that don't line up) stays unverified, and its matches highlight the whole
-// item.
+// the operator list gives each glyph's character. Operators it can't place
+// (clipping text modes, vertical fonts, nothing recorded) stay in the sequence
+// as unplaced glyphs, so lining up never skips them and borrows the next
+// line's glyphs. pdf.js's text items are lined up with the glyphs character by
+// character; an item counts as placed only when every glyph it got is placed
+// and starts on the item's own baseline (within a quarter em), within its
+// length. When an item's glyphs have to be searched for (out of step), only
+// glyphs near the item are tried, and two possible owners mean unplaced.
+// Unplaced items highlight whole.
 const glyphCache = new WeakMap(); // page -> { raw, promise, value }
+const made = new WeakMap(); // page -> the edit page whose text-op data Find had computed
 export function pagePositions(page, raw) {
   if (page.source.type !== 'pdf' || !raw?.n) return null;
   let c = glyphCache.get(page);
@@ -427,72 +476,125 @@ export const cachedPositions = (page, raw) => {
   const c = glyphCache.get(page);
   return c && c.raw === raw ? c.value : null;
 };
-export const dropPositions = (page) => glyphCache.delete(page);
+// Forget a page's placed glyphs, and the PDF-side data Find made for them
+// (pdfengine's text-op boxes and pdf.js's operator lists of the edit copy);
+// they come back on demand.
+export function dropPositions(page) {
+  glyphCache.delete(page);
+  const p2 = made.get(page);
+  if (!p2) return;
+  made.delete(page);
+  delete p2._lsTextOps;
+  try {
+    p2.cleanup();
+  } catch {
+    // still rendering: pdf.js keeps it
+  }
+}
 
 async function placeGlyphs(page, raw) {
-  const boxes = await textOpBoxes(page);
   const p2 = await editPage(page);
+  if (!p2._lsTextOps) made.set(page, p2);
+  const boxes = await textOpBoxes(page);
   let list = null;
   await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
-  // every glyph: its text (NFKC, as pdf.js gives item text) and quad
-  const gu = [], gq = [];
-  for (const b of boxes) {
-    const args = list?.fnArray[b.op] === OPS.showText ? list.argsArray[b.op]?.[0] : null;
-    if (!b.parts || !b.glyph || !Array.isArray(args) || args.length !== b.parts.length) continue;
-    const { m, x, y, fs, th, asc, desc } = b.geo, afs = Math.abs(fs);
-    const P = (u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
-    let pen = x;
+  const byOp = new Map(boxes.map((b) => [b.op, b]));
+  // every glyph in drawing order: its text (NFKC, as pdf.js gives item text),
+  // quad and baseline start, or null for both when its operator can't be placed
+  const gu = [], gq = [], gb = [];
+  for (let op = 0; list && op < list.fnArray.length; op++) {
+    if (list.fnArray[op] !== OPS.showText) continue;
+    const args = list.argsArray[op]?.[0];
+    if (!Array.isArray(args)) continue;
+    const b = byOp.get(op);
+    const ok = b?.parts && b.glyph && b.parts.length === args.length;
+    let pen = ok ? b.geo.x : 0;
     for (let k = 0; k < args.length; k++) {
-      const adv = (-b.parts[k] / 1000) * fs * th;
-      if (b.glyph[k]) {
-        const top = y + asc * afs, bot = y + desc * afs;
-        gu.push((args[k].unicode || '').normalize('NFKC'));
-        gq.push([...P(pen, top), ...P(pen + adv, top), ...P(pen + adv, bot), ...P(pen, bot)]);
+      const el = args[k];
+      const adv = ok ? (-b.parts[k] / 1000) * b.geo.fs * b.geo.th : 0;
+      if (el && typeof el === 'object') {
+        gu.push((el.unicode || '').normalize('NFKC'));
+        if (ok) {
+          const { m, y, fs, asc, desc } = b.geo, afs = Math.abs(fs);
+          const P = (u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+          const top = y + asc * afs, bot = y + desc * afs;
+          gq.push([...P(pen, top), ...P(pen + adv, top), ...P(pen + adv, bot), ...P(pen, bot)]);
+          gb.push(P(pen, y));
+        } else gq.push(null), gb.push(null);
       }
       pen += adv;
     }
   }
-  const items = new Array(raw.n).fill(null); // per item: Int32Array char -> glyph (-1: none), or null
+  // a grid of glyph baseline starts, for looking near an item
+  const CELL = 24, grid = new Map();
+  gb.forEach((p, k) => {
+    if (!p) return;
+    const key = Math.floor(p[0] / CELL) + ',' + Math.floor(p[1] / CELL);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(k);
+  });
+  const near = (i) => {
+    const o = i * G, cx = Math.floor(raw.geo[o + 4] / CELL), cy = Math.floor(raw.geo[o + 5] / CELL), out = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) out.push(...(grid.get(cx + dx + ',' + (cy + dy)) || []));
+    return out.sort((x, y) => x - y);
+  };
+  const items = new Array(raw.n).fill(null); // per item: Int32Array char -> glyph (-1: none), or null (unplaced)
   let next = 0;
   for (let i = 0; i < raw.n; i++) {
     const s = raw.str[i];
     if (!s.trim()) continue;
-    let r = align(raw, i, gu, gq, next);
+    let r = align(raw, i, gu, gq, gb, next);
     if (!r) {
-      // out of step (text pdf.js leaves out, annotations): find where this item's glyphs are
+      // out of step (text pdf.js leaves out, annotations): the glyphs near this item that line up with it
       const first = s.trim()[0];
-      for (let k = 0; k < gu.length && !r; k++) if (gu[k].startsWith(first) && onItem(raw, i, gq[k])) r = align(raw, i, gu, gq, k);
+      const found = [];
+      for (const k of near(i)) {
+        if (!gu[k].startsWith(first) || !onBaseline(raw, i, gb[k])) continue;
+        const t = align(raw, i, gu, gq, gb, k);
+        if (t) found.push(t);
+        if (found.length > 1) break;
+      }
+      r = found.length === 1 ? found[0] : null; // two possible owners: don't guess
     }
-    if (r) (items[i] = r.map), (next = r.next);
+    if (r) {
+      next = r.next;
+      if (r.placed) items[i] = r.map;
+    }
   }
   return { items, quads: gq };
 }
-// glyph quad's middle on item i's baseline, within its length (half an em of slack)?
-function onItem(raw, i, q) {
+// does a glyph start (baseline point) sit on item i's baseline, within its length?
+function onBaseline(raw, i, p) {
+  if (!p) return false;
   const g = raw.geo, o = i * G, f = frameOf(raw, i);
-  const cx = (q[0] + q[2] + q[4] + q[6]) / 4 - g[o + 4], cy = (q[1] + q[3] + q[5] + q[7]) / 4 - g[o + 5];
-  const along = cx * f.ux + cy * f.uy, across = cx * f.nx + cy * f.ny;
-  return along > -0.5 * f.size && along < g[o + 6] + 0.5 * f.size && across > -1.2 * f.size && across < 0.6 * f.size;
+  const dx = p[0] - g[o + 4], dy = p[1] - g[o + 5];
+  const along = dx * f.ux + dy * f.uy, across = dx * f.nx + dy * f.ny;
+  return Math.abs(across) < 0.25 * f.size && along > -0.3 * f.size && along < g[o + 6] + 0.3 * f.size;
 }
 // item i's characters against glyphs from k: each non-space character (or a
-// ligature's letters) to one glyph with that text; spaces may or may not be glyphs
-function align(raw, i, gu, gq, k) {
+// ligature's letters) to one glyph with that text; spaces may or may not be
+// glyphs. Returns { map, next, placed } (placed: every glyph has a position),
+// or null when the characters or positions don't line up.
+function align(raw, i, gu, gq, gb, k) {
   const s = raw.str[i], map = new Int32Array(s.length).fill(-1);
-  const blank = (u) => !u.trim();
+  const blank = (u) => u !== '' && !u.trim();
+  let placed = true;
   for (let c = 0; c < s.length; ) {
     const ch = String.fromCodePoint(s.codePointAt(c));
     if (!ch.trim()) {
-      if (k < gu.length && blank(gu[k]) && gu[k] !== '') k++;
+      if (k < gu.length && blank(gu[k])) k++;
       c += ch.length;
       continue;
     }
-    while (k < gu.length && blank(gu[k]) && gu[k] !== '') k++; // a space glyph that isn't in the text
-    if (k >= gu.length || !gu[k] || !s.startsWith(gu[k], c) || !onItem(raw, i, gq[k])) return null;
+    while (k < gu.length && blank(gu[k])) k++; // a space glyph that isn't in the text
+    if (k >= gu.length || !gu[k] || !s.startsWith(gu[k], c)) return null;
+    if (!gq[k]) placed = false; // its operator can't be placed: keep in step, highlight the whole item
+    else if (!onBaseline(raw, i, gb[k])) return null; // someone else's glyph: out of step
     for (let j = c; j < c + gu[k].length; j++) map[j] = k;
     c += gu[k].length;
     k++;
   }
-  return { map, next: k };
+  return { map, next: k, placed };
 }
 
 // ---------- geometry of a match ----------

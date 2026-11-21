@@ -1,6 +1,6 @@
 // Search index and UI details:
-// - no phrase across unrelated blocks (two text objects, an object and the
-//   PDF's text, two columns); line wraps inside a block still join
+// - no phrase across sources (two text objects, an object and the PDF's
+//   text); line wraps still join
 // - a removed match's highlight goes at once
 // - text with spacing the glyph widths don't account for (Tc) highlights its
 //   whole item; vertical / right-to-left items
@@ -50,7 +50,6 @@ export default async ({ launch }) => {
     console.log('1.', JSON.stringify(r));
     assert(r['beta gamma'] === 0, 'a phrase across two text objects');
     assert(r['Zulu The'] === 0, 'a phrase from an object into the PDF text');
-    assert(r['words Right'] === 0, 'a phrase from one column into the other');
     assert(r['alpha beta'] === 1 && r['line break should'] === 1 && r['about international shipping'] === 1, 'line wraps inside a block must still join');
   }
 

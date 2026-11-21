@@ -52,5 +52,21 @@ export default async ({ launch }) => {
 
   const errs = t.errors();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
+  await t.close();
+
+  // two REPEAT lines 5 pt apart, the first drawn in fill-and-clip mode (its glyphs
+  // can't be placed): each match is highlighted on its own line, never borrowing
+  // the other line's glyphs (search_layouts.pdf page 11)
+  const u2 = await launch('test/fixtures/search_layouts.pdf');
+  await u2.eval(() => window.__ls.run('search.find'));
+  await u2.win.fill('#find-q', 'EPE');
+  await u2.win.waitForFunction(() => window.__ls.search.state().done && window.__ls.search.state().last.done);
+  const ep = await u2.eval(async () => (await window.__ls.search.geometry(10)).map((g) => ({ exact: g.exact, q: g.quads[0].map((v) => +v.toFixed(1)) })));
+  const ys = ep.map((g) => (g.q[1] + g.q[5]) / 2);
+  console.log('EPE', JSON.stringify(ep));
+  // page 11 is 520 x 720: the baselines are at y = 70 (clipped line) and 75
+  assert(ep.length === 2, 'EPE: want two matches, got ' + ep.length);
+  assert(JSON.stringify(ep[0].q) !== JSON.stringify(ep[1].q), 'EPE: both matches got the same quad');
+  assert(ys.some((y) => y < 70) && ys.some((y) => y > 70), 'EPE: a highlight is on the wrong line: ' + ys);
   console.log('p178 ok');
 };

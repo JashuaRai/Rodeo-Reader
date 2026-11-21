@@ -1,0 +1,194 @@
+[
+ {
+  "name": "medication table, narrow ruled gutters",
+  "find": [
+   [
+    "mouth with food",
+    1
+   ],
+   [
+    "chloride extended release",
+    1
+   ],
+   [
+    "daily after bath",
+    1
+   ],
+   [
+    "cream external use",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "two-column form",
+  "find": [
+   [
+    "John Smith",
+    1
+   ],
+   [
+    "Name: John Smith",
+    1
+   ],
+   [
+    "DOB: 01/02/1950",
+    1
+   ],
+   [
+    "City: Albany",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "justified progress note and hanging indent",
+  "find": [
+   [
+    "poor appetite overnight",
+    1
+   ],
+   [
+    "fluids were encouraged",
+    1
+   ],
+   [
+    "reported poor appetite",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "numbered and bulleted list",
+  "find": [
+   [
+    "walking with a walker",
+    1
+   ],
+   [
+    "therapy twice daily",
+    1
+   ],
+   [
+    "diet as ordered",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "header and footer at body leading",
+  "find": [
+   [
+    "the scheduled assessment",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "signature block and scattered short lines",
+  "find": [
+   [
+    "Clinical reviewer",
+    1
+   ],
+   [
+    "Date 11/20",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "rotated medication table",
+  "find": [
+   [
+    "mouth with food",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "superscripts, subscripts and mixed font size",
+  "find": [
+   [
+    "area 4 cm2 total",
+    1
+   ],
+   [
+    "cm2",
+    1
+   ],
+   [
+    "SpO2 96%",
+    1
+   ],
+   [
+    "Dosage Aspirin 20 mg",
+    1
+   ],
+   [
+    "20 mg",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "wide letter spacing and fragmented text",
+  "find": [
+   [
+    "RESPIRATORY",
+    1
+   ],
+   [
+    "Fall precautions",
+    1
+   ],
+   [
+    "BLOOD PRESSURE",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "translated nested Form XObject",
+  "find": [
+   [
+    "NARWHAL",
+    2
+   ]
+  ]
+ },
+ {
+  "name": "omitted clipping operator close to same text on next baseline",
+  "find": [
+   [
+    "EPE",
+    2
+   ]
+  ]
+ },
+ {
+  "name": "round-2 columns, indent, table, wide gap",
+  "find": [
+   [
+    "Left column concludes with a useful result",
+    1
+   ],
+   [
+    "Right column concludes with a distinct result",
+    1
+   ],
+   [
+    "contains a phrase",
+    1
+   ],
+   [
+    "heavily justified",
+    1
+   ],
+   [
+    "IJK",
+    1
+   ]
+  ]
+ }
+]

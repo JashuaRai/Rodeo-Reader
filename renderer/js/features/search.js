@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans } from './search-index.js';
+import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -111,7 +111,7 @@ function safeEntry(page, raw) {
   } catch (e) {
     console.debug('search: page not indexed', e);
     const z = new Int32Array(0);
-    return { text: '', seg: z, off: z, len: z, marker: false, extra: [], nItems: 0, raw, layers: page.layers, objects: page.objects, ocr: page.ocr };
+    return { text: '', seg: z, off: z, len: z, marker: false, extra: [], nItems: 0, raw, rank: z, layers: page.layers, objects: page.objects, ocr: page.ocr };
   }
 }
 function indexFor(doc) {
@@ -153,7 +153,7 @@ function searchPage(idx, p) {
   if (!S.q || idx.doc !== S.doc) return false;
   const e = idx.entries.get(p);
   const had = S.res.get(p);
-  const m = e ? matchEntry(e, S.cq, S.key, S.opts.wholeWord) : new Int32Array(0);
+  const m = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : new Int32Array(0);
   if (m.length) S.res.set(p, m);
   else S.res.delete(p);
   S.total += (m.length - (had?.length || 0)) / 2;
@@ -750,6 +750,15 @@ registerFeature({
         if (idx) idx.dead = true;
         indexes.delete(ctx.app.doc);
         clearState();
+      },
+      // pages with matches for q (default options), straight from the index: [[page, n], ...]
+      countPages: (q, opts = {}) => {
+        const idx = indexes.get(ctx.app.doc), nq = normalizeQuery(q), key = foldKey(opts, nq), cq = compileQuery(nq.text, key), out = [];
+        ctx.app.doc.pages.forEach((p, i) => {
+          const e = idx?.entries.get(p), m = e ? uniqueMatches(e, matchEntry(e, cq, key, !!opts.wholeWord)) : [];
+          if (m.length) out.push([i, m.length / 2]);
+        });
+        return out;
       },
       // what search still holds (leak checks)
       held: () => ({ doc: !!S.doc, res: S.res.size, paths: S.paths.size, cur: !!S.cur, anchor: !!S.anchor, rows: L.pages.length }),
