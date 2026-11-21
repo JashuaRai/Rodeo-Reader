@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, linesBox, erasedPart, editableRun } from './textmodel.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -1796,6 +1796,8 @@ function forgetDoc(doc, history, destroyed) {
   for (const v of [...renderWant]) if (pages.has(v.page)) renderWant.delete(v);
   if (pages.has(jumpPage)) jumpPage = null;
   if (pages.has(textPending)) textPending = null;
+  forgetWarmed(pages); // (f-textedit's warmed text models)
+  if (pages.has(lastHover?.page)) textHoverOff(), hoverBox?.remove(), (hoverBox = null); // (its hover outline sits in a page view)
   if (pages.has(gesturePage)) gesturePage = null;
   if (pages.has(app.pointer?.page)) app.pointer = null;
 }

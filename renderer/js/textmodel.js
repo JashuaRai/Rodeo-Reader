@@ -554,6 +554,10 @@ export function textModelFor(app, page, opts = {}) {
 const WARM_KEEP = 6;
 const warmed = [];
 let warming = null;
+// A closed document's pages leave the warmed list (app.js forgetDoc).
+export function forgetWarmed(pages) {
+  for (let i = warmed.length - 1; i >= 0; i--) if (pages.has(warmed[i])) warmed.splice(i, 1);
+}
 export function warmText(app, page) {
   if (!page._textWarmed && !page._textWarm && !warming && page.source.type === 'pdf') {
     warming = page._textWarm = (async () => {
