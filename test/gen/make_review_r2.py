@@ -48,3 +48,47 @@ pg.Resources = D(XObject=D(Deep=deep))
 pg.Contents = pdf.make_stream(b'q /Deep Do Q')
 pdf.save(out / 'rev2_placements.pdf')
 print('ok')
+
+# review round 3 (after the reviewer's word-width.py and coincident40):
+# rev3_width.pdf: a printed line rendered to a scan, the same line as an invisible layer
+# in register (a proportional font: character counts put its words far off)
+import io, subprocess, tempfile
+line = 'Little Lily will till the field with Bill. Silver MOUNTAIN MEADOW SUMMER MARKET'
+with tempfile.TemporaryDirectory() as d:
+    raw = Path(d) / 'print.pdf'
+    c = Canvas(str(raw), pagesize=(720, 540))
+    c.setFont('Helvetica', 18)
+    c.drawString(35, 410, line)
+    c.showPage()
+    c.save()
+    shot = Image.open(io.BytesIO(subprocess.check_output(['pdftoppm', '-r', '240', '-png', str(raw)]))).convert('L')
+c = Canvas(str(out / 'rev3_width.pdf'), pagesize=(720, 540))
+c.drawImage(ImageReader(shot), 0, 0, 720, 540)
+c.setFont('Helvetica', 16)
+c.drawString(35, 500, 'Account statement')
+t = c.beginText(35, 410)
+t.setFont('Helvetica', 18)
+t.setTextRenderMode(3)
+t.textLine(line)
+c.drawText(t)
+c.showPage()
+c.drawString(40, 400, 'Filler sheet 2')
+c.showPage()
+c.save()
+
+# rev3_coincident.pdf: rev2_wrong plus an invisible HEADERREF over the printed letterhead
+c = Canvas(str(out / 'rev3_coincident.pdf'), pagesize=(432, 560))
+c.drawImage(ImageReader(im), 0, 0, 432, 560)
+c.setFont('Helvetica', 12)
+c.drawString(44, 525, 'VISIBLE LETTERHEAD')
+for x, yy, size, text in [(39, 462, 25, 'Copper'), (44, 350, 18, 'KEPTBLANKTOKEN'), (45, 525, 12, 'HEADERREF')]:
+    t = c.beginText(x, yy)
+    t.setFont('Helvetica', size)
+    t.setTextRenderMode(3)
+    t.textLine(text)
+    c.drawText(t)
+c.showPage()
+c.drawString(40, 400, 'Filler sheet 2')
+c.showPage()
+c.save()
+print('r3 ok')

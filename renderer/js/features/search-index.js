@@ -10,7 +10,7 @@ import { Util, textOpBoxes, acquireEdit, renderRegion, OPS } from '../pdfengine.
 import { layoutText, textWidth } from '../render.js';
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines } from '../ocrpage.js';
+import { findLines, findOwn } from '../ocrpage.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
 // ---------- PDF text of a page ----------
@@ -373,11 +373,11 @@ export function buildEntry(page, raw) {
   const nItems = raw?.n || 0;
   const seg = (s) => nItems + extra.push(s) - 1;
   const test = consumedTest(page);
-  // (a page whose Recognize Text result replaces its old invisible layer: that
-  // layer is no text of the page any more, as Save drops it: c-ocr's predicate)
-  const replaced = !!page.ocrReplacesLayer;
+  // (a recognized page: its own text and its recognized words are exactly what Save
+  // writes, both from ocrpage.js (findOwn, findLines), nothing of Find's own; integ)
+  const recognized = page.ocr != null;
   // 1. the page's own text, minus what edits consumed, in both reading orders
-  const orders = nItems && !replaced ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
+  const orders = nItems && !recognized ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
   const skips = new Map(); // item -> skip(off) for its consumed characters
   const skipOf = (i) => {
     if (!test) return null;
@@ -438,6 +438,16 @@ export function buildEntry(page, raw) {
       }
       b.bound();
     }
+  }
+  // 3a. a recognized page's own text: the words a normal Save keeps, where their
+  // glyphs are (null while being worked out: indexed again on `ocr-page`)
+  if (recognized) {
+    for (const w of findOwn(page) || []) {
+      const q = w.quad; // (baseline start, baseline end, top end, top start)
+      b.add(w.text, seg({ kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] }));
+      b.space(-1, 0, 0);
+    }
+    b.bound();
   }
   // 3. recognized words: exactly what Save writes for this page (ocrpage.js
   // pageText through findLines: its duplicate and erase rules, none of Find's

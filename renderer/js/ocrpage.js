@@ -13,7 +13,7 @@
 import { Page } from './model.js';
 import { renderRegion, textContent, baseViewport, textOpBoxes } from './pdfengine.js';
 import { drawLayers, paintBounds } from './render.js';
-import { editedArea, paperInk, scanInk, inkGone, GONE_OCR } from './exporter.js';
+import { editedArea, paperInk, scanInk, inkGone, GONE_OCR, hiddenGlyphs, glyphBoxes } from './exporter.js';
 import { makeCanvas } from './raster.js';
 
 let ids = 0;
@@ -418,21 +418,61 @@ async function renderedMakeup(page) {
 }
 
 // ---------- the page's recognized text: one answer for Save and for Find ----------
-// The recognized words a page has right now, and where: what Save writes as the page's
-// invisible layer (features/ocr.js, its export hook) and what Find indexes for it
-// (search-index.js, through findLines). The file's own text is the exporter's: a normal
-// Save copies it (minus the glyphs pixel edits removed), a flattened page carries the
-// words of it still showing (`sourceText`, quads in that page's PDF space, `toPdf` from
-// page units). "What removes text" decides which recognized words still show (layers,
-// and for a flattened file objects too). A recognized word is left out only where the
-// page's own text has a word with the same letters (case and punctuation aside) within
-// two text heights, matched one to one: an old layer out of register with the print is
-// that word already, a different word there is not. Objects (typed text, stamps) never
-// count. `replaced`: Redo strips the old invisible layer, the only text the page had, so
-// nothing is left to avoid. A flattened page whose Redo kept the old layer carries all of
-// that layer's invisible words (the exporter carries invisible text only over ink); its
-// printed text goes by the flattened rule, the final picture (integ).
-const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// pageText: the recognized words a page has right now, and where: what Save writes as the
+// page's invisible layer (features/ocr.js, its export hook) and, with ownWords, all that
+// Find indexes for a recognized page (search-index.js, through findLines / findOwn).
+// "What removes text" decides which recognized words still show (layers, and for a
+// flattened file objects too). The page's own text is read from its text operators as
+// Save sees them (textOpBoxes, the exporter's glyph boxes and glyph rule): real glyph
+// positions and render modes, never estimates. A recognized word is left out only where
+// the page's own text has a word with the same letters (NFC, case, accents and
+// punctuation aside) within two text heights, matched one to one, closest first;
+// objects (typed text, stamps) never count. `replaced`: Redo strips the old invisible
+// layer, the only text the page had, so nothing is left to avoid. A flattened page whose
+// Redo kept the old layer carries every invisible word of it that pixel edits left (the
+// exporter carries invisible text only over ink and judges it with objects; objects
+// never remove text); its printed text goes by the flattened rule, the final picture.
+// (integ, review r2-r3)
+const norm = (t) => t.normalize('NFC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+// The page's own words as a normal Save keeps them: [{ text, quad (4 points, page
+// units), c (centre), h, inv (render mode 3 or 7) }], split at spaces and where a glyph
+// is gone (the exporter's glyph rule for pixel edits, hiddenGlyphs).
+export async function ownWords(page) {
+  if (page.source.type !== 'pdf') return [];
+  const boxes = await textOpBoxes(page);
+  const gone = page.layers.length ? await hiddenGlyphs(page, boxes) : new Map();
+  const out = [];
+  for (const b of boxes) {
+    if (b.annot || !b.parts || !b.glyph || !b.uni || !b.geo || b.adv == null) continue;
+    const h = gone.get(b);
+    if (h === true) continue;
+    const gb = glyphBoxes(b), inv = [3, 7].includes(b.tr);
+    let cur = null;
+    const flush = () => {
+      if (cur?.text.trim()) {
+        const q = [cur.a.quad[0], cur.z.quad[1], cur.z.quad[2], cur.a.quad[3]];
+        const c = [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
+        out.push({ text: cur.text, quad: q, c, h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv });
+      }
+      cur = null;
+    };
+    gb.forEach((g, j) => {
+      const ch = b.uni[g.el] ?? '';
+      if ((h && h.keep && !h.keep[j]) || !ch.trim()) return flush();
+      if (!cur) cur = { text: '', a: g, z: g };
+      cur.text += ch;
+      cur.z = g;
+    });
+    flush();
+  }
+  return out;
+}
+const boxOf = (q) => {
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+};
+
 export async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
@@ -441,40 +481,47 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
   // page, page units otherwise
   let own, at, kept = [];
   if (flat) {
-    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], quad: w.quad }));
+    // (pieces that butt end to start on one baseline also count as the word they spell
+    // together: the carried text can split a word at a combining accent; c-ocr 24ee6f5)
+    const st = sourceText || [], joined = [];
+    for (let i = 0; i < st.length; i++) {
+      let q = st[i].quad, text = st[i].text, j = i;
+      while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) (text += st[++j].text), (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
+      if (j > i) joined.push({ text, quad: q });
+    }
+    own = [...st, ...joined].map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
     at = (x, y) => toPdf(x, y);
     if (!R.replaces) {
-      const carried = (w) => own.some((o) => inQuad(o.quad, ...toPdf(w.x + w.w / 2, w.y + w.h / 2)));
-      const printed = (await textOpBoxes(page)).filter((b) => !b.annot && ![3, 7].includes(b.tr));
-      const isPrinted = (w) => printed.some((b) => w.x + w.w / 2 >= b.x0 && w.x + w.w / 2 <= b.x1 && w.y + w.h / 2 >= b.y0 && w.y + w.h / 2 <= b.y1);
-      const src = (await sourceLines(page)).map((l) => ({ ...l, words: l.words.filter((w) => !carried(w) && !isPrinted(w)) })).filter((l) => l.words.length);
-      const all = src.flatMap((l) => l.words);
-      const gone = page.layers.length ? await stillShows(page, all, [], page.layers) : [];
-      const left = new Set(all.filter((_, n) => !gone[n]));
-      kept = src.map((l) => ({ ...l, words: l.words.filter((w) => left.has(w)) })).filter((l) => l.words.length);
-      for (const w of kept.flatMap((l) => l.words)) own.push({ key: norm(w.text), c: toPdf(w.x + w.w / 2, w.y + w.h / 2) });
+      // the kept layer: its invisible words (by render mode) the exporter didn't carry
+      const carried = (w) => {
+        const [x, y] = toPdf(...w.c), k = norm(w.text);
+        return st.some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
+      };
+      const inv = (await ownWords(page)).filter((w) => w.inv && !carried(w));
+      kept = inv.map((w) => {
+        const b = boxOf(w.quad);
+        return { text: w.text, ...b, quad: [w.quad[3], w.quad[2], w.quad[1], w.quad[0]].flat(), words: [{ text: w.text, ...b }] }; // (quad: top-left, top-right, bottom-right, bottom-left)
+      });
+      for (const w of inv) own.push({ key: norm(w.text), c: toPdf(...w.c) });
     }
   } else {
-    const src = (await sourceLines(page)).flatMap((l) => l.words);
-    const gone = page.layers.length ? await stillShows(page, src, [], page.layers) : [];
-    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2] }));
+    own = (await ownWords(page)).map((w) => ({ key: norm(w.text), c: w.c }));
     at = (x, y) => [x, y];
   }
-  const used = new Set();
-  const dup = (w) => {
-    const k = norm(w.text);
-    if (!k) return false;
+  // matched one to one, closest first (c-ocr's pairing)
+  const pairs = [];
+  for (const l of lines) for (const w of l.words) {
     const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
-    const reach = 2 * Math.hypot(tx - cx, ty - cy);
-    let best = null, bd = Infinity;
-    for (const o of own) {
-      if (used.has(o) || o.key !== k) continue;
+    const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
+    if (k) for (const o of own) {
       const d = Math.hypot(o.c[0] - cx, o.c[1] - cy);
-      if (d <= reach && d < bd) (best = o), (bd = d);
+      if (o.key === k && d <= reach) pairs.push({ w, o, d });
     }
-    return !!best && used.add(best);
-  };
-  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup(w)) }))];
+  }
+  pairs.sort((a, b) => a.d - b.d);
+  const taken = new Set(), dup = new Set();
+  for (const { w, o } of pairs) if (!dup.has(w) && !taken.has(o)) dup.add(w), taken.add(o);
+  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }))];
 }
 // inside a convex quad (corners in order)
 export function inQuad(q, x, y) {
@@ -492,7 +539,7 @@ export function inQuad(q, x, y) {
 // out after each change (features/ocr.js publish) and read synchronously here. null
 // while it is being worked out (Find re-indexes the page on `ocr-page`). Objects never
 // change it, so it is keyed by the result and the layers only.
-const findCache = new WeakMap(); // page -> { R, layers, lines }
+const findCache = new WeakMap(); // page -> { R, layers, lines, own }
 const NO_LINES = Object.freeze([]); // (one object: Find compares it to tell a page is unchanged)
 export function findLines(page) {
   const R = current(page);
@@ -500,19 +547,26 @@ export function findLines(page) {
   const c = findCache.get(page);
   return c && c.R === R && c.layers === page.layers ? c.lines : null;
 }
+// the page's own words Find indexes with them (a normal Save's: ownWords, less a
+// replaced old layer); null for a page without recognized text or still being worked out
+export function findOwn(page) {
+  const R = current(page), c = R && findCache.get(page);
+  return c && c.R === R && c.layers === page.layers ? c.own : null;
+}
 // work it out for the page as it is now; true when it changed
 export async function settleFindLines(page) {
   const R = current(page), layers = page.layers;
   if (!R) return findCache.delete(page);
   const c = findCache.get(page);
   if (c && c.R === R && c.layers === layers) return false;
-  let lines;
+  let lines, own;
   try {
     lines = await pageText(page, R, { replaced: !!R.replaces });
+    own = (await ownWords(page)).filter((w) => !(R.replaces && w.inv));
   } catch {
     return false; // (its document closed meanwhile, a render cancelled: nothing to index)
   }
   if (page.layers !== layers || current(page) !== R) return false; // (edited meanwhile: its own settle follows)
-  findCache.set(page, { R, layers, lines });
+  findCache.set(page, { R, layers, lines, own });
   return true;
 }

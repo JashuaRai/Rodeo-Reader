@@ -1410,7 +1410,7 @@ function markGone(area, me, owned, paper) {
 // OCR text lies; descender space is mostly empty), or 'ink', everything the
 // glyph could paint (its FontBBox, joined with its advance, plus how far a
 // stroked outline reaches past it).
-function glyphBoxes(b, kind = 'core') {
+export function glyphBoxes(b, kind = 'core') { // (exported: ocrpage.js reads the page's own words where Save sees their glyphs; integ)
   const { m, x, y, fs, th, asc, desc = -0.2, bbox, reach = 0 } = b.geo;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
   const out = [];
