@@ -54,9 +54,6 @@ export function vectorPlan(page, c, all) {
 export async function rasterPlan(page, c) {
   await rasterInfo(page);
   const s = page.workScale;
-  // glyph boxes of an OCR text layer stop at the baseline: room for descenders
-  // (unless the box was read from the print)
-  if (c.glyphs?.length && !c.glyphsBox) c = { ...c, h: c.h + 0.3 * Math.max(...c.glyphs.map((g) => g.size)) };
   const h0 = c.h;
   const { px, u } = snap(page, { x: c.x - h0, y: c.y - h0, w: c.w + 2 * h0, h: c.h + 2 * h0 }, s);
   const region = await areaRegion(page, u, s);
@@ -116,7 +113,25 @@ export async function rasterPlan(page, c) {
   const pi = ctxOf(preview).createImageData(w, h);
   for (let i = 0; i < w * h; i++) if (fill[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
   ctxOf(preview).putImageData(pi, 0, 0);
-  return { kind: 'raster', u, px, s, fill, preview, textStays: !!c.glyphs?.some((g) => !g.saveable) };
+  // Hidden text under it (an OCR layer) goes on Save only where its own ink is
+  // gone (exporter, hiddenGlyphs: at most 15% of a glyph's ink left showing,
+  // or a glyph without ink 90% under the patch); anything else stays as text
+  const kept = (c.glyphs || []).some((g) => {
+    if (/^\s*$/.test(g.ch)) return false; // a space left behind is no number
+    if (!g.saveable) return true;
+    const x0 = clamp(Math.floor(g.core.x0 * s - px.x), 0, w), x1 = clamp(Math.ceil(g.core.x1 * s - px.x), 0, w);
+    const y0 = clamp(Math.floor(g.core.y0 * s - px.y), 0, h), y1 = clamp(Math.ceil(g.core.y1 * s - px.y), 0, h);
+    if (x1 <= x0 || y1 <= y0) return true; // outside what this patch can cover
+    let all = 0, under = 0, inkN = 0, shown = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y * w + x, cov = fill[i] > 4;
+      all++;
+      if (cov) under++;
+      if (ink[i]) (inkN++), cov || shown++;
+    }
+    return inkN < Math.max(4, 0.01 * all) ? under < 0.9 * all : shown >= Math.max(3, 0.15 * inkN);
+  });
+  return { kind: 'raster', u, px, s, fill, preview, textStays: kept };
 }
 
 function differs(a, b) {

@@ -7,7 +7,7 @@ import { FONT_CHOICES } from '../fonts.js';
 import { drawObject } from '../render.js';
 import { uid } from '../model.js';
 import { SLOTS, DEFAULTS, LIMITS, isHf, cleanSettings, settingsErrors, rangePages, totalOf, buildSet } from './pn-stamp.js';
-import { SLOT_NAMES, parseNumbering, findSeries, scanDoc, pageGlyphs, checkCandidate } from './pn-find.js';
+import { SLOT_NAMES, parseNumbering, findSeries, scanDoc, pageGlyphs, checkCandidate, annotRects } from './pn-find.js';
 import { removeCandidates } from './pn-erase.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -30,15 +30,19 @@ function liveSets(doc) {
   return found;
 }
 
+// Every page's annotation rects (links, form fields): no stamp may cover one
+const allAnnots = async (doc) => new Map(await Promise.all(doc.pages.map(async (p) => [p, await annotRects(p)])));
+
 // Replace (s = null: remove) a set in one undo step: its stamps go and the
-// new ones come in. Returns { ms, misfit }.
-async function applySet(ctx, doc, s, set) {
+// new ones come in. Returns { ms, misfit, blocked }.
+async function applySet(ctx, doc, s, set, annots) {
   const t0 = performance.now();
-  const res = { ms: 0, misfit: [] };
+  const res = { ms: 0, misfit: [], blocked: [] };
   await ctx.mutate(() => {
     if (ctx.app.doc !== doc) return;
-    const built = s ? buildSet(doc, s, set) : new Map();
+    const built = s ? buildSet(doc, s, set, null, annots) : new Map();
     res.misfit = built.misfit || [];
+    res.blocked = built.blocked || [];
     ctx.history().push();
     for (const page of doc.pages) {
       const had = page.objects.some((o) => isHf(o, set));
@@ -165,7 +169,7 @@ async function hfDialog(ctx, chosen) {
   const box = hfForm(doc, start, sets, editing);
   const f = (k) => box.querySelector(`[data-k="${k}"]`);
   const pv = f('pv'), note = box.querySelector('[data-note]'), errs = box.querySelector('[data-errors]');
-  let s = start, page = null, objs = [], problems = [], switchTo, misfit = [];
+  let s = start, page = null, objs = [], blockedObjs = [], problems = [], switchTo, misfit = [], blocked = [], annots = null;
   let focused = f('slot.bc');
   const primary = () => box.closest('.modal')?.querySelector('.modal-actions .btn.primary');
   const check = () => {
@@ -174,14 +178,20 @@ async function hfDialog(ctx, chosen) {
     const clean = !problems.length && cleanSettings(raw);
     if (clean) s = clean;
     page = doc.pages[clamp(Math.round(Number(pv.value)) || 1, 1, n) - 1];
-    objs = clean ? buildSet(doc, s, 'preview', page).get(page) || [] : [];
-    misfit = clean ? buildSet(doc, s, 'check').misfit : [];
+    const one = clean ? buildSet(doc, s, 'preview', page, annots) : null;
+    objs = one?.get(page) || [];
+    blockedObjs = one?.blockedObjs?.get(page) || [];
+    const all = clean ? buildSet(doc, s, 'check', null, annots) : null;
+    misfit = all?.misfit || [];
+    blocked = all?.blocked || [];
     note.textContent = clean && !rangePages(n, s).includes(doc.pages.indexOf(page)) ? 'Not in the range' : '';
     box.querySelector('[data-totalnote]').textContent = clean ? `{total} prints ${totalOf(s, n)}: ${s.total ? 'typed in' : s.countFrom === 'range' ? 'the last number in the range' : 'the pages in the document'}` : '';
     const lines = [...problems];
+    if (!annots) lines.push('Looking for links and form fields on the pages…');
+    if (blocked.length) lines.push(`Not placed on ${plural(blocked.length, 'page')} (${blocked.slice(0, 8).map((i) => i + 1).join(', ')}${blocked.length > 8 ? ', …' : ''}): it would cover a link or form field, which Save would flatten. Another place or margin avoids it.`);
     if (misfit.length) lines.push(`Doesn't fit on ${plural(misfit.length, 'page')} (${misfit.slice(0, 8).map((i) => i + 1).join(', ')}${misfit.length > 8 ? ', …' : ''}): those get no stamp. Smaller margins or text fix it.`);
     errs.replaceChildren(...lines.map((t) => el('div', { textContent: t })));
-    if (primary()) primary().disabled = !!problems.length;
+    if (primary()) primary().disabled = !!problems.length || !annots;
     ctx.redrawOverlays();
   };
   const goto = (i) => {
@@ -214,13 +224,24 @@ async function hfDialog(ctx, chosen) {
     if (p !== page || ctx.app.doc !== doc) return;
     const unit = 1 / g.getTransform().a;
     for (const o of objs) drawObject(g, o, 1 / unit), outline(g, o, unit);
+    // a stamp that won't be placed (it would cover a link or form field): a red outline only
+    for (const o of blockedObjs) {
+      g.save();
+      g.strokeStyle = 'rgba(220,40,40,.95)';
+      g.lineWidth = 1.5 * unit;
+      g.strokeRect(o.x, o.y, o.w, o.h);
+      g.restore();
+    }
   }, cancelButton(box));
   const buttons = [{ label: 'Cancel', value: null }];
   if (editing) buttons.push({ label: 'Remove', value: 'remove' });
   buttons.push({ label: editing ? 'Update' : 'Apply', value: 'apply', primary: true });
   const shown = ctx.modal({ title: 'Header & Footer', body: box, buttons, width: 580 });
   check();
+  let open = true;
+  allAnnots(doc).then((a) => open && ((annots = a), check()), (e) => open && ctx.fail(e));
   const res = await shown;
+  open = false;
   clearTimeout(timer);
   off();
   // the form as it was when closed (the debounced check may not have run)
@@ -229,13 +250,14 @@ async function hfDialog(ctx, chosen) {
   if (!problems.length) s = cleanSettings(raw) || s;
   if (ctx.app.doc !== doc) return;
   if (switchTo !== undefined) return hfDialog(ctx, switchTo);
-  if (res !== 'remove' && (res !== 'apply' || problems.length)) return;
+  if (res !== 'remove' && (res !== 'apply' || problems.length || !annots)) return;
   const set = editing || 'hf' + uid();
   if (res === 'apply') ctx._hfLast = structuredClone(s);
-  const r = await applySet(ctx, doc, res === 'apply' ? s : null, set);
+  const r = await applySet(ctx, doc, res === 'apply' ? s : null, set, annots);
   ctx.app.hfLast = r; // tests read it
   const msgs = [];
   if (r.misfit.length) msgs.push(`${plural(r.misfit.length, 'page')} got no stamp: it wouldn't fit.`);
+  if (r.blocked.length) msgs.push(`${plural(r.blocked.length, 'page')} got no stamp there: it would cover a link or form field.`);
   if (msgs.length) ctx.toast(msgs.join(' '), 6000);
 }
 
@@ -245,61 +267,69 @@ const progressText = (label) => (i, n) => {
   if (b && (i % 10 === 0 || i === n)) b.textContent = `${label} ${i} of ${n}…`;
 };
 
-// The search as the dialog runs it, in three stages, each updating `state`:
-// 1. the quick search (text content; margin OCR of pages with no text);
-// 2. the exact check of each found number, sure series first (a maybe the
-//    user ticks moves to the front);
-// 3. the margins of pages with text read from their pixels (numbers printed
-//    in scanned parts), then their check.
-// `state.series` is recomputed after stage 3; choices are kept by series key.
+// The search behind the dialog. `searchDone`: the quick search (text
+// content; margin OCR of pages with no text). Then nothing runs until asked:
+// `check(items)` checks numbers exactly (the dialog asks for the series the
+// user ticks), `lookHarder()` reads the margins of pages with text from their
+// pixels (numbers printed in scanned parts) and recomputes the series.
+// After `signal` aborts (the dialog closed) nothing calls back.
 function searchJob(ctx, doc, { onChange, signal, stopSignal } = {}) {
-  const state = { stage: 'search', done: 0, total: doc.pages.length, series: [], cands: [], upto: 0, complete: false, checking: 0, checked: 0, front: [] };
+  const state = { stage: 'search', done: 0, total: doc.pages.length, series: [], cands: [], upto: 0, complete: false, checking: 0, checked: 0, rastered: false };
+  const changed = () => !signal?.aborted && onChange?.();
   const cache = new Map(); // page -> its glyphs, while its numbers are checked
   const glyphsOf = async (p) => cache.get(p) || cache.set(p, await pageGlyphs(p)).get(p);
-  const check = async (list) => {
-    state.checking += list.length;
-    onChange?.();
-    let lastPage = null;
-    for (let k = 0; k < list.length; k++) {
-      // a series the user ticked meanwhile goes first
-      const hurry = state.front.shift();
-      const c = hurry || list[k];
-      if (hurry) k--;
+  const queue = [];
+  let running = null;
+  const run = () => (running ||= (async () => {
+    let last = null;
+    while (queue.length && !signal?.aborted) {
+      const c = queue.shift();
       if (c.checkedOnce) continue;
-      if (signal?.aborted) return;
       c.checkedOnce = true;
-      if (lastPage && lastPage !== c.pg) cache.delete(lastPage);
-      lastPage = c.pg;
-      await checkCandidate(ctx, c, glyphsOf);
+      if (last && last !== c.pg) cache.delete(last);
+      last = c.pg;
+      await checkCandidate(ctx, c, glyphsOf, signal);
+      if (signal?.aborted) break;
       state.checked++;
-      onChange?.();
+      changed();
     }
     cache.clear();
+    running = null;
+  })());
+  state.check = (items) => {
+    const todo = items.filter((c) => !c.checkedOnce && !queue.includes(c)).sort((a, b) => a.i - b.i);
+    state.checking += todo.length;
+    queue.unshift(...todo); // what was just asked for goes first
+    changed();
+    return run();
   };
-  const order = (series) => [...series.filter((s) => s.sure), ...series.filter((s) => !s.sure)].flatMap((s) => [...s.items].sort((a, b) => a.i - b.i));
-  state.promise = (async () => {
+  state.idle = async () => {
+    await state.searchDone;
+    while (running) await running;
+  };
+  state.searchDone = (async () => {
     const t0 = performance.now();
-    const scan = await scanDoc(ctx, doc, { signal: stopSignal, onProgress: (i, n) => ((state.done = i), (state.total = n), onChange?.()) });
-    Object.assign(state, { cands: scan.cands, upto: scan.upto, complete: scan.complete, series: findSeries(scan.cands, doc.pages.length), stage: 'check', searchMs: performance.now() - t0 });
-    onChange?.();
-    await check(order(state.series));
-    if (signal?.aborted) return;
-    // stage 3, pages with text only (pages without were read from pixels already)
+    const scan = await scanDoc(ctx, doc, { signal: stopSignal, onProgress: (i, n) => ((state.done = i), (state.total = n), changed()) });
+    Object.assign(state, { cands: scan.cands, pages: scan.pages, upto: scan.upto, complete: scan.complete, series: findSeries(scan.cands, doc.pages.length), stage: 'ready', searchMs: performance.now() - t0 });
+    changed();
+  })();
+  state.lookHarder = async () => {
+    await state.searchDone;
+    if (state.rastered || signal?.aborted) return;
+    state.rastered = true;
     state.stage = 'raster';
     state.done = 0;
-    onChange?.();
-    const textPages = scan.pages.slice(0, scan.upto).filter((p) => p.source.type === 'pdf');
-    const more = await scanDoc(ctx, doc, { raster: true, pages: textPages, signal: stopSignal, onProgress: (i, n) => ((state.done = i), (state.total = n), onChange?.()) });
+    changed();
+    const textPages = state.pages.slice(0, state.upto).filter((p) => p.source.type === 'pdf');
+    const more = await scanDoc(ctx, doc, { raster: true, pages: textPages, signal, onProgress: (i, n) => ((state.done = i), (state.total = n), changed()) });
+    if (signal?.aborted) return;
     if (more.cands.length) {
       state.cands = [...state.cands, ...more.cands];
       state.series = findSeries(state.cands, doc.pages.length);
-      onChange?.();
-      await check(order(state.series));
     }
-    state.stage = 'done';
-    state.allMs = performance.now() - t0;
-    onChange?.();
-  })();
+    state.stage = 'ready';
+    changed();
+  };
   return state;
 }
 
@@ -308,75 +338,83 @@ async function removeDialog(ctx) {
   const box = el('div', { className: 'pn-dialog' });
   const status = el('p', { className: 'pn-count' });
   const stop = el('button', { className: 'btn', textContent: 'Stop' });
+  const harder = el('button', { className: 'btn', textContent: 'Look harder', title: 'Also read the margins of pages that have text from their pixels (numbers printed in scanned parts). Slower.', hidden: true });
   const body = el('div');
   box.append(el('div', { className: 'pn-row' }, status, stop), body);
   const ctl = new AbortController(), stopCtl = new AbortController(); // closed / Stop (ends the search only)
   ctl.signal.addEventListener('abort', () => stopCtl.abort());
-  // review state, all local to this dialog; series choices by key (series are
-  // recomputed when the pixel pass finds more)
-  const chosen = new Set(), seen = new Set(), excluded = new Set();
+  const closed = () => ctl.signal.aborted;
+  // Nothing starts ticked: the user ticks a series, and only then are its
+  // items selected, checked and highlighted. Choices are kept by series key
+  // (series are recomputed when "Look harder" finds more) and per item.
+  const chosen = new Set(), choice = new Map();
   let dropped = 0, from = 1, to = doc.pages.length, job = null;
   const idx = (c) => doc.pages.indexOf(c.pg);
   const series = () => job?.series || [];
   const allItems = () => series().flatMap((s) => s.items);
   const keyOf = (c) => series().find((s) => s.items.includes(c))?.key;
+  // the one rule for an item's state, whenever it arrives: on, unless its
+  // total is 1 ("Page 1 of 1" is as often a form's own count), until ticked by hand
+  const itemOn = (c) => (choice.has(c) ? choice.get(c) : c.of !== 1);
   const selectable = (c) => c.exact && !!c.plan && !c.stale;
-  const selected = (c) => chosen.has(keyOf(c)) && selectable(c) && !excluded.has(c) && idx(c) + 1 >= from && idx(c) + 1 <= to;
+  const selected = (c) => chosen.has(keyOf(c)) && selectable(c) && itemOn(c) && idx(c) + 1 >= from && idx(c) + 1 <= to;
   const primary = () => box.closest('.modal')?.querySelector('.modal-actions .btn.primary');
 
   const summary = () => {
-    if (!job) return;
+    if (!job || closed()) return;
     const list = allItems().filter(selected);
-    const chosenItems = allItems().filter((c) => chosen.has(keyOf(c)) && !c.stale);
-    const refused = chosenItems.filter((c) => c.checkedOnce && !c.exact);
-    const pending = chosenItems.filter((c) => !c.checkedOnce).length;
+    const ticked = allItems().filter((c) => chosen.has(keyOf(c)) && itemOn(c) && !c.stale);
+    const refused = ticked.filter((c) => c.checkedOnce && !c.exact);
+    const pending = ticked.filter((c) => !c.checkedOnce).length;
     const why = new Map();
     for (const c of refused) why.set(c.why, (why.get(c.why) || 0) + 1);
-    const stage = job.stage === 'search' ? `Looking for page numbers: page ${job.done} of ${job.total}…` : job.stage === 'check' || (job.stage === 'raster' && job.checked < job.checking) ? `Checking what was found: ${job.checked} of ${job.checking}…` : job.stage === 'raster' ? `Looking at scanned margins: page ${job.done} of ${job.total}…` : '';
-    status.textContent = (job.stage === 'search' ? stage : `Will remove ${plural(list.length, 'number')} on ${plural(new Set(list.map((c) => c.pg)).size, 'page')} (highlighted).` +
-      (pending ? ` ${pending} still being checked.` : '') +
+    const stage = job.stage === 'search' ? `Looking for page numbers: page ${job.done} of ${job.total}…` : job.stage === 'raster' ? `Looking harder at the margins: page ${job.done} of ${job.total}…` : pending ? `Checking: ${pending} to go…` : '';
+    status.textContent = job.stage === 'search' ? stage : !chosen.size ? `Nothing is ticked. Tick a series below if it is page numbering.${stage ? ' ' + stage : ''}` :
+      `Will remove ${plural(list.length, 'number')} on ${plural(new Set(list.map((c) => c.pg)).size, 'page')} (highlighted).` +
       (refused.length ? ` ${plural(refused.length, 'number')} can't be removed exactly and will stay: ${[...why].map(([w, n]) => `${w} (${n})`).join('; ')}.` : '') +
-      (dropped ? ` ${plural(dropped, 'find')} dropped: the page changed while this was open.` : '') + (stage ? ` ${stage}` : ''));
-    stop.hidden = job.stage === 'done' || stopCtl.signal.aborted;
+      (dropped ? ` ${plural(dropped, 'find')} dropped: the page changed while this was open.` : '') + (stage ? ` ${stage}` : '');
+    stop.hidden = job.stage !== 'search' || stopCtl.signal.aborted;
+    harder.hidden = job.stage === 'search' || job.rastered;
     if (primary()) primary().disabled = !list.length || pending > 0;
     ctx.redrawOverlays();
   };
 
   const rowsEl = el('div', { className: 'pn-series' });
   const render = () => {
-    for (const s of series()) if (!seen.has(s.key)) {
-      seen.add(s.key);
-      if (s.sure) chosen.add(s.key);
-      for (const c of s.items) if (c.off) excluded.add(c);
-    }
-    const rows = series().map((s) => {
+    if (closed()) return;
+    const row = (s) => {
       const items = s.items.filter((c) => !c.stale);
       const pages = items.map((c) => idx(c) + 1);
       const cb = el('input', { type: 'checkbox', checked: chosen.has(s.key) });
       cb.dataset.series = s.id;
       cb.onchange = () => {
-        if (cb.checked) chosen.add(s.key), job.front.push(...items.filter((c) => !c.checkedOnce));
+        if (cb.checked) chosen.add(s.key), job.check(items);
         else chosen.delete(s.key);
-        summary();
+        render();
       };
       const list = el('div', { className: 'pn-items' });
       for (const c of items) {
-        const ic = el('input', { type: 'checkbox', checked: !excluded.has(c), disabled: c.checkedOnce && !selectable(c) });
+        const on = chosen.has(s.key);
+        const ic = el('input', { type: 'checkbox', checked: on && itemOn(c), disabled: !on || (c.checkedOnce && !selectable(c)) });
         ic.dataset.item = '';
-        ic.onchange = () => (ic.checked ? excluded.delete(c) : excluded.add(c), summary());
+        ic.onchange = () => (choice.set(c, ic.checked), summary());
         c._box = ic;
-        const note = !c.checkedOnce ? ' (checking…)' : !selectable(c) ? ` (stays: ${c.why})` : c.off ? ' (total of 1: unchecked)' : '';
+        const note = !on ? '' : !c.checkedOnce ? ' (checking…)' : !selectable(c) ? ` (stays: ${c.why})` : c.of === 1 && !choice.has(c) ? ' (a total of 1: tick it by hand)' : '';
         list.append(el('label', {}, ic, ` p. ${idx(c) + 1}: ${c.text}`, note ? el('span', { className: 'pn-note', textContent: note }) : ''));
       }
       const samples = items.slice(0, 5).map((c) => `p. ${idx(c) + 1} “${c.text}”`).join(', ');
-      const head = el('label', {}, cb, ` ${s.slot}: ${s.pattern}`, el('span', { className: 'pn-tag', textContent: s.sure ? '  page numbers' : '  maybe: tick it only if these are page numbers' }));
+      const head = el('label', {}, cb, ` ${s.slot}: ${s.pattern}`);
       const info = el('div', { className: 'pn-note', textContent: `${plural(items.length, 'page')} (p. ${pages[0]}–${pages.at(-1)}): ${samples}${items.length > 5 ? ', …' : ''}` });
       const det = el('details', {}, el('summary', { textContent: 'Each match' }), list);
-      const row = el('div', { className: 'pn-serie' + (s.sure ? '' : ' maybe') }, head, info, det);
-      row.dataset.serie = s.id;
-      return row;
-    });
-    rowsEl.replaceChildren(...rows);
+      const r = el('div', { className: 'pn-serie' + (s.sure ? '' : ' maybe') }, head, info, det);
+      r.dataset.serie = s.id;
+      return r;
+    };
+    const likely = series().filter((s) => s.sure), other = series().filter((s) => !s.sure);
+    rowsEl.replaceChildren(
+      ...(likely.length ? [el('h3', { className: 'pn-group', textContent: 'Looks like page numbering' }), ...likely.map(row)] : []),
+      ...(other.length ? [el('h3', { className: 'pn-group', textContent: 'Other repeating numbers' }), ...other.map(row)] : []),
+    );
     summary();
   };
 
@@ -401,7 +439,7 @@ async function removeDialog(ctx) {
   nextB.dataset.step = '1';
   range.append(el('label', {}, 'Pages ', fromIn), el('label', {}, 'to ', toIn), prev, nextB);
   const stoppedNote = el('p', { className: 'pn-note' });
-  body.append(stoppedNote, rowsEl, range, el('p', { className: 'pn-note', textContent: 'Click a highlight on the page to leave that one as it is.' }));
+  body.append(stoppedNote, rowsEl, range, el('div', { className: 'pn-row' }, harder, el('span', { className: 'pn-note', textContent: 'Click a highlight on the page to leave that one as it is.' })));
   body.hidden = true;
 
   // a page edited, or pages moved, while open: finds on those pages are dropped
@@ -415,12 +453,11 @@ async function removeDialog(ctx) {
   const offPages = ctx.on('pages-changed', (d) => d === doc && stale(() => true));
   const poll = setInterval(changed, 400);
 
-  let lastSeries = null, lastChecked = -1;
   const off = dialogHooks(ctx, (g, page) => {
-    if (ctx.app.doc !== doc) return;
+    if (ctx.app.doc !== doc || closed()) return;
     const unit = 1 / g.getTransform().a;
     for (const c of allItems()) {
-      if (c.pg !== page || c.stale) continue;
+      if (c.pg !== page || c.stale || !chosen.has(keyOf(c))) continue; // only ticked series are shown
       const on = selected(c);
       if (on && c.plan?.kind === 'raster') g.drawImage(c.plan.preview, c.plan.u.x, c.plan.u.y, c.plan.u.w, c.plan.u.h); // the exact fill
       const boxes = c.plan?.kind === 'vector' ? c.glyphs.map((gl) => gl.core) : [{ x0: c.x, y0: c.y, x1: c.x + c.w, y1: c.y + c.h }];
@@ -446,10 +483,9 @@ async function removeDialog(ctx) {
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue;
       const u = v.toUnits(e.clientX, e.clientY);
       const c = allItems().find((c) => c.pg === v.page && !c.stale && selectable(c) && chosen.has(keyOf(c)) && u.x >= c.x - 3 && u.x <= c.x + c.w + 3 && u.y >= c.y - 3 && u.y <= c.y + c.h + 3);
-      if (c) excluded.has(c) ? excluded.delete(c) : excluded.add(c);
-      if (c?._box) c._box.checked = !excluded.has(c);
+      if (c) choice.set(c, !itemOn(c));
+      if (c?._box) c._box.checked = itemOn(c);
       summary();
-      ctx.redrawOverlays();
       e.stopImmediatePropagation(); // a click on a page never closes the dialog
       e.preventDefault();
       return;
@@ -458,28 +494,33 @@ async function removeDialog(ctx) {
   bg.addEventListener('wheel', (e) => e.target === bg && document.getElementById('viewport')?.scrollBy(e.deltaX, e.deltaY), { passive: true });
 
   stop.onclick = () => stopCtl.abort();
-  let scrolled = false;
+  let lastSeries = null, lastChecked = -1, scrolled = false;
   job = searchJob(ctx, doc, {
     signal: ctl.signal,
     stopSignal: stopCtl.signal,
     onChange: () => {
+      if (closed()) return;
       if (job.stage !== 'search') body.hidden = false;
-      // re-render the rows when the series change, or every so often while checking
-      if (job.series !== lastSeries || (job.checked !== lastChecked && (job.checked % 25 === 0 || job.checked === job.checking))) {
+      if (job.series !== lastSeries) {
+        // new series (Look harder): items new to a ticked series are checked too
         lastSeries = job.series;
+        for (const s of job.series) if (chosen.has(s.key)) job.check(s.items);
+        render();
+      } else if (job.checked !== lastChecked && (job.checked % 25 === 0 || !job.check || job.checked === job.checking)) {
         lastChecked = job.checked;
         render();
-        ctx.redrawOverlays();
       } else summary();
       if (job.stage !== 'search' && !job.complete) stoppedNote.textContent = `Stopped: pages after ${job.upto} were not searched.`;
-      if (!scrolled && job.stage !== 'search') {
+      // the first selected number, once, while open
+      if (!scrolled && !closed()) {
         const first = allItems().find(selected);
         if (first) (scrolled = true), ctx.scrollToPage(first.pg, false);
       }
     },
   });
-  job.promise.catch((e) => ctx.fail(e));
-  ctx.app.pnReview = { get series() { return series(); }, job, excluded, chosen, setRange: (a, b) => ((from = a), (to = b), summary()), selected: () => allItems().filter(selected), done: () => job.promise }; // tests
+  harder.onclick = () => job.lookHarder().catch((e) => !closed() && ctx.fail(e));
+  job.searchDone.catch((e) => !closed() && ctx.fail(e));
+  ctx.app.pnReview = { get series() { return series(); }, job, chosen, choice, setRange: (a, b) => ((from = a), (to = b), summary()), selected: () => allItems().filter(selected), done: () => job.idle() }; // tests
   const answer = await shown;
   changed();
   const list = allItems().filter(selected);
@@ -493,7 +534,7 @@ async function removeDialog(ctx) {
   ctx.app.pnRemoveMs = performance.now() - t1;
   ctx.app.pnLastRemove = r;
   const parts = [`Removed ${plural(r.removed, 'page number')}.`];
-  if (r.textStays) parts.push(`${plural(r.textStays, 'number is', 'numbers are')} covered but still present as hidden text; Export Flattened PDF removes them.`);
+  if (r.textStays) parts.push(`${plural(r.textStays, 'number is', 'numbers are')} covered but still present as text; Export Flattened PDF removes them.`);
   if (r.changed) parts.push(`${plural(r.changed, 'number')} left: the page changed.`);
   if (r.refused) parts.push(`${plural(r.refused, 'number')} left: couldn't be removed exactly.`);
   ctx.toast(parts.join(' '), 7000);
@@ -519,12 +560,17 @@ registerFeature({
       applySet: async (s, set) => {
         const clean = cleanSettings({ slots: {}, ...s });
         if (!clean) throw new Error('bad settings');
-        return applySet(ctx, ctx.app.doc, clean, set || 'hf' + uid());
+        return applySet(ctx, ctx.app.doc, clean, set || 'hf' + uid(), await allAnnots(ctx.app.doc));
       },
-      // the search as the dialog runs it, all three stages: { series, cands, upto, searchMs, allMs }
-      scan: async () => {
+      // the search, then every series checked (as if all were ticked); raster:
+      // true also looks harder. Returns the job ({ series, cands, upto, searchMs })
+      scan: async ({ raster = false } = {}) => {
+        const t0 = performance.now();
         const job = searchJob(ctx, ctx.app.doc);
-        await job.promise;
+        await job.searchDone;
+        if (raster) await job.lookHarder();
+        await job.check(job.series.flatMap((s) => s.items));
+        job.allMs = performance.now() - t0;
         return job;
       },
       remove: (cands) => removeCandidates(ctx, ctx.app.doc, cands),

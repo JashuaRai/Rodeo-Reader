@@ -111,12 +111,16 @@ async function quickLines(page) {
     out.any = true;
     const tx = Util.transform(vp.transform, it.transform);
     const size = Math.hypot(tx[2], tx[3]);
-    if (size < 1 || Math.abs(Math.atan2(tx[1], tx[0])) > 0.035) continue;
+    if (size < 1) continue;
+    // (tilted text isn't read here: the pixel pass reads it, and the check maps
+    // what it finds to the glyphs under it)
+    if (Math.abs(Math.atan2(tx[1], tx[0])) > 0.035) continue;
+    const w = it.width * k;
+    out.boxes.push({ x0: tx[4], x1: tx[4] + w, y0: tx[5] - size, y1: tx[5] + size * 0.3 });
     const mid = tx[5] - size * 0.3;
     if (!inStrip(page, mid)) continue;
     out.strips[mid < page.height / 2 ? 't' : 'b'] = true;
-    items.push({ str: it.str, x: tx[4], base: tx[5], w: it.width * k, size });
-    out.boxes.push({ x0: tx[4], x1: tx[4] + it.width * k, y0: tx[5] - size, y1: tx[5] + size * 0.3 });
+    items.push({ str: it.str, x: tx[4], base: tx[5], w, size });
   }
   items.sort((a, b) => a.base - b.base || a.x - b.x);
   let cur = null;
@@ -525,7 +529,7 @@ export async function scanDoc(ctx, doc, { onProgress, signal, raster = false, pa
 // ---------- the exact check ----------
 // Annotations (links, form fields) of a page, as unit rects: Save flattens
 // any that a patch touches, so no patch may.
-async function annotRects(page) {
+export async function annotRects(page) {
   if (page.source.type !== 'pdf') return [];
   if (!page._pnAnnots) {
     const vp = baseViewport(page.pdfPage);
@@ -537,7 +541,7 @@ async function annotRects(page) {
   }
   return page._pnAnnots;
 }
-const touchesAny = (u, rects) => rects.some((a) => a.x < u.x + u.w && u.x < a.x + a.w && a.y < u.y + u.h && u.y < a.y + a.h);
+export const touchesAny = (u, rects) => rects.some((a) => a.x < u.x + u.w && u.x < a.x + a.w && a.y < u.y + u.h && u.y < a.y + a.h);
 
 // The same number read from the pixels in its box: a hidden text layer or
 // page.ocr is only a hint about where to look. Returns where it is printed
@@ -557,26 +561,65 @@ async function printedAt(ctx, page, c) {
 
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
 // `glyphsOf(page)` gives (and caches) a page's glyphs.
-export async function checkCandidate(ctx, c, glyphsOf) {
+// The PDF glyphs (any angle) whose boxes lie in a pixel-found number's box,
+// in drawing order, if their own text spells that number: { glyphs, visible },
+// or { overlaps: true } when there is text there that doesn't, or null.
+function glyphsUnder(c, glyphs) {
+  const pad = c.h * 0.3, inBox = (g) => {
+    const mx = (g.core.x0 + g.core.x1) / 2, my = (g.core.y0 + g.core.y1) / 2;
+    return mx > c.x - pad && mx < c.x + c.w + pad && my > c.y - pad && my < c.y + c.h + pad;
+  };
+  const touching = glyphs.filter((g) => g.core && g.core.x1 > c.x && g.core.x0 < c.x + c.w && g.core.y1 > c.y && g.core.y0 < c.y + c.h);
+  if (!touching.length) return null;
+  const mine = glyphs.filter((g) => g.core && !g.unknown && inBox(g)).sort((p, q) => p.op - q.op || p.k - q.k);
+  if (touching.some((g) => g.unknown || !mine.includes(g))) return { overlaps: true };
+  if (squash(mine.map((g) => g.ch).join('')) !== squash(fixOcr(c.text))) return { overlaps: true };
+  const vis = mine.map((g) => g.tr % 4 !== 3);
+  if (vis.some((v) => v !== vis[0])) return { overlaps: true };
+  return { glyphs: mine, visible: vis[0] };
+}
+
+// Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
+// `glyphsOf(page)` gives (and caches) a page's glyphs. Every plan says
+// whether Save keeps the number's text (textStays): then it is reported as
+// covered but still present, never as removed.
+export async function checkCandidate(ctx, c, glyphsOf, signal) {
   const page = c.pg;
   if (c.snap.layers !== page.layers || c.snap.objects !== page.objects) return void (c.why = 'the page changed');
   const refuse = (why) => ((c.exact = false), (c.plan = null), (c.why = why));
+  let forceStays = false;
   if (c.src === 'quick') {
     const m = findGlyphs(page, await glyphsOf(page), c);
+    if (signal?.aborted) return;
     if (!m.glyphs) return refuse(m.why);
     Object.assign(c, m.box, { glyphs: m.glyphs, src: m.visible ? 'text' : 'hidden', size: m.em });
+  } else if (c.src === 'ocr' && page.source.type === 'pdf') {
+    // read from pixels, but PDF text may lie under it (a tilted footer the
+    // text search skipped, an OCR layer): its glyphs go too, or it is reported
+    const under = glyphsUnder(c, await glyphsOf(page));
+    if (signal?.aborted) return;
+    if (under?.glyphs) {
+      c.glyphs = under.glyphs;
+      if (under.visible) {
+        const x0 = Math.min(...c.glyphs.map((g) => g.core.x0)), y0 = Math.min(...c.glyphs.map((g) => g.core.y0));
+        Object.assign(c, { src: 'text', x: x0, y: y0, w: Math.max(...c.glyphs.map((g) => g.core.x1)) - x0, h: Math.max(...c.glyphs.map((g) => g.core.y1)) - y0 });
+      }
+    } else if (under?.overlaps) forceStays = true;
   }
   if (c.src === 'hidden' || c.src === 'model') {
     const at = await printedAt(ctx, page, c);
+    if (signal?.aborted) return;
     if (!at) return refuse("the printed text here doesn't match");
-    // the print's own box (a text layer's glyph boxes can be smaller than the print)
-    const x0 = Math.min(c.x, at.x), y0 = Math.min(c.y, at.y);
-    Object.assign(c, { x: x0, y: y0, w: Math.max(c.x + c.w, at.x + at.w) - x0, h: Math.max(c.y + c.h, at.y + at.h) - y0, glyphsBox: true });
+    // the fill starts from the print alone; a text layer's boxes only say
+    // which hidden text Save should drop (checked against the fill)
+    Object.assign(c, { layerBox: { x: c.x, y: c.y, w: c.w, h: c.h }, x: at.x, y: at.y, w: at.w, h: at.h, glyphsBox: true });
   }
   const plan = c.src === 'text' ? vectorPlan(page, c, await glyphsOf(page)) : await rasterPlan(page, c);
+  if (signal?.aborted) return;
   if (plan.reach) c.reach = plan.reach;
   if (plan.why) return refuse(plan.why);
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
+  if (forceStays) plan.textStays = true;
   c.exact = true;
   c.plan = plan;
   c.why = null;

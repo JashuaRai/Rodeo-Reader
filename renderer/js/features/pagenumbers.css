@@ -19,3 +19,4 @@
 .pn-dialog details summary { cursor: pointer; color: var(--muted, #999); margin: 2px 0 2px 20px; }
 .pn-dialog .pn-items { display: flex; flex-direction: column; gap: 1px; margin-left: 24px; max-height: 160px; overflow: auto; }
 .pn-dialog .pn-errors { color: #e0664a; margin-top: 6px; }
+.pn-dialog h3.pn-group { font-size: 12px; margin: 10px 0 2px; color: var(--muted, #999); font-weight: 600; }

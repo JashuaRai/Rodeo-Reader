@@ -48,6 +48,7 @@ export function settingsErrors(s, n) {
   if (!(s.size >= LIMITS.size[0] && s.size <= LIMITS.size[1])) e.push(`Size: ${LIMITS.size[0]} to ${LIMITS.size[1]} points.`);
   if (Object.values(s.margins).some((v) => !(v >= 0 && v <= LIMITS.margin))) e.push(`Margins: 0 to ${LIMITS.margin} inches.`);
   if (!/^#[0-9a-f]{6}$/i.test(s.color)) e.push('Pick a color.');
+  if (!e.length && !rangePages(n, s).length) e.push('These pages and the odd/even choice select no pages.');
   return e;
 }
 
@@ -90,12 +91,14 @@ export function placeText(page, slot, text, s) {
 }
 
 // page -> its stamps, plus the pages where a stamp would leave the page
-// (those get none). `only` limits it to one page (the preview).
-export function buildSet(doc, s, set, only = null) {
+// (`misfit`) or cover a link or form field (`blocked`: Save would flatten
+// it): those stamps aren't placed. `only` limits it to one page (the
+// preview); `annots`: Map(page -> annotation unit rects).
+export function buildSet(doc, s, set, only = null, annots = null) {
   const n = doc.pages.length, list = rangePages(n, s);
   const total = String(totalOf(s, n));
   const date = new Date().toLocaleDateString('en-US'), file = (doc.name || '').replace(/\.pdf$/i, '');
-  const out = new Map(), misfit = [];
+  const out = new Map(), misfit = [], blocked = [];
   list.forEach((i, k) => {
     const page = doc.pages[i];
     if (only && page !== only) return;
@@ -110,10 +113,17 @@ export function buildSet(doc, s, set, only = null) {
         misfit.push(i);
         return;
       }
-      objs.push({ ...o, tag: { kind: 'hf', set, slot } });
+      const t = { ...o, tag: { kind: 'hf', set, slot } };
+      if (annots?.get(page)?.some((a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)) {
+        if (blocked.at(-1) !== i) blocked.push(i);
+        (out.blockedObjs ||= new Map()).set(page, [...(out.blockedObjs.get(page) || []), t]);
+        continue;
+      }
+      objs.push(t);
     }
     if (objs.length) out.set(page, objs);
   });
   out.misfit = misfit;
+  out.blocked = blocked;
   return out;
 }
