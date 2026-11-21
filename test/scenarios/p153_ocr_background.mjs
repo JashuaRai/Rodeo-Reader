@@ -2,7 +2,6 @@
 // a helper that dies only fails its own pages, Stop ends it, and progress shows.
 import { execFileSync } from 'node:child_process';
 import { benchPdf } from '../ocrbench.mjs';
-const root = new URL('../..', import.meta.url).pathname;
 
 export default async ({ launch }) => {
   const t = await launch(benchPdf(40), { timeout: 60000 });
@@ -33,8 +32,20 @@ export default async ({ launch }) => {
   await t.key('Backspace');
   const layers = await t.eval(() => window.__ls.doc.pages[0].layers.length);
   if (layers !== 1) throw new Error('edit during OCR did not apply');
-  // a helper process dies mid-run: only the pages it had fail
-  execFileSync('pkill', ['-f', `${root}bin/lsocr --serve`]);
+  // one of this app's helpers dies mid-run (a PID it reports, whose parent is this
+  // app: never a command pattern): only the page it had fails
+  const busy = await t.eval(async () => {
+    for (let k = 0; k < 100; k++) {
+      const b = (await window.__ls.features.host.feat('ocr-info', { session: window.__lsOcr.session })).busy.filter((x) => x.mine);
+      if (b.length) return b.map((x) => x.pid);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return [];
+  });
+  const appPid = t.app.process().pid;
+  const victim = busy.find((pid) => +execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)]).toString().trim() === appPid);
+  if (!victim) throw new Error(`no busy helper of this app (pid ${appPid}) to kill: ${busy}`);
+  process.kill(victim, 'SIGKILL');
   const res = await t.eval(async () => {
     const j = window.__lsOcr.job;
     await j.promise;
@@ -43,6 +54,7 @@ export default async ({ launch }) => {
   console.log(`40 pages: ${res.ocred} read, ${res.failed.length} failed (${res.failed.map((f) => f.page + ': ' + f.error).join('; ')}), ${res.ms} ms, ${(res.ocred / (res.ms / 1000)).toFixed(1)} pages/s, longest main-thread gap ${res.gap.toFixed(0)} ms`);
   if (res.done !== 40) throw new Error('not every page was handled');
   if (res.ocred < 30) throw new Error('a dead helper stopped the rest');
+  if (!res.failed.some((f) => /helper stopped/.test(f.error))) throw new Error('the killed helper failed no page');
   if (res.gap > 400) throw new Error(`the UI stalled ${res.gap} ms`);
   // the page erased mid-run: its result (read before or after the erase) has no words in the erased block
   const inBlock = await t.eval(() => window.__ls.doc.pages[0].ocr?.lines.filter((l) => l.y + l.h / 2 > 300 && l.y + l.h / 2 < 340).length);

@@ -5,7 +5,7 @@ import { benchPdf } from '../ocrbench.mjs';
 const N = Number(process.env.LP_OCR_PAGES) || 80, RUNS = Number(process.env.LP_OCR_RUNS) || 3, BUDGET = Number(process.env.LP_OCR_BUDGET ?? 8);
 export default async ({ launch }) => {
   const t = await launch(benchPdf(N), { timeout: 120000 });
-  const info = await t.eval(() => window.__ls.features.host.feat('ocr-info'));
+  const info = await t.eval(() => window.__ls.features.host.feat('ocr-info', { session: window.__lsOcr.session }));
   // the renderer's share: render + gray for a few pages, one at a time
   const rend = await t.eval(async () => {
     const o = window.__lsOcr, ms = [];

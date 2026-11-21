@@ -205,6 +205,8 @@ function toUnits(page, res, raster) {
 }
 
 // ---------- jobs ----------
+// this page load's token: main ends its helpers' work when the page reloads or closes
+const SESSION = crypto.randomUUID();
 let job = null; // one recognition at a time per window
 let jobIds = 0;
 let renderQueue = Promise.resolve();
@@ -228,7 +230,7 @@ function start(ctx, pages, { redo = false } = {}) {
 }
 
 async function run(ctx, j, pages, redo) {
-  const { procs } = await ctx.host.feat('ocr-info');
+  const { procs } = await ctx.host.feat('ocr-info', { session: SESSION });
   const inflight = new Set();
   for (const page of pages) {
     while (inflight.size >= procs + 2) await Promise.race(inflight);
@@ -261,9 +263,19 @@ async function onePage(ctx, j, page, redo) {
     j.renderMs += performance.now() - t0;
     return px;
   });
-  if (!px) return;
+  if (!px || j.cancelled) return; // (Stop while it was rendering)
   const t1 = performance.now();
-  const res = await ctx.host.feat('ocr-recognize', { job: j.id, ...px });
+  let res;
+  for (;;) {
+    try {
+      res = await ctx.host.feat('ocr-recognize', { session: SESSION, job: j.id, ...px });
+      break;
+    } catch (e) {
+      // every window's queued pages share one byte budget in main: wait for room
+      if (!/OCR queue full/.test(e?.message) || j.cancelled) throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
   j.waitMs += performance.now() - t1; // queue + Vision + IPC
   j.visionMs += res.ms;
   if (j.cancelled || !j.doc.pages.includes(page)) return;
@@ -291,7 +303,7 @@ function finish(ctx, j) {
 function cancel(ctx) {
   if (!job) return;
   job.cancelled = true;
-  ctx.host.feat('ocr-cancel', job.id);
+  ctx.host.feat('ocr-cancel', { session: SESSION, job: job.id });
 }
 
 // ---------- status bar ----------
@@ -324,7 +336,7 @@ function warm(ctx) {
   g.fillText('Recognize text 0123', 20, 52);
   const d = g.getImageData(0, 0, 600, 80).data, gray = new Uint8Array(600 * 80);
   for (let j = 0; j < gray.length; j++) gray[j] = d[j * 4];
-  return ctx.host.feat('ocr-warm', { w: 600, h: 80, gray });
+  return ctx.host.feat('ocr-warm', { session: SESSION, w: 600, h: 80, gray });
 }
 
 async function askRange(ctx, { title = 'Recognize Text', button = 'Recognize', redo = true } = {}) {
@@ -549,6 +561,6 @@ registerFeature({
       const ocr = ex.length ? { ...v, lines: v.lines.map((l) => ({ ...l, words: l.words.filter(fresh) })) } : v;
       return writeOcrLayer({ ...a, ocr });
     });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf }; // tests, probes
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf, session: SESSION }; // tests, probes
   },
 });

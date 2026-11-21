@@ -6,7 +6,8 @@
 // rotated scans need nothing special: their quads come back rotated.
 //
 // Serve protocol. Requests on stdin: one JSON header line, then `n` raw bytes.
-//   {"id":1,"w":2550,"h":3300,"n":8415000}            8-bit gray pixels, row-major
+//   {"id":1,"w":2550,"h":3300,"n":8415000}            8-bit gray pixels, row-major; n must be
+//                                                       w * h (sides <= 20000, n <= 100M) or it's refused
 //   {"id":2,"path":"/x/page.png"}                       an image file (n absent)
 //   optional: "fast":true (.fast recognition, no language correction)
 // Replies on stdout, one JSON line each, in completion order:
@@ -80,6 +81,7 @@ let args = CommandLine.arguments
 if args.count > 1 && args[1] == "--serve" {
     let cores = ProcessInfo.processInfo.activeProcessorCount
     let threads = args.count > 2 ? max(1, Int(args[2]) ?? 1) : max(1, cores - 2)
+    let maxSide = 20000, maxPixels = 100_000_000 // main/ocr.js refuses bigger frames too
     let slots = DispatchSemaphore(value: threads)
     let work = DispatchQueue(label: "ocr", attributes: .concurrent)
     let outq = DispatchQueue(label: "out")
@@ -104,6 +106,21 @@ if args.count > 1 && args[1] == "--serve" {
         buf.removeFirst(n)
         return Data(d)
     }
+    // drop n bytes without keeping them
+    func skip(_ n: Int) -> Bool {
+        var left = n
+        while left > 0 {
+            if buf.isEmpty {
+                let chunk = stdin.availableData
+                if chunk.isEmpty { return false }
+                buf.append(chunk)
+            }
+            let k = min(left, buf.count)
+            buf.removeFirst(k)
+            left -= k
+        }
+        return true
+    }
     func takeLine() -> Data? {
         while true {
             if let i = buf.firstIndex(of: 0x0a) {
@@ -123,7 +140,17 @@ if args.count > 1 && args[1] == "--serve" {
         }
         let id = hdr["id"] ?? NSNull()
         var payload: Data? = nil
-        if let n = hdr["n"] as? Int {
+        if let nv = hdr["n"] {
+            // a frame: exactly w * h bytes of 8-bit gray, at most maxPixels. A byte
+            // count we can't trust can't be skipped either: stop rather than misread
+            guard let n = nv as? Int, n >= 0, n <= maxPixels else {
+                reply(["id": id, "error": "bad frame size"]); break
+            }
+            let w = hdr["w"] as? Int ?? 0, h = hdr["h"] as? Int ?? 0
+            guard w > 0, h > 0, w <= maxSide, h <= maxSide, w * h == n else {
+                guard skip(n) else { break }
+                reply(["id": id, "error": "bad frame size"]); continue
+            }
             guard let d = take(n) else { break }
             payload = d
         }
