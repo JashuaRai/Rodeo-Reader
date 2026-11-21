@@ -59,3 +59,23 @@ keep integ's version of it if a merge conflicts there.
   b-realtext's exporter left out (it carries invisible text only over ink).
 - The text edit copy (a second pdf.js parse of the file) is warmed at open only
   when the Text tool is already chosen; choosing the Text tool warms it.
+
+## Save with every page stamped: where the time goes (2026-11-21)
+
+Profiled with timers around the exporter's phases (not committed), every page given a
+page-number stamp, then Save:
+
+- putnam 961 p (OCR'd scans, stamps in blank margins): 45 s before `0bba0c6`, 10 s after.
+  The text writer used to run the raster survey (`rasterInfo`) on every page with an
+  image just to ask whether a stamp lies over one; it now asks the image placements first
+  (c-ocr's classifier, nothing decoded) and surveys only where a placement touches the
+  stamp. Same picture/real-text decisions on the 245 fixtures and the five corpus files.
+- bensonhurst 481 p (scans under nearly every stamp): 28 s. `rasterInfo` 20.2 s for 291
+  pages (about 70 ms each), of which pdf.js's operator list (where its worker decodes
+  the page's scan) is 16.4 s and the vector-ink mask 3.7 s; writing the 291 picture stamps
+  (`drawOverlays`, one PNG each) 4.7 s; everything else under 2 s. A stamp over a scan
+  is saved as a picture at the scan's resolution, and the exporter itself needs the
+  survey for that. pdf.js has no way to build an operator list without decoding its
+  images, or to decode at reduced size, so cutting this means building the survey from
+  the placements (c-ocr's classifier) instead of pdf.js: a rewrite of a-perf's
+  `rasterInfo`, which every tool uses. Left as it is.
