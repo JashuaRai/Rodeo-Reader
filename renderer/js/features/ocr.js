@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -284,68 +284,6 @@ async function replaceable(page) {
 }
 const SHOW_OPS = new Set(['Tj', 'TJ', "'", '"']);
 
-// The recognized words Save writes on a page: one definition for every save path. The
-// file's own text is the exporter's: a normal Save copies it (minus the glyphs pixel
-// edits removed), a flattened page carries the words of it still showing (`sourceText`,
-// quads in that page's PDF space, `toPdf` from page units). Recognized words go only
-// where none of it is ("What removes text" decides which of them still show: layers, and
-// for a flattened file objects too). `replaced`: Redo strips the old invisible layer,
-// the only text the page had, so nothing is left to avoid.
-async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
-  if (!R) return [];
-  const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
-  if (page.source.type !== 'pdf' || replaced || (!lines.length && !flat)) return lines;
-  // the page's own words, as { key, c: centre, has(x, y) } in one space: PDF space for a
-  // flattened page (the exporter's sourceText), page units otherwise
-  let own, at, kept = [];
-  if (flat) {
-    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], has: (x, y) => inQuad(w.quad, x, y) }));
-    at = (x, y) => toPdf(x, y);
-    // the old layer Redo kept (it couldn't replace it): all of it is the page's
-    // text, but the exporter carries invisible text only over ink, so the words
-    // it left out go into this layer, less those pixel edits removed; they are
-    // the page's own words for the duplicate check too (integ)
-    if (!R.replaces) {
-      const carried = (w) => own.some((o) => o.has(...toPdf(w.x + w.w / 2, w.y + w.h / 2)));
-      const src = (await sourceLines(page)).map((l) => ({ ...l, words: l.words.filter((w) => !carried(w)) })).filter((l) => l.words.length);
-      const all = src.flatMap((l) => l.words);
-      const gone = page.layers.length ? await stillShows(page, all, [], page.layers) : [];
-      const left = new Set(all.filter((_, n) => !gone[n]));
-      kept = src.map((l) => ({ ...l, words: l.words.filter((w) => left.has(w)) })).filter((l) => l.words.length);
-      for (const w of kept.flatMap((l) => l.words)) {
-        const q = [toPdf(w.x, w.y), toPdf(w.x + w.w, w.y), toPdf(w.x + w.w, w.y + w.h), toPdf(w.x, w.y + w.h)];
-        own.push({ key: norm(w.text), c: toPdf(w.x + w.w / 2, w.y + w.h / 2), has: (x, y) => inQuad(q, x, y) });
-      }
-    }
-  } else {
-    // the file's text a copy keeps: its words, less those pixel edits removed
-    const src = (await sourceLines(page)).flatMap((l) => l.words);
-    const gone = page.layers.length ? await stillShows(page, src, [], page.layers) : [];
-    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2], has: (x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h }));
-    at = (x, y) => [x, y];
-  }
-  // a recognized word goes where none of it is, and where no word of it with the same
-  // text (case and punctuation aside) lies within two text heights: an old layer out of
-  // register with the print is that word already
-  const dup = (w) => {
-    const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
-    const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
-    return own.some((o) => o.has(cx, cy) || (k && o.key === k && Math.hypot(o.c[0] - cx, o.c[1] - cy) <= reach));
-  };
-  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup(w)) }))];
-}
-const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-// inside a convex quad (corners in order)
-function inQuad(q, x, y) {
-  let sign = 0;
-  for (let i = 0; i < q.length; i++) {
-    const [ax, ay] = q[i], [bx, by] = q[(i + 1) % q.length];
-    const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
-    if (c && sign && Math.sign(c) !== sign) return false;
-    if (c) sign = Math.sign(c);
-  }
-  return true;
-}
 
 // page numbers as ranges: [3, 4, 5, 9] -> '3–5, 9'
 function pageRanges(ns) {
@@ -383,7 +321,10 @@ async function publish(page) {
   const layers = page.layers, R = current(page);
   const v = R ? await exactView(page, R, layers) : undefined;
   if (page.layers !== layers) return; // edited meanwhile: that edit's own publish follows
-  if ((v?.sig ?? null) === (published.get(page) ?? null)) return;
+  // (what Find indexes: the same words Save writes, worked out now; integ)
+  const changed = await settleFindLines(page);
+  if (page.layers !== layers) return;
+  if ((v?.sig ?? null) === (published.get(page) ?? null) && !changed) return;
   published.set(page, v?.sig ?? null);
   emit('ocr-page', page);
 }

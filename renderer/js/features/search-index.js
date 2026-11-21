@@ -10,6 +10,7 @@ import { Util, textOpBoxes, acquireEdit, renderRegion, OPS } from '../pdfengine.
 import { layoutText, textWidth } from '../render.js';
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
+import { findLines } from '../ocrpage.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
 // ---------- PDF text of a page ----------
@@ -372,10 +373,8 @@ export function buildEntry(page, raw) {
   const nItems = raw?.n || 0;
   const seg = (s) => nItems + extra.push(s) - 1;
   const test = consumedTest(page);
-  const itemBoxes = [];
   // (a page whose Recognize Text result replaces its old invisible layer: that
-  // layer is no text of the page any more, as Save drops it; c-ocr's Redo only
-  // replaces pages whose every text-show is invisible; integ)
+  // layer is no text of the page any more, as Save drops it: c-ocr's predicate)
   const replaced = !!page.ocrReplacesLayer;
   // 1. the page's own text, minus what edits consumed, in both reading orders
   const orders = nItems && !replaced ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
@@ -418,9 +417,7 @@ export function buildEntry(page, raw) {
     }
     b.bound();
   }
-  if (page.ocr && !replaced) for (let i = 0; i < nItems; i++) if (raw.str[i].trim() && !skipOf(i)) itemBoxes.push({ ...bboxOf(itemQuad(raw, i)), text: raw.str[i] });
   // 2. text objects; any object's textSpans
-  const objBoxes = [];
   for (const o of page.objects) {
     if (o.kind === 'text') {
       const lay = layoutText(o);
@@ -429,7 +426,6 @@ export function buildEntry(page, raw) {
         ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri })));
       });
       b.bound();
-      objBoxes.push({ x: o.x, y: o.y, w: o.w, h: o.h, text: o.lines.map((ln) => ln.runs.map((r) => r.text).join('')).join(' ') });
     }
     // Extension point: objects of any kind may carry textSpans: [{ text, quad }]
     // (page units, quad = start top, end top, end bottom, start bottom), for
@@ -443,23 +439,20 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3. OCR words that aren't already text on the page (the same word there:
-  // anything on top that says something else never hides a word, as Save
-  // keeps it; integ); lines that follow each other closely (one paragraph)
-  // are one block
-  const key = (s) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const inside = (cx, cy, r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h;
-  const said = (w, cx, cy) => (r) => inside(cx, cy, r) && key(r.text).includes(key(w.text));
+  // 3. recognized words: exactly what Save writes for this page (ocrpage.js
+  // pageText through findLines: its duplicate and erase rules, none of Find's
+  // own; objects never take part). null while it's being worked out: the page
+  // is indexed again on `ocr-page` (integ). Lines that follow each other
+  // closely (one paragraph) are one block.
+  const rec = findLines(page);
   let prev = null;
-  for (const ln of page.ocr?.lines || []) {
+  for (const ln of rec || []) {
     const h = ln.h || 1;
     if (prev && !(ln.y - prev.y > 0.7 * prev.h && ln.y - prev.y < 2.5 * prev.h && ln.x < prev.x + prev.w && ln.x + ln.w > prev.x - 2 * h)) b.bound();
     else if (prev) b.eol();
     prev = ln;
-    for (const w of ln.words?.length ? ln.words : [ln]) {
+    for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
       if (!w.text?.trim()) continue;
-      const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
-      if (itemBoxes.some(said(w, cx, cy)) || objBoxes.some(said(w, cx, cy)) || test?.(w)) continue;
       b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
       b.space(-1, 0, 0);
     }
@@ -469,7 +462,7 @@ export function buildEntry(page, raw) {
   const rank = new Int32Array(nItems + extra.length);
   rank.set(orders.rank);
   for (let k = 0; k < extra.length; k++) rank[nItems + k] = nItems + k;
-  return { ...out, extra, nItems, raw, rank, layers: page.layers, objects: page.objects, ocr: page.ocr };
+  return { ...out, extra, nItems, raw, rank, layers: page.layers, objects: page.objects, ocr: page.ocr, rec };
 }
 
 // Where a normalized character is shown: { x, y, h } of its glyph's middle
@@ -589,7 +582,7 @@ export function sourceText(entry, keep) {
   return { text, at };
 }
 
-export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr;
+export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr || e.rec !== findLines(page);
 
 // Approximate bytes held by an entry (for the memory budget).
 export function entryBytes(e) {

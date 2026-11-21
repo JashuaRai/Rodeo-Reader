@@ -11,7 +11,7 @@
 //   words whose ink they cover (stillShows). Results live while some state the undo
 //   history can still reach has their pixels.
 import { Page } from './model.js';
-import { renderRegion, textContent, baseViewport } from './pdfengine.js';
+import { renderRegion, textContent, baseViewport, textOpBoxes } from './pdfengine.js';
 import { drawLayers, paintBounds } from './render.js';
 import { editedArea, paperInk, scanInk, inkGone, GONE_OCR } from './exporter.js';
 import { makeCanvas } from './raster.js';
@@ -415,4 +415,104 @@ async function renderedMakeup(page) {
   }
   const images = (page.images || []).map((im) => ({ ...(im.vis || im), scale: im.scale, px: null, filters: [], axis: false }));
   return { images, visible, inv, vector: (page.vectorInk?.share || 0) > 0, rendered: true };
+}
+
+// ---------- the page's recognized text: one answer for Save and for Find ----------
+// The recognized words a page has right now, and where: what Save writes as the page's
+// invisible layer (features/ocr.js, its export hook) and what Find indexes for it
+// (search-index.js, through findLines). The file's own text is the exporter's: a normal
+// Save copies it (minus the glyphs pixel edits removed), a flattened page carries the
+// words of it still showing (`sourceText`, quads in that page's PDF space, `toPdf` from
+// page units). "What removes text" decides which recognized words still show (layers,
+// and for a flattened file objects too). A recognized word is left out only where the
+// page's own text has a word with the same letters (case and punctuation aside) within
+// two text heights, matched one to one: an old layer out of register with the print is
+// that word already, a different word there is not. Objects (typed text, stamps) never
+// count. `replaced`: Redo strips the old invisible layer, the only text the page had, so
+// nothing is left to avoid. A flattened page whose Redo kept the old layer carries all of
+// that layer's invisible words (the exporter carries invisible text only over ink); its
+// printed text goes by the flattened rule, the final picture (integ).
+const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
+  if (!R) return [];
+  const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
+  if (page.source.type !== 'pdf' || replaced || (!lines.length && !flat)) return lines;
+  // the page's own words as { key, c: centre } in one space: PDF space for a flattened
+  // page, page units otherwise
+  let own, at, kept = [];
+  if (flat) {
+    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], quad: w.quad }));
+    at = (x, y) => toPdf(x, y);
+    if (!R.replaces) {
+      const carried = (w) => own.some((o) => inQuad(o.quad, ...toPdf(w.x + w.w / 2, w.y + w.h / 2)));
+      const printed = (await textOpBoxes(page)).filter((b) => !b.annot && ![3, 7].includes(b.tr));
+      const isPrinted = (w) => printed.some((b) => w.x + w.w / 2 >= b.x0 && w.x + w.w / 2 <= b.x1 && w.y + w.h / 2 >= b.y0 && w.y + w.h / 2 <= b.y1);
+      const src = (await sourceLines(page)).map((l) => ({ ...l, words: l.words.filter((w) => !carried(w) && !isPrinted(w)) })).filter((l) => l.words.length);
+      const all = src.flatMap((l) => l.words);
+      const gone = page.layers.length ? await stillShows(page, all, [], page.layers) : [];
+      const left = new Set(all.filter((_, n) => !gone[n]));
+      kept = src.map((l) => ({ ...l, words: l.words.filter((w) => left.has(w)) })).filter((l) => l.words.length);
+      for (const w of kept.flatMap((l) => l.words)) own.push({ key: norm(w.text), c: toPdf(w.x + w.w / 2, w.y + w.h / 2) });
+    }
+  } else {
+    const src = (await sourceLines(page)).flatMap((l) => l.words);
+    const gone = page.layers.length ? await stillShows(page, src, [], page.layers) : [];
+    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2] }));
+    at = (x, y) => [x, y];
+  }
+  const used = new Set();
+  const dup = (w) => {
+    const k = norm(w.text);
+    if (!k) return false;
+    const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
+    const reach = 2 * Math.hypot(tx - cx, ty - cy);
+    let best = null, bd = Infinity;
+    for (const o of own) {
+      if (used.has(o) || o.key !== k) continue;
+      const d = Math.hypot(o.c[0] - cx, o.c[1] - cy);
+      if (d <= reach && d < bd) (best = o), (bd = d);
+    }
+    return !!best && used.add(best);
+  };
+  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup(w)) }))];
+}
+// inside a convex quad (corners in order)
+export function inQuad(q, x, y) {
+  let sign = 0;
+  for (let i = 0; i < q.length; i++) {
+    const [ax, ay] = q[i], [bx, by] = q[(i + 1) % q.length];
+    const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    if (c && sign && Math.sign(c) !== sign) return false;
+    if (c) sign = Math.sign(c);
+  }
+  return true;
+}
+
+// What Find indexes for a page's recognized text: pageText for a normal Save, worked
+// out after each change (features/ocr.js publish) and read synchronously here. null
+// while it is being worked out (Find re-indexes the page on `ocr-page`). Objects never
+// change it, so it is keyed by the result and the layers only.
+const findCache = new WeakMap(); // page -> { R, layers, lines }
+const NO_LINES = Object.freeze([]); // (one object: Find compares it to tell a page is unchanged)
+export function findLines(page) {
+  const R = current(page);
+  if (!R) return NO_LINES;
+  const c = findCache.get(page);
+  return c && c.R === R && c.layers === page.layers ? c.lines : null;
+}
+// work it out for the page as it is now; true when it changed
+export async function settleFindLines(page) {
+  const R = current(page), layers = page.layers;
+  if (!R) return findCache.delete(page);
+  const c = findCache.get(page);
+  if (c && c.R === R && c.layers === layers) return false;
+  let lines;
+  try {
+    lines = await pageText(page, R, { replaced: !!R.replaces });
+  } catch {
+    return false; // (its document closed meanwhile, a render cancelled: nothing to index)
+  }
+  if (page.layers !== layers || current(page) !== R) return false; // (edited meanwhile: its own settle follows)
+  findCache.set(page, { R, layers, lines });
+  return true;
 }

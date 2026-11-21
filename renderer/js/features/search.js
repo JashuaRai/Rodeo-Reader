@@ -4,6 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
+import { settleFindLines } from '../ocrpage.js';
 import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
@@ -107,7 +108,10 @@ class DocIndex {
 }
 function safeEntry(page, raw) {
   try {
-    return buildEntry(page, raw);
+    const e = buildEntry(page, raw);
+    // (recognized text still being worked out: index the page again once it is)
+    if (e.rec === null) settleFindLines(page).then(() => scheduleSweep(), () => {});
+    return e;
   } catch (e) {
     console.debug('search: page not indexed', e);
     const z = new Int32Array(0);
@@ -957,7 +961,7 @@ registerFeature({
         total: S.total,
         cur: S.cur && S.doc ? { page: S.doc.pages.indexOf(S.cur.page), s: S.cur.s, k: curK() } : null,
         indexed: S.doc ? indexes.get(S.doc)?.count ?? 0 : 0,
-        done: !!(S.doc && indexes.get(S.doc)?.done),
+        done: !!(S.doc && indexes.get(S.doc)?.done && ![...indexes.get(S.doc).entries.values()].some((e) => e.rec === null)), // (and no page's recognized text still being worked out)
         buildMs: S.doc ? indexes.get(S.doc)?.ms ?? 0 : 0,
         entryMs: S.doc ? indexes.get(S.doc)?.entryMs ?? 0 : 0,
         pages: S.doc ? [...S.res].map(([p, m]) => [S.doc.pages.indexOf(p), m.length / 2]).sort((a, b) => a[0] - b[0]) : [],
