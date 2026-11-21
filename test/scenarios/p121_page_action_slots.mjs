@@ -5,7 +5,9 @@
 // 2. Undo and Delete Page pressed while it loads run after the import, in order;
 // 3. its anchor page removed by an edit queued ahead of it: the pages go in where the anchor
 //    was (after the nearest page before it that is left), and the toast says so; Delete
-//    Pages 75 ms after the picker returned (two 600-page files) runs after the import;
+//    Pages 75 ms after the picker returned (two 600-page files) runs after the import; a
+//    second insert whose target went while its picker was open lands after the target's
+//    earlier neighbour (at the command), and says so;
 // 4. rotate, move and extract followed by Undo in the same task: the undo comes second.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -77,29 +79,63 @@ export default async ({ launch }) => {
     const i4 = a.doc.pages.indexOf(old[3]);
     return { n: a.doc.pages.length, nextIsNew: !old.includes(a.doc.pages[i4 + 1]), toast: document.getElementById('toast').textContent };
   });
-  check(r3.n === 40 && r3.nextIsNew && /page 5/.test(r3.toast) && /removed/.test(r3.toast), 'import whose anchor was deleted first: ' + JSON.stringify(r3));
+  check(r3.n === 40 && r3.nextIsNew && /after page 4/.test(r3.toast) && /removed/.test(r3.toast), 'import whose anchor was deleted first: ' + JSON.stringify(r3));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
 
   // 3b. the reviewer's case: page 9 selected, two 600-page files, Delete Pages 75 ms after the
-  //     picker returns (no delay hook): the import goes in first, after page 9, then page 9 goes
+  //     picker's answer is in (app.testPicked): the import goes in first (checkpoints of 40
+  //     then 1240 pages), after page 9, then page 9 goes
   const f600a = await makeBig(TMP + 'big600a.pdf', 600, { scanEvery: 0 }), f600b = await makeBig(TMP + 'big600b.pdf', 600, { scanEvery: 0 });
   await pick([f600a, f600b]);
   const r3b = await t.eval(async () => {
     const a = window.__ls, old = a.doc.pages.slice(), u0 = a.history.undoStack.length;
     a.setPageSelection([old[8]]);
+    a.testPicked = () => { a.testPicked = null; setTimeout(() => a.run('deletePage'), 75); }; // the selection: page 9
     a.run('addPages');
-    await new Promise((r) => setTimeout(r, 75));
-    a.run('deletePage'); // the selection: page 9
-    await new Promise((r) => setTimeout(r, 200));
+    for (let i = 0; i < 600 && a.history.undoStack.length < u0 + 2; i++) await new Promise((r) => setTimeout(r, 50));
     await a.mutate(() => {});
     const pages = a.doc.pages, i8 = pages.indexOf(old[7]), i10 = pages.indexOf(old[9]);
-    return { n: pages.length, i8, i10, newAfter8: !old.includes(pages[i8 + 1]), steps: a.history.undoStack.length - u0, sizes: a.history.undoStack.slice(u0).map((st) => st.pages?.length ?? null) };
+    return { n: pages.length, i8, i10, newAfter8: !old.includes(pages[i8 + 1]), sizes: a.history.undoStack.slice(u0).map((st) => st.pages.length) };
   });
-  check(r3b.n === 1239 && r3b.newAfter8 && r3b.i10 === r3b.i8 + 1201 && r3b.steps === 2, 'Delete Pages 75 ms after the picker returned: ' + JSON.stringify(r3b));
-  await t.eval(async () => { const a = window.__ls; await a.run('undo'); await a.mutate(() => {}); await a.run('undo'); await a.mutate(() => {}); });
+  check(r3b.n === 1239 && r3b.newAfter8 && r3b.i10 === r3b.i8 + 1201 && r3b.sizes.join() === '40,1240', 'Delete Pages 75 ms after the picker returned: ' + JSON.stringify(r3b));
+  await t.eval(async () => { const a = window.__ls; for (let k = 0; k < 2; k++) { a.run('undo'); await a.mutate(() => {}); await new Promise((r) => setTimeout(r, 100)); } }); // (a second Undo within 60 ms counts once)
+  await t.idle();
+
+  // 3c. a second Insert Pages asked for while the first loads, its picker answered only after
+  //     the first import and a Delete of its target (page 9) have run: its three pages go
+  //     after page 8 (the target's earlier neighbour at the command), and the toast says so
+  const three = await makeBig(TMP + 'big3.pdf', 3, { scanEvery: 0 });
+  await t.app.evaluate(({ dialog }, [first, second]) => {
+    globalThis.__picks = 0;
+    dialog.showOpenDialog = async () => {
+      if (++globalThis.__picks === 1) return { canceled: false, filePaths: first };
+      await new Promise((r) => (globalThis.__releasePick = r));
+      return { canceled: false, filePaths: second };
+    };
+  }, [[f600a, f600b], [three]]);
+  const r3c0 = await t.eval(async () => {
+    const a = window.__ls, old = a.doc.pages.slice(), u0 = a.history.undoStack.length;
+    window.__old3c = old;
+    a.setPageSelection([old[8]]);
+    a.testPicked = () => { a.testPicked = null; setTimeout(() => { a.run('deletePage'); a.run('addPages'); }, 80); };
+    a.run('addPages');
+    for (let i = 0; i < 600 && a.history.undoStack.length < u0 + 2; i++) await new Promise((r) => setTimeout(r, 50));
+    await a.mutate(() => {});
+    return { u0, n: a.doc.pages.length };
+  });
+  await t.app.evaluate(() => globalThis.__releasePick());
+  const r3c = await t.eval(async (u0) => {
+    const a = window.__ls, old = window.__old3c;
+    for (let i = 0; i < 200 && a.history.undoStack.length < u0 + 3; i++) await new Promise((r) => setTimeout(r, 50));
+    await a.mutate(() => {});
+    const pages = a.doc.pages, i8 = pages.indexOf(old[7]);
+    return { n: pages.length, after8: pages.slice(i8 + 1, i8 + 4).map((p) => p.source.pdf?.numPages ?? null), then: pages[i8 + 4]?.source.pdf?.numPages ?? null, toast: document.getElementById('toast').textContent };
+  }, r3c0.u0);
+  check(r3c0.n === 1239 && r3c.n === 1242 && r3c.after8.join() === '3,3,3' && r3c.then === 600 && /after page 8/.test(r3c.toast) && /removed/.test(r3c.toast), 'second insert whose target went while its picker was open: ' + JSON.stringify({ r3c0, r3c }));
+  await t.eval(async () => { const a = window.__ls; for (let k = 0; k < 3; k++) { a.run('undo'); await a.mutate(() => {}); await new Promise((r) => setTimeout(r, 100)); } });
   await t.idle();
 
   // 4. rotate / move / extract, then Undo in the same task: undo takes back that action

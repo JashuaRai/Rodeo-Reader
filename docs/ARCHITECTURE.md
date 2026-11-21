@@ -337,13 +337,24 @@ and hold bitmaps. The others are empty boxes of the right size. So:
 - Every group and spacer has an explicit height from the layout model (`sizeChunks`), so a
   group the browser skips can't keep the height it was last laid out at (p119 checks the
   model's page under a point against `elementFromPoint` after zooms and jumps).
-- After any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a
-  window or sidebar resize), `relayout` keeps the viewport on a page that was visible
-  before it, at the same relative offset (the current page if it was visible, else the
-  top visible page; a deleted one gives way to the next page left), then works the current
-  page out from what is visible. A jump's page (Go to Page, the page box, the navigation
-  keys) stays current only while it is in the viewport. `page-current` is announced once,
-  with the final answer (p122).
+- Every layout change goes through one rule (`relayout`: `captureAnchor`, the change,
+  `applyAnchor`, then the current page): zoom by any means, Fit, Actual Size, rotate,
+  reorder, delete, insert, undo/redo of those, a window or sidebar resize, and coming back
+  to a tab. Before it, the anchor page A is the current page if any of it is in the
+  viewport, else the first page with any part in it (a pointer zoom: the page under the
+  pointer, since the page gaps don't scale). Its reference point is the pointer, else the
+  viewport's top edge if A's top is above it, else A's top edge; across, the pointer, else
+  the viewport's centre if A spans it, else the middle of A's visible part (kept as a
+  fraction of the viewport's width, so a resize keeps it in view). After it, that point of
+  A goes back where it was, clamped to the scroll range; a deleted A gives way to the
+  nearest page left after its old place (else before), its top at the same height. Only
+  then is the current page worked out from what is visible (both axes): the old one if
+  still visible, else the page that took its place, else the page a third of the way
+  down; a jump's page (Go to Page, the page box, the navigation keys) stays current only
+  while it is visible. `page-current` is announced once. Nothing else sets the scroll
+  position after a layout change, except a command's own navigation: Fit brings in a
+  fitted page that was off screen, and Insert Blank Page after a page in view shows the
+  new page. p122 measures each case in pixels.
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
   analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after

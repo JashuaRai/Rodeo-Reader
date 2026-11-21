@@ -74,7 +74,9 @@ input, select, textarea { font: inherit; }
 
 /* thumbnails */
 #thumbs { width: var(--side-w, 132px); flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 10px 0; }
-#main #sidebar { width: max(var(--side-w, 132px), var(--side-min, 0px)); flex: none; }
+/* the user's width (or a shown tab's minWidth); above features.css's base #sidebar rule, below
+   a feature's own rule for its tab (Find's #sidebar:has(...) width while its results show) */
+#sidebar:not([hidden]) { width: max(var(--side-w, 132px), var(--side-min, 0px)); flex: none; }
 #side-grip { flex: none; width: 5px; margin: 0 -3px 0 -2px; cursor: col-resize; z-index: 5; position: relative; }
 #side-grip:hover { background: rgba(47,111,224,.35); }
 .thumb-list, .doc-pages { display: contents; }
