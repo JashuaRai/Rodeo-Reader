@@ -30,14 +30,16 @@ export function emit(event, ...args) {
   }
 }
 
-// page-edited per listener: a listener is skipped when it already saw this page with these
-// arrays (it read the page live during an earlier flush), so none sees one state twice
+// page-edited, decided per subscriber: told whenever the page's arrays differ from what
+// that subscriber last saw (`base`, the page before its first change, if it never saw it).
+// So no subscriber gets one state twice in a row, and each one's last event is the final
+// state, whatever other subscribers do to the page in between.
 const seenBy = new WeakMap(); // listener -> WeakMap(page -> [layers, objects])
-export function emitPageEdited(page, doc) {
+export function emitPageEdited(page, doc, base) {
   for (const fn of listeners.get('page-edited') || []) {
     let seen = seenBy.get(fn);
     if (!seen) seenBy.set(fn, (seen = new WeakMap()));
-    const s = seen.get(page);
+    const s = seen.get(page) || base;
     if (s && s[0] === page.layers && s[1] === page.objects) continue;
     seen.set(page, [page.layers, page.objects]);
     try {
@@ -51,7 +53,10 @@ export function emitPageEdited(page, doc) {
 function on(event, fn) {
   if (!listeners.has(event)) listeners.set(event, new Set());
   listeners.get(event).add(fn);
-  return () => listeners.get(event).delete(fn);
+  return () => {
+    listeners.get(event).delete(fn);
+    seenBy.delete(fn);
+  };
 }
 
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)

@@ -3095,39 +3095,30 @@ const featureCtx = {
 };
 app.features = featureCtx; // test hook
 // page-edited (page, doc): a microtask after a page's objects/layers changed (model.js
-// setters), once per page per flush, for pages in an open tab. A page is skipped when its
-// arrays are the ones last reported for it (or the ones before its first change). Nothing
-// can hold a flush back; edits made by listeners during a flush get the next one.
+// setters), for pages in an open tab. Whether a subscriber is told is decided per
+// subscriber (features.js emitPageEdited): whenever the page's arrays differ from what
+// that subscriber last saw, or from the page's state before its first change if it never
+// saw it. Nothing can hold a flush back; writes made during a flush get the next one.
 let editedPages = new Set();
-const reported = new WeakMap(); // page -> [layers, objects] last reported
+const base = new WeakMap(); // page -> [layers, objects] before its first change
 pageEdits.beforeChange = (p) => {
-  if (!reported.has(p)) reported.set(p, [p.layers, p.objects]);
+  if (!base.has(p)) base.set(p, [p.layers, p.objects]);
   if (!editedPages.size) queueMicrotask(flushEdits);
   editedPages.add(p);
 };
-// What to report is decided (and recorded) before any listener runs; their writes are the
-// next flush's. emitPageEdited also skips a listener that already saw a page's arrays.
 function flushEdits() {
   const batch = editedPages;
   editedPages = new Set();
   const out = [];
-  for (const t of tabs) {
-    for (const p of t.doc?.pages || []) {
-      if (!batch.has(p)) continue;
-      const r = reported.get(p);
-      if (r[0] === p.layers && r[1] === p.objects) continue;
-      reported.set(p, [p.layers, p.objects]);
-      out.push([p, t.doc]);
-    }
-  }
-  for (const [p, d] of out) emitPageEdited(p, d);
+  for (const t of tabs) for (const p of t.doc?.pages || []) if (batch.has(p)) out.push([p, t.doc]);
+  for (const [p, d] of out) emitPageEdited(p, d, base.get(p));
 }
 startFeatures(featureCtx);
 featureCtx.on('pages-changed', (doc) => {
   // a page back in the document (undo of a delete) may hold arrays it got while it was
-  // out: check every page we have reported (or seen change) against what was reported
+  // out: every page that has ever changed is checked again, per subscriber
   for (const p of doc.pages) {
-    if (!reported.has(p)) continue;
+    if (!base.has(p)) continue;
     if (!editedPages.size) queueMicrotask(flushEdits);
     editedPages.add(p);
   }
