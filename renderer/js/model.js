@@ -56,15 +56,36 @@ export function imageDpi(b) {
   return null;
 }
 
+// page.layers / page.objects are replaced, never mutated (undo relies on it), so every
+// content change, undo/redo included, passes these setters. app.js turns the calls into
+// the page-edited feature event.
+export const pageEdits = { onChange: null };
+
 export class Page {
+  get layers() {
+    return this._layers;
+  }
+  set layers(v) {
+    if (v === this._layers) return;
+    this._layers = v;
+    pageEdits.onChange?.(this);
+  }
+  get objects() {
+    return this._objects;
+  }
+  set objects(v) {
+    if (v === this._objects) return;
+    this._objects = v;
+    pageEdits.onChange?.(this);
+  }
   constructor({ source, index = 0, width, height, dpi = null }) {
     this.id = uid();
     this.source = source; // {type:'pdf', pdf, key} | {type:'image', canvas, bytes, mime} | {type:'blank'}
     this.index = index; // page index inside a PDF source
     this.width = width; // units (PDF points for PDFs, pixels for images)
     this.height = height;
-    this.layers = [];
-    this.objects = [];
+    this._layers = []; // not through the setters: a new page is not an edit
+    this._objects = [];
     this.userRotation = 0;
     const maxDim = Math.max(width, height);
     // ~300 dpi for letter-sized PDF pages; native pixels for images. Scanned

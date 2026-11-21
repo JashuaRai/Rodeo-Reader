@@ -44,9 +44,11 @@ export function comboOf(e) {
 function normCombo(s) {
   const parts = s.split('+');
   const key = parts.pop();
-  const mods = new Set(parts.map((p) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol|mod|meta)$/i.test(p) ? 'Mod' : p[0].toUpperCase() + p.slice(1).toLowerCase())));
+  const mods = new Set(parts.map((p) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol|mod|meta)$/i.test(p) ? 'Mod' : /^(alt|option)$/i.test(p) ? 'Alt' : p[0].toUpperCase() + p.slice(1).toLowerCase())));
   return [mods.has('Mod') && 'Mod', mods.has('Alt') && 'Alt', mods.has('Shift') && 'Shift', key.length === 1 ? key.toLowerCase() : key].filter(Boolean).join('+');
 }
+// A bare key has no ⌘/Ctrl, so it is typing in a text box. Same rule as isBareKey in main.js.
+export const isBareKey = (a) => !/(^|\+)(CmdOrCtrl|CommandOrControl|Cmd|Command|Ctrl|Control|Super|Meta)(\+|$)/i.test(a);
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
@@ -65,8 +67,8 @@ function install(def) {
   for (const [combo, cmd] of Object.entries(def.keys || {})) keyMap.set(normCombo(combo), cmd);
   for (const m of def.menu || []) {
     menuItems.push(m);
-    // single-key accelerators are shown but not registered (main.js); the renderer handles them
-    if (m.accelerator && /^[A-Za-z0-9]$/.test(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
+    // bare keys are only shown in the menu (main.js); the renderer handles them when not typing
+    if (m.accelerator && isBareKey(m.accelerator)) keyMap.set(normCombo(m.accelerator), m.cmd);
   }
   if (def.css) {
     const link = document.createElement('link');
@@ -151,12 +153,45 @@ function showSidebarTab(id) {
   emit('sidebar-tab', id);
 }
 
-// ---------- modal dialogs (same look as the signature dialog) ----------
+// ---------- dialogs ----------
+// One dialog at a time in #modal-root (askText in app.js and modal below use this).
+// Opening one settles the one before it as cancelled (null). Focus moves into the dialog
+// and goes back where it was on close. Escape cancels; Enter in an input resolves
+// onEnter(). Keys that end an IME composition do neither.
+let openDialog = null; // close function of the dialog on screen
+export function showDialog(bg, settle, { onEnter } = {}) {
+  openDialog?.(null);
+  const root = document.getElementById('modal-root');
+  const back = document.activeElement;
+  const close = (v) => {
+    if (openDialog !== close) return;
+    openDialog = null;
+    if (bg.parentNode === root) root.replaceChildren();
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    settle(v);
+  };
+  openDialog = close;
+  bg.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation(); // not the app's Escape too
+      close(null);
+    } else if (e.key === 'Enter' && onEnter && e.target.tagName === 'INPUT') {
+      e.preventDefault();
+      close(onEnter());
+    }
+  });
+  root.replaceChildren(bg);
+  (bg.querySelector('input, select, textarea') || bg.querySelector('.btn.primary') || bg.querySelector('button'))?.focus({ preventScroll: true });
+  return close;
+}
+
 // modal({ title, body (HTML string or Node), buttons: [{ label, value, primary }], width })
-// resolves with the clicked button's value, or null on Cancel / Escape / backdrop click.
+// (same look as the signature dialog) resolves with the clicked button's value, or null on
+// Escape, a backdrop click, or another dialog replacing it.
 function modal({ title = '', body = '', buttons = [{ label: 'Cancel', value: null }, { label: 'OK', value: true, primary: true }], width = 420 } = {}) {
   return new Promise((resolve) => {
-    const root = document.getElementById('modal-root');
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
     const box = document.createElement('div');
@@ -169,21 +204,17 @@ function modal({ title = '', body = '', buttons = [{ label: 'Cancel', value: nul
     else if (body) content.appendChild(body);
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
-    const done = (v) => {
-      root.innerHTML = '';
-      resolve(v);
-    };
+    let close;
     for (const btn of buttons) {
       const b = document.createElement('button');
       b.className = 'btn' + (btn.primary ? ' primary' : '');
       b.textContent = btn.label;
-      b.onclick = () => done(btn.value);
+      b.onclick = () => close(btn.value);
       actions.appendChild(b);
     }
     box.append(h, content, actions);
     bg.appendChild(box);
-    bg.addEventListener('pointerdown', (e) => e.target === bg && done(null));
-    bg.addEventListener('keydown', (e) => e.key === 'Escape' && done(null));
-    root.replaceChildren(bg);
+    close = showDialog(bg, resolve);
+    bg.addEventListener('pointerdown', (e) => e.target === bg && close(null));
   });
 }
