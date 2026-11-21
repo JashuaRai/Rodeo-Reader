@@ -639,7 +639,18 @@ registerFeature({
       sel: () => ordered().map((p) => doc.pages.indexOf(p)),
       geo: () => geo, cells: () => cells.size, held: () => [...cells.values()].filter((x) => x.canvas.width > 1).length,
       painted: () => [...cells.values()].filter((x) => x.sig).map((x) => x.i),
-      quiet: () => !renders && !nextCell(), scroller: () => scroller, gapPos, setAcross,
+      quiet: () => !renders && !nextCell(), sync: () => windowCells(), scroller: () => scroller, gapPos, setAcross,
+      // client points: the middle of page i's thumbnail (scrolled into view), the middle of gap g
+      cellPoint: (i) => {
+        revealIndex(i);
+        windowCells();
+        const r = grid.getBoundingClientRect();
+        return { x: r.left + colLeft(i % geo.cols) + geo.cellW / 2, y: r.top + rowTop(i) + GAP + geo.boxH / 2 };
+      },
+      gapPoint: (g, atEnd = false) => {
+        const r = grid.getBoundingClientRect(), pos = gapPos(g, atEnd);
+        return { x: r.left + pos.x + (atEnd || g === geo.n ? -3 : 3), y: r.top + pos.y + GAP + geo.boxH / 2 };
+      },
     };
   },
 });
