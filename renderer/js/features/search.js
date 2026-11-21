@@ -21,6 +21,7 @@ class DocIndex {
     this.dead = false;
     this.t0 = 0;
     this.ms = 0; // time the last full build took
+    this.entryMs = 0; // of which building entries (main thread)
   }
   get count() {
     let n = 0;
@@ -78,12 +79,14 @@ class DocIndex {
         }
         this.inflight.delete(p);
         if (this.dead || !this.doc.pages.includes(p)) continue;
+        const t0 = performance.now();
         this.entries.set(p, safeEntry(p, raw));
+        this.entryMs += performance.now() - t0;
         pageIndexed(this, p);
       }
     };
     // a few requests in flight keep pdf.js busy; renders still get turns between them
-    Promise.all([worker(), worker(), worker()]).then(() => {
+    Promise.all([worker(), worker(), worker(), worker()]).then(() => {
       this.building = false;
       if (this.dead) return;
       if (!this.done) return this.build(this.anchor); // pages added meanwhile
@@ -624,6 +627,7 @@ registerFeature({
         indexed: S.doc ? indexes.get(S.doc)?.count ?? 0 : 0,
         done: !!(S.doc && indexes.get(S.doc)?.done),
         buildMs: S.doc ? indexes.get(S.doc)?.ms ?? 0 : 0,
+        entryMs: S.doc ? indexes.get(S.doc)?.entryMs ?? 0 : 0,
         pages: [...S.res].map(([p, m]) => [S.doc.pages.indexOf(p), m.length / 2]).sort((a, b) => a[0] - b[0]),
         count: S.ui.count?.textContent ?? '',
       }),
