@@ -3,7 +3,7 @@
 // Each paragraph opens whole with soft wraps, closes without a change leaving
 // the page as it was, lays out after typing exactly as the editor showed it,
 // and reopens with the same lines. An address block stays fixed lines.
-import { assert, shown, select, commitSame, objLines } from './lib_reflow.mjs';
+import { assert, shown, select, commitSame, objLines, snapPage, diffPage, historyState, editArea } from './lib_reflow.mjs';
 
 export default async ({ launch }) => {
   const cases = [
@@ -23,16 +23,24 @@ export default async ({ launch }) => {
     const state = () => t.eval((p) => ({ o: window.__ls.doc.pages[p].objects.length, l: window.__ls.doc.pages[p].layers.length }), page);
     await t.eval(([p, y]) => { const c = window.__ls.toClient(p, 0, y); document.getElementById('viewport').scrollBy(0, c.y - 400); }, [page, y]);
     const before = await state();
+    await snapPage(t, page);
+    const h0 = await historyState(t);
     await t.click(page, x, y);
     let s = await shown(t);
     assert(s && s.wrap && s.lines.some((l) => l.soft), `${what}: opens as a paragraph: ` + JSON.stringify(s));
     console.log(`${what}: ${s.lines.length} lines, ${s.lines.filter((l) => l.soft).length} wraps, ${s.align}`);
     await t.key('Escape');
     assert(JSON.stringify(await state()) === JSON.stringify(before), `${what}: no change, page as it was`);
+    let d = await diffPage(t, page);
+    assert(d.n === 0, `${what}: no change, every pixel as it was: ` + JSON.stringify(d));
+    assert((await historyState(t)) === h0, `${what}: no change, history as it was`);
     await t.click(page, x, y);
     assert(await select(t, word, 0), `${what}: caret`);
     await t.type('plus some added words ');
     const { id } = await commitSame(t, page, what);
+    d = await diffPage(t, page, 'orig', await editArea(t, page, id));
+    assert(d.n === 0, `${what}: the page outside the edit is as it was: ` + JSON.stringify(d));
+    assert(JSON.parse(await historyState(t))[0] === JSON.parse(h0)[0] + 1, `${what}: one undo step`);
     const o = await objLines(t, page, id);
     await t.click(page, x, y);
     s = await shown(t);

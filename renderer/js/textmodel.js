@@ -93,6 +93,17 @@ async function linesFrom(page, items, angle) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
+  // a raised or lowered mark in smaller type (a footnote number, a
+  // subscript) belongs to the line it sits on: its items join that band
+  // with their baseline offset (rise, up is positive)
+  for (let i = 0; i < bands.length; i++) {
+    const b = bands[i], small = Math.max(...b.items.map((it) => it.size));
+    const host = bands.filter((h) => h !== b && small <= 0.8 * h.size && Math.abs(h.base - b.base) < 0.6 * h.size)
+      .find((h) => b.items.every((it) => h.items.some((o) => it.x < o.x + o.w + h.size && it.x + it.w > o.x - h.size)));
+    if (!host) continue;
+    for (const it of b.items) host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
+    bands.splice(i--, 1);
+  }
   for (const band of bands) band.items.sort((a, b) => a.x - b.x);
   const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
@@ -121,11 +132,11 @@ async function linesFrom(page, items, angle) {
         let str = it.str;
         const r = runs[runs.length - 1];
         if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) str = ' ' + str;
-        if (r && r.font === it.font && Math.abs(r.size - it.size) < 0.01) {
+        if (r && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
-          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w });
+          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
         }
         prevEnd = it.x + it.w;
       }
@@ -355,9 +366,10 @@ function compatible(a, b) {
 // A list item's own marker ("2.", "a)", "•") split off by the column finder
 // sits just left of the item's first line: the item starts a new block, or
 // editing the item above would move this one away from its marker.
+const LIST_START = /^\s*(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])\s/;
 const MARKER = /^(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])$/;
 function markedLines(lines) {
-  const out = new Set();
+  const out = new Set(lines.filter((l) => LIST_START.test(l.text)));
   for (const m of lines) {
     if (!MARKER.test(m.text.trim())) continue;
     for (const b of lines) {
@@ -458,14 +470,88 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
   return m;
 }
 
+// Text model requests for a page, one after another: a second request waits
+// for the first and finds its result, so every click and warm-up on a page
+// sees the same lines (the same identities) while it loads.
+export function textModelFor(app, page, opts = {}) {
+  page._tmBusy = (page._tmBusy || 0) + 1;
+  const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(() => getTextModel(app, page, opts)).finally(() => page._tmBusy--);
+  page._tmChain = run;
+  return run;
+}
+
 // The Text tool resting on a page: read its text before the click (the
 // model, and on first use the PDF's edit copy), so the click is warm.
 // A click meanwhile waits for this rather than reading the page twice.
+// One warm-up at a time, and only the last few pages keep a warmed model: a
+// page whose text was never edited drops it again (it's read again on a click).
+const WARM_KEEP = 6;
+const warmed = [];
+let warming = null;
 export function warmText(app, page) {
-  if (!page._textModel && !page._textWarm && page.source.type === 'pdf') {
-    page._textWarm = getTextModel(app, page).then(() => editPage(page)).catch(() => {}).finally(() => (page._textWarm = null));
+  if (!page._textWarmed && !page._textWarm && !warming && page.source.type === 'pdf') {
+    warming = page._textWarm = (async () => {
+      const m = await textModelFor(app, page);
+      await textOpBoxes(page); // opens the edit copy on first use
+      // the page's fonts, matched and loaded (the editor and patches use them)
+      const fonts = new Set(m.lines.flatMap((l) => (l.runs || []).map((r) => r.font)).filter(Boolean));
+      for (const f of fonts) await pdfFontStyle(page, f);
+      page._textWarmed = true;
+      warmed.push(page);
+      while (warmed.length > WARM_KEEP) {
+        const old = warmed.shift();
+        // (lines that an edit took are known by their ids: an edited page keeps its model)
+        // (and the page in front, the one being edited, and one still being read keep theirs)
+        if (old.layers.some((l) => l.srcLines) || old === app.current || app.editor?.active?.page === old || old._tmBusy) continue;
+        old._textModel = null;
+        old._textWarmed = false;
+      }
+    })().catch(() => {}).finally(() => (page._textWarm = warming = null));
   }
   return page._textWarm || null;
+}
+
+// Page-space box around some lines (a paragraph's outline).
+export function linesBox(lines) {
+  const bs = lines.map(pageBox);
+  const x = Math.min(...bs.map((b) => b.x)), y = Math.min(...bs.map((b) => b.y));
+  return { x, y, w: Math.max(...bs.map((b) => b.x + b.w)) - x, h: Math.max(...bs.map((b) => b.y + b.h)) - y };
+}
+
+// Has the user erased or covered a word of this line (a pixel edit's patch,
+// by its own pixels, or a placed image over it)? Retyping the line would
+// bring that word back. Words are placed evenly along each run (close enough
+// to tell which words a patch took).
+const patchPixels = new WeakMap();
+export function erasedPart(page, ln) {
+  const b = pageBox(ln);
+  const covers = [...page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas), ...page.objects.filter((o) => o.kind === 'image')]
+    .filter((c) => c.x < b.x + b.w && b.x < c.x + c.w && c.y < b.y + b.h && b.y < c.y + c.h);
+  if (!covers.length) return false;
+  const painted = (px, py) => covers.some((c) => {
+    if (px < c.x || px > c.x + c.w || py < c.y || py > c.y + c.h) return false;
+    if (c.kind !== 'patch') return true;
+    let d = patchPixels.get(c.canvas);
+    if (!d) patchPixels.set(c.canvas, (d = ctxOf(c.canvas).getImageData(0, 0, c.canvas.width, c.canvas.height).data));
+    const X = Math.min(c.canvas.width - 1, Math.floor(((px - c.x) / c.w) * c.canvas.width)), Y = Math.min(c.canvas.height - 1, Math.floor(((py - c.y) / c.h) * c.canvas.height));
+    return d[(Y * c.canvas.width + X) * 4 + 3] > 128;
+  });
+  const runs = ln.runs || [{ text: ln.text, x: ln.x, w: ln.w }];
+  const top = ln.top + 0.25 * (ln.bottom - ln.top), bot = ln.bottom - 0.3 * (ln.bottom - ln.top);
+  for (const r of runs) {
+    const n = r.text.length;
+    for (const m of r.text.matchAll(/\S+/g)) {
+      const x0 = r.x + (r.w * m.index) / n, x1 = r.x + (r.w * (m.index + m[0].length)) / n;
+      let hit = 0, all = 0;
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
+        const p = reskew(x0 + ((i + 0.5) / 4) * (x1 - x0), top + (j / 2) * (bot - top), ln.angle);
+        all++;
+        if (painted(p.x, p.y)) hit++;
+      }
+      if (hit / all >= 0.4) return true;
+    }
+  }
+  return false;
 }
 
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
@@ -668,7 +754,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       const pieces = bounds.slice(0, -1).map((c, i) => ({ text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), x: c.x, w: bounds[i + 1].x - c.x, color: c.color })).filter((pc) => pc.text);
       off = end;
       for (const pc of pieces) {
-        const style = { ...base, size: run.size, color: pc.color || '#000000' };
+        const style = { ...base, size: run.size, color: pc.color || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
         // same glyph outline as the original (fill+stroke text looks heavier)
         const runOps = ops.filter((b) => {
           if (!skipAll.has(b.op)) return false;
@@ -1270,7 +1356,9 @@ export async function buildTextEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
   const R = lines.map((l) => l.x + l.w), Lf = lines.map((l) => l.x);
-  let looksJustified = lines.length > 2 && R.slice(0, -1).every((r) => Math.abs(r - R[0]) < 1) && Lf.slice(1).every((l) => Math.abs(l - Lf[1]) < 1);
+  // three lines or more: equal right edges; two: a shorter last line (either way
+  // the wrapped lines' spaces must turn out stretched, below)
+  let looksJustified = lines.length > 2 ? R.slice(0, -1).every((r) => Math.abs(r - R[0]) < 1) && Lf.slice(1).every((l) => Math.abs(l - Lf[1]) < 1) : lines.length === 2 && R[1] < R[0] - lines[0].size;
   // equal right edges can be a coincidence; justified text has stretched spaces
   if (vector && looksJustified) {
     const ratios = [];
@@ -1380,7 +1468,6 @@ export function rejustify(obj) {
 // short of the edge. Wrapped lines keep their break space (it hangs, as in
 // CSS pre-wrap) and the object gets the column as its wrap width. A block
 // with no wraps stays a set of fixed lines (an address, a cell).
-const LIST_START = /^\s*(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])\s/;
 const lineText = (ln) => ln.runs.map((r) => r.text).join('');
 export function paragraphize(obj) {
   let L = obj.lines;

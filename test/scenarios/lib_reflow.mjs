@@ -98,7 +98,7 @@ export const objectGlyphs = (t, page, id) => t.eval(async ([page, id]) => {
     });
     pen.push(measure(r.text, st) + extra);
     ch.forEach((c, k) => {
-      if (c.trim()) out.push({ ch: c, ...turn(ln.x + r.x + (pen[k] + pen[k + 1]) / 2, ln.baseline + mid(st)) });
+      if (c.trim()) out.push({ ch: c, ...turn(ln.x + r.x + (pen[k] + pen[k + 1]) / 2, ln.baseline - (st.rise || 0) + mid(st)) });
     });
   }
   return out;
@@ -135,3 +135,36 @@ export const objLines = (t, page, id) => t.eval(([page, id]) => {
 
 // Scroll a page into view (page units y near the middle of the window).
 export const scrollTo = (t, page, y = 0) => t.eval(([p, y]) => { const c = window.__ls.toClient(p, 0, y); document.getElementById('viewport').scrollBy(0, c.y - 400); }, [page, y]);
+
+// The page as drawn (base, layers, objects) at 2 px per unit, kept under `key`.
+export const snapPage = (t, page, key = 'orig') => t.eval(async ([p, key]) => {
+  const { renderComposite } = await import('./js/render.js');
+  const c = await renderComposite(window.__ls.doc.pages[p], 2);
+  (window.__snaps ||= {})[key] = { w: c.width, h: c.height, d: c.getContext('2d').getImageData(0, 0, c.width, c.height).data };
+}, [page, key]);
+// Pixels that differ from snapshot `key` (by more than 24 in a channel),
+// outside the rectangles `except` (page units): { n, box } of the differences.
+export const diffPage = (t, page, key = 'orig', except = []) => t.eval(async ([p, key, except]) => {
+  const { renderComposite } = await import('./js/render.js');
+  const c = await renderComposite(window.__ls.doc.pages[p], 2), s = window.__snaps[key];
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  if (c.width !== s.w || c.height !== s.h) return { n: -1 };
+  let n = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+  for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+    const i = (y * s.w + x) * 4;
+    if (Math.abs(d[i] - s.d[i]) <= 24 && Math.abs(d[i + 1] - s.d[i + 1]) <= 24 && Math.abs(d[i + 2] - s.d[i + 2]) <= 24) continue;
+    const ux = x / 2, uy = y / 2;
+    if (except.some((r) => ux >= r.x && ux <= r.x + r.w && uy >= r.y && uy <= r.y + r.h)) continue;
+    n++;
+    x0 = Math.min(x0, ux); y0 = Math.min(y0, uy); x1 = Math.max(x1, ux); y1 = Math.max(y1, uy);
+  }
+  return { n, box: n ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null };
+}, [page, key, except]);
+// The history as a comparable state.
+export const historyState = (t) => t.eval(() => { const h = window.__ls.history; return JSON.stringify([h.undoStack.length, h.redoStack.length, h.stateId]); });
+// What an edit may change: its object's painted area and its erase patches.
+export const editArea = (t, page, id) => t.eval(async ([p, id]) => {
+  const { paintBounds } = await import('./js/render.js');
+  const pg = window.__ls.doc.pages[p], o = pg.objects.find((x) => x.id === id);
+  return [...(o ? [paintBounds(o)] : []), ...pg.layers.filter((l) => l.srcLines).map((l) => ({ x: l.x - 1, y: l.y - 1, w: l.w + 2, h: l.h + 2 }))];
+}, [page, id]);

@@ -1,14 +1,14 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf } from './pdfengine.js';
+import { openPdf, editPage } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, warmText } from './textmodel.js';
+import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
+import { getTextModel, textModelFor, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, warmText, linesBox, erasedPart } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor, keepAnchor } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -255,7 +255,7 @@ class PageView {
     const z = app.zoom;
     const box = el('div', 'sel-box');
     Object.assign(box.style, { left: o.x * z + 'px', top: o.y * z + 'px', width: o.w * z + 'px', height: o.h * z + 'px', transform: o.rot ? `rotate(${o.rot}deg)` : '' });
-    for (const h of ['nw', 'ne', 'sw', 'se', 'rot']) {
+    for (const h of ['nw', 'ne', 'sw', 'se', 'rot', ...(o.kind === 'text' ? ['w', 'e'] : [])]) {
       const d = el('div', 'h ' + h);
       d.dataset.h = h;
       box.appendChild(d);
@@ -720,6 +720,7 @@ async function loadDocument(f) {
     await activate(t, isFree);
   }
   emit('doc-open', doc);
+  warmEditCopy(doc);
   if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
 
@@ -824,11 +825,16 @@ function save(as) {
     return run;
   });
 }
+// The latest text click. A click still loading when another one comes (or
+// the tool changes) is superseded: nothing of it is applied, and the keys
+// typed meanwhile go to the latest click's editor.
+let textRequest = 0;
 async function textToolDown(e, hit, opts) {
+  const req = ++textRequest;
   const press = trackPress(e, hit);
   startTypeAhead();
   try {
-    return await withTabLock(() => textToolDownNow(e, hit, { ...opts, press }));
+    return await withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
   } finally {
     press.stop();
     endTypeAhead();
@@ -1035,6 +1041,7 @@ const HINTS = {
 function setTool(t) {
   if (editor.isOpen && t !== 'text') commitText();
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
+  textToolChosen(t);
   app.tool = t;
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
@@ -1322,6 +1329,7 @@ function scaleText(o, k, x, y) {
 }
 
 function startHandleDrag(e, hit, handle) {
+  if ((handle === 'e' || handle === 'w') && getObj()?.kind === 'text') return startWrapDrag(e, hit, handle);
   const page = app.selObj.page;
   const o = getObj();
   if (!o) return;
@@ -1800,28 +1808,47 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit, { existingOnly = false, press = null } = {}) {
+async function textToolDownNow(e, hit, { existingOnly = false, press = null, req = textRequest } = {}) {
   const { page, u } = hit;
-  const o = hitObject(page, u, (x) => x.kind === 'text');
-  if (o) return editTextObject(page, o);
+  const owner = here(page); // the tab and page the click was in, whatever happens while it loads
+  const live = () => req === textRequest;
+  const textAt = () => hitObject(page, u, (x) => x.kind === 'text');
+  if (textAt()) return mutate(() => live() && openTextObject(page, textAt()), owner);
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
-  let model = await busy('Reading text…', async () => (await page._textWarm, getTextModel(app, page, { ocr: page.source.type !== 'pdf' })));
-  let ln = hitLine(page, model, u.x, u.y);
-  if (!ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
-    model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
-    ln = hitLine(page, model, u.x, u.y);
+  let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
+  let ln = live() && hitLine(page, model, u.x, u.y);
+  if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
+    model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
+    ln = live() && hitLine(page, model, u.x, u.y);
   }
+  if (!live()) return;
   // after each wait: the page is still here and nobody took these lines
   // meanwhile (a second click on the same paragraph)
   const holds = (lines) => app.doc?.pages.includes(page) && app.views.get(page) && !lines.some((l) => isConsumed(page, l));
   if (ln) {
-    const lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
+    let lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
+    // words the user erased or covered never come back: a line with some opens
+    // nowhere, and a paragraph opens only its untouched lines around the click
+    const hurt = new Set(lines.filter((l) => erasedPart(page, l)));
+    if (hurt.has(ln)) {
+      toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
+      return;
+    }
+    let i0 = lines.indexOf(ln), i1 = i0;
+    while (i0 > 0 && !hurt.has(lines[i0 - 1])) i0--;
+    while (i1 < lines.length - 1 && !hurt.has(lines[i1 + 1])) i1++;
+    lines = lines.slice(i0, i1 + 1);
     // (keys typed meanwhile go to the editor that is open, if any)
+    // decided in the queue, where nothing changes underneath: still the latest
+    // click, and the paragraph not opened meanwhile (then it's an object: open that)
     await mutate(async () => {
+    if (!live()) return;
+    if (textAt()) return openTextObject(page, textAt());
     if (!holds(lines)) return flushTypeAhead();
     app.history.push();
     try {
       const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
+      if (!live()) return app.history.revertLast();
       if (!holds(lines)) return app.history.revertLast(), flushTypeAhead();
       page.layers = [...page.layers, ...patches];
       page.objects = [...page.objects, obj];
@@ -1832,7 +1859,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null } = 
       app.history.revertLast();
       throw err;
     }
-    }, here(page));
+    }, owner);
     return;
   }
   if (existingOnly) return;
@@ -1843,13 +1870,13 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null } = 
   const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
   if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
   await mutate(() => {
-    if (!app.views.get(page)) return;
+    if (!live() || !app.views.get(page)) return;
     app.history.push();
     page.objects = [...page.objects, obj];
     refresh(page);
     editor.open(page, app.views.get(page), obj, { fresh: true });
     flushTypeAhead();
-  }, here(page));
+  }, owner);
 }
 
 // A Text tool press: follows its pointer until it comes up, showing the box
@@ -1902,12 +1929,170 @@ function trackPress(e, hit) {
   };
 }
 
-// The Text tool resting over a page warms its text (see warmText).
-let textHoverTimer = 0;
+// The Text tool resting over a page warms its text (see warmText), and the
+// paragraph or text object under the pointer gets its box outlined before
+// the click, from the page's text model (only pages the tool rested on have
+// one: nothing is computed for pages off screen).
+let textHoverTimer = 0, hoverBox = null, lastHover = null;
 function textHover(hit) {
   clearTimeout(textHoverTimer);
   const page = hit.page;
-  textHoverTimer = setTimeout(() => app.tool === 'text' && !app.drag && app.pointer?.page === page && app.doc?.pages.includes(page) && warmText(app, page), 120);
+  lastHover = hit;
+  showTextHover(hit);
+  textHoverTimer = setTimeout(() => {
+    if (lastHover !== hit || app.tool !== 'text' || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
+    warmText(app, page)?.then(() => lastHover === hit && showTextHover(hit));
+  }, 120);
+}
+function showTextHover(hit) {
+  const { page, u, v } = hit;
+  let r = null;
+  if (app.tool === 'text' && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
+    const ed = editor.active;
+    const o = hitObject(page, u, (x) => x.kind === 'text');
+    if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
+    else if (page._textModel) {
+      const ln = hitLine(page, page._textModel, u.x, u.y);
+      if (ln) r = linesBox(ln.block ? ln.block.lines.filter((l) => l === ln || !isConsumed(page, l)) : [ln]);
+    }
+  }
+  if (!r) return hideTextHover();
+  hoverBox ||= el('div', 'text-hover');
+  if (hoverBox.parentNode !== v.inner) v.inner.appendChild(hoverBox);
+  const z = app.zoom, pad = 2 / z;
+  Object.assign(hoverBox.style, { left: (r.x - pad) * z + 'px', top: (r.y - pad) * z + 'px', width: (r.w + 2 * pad) * z + 'px', height: (r.h + 2 * pad) * z + 'px' });
+  hoverBox.hidden = false;
+}
+function hideTextHover() {
+  if (hoverBox) hoverBox.hidden = true;
+}
+viewport.addEventListener('pointerleave', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); });
+viewport.addEventListener('scroll', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); }, { passive: true });
+
+// spelling is checked in the text editor only (it sets its own spellcheck)
+document.documentElement.spellcheck = false;
+
+// Text boxes that run past their page's edge (the file keeps the text, but a
+// reader shows only what is on the page): a line for the save message.
+function offPageText(doc) {
+  const out = doc.pages.map((p, i) => p.objects.some((o) => o.kind === 'text' && textOffPage(p, o)) && i + 1).filter(Boolean);
+  return out.length ? [`Text runs past the edge of page${out.length > 1 ? 's' : ''} ${out.join(', ')}: make the box or the type smaller to show all of it.`] : [];
+}
+function textOffPage(p, o) {
+  const b = objectBounds(o);
+  return b.x < -0.5 || b.y < -0.5 || b.x + b.w > p.width + 0.5 || b.y + b.h > p.height + 0.5;
+}
+app.textOffPage = textOffPage;
+
+// The first text click should already be warm: the PDF's edit copy opens in
+// idle time after a document opens (nothing else is kept for a document whose
+// text is never edited), and choosing the Text tool reads the current page.
+function warmEditCopy(doc) {
+  const page = doc?.pages.find((p) => p.source.type === 'pdf');
+  if (page) requestIdleCallback(() => app.doc === doc && editPage(page).catch(() => {}), { timeout: 3000 });
+}
+function textToolChosen(t) {
+  if (t === app.tool) return;
+  if (t !== 'text') {
+    textRequest++; // a text click still loading opens nothing now
+    clearTimeout(textHoverTimer);
+    return hideTextHover();
+  }
+  const page = app.current;
+  if (page) requestIdleCallback(() => app.tool === 'text' && app.doc?.pages.includes(page) && warmText(app, page), { timeout: 1000 });
+}
+
+// Move tool: a text object's side handles set its wrap width. A paragraph
+// re-wraps; a box of fixed lines turns a line end into a wrap where the next
+// line's first word now fits. A provisional drag: the new layout is shown
+// over the page while the button is down (the document is unchanged) and
+// committed on release, one undo step; a cancel just drops the preview.
+function startWrapDrag(e, hit, side) {
+  const page = app.selObj.page, o = getObj(), v = app.views.get(page);
+  if (!o || !v) return;
+  const W0 = o.wrap || layoutText(o).w;
+  const L0 = o.align === 'right' ? o.ax - W0 : o.align === 'center' ? o.ax - W0 / 2 : o.ax, R0 = L0 + W0;
+  const minW = 2 * (primaryStyle(o).size || 10);
+  const grab = objLocal(o, hit.u).x - (side === 'e' ? R0 : L0);
+  const at0 = anchorOf(o), rec = v.objEls.get(o.id);
+  let result = null, frame = 0, last = null, preview = null;
+  const show = () => {
+    frame = 0;
+    const x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
+    const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
+    result = rewrapped(o, L, R, at0);
+    if (rec) rec.el.style.visibility = 'hidden';
+    preview?.remove();
+    const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
+    preview = canvas;
+    canvas.className = 'wrap-preview';
+    Object.assign(canvas.style, { position: 'absolute', left: rect.x * z + 'px', top: rect.y * z + 'px', width: rect.w * z + 'px', height: rect.h * z + 'px', pointerEvents: 'none' });
+    v.objs.appendChild(canvas);
+    if (v.selBox) Object.assign(v.selBox.style, { left: result.x * z + 'px', top: result.y * z + 'px', width: result.w * z + 'px', height: result.h * z + 'px' });
+  };
+  const clear = () => {
+    cancelAnimationFrame(frame);
+    preview?.remove();
+    if (rec) rec.el.style.visibility = '';
+  };
+  app.drag = {
+    move: (ev) => {
+      last = { clientX: ev.clientX, clientY: ev.clientY };
+      frame ||= requestAnimationFrame(show);
+    },
+    up: () => {
+      if (frame) show(); // the last move, not yet shown
+      clear();
+      if (!result || !page.objects.some((x) => x.id === o.id)) return;
+      app.history.push();
+      replaceObj(page, result);
+      refresh(page);
+      selectObject(page, result);
+    },
+    cancel: clear,
+  };
+}
+// `o` re-wrapped between L and R (its own frame); its first baseline only
+// moves along itself (a turned box turns about its new centre)
+function rewrapped(o, L, R, at0) {
+  const ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
+  const n = { ...o, ax, wrap: R - L };
+  if (!o.wrap) n.lines = softenLines(o, R - L);
+  n.lines = reflowLines(n);
+  const d = ax - o.ax, a = ((o.rot || 0) * Math.PI) / 180;
+  return keepAnchor(withBox(n), { x: at0.x + d * Math.cos(a), y: at0.y + d * Math.sin(a) });
+}
+// A box of fixed lines at width W: each line end where the next line's first
+// word would fit after the paragraph so far becomes a wrap.
+function softenLines(o, W) {
+  const text = (l) => l.runs.map((r) => r.text).join('');
+  const left = o.align === 'left' || o.align === 'justify';
+  const out = [];
+  let first = null; // the current paragraph's first line
+  for (const ln of o.lines) {
+    const prev = out.at(-1);
+    if (prev && text(prev).trim() && text(ln).trim()) {
+      const runs = out.slice(out.indexOf(first)).flatMap((l) => l.runs);
+      const vis = greedyWrap([{ dx: first.dx || 0, rest: first.dx || 0, runs }], W).at(-1);
+      const used = (left ? vis.dx || 0 : 0) + vis.runs.reduce((w, r) => w + runWidth(r), 0);
+      let fw = 0;
+      for (const r of ln.runs) {
+        const m = r.text.match(/^\S*/)[0];
+        fw += runWidth({ ...r, text: m });
+        if (m.length < r.text.length) break;
+      }
+      const glue = /[-\s]$/.test(text(prev)) ? '' : ' ';
+      if (used + (glue ? runWidth({ ...prev.runs.at(-1), text: ' ' }) : 0) + fw <= W - (left ? first.dx || 0 : 0)) {
+        const r = prev.runs.at(-1);
+        out[out.length - 1] = { ...prev, soft: true, runs: [...prev.runs.slice(0, -1), { ...r, text: r.text + glue }] };
+        if (prev === first) first = out.at(-1);
+        out.push({ ...ln, dx: first.dx || 0 });
+        continue;
+      }
+    }
+    out.push((first = { ...ln, rest: ln.dx || 0 }));
+  }
+  return out;
 }
 
 // Typing while the text loads ("Reading text…", "Matching the font…"): a
@@ -2062,6 +2247,15 @@ function defaultTextStyle(page) {
 
 // Its checkpoint is an edit: it waits for earlier edits (the keys typed meanwhile wait in
 // the type-ahead), so Cancel Text only ever rolls back the text edit itself.
+// (in the queue) the editor on a text object as it is now
+function openTextObject(page, o) {
+  const cur = o && page.objects.find((x) => x.id === o.id);
+  if (!cur || !app.views.get(page)) return;
+  app.history.push();
+  selectObject(null);
+  editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
+  flushTypeAhead();
+}
 function editTextObject(page, o) {
   startTypeAhead();
   return mutate(() => {
@@ -2568,7 +2762,7 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
     return exportPdf(doc, { flatten });
   });
   await host.writeFile(path, bytes);
-  return bytes.warnings || [];
+  return [...(bytes.warnings || []), ...offPageText(doc)];
 }
 app.writeDoc = writeDoc;
 // A message that stays until dismissed.
@@ -2831,6 +3025,7 @@ function cancelDrag(restore = false, d = app.drag) {
   }
   if (!d) return;
   if (app.drag === d) app.drag = null;
+  d.cancel?.(); // a drag's own preview (text width handles)
   removeCarryGhost();
   for (const v of app.views.values()) {
     for (const rec of v.objEls.values()) rec.el.style.transform = '';
@@ -3298,11 +3493,19 @@ function textPanel() {
       <button class="btn" data-pcmd="textCancel">Cancel</button>
       <button class="btn primary" data-pcmd="textDone">Done</button>
     </div>
+    ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
     <div class="note">${a.obj.matched ? `Matched: <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${a.page.source.type === 'image' ? 'px' : 'pt'}. ` : ''}Select some text first to style just that part. <kbd>Esc</kbd> or click outside to finish.</div>`;
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
   panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
-  // each applies to the selection, or with none to what is typed next
+  // each applies to the selection, or with none to what is typed next, in the
+  // paragraph this panel was drawn for (a field's change can arrive after the
+  // editor moved on to another paragraph: then it does nothing)
+  for (const f of panel.querySelectorAll('[data-t], [data-align], [data-indent]')) {
+    for (const k of ['onchange', 'oninput', 'onclick']) {
+      Object.defineProperty(f, k, { configurable: true, set(fn) { f.addEventListener(k.slice(2), (ev) => editor.active === a && fn(ev)); } });
+    }
+  }
   q('[data-t=family]').onchange = (e) => editor.applyStyle({ family: e.target.value });
   q('[data-t=size]').onchange = (e) => +e.target.value > 0 && editor.applyStyle({ size: +e.target.value });
   q('[data-t=color]').oninput = (e) => editor.applyStyle({ color: e.target.value });

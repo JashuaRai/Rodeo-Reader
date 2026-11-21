@@ -8,6 +8,9 @@
 //   p3  a ragged paragraph turned 90° (reads bottom to top) and one at 12°
 //   p4  /Rotate 90 page whose content displays upright, with a ragged paragraph
 //   p5  p1 as a 150 dpi gray scan (no text layer)
+//   p6  lists with the marker inline ("• ", "1. ") and hanging indents, a two-line
+//       justified paragraph, a paragraph with a raised footnote mark, and a
+//       paragraph near the bottom edge
 // The truth (lines as drawn) is in the document's Subject as JSON: { p1: {...}, ... }.
 import { PDFDocument, PDFName, StandardFonts, degrees, beginText, endText, setFontAndSize, moveText, setWordSpacing, showText, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from 'pdf-lib';
 import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
@@ -129,15 +132,79 @@ const truth = {};
   for (const l of truth.p4.para) p.pushOperators(beginText(), setFontAndSize(p.fontKey, 11), moveText(l.x, l.y), showText(hv.encodeText(l.text)), endText());
   p.pushOperators(popGraphicsState());
 }
-// explicit /Widths (ASCII), so every reader measures the standard fonts the
+// ---------- p6 (inserted after the scan, see below) ----------
+{
+  const p = d.addPage([612, 792]);
+  const t = {};
+  const BUL = ['\u2022 The first bullet item is long enough to wrap onto a second line under its own text.', '\u2022 The second bullet item wraps as well and has to stay exactly where it is.'];
+  let y = 740;
+  t.bullets = [];
+  for (const it of BUL) {
+    const lines = wrap(it.slice(2), hv, 11, 288);
+    lines.forEach((s, i) => {
+      const text = (i ? '' : '\u2022 ') + s, x = i ? 84 : 72;
+      if (!i) p.drawText('\u2022', { x: 72, y, size: 11, font: hv });
+      p.drawText(s, { x: 84, y, size: 11, font: hv });
+      t.bullets.push({ text, x, y });
+      y -= 14;
+    });
+  }
+  const NUM = ['1. Numbered items carry their number inline at the start of the line, like this one.', '2. The second numbered item must not move when the first one grows longer.'];
+  y -= 10;
+  t.numbered = [];
+  for (const it of NUM) {
+    wrap(it, hv, 11, 300).forEach((s, i) => {
+      p.drawText(s, { x: i ? 86 : 72, y, size: 11, font: hv });
+      t.numbered.push({ text: s, x: i ? 86 : 72, y });
+      y -= 14;
+    });
+  }
+  // two-line justified (Times 11, 300 wide)
+  y -= 14;
+  const two = wrap('Two lines of justified text: the first one is stretched to the margin and the second is short.', tr, 11, 300);
+  t.two = [];
+  p.setFont(tr);
+  two.forEach((s, i) => {
+    const n = (s.match(/ /g) || []).length, tw = i === 0 ? (300 - wid(tr, s, 11)) / n : 0;
+    p.pushOperators(beginText(), setFontAndSize(p.fontKey, 11), setWordSpacing(tw), moveText(72, y), showText(tr.encodeText(s)), endText());
+    t.two.push({ text: s, x: 72, y, tw });
+    y -= 14;
+  });
+  // a raised footnote mark after "statement" (7 pt, 4 pt up)
+  y -= 14;
+  const pre = 'The resident gave a short statement', post = ' and the team wrote it down in the record before the end of the shift so it could be checked.';
+  const sup = wrap(pre + '#' + post, hv, 11, 300); // '#' stands for the mark while wrapping
+  t.sup = [];
+  for (const s of sup) {
+    let x = 72;
+    for (const [k, part] of s.split('#').entries()) {
+      if (k) {
+        p.drawText('1', { x, y: y + 4, size: 7, font: hv });
+        t.mark = { x, y: y + 4, size: 7 };
+        x += wid(hv, '1', 7);
+      }
+      p.drawText(part, { x, y, size: 11, font: hv });
+      x += wid(hv, part, 11);
+    }
+    t.sup.push({ text: s.replace('#', '1'), x: 72, y });
+    y -= 14;
+  }
+  // near the bottom edge
+  t.bottom = wrap('This paragraph sits near the bottom edge of the page, so typing a lot more makes it run past the edge.', hv, 11, 300).map((s, i) => ({ text: s, x: 72, y: 60 - 14 * i }));
+  for (const l of t.bottom) p.drawText(l.text, { x: l.x, y: l.y, size: 11, font: hv });
+  truth.p6 = t;
+}
+// WinAnsi code -> character, for the codes the fixture uses
+const WIN = Object.fromEntries([...Array(95)].map((_, i) => [32 + i, String.fromCharCode(32 + i)]).concat([[149, '\u2022']]));
+// explicit /Widths (WinAnsi), so every reader measures the standard fonts the
 // way the lines were wrapped here (pdf.js has its own metrics otherwise)
 for (const f of [hv, tr, cr]) {
   await f.embed();
   const dict = d.context.lookup(f.ref);
   const ws = [];
-  for (let c = 32; c <= 126; c++) ws.push(Math.round(wid(f, String.fromCharCode(c), 1000) * 1000) / 1000);
+  for (let c = 32; c <= 255; c++) ws.push(WIN[c] ? Math.round(wid(f, WIN[c], 1000) * 1000) / 1000 : 0);
   dict.set(PDFName.of('FirstChar'), d.context.obj(32));
-  dict.set(PDFName.of('LastChar'), d.context.obj(126));
+  dict.set(PDFName.of('LastChar'), d.context.obj(255));
   dict.set(PDFName.of('Widths'), d.context.obj(ws));
 }
 d.setSubject(JSON.stringify(truth));
@@ -147,6 +214,7 @@ const tmp = mkdtempSync(tmpdir() + '/ls-reflowfx-');
 writeFileSync(tmp + '/v.pdf', bytes);
 execFileSync('gs', ['-q', '-sDEVICE=pnggray', '-r150', '-dTextAlphaBits=4', '-dFirstPage=1', '-dLastPage=1', '-o', tmp + '/p1.png', tmp + '/v.pdf']);
 const d2 = await PDFDocument.load(bytes);
-d2.addPage([612, 792]).drawImage(await d2.embedPng(readFileSync(tmp + '/p1.png')), { x: 0, y: 0, width: 612, height: 792 });
+// the scan stays page 5, p6 follows it
+d2.insertPage(4, [612, 792]).drawImage(await d2.embedPng(readFileSync(tmp + '/p1.png')), { x: 0, y: 0, width: 612, height: 792 });
 writeFileSync(OUT + 'text_reflow.pdf', await d2.save());
 console.log('ok text_reflow.pdf');

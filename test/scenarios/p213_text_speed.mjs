@@ -53,12 +53,12 @@ export default async ({ launch }) => {
   assert(m.warm < 150, `warm click to caret ${m.warm.toFixed(0)} ms, budget 150`);
   assert(m.cold < 400, `cold click to caret ${m.cold.toFixed(0)} ms, budget 400`);
 
-  // resting on a page warms that page's model, and no other
+  // resting on a page warms that page's model, and no other (page 1 was in front when the tool was chosen: warmed too)
   await go(600);
   await t.move(600, 300, 300);
   await t.move(600, 302, 301);
   await t.win.waitForFunction(() => !!window.__ls.doc.pages[600]._textModel, null, { timeout: 10000 });
-  const others = await t.eval(() => window.__ls.doc.pages.filter((p, i) => p._textModel && ![1, 2, 250, 251, 499, 500, 750, 751, 998, 997, 600].includes(i)).length);
+  const others = await t.eval(() => window.__ls.doc.pages.filter((p, i) => p._textModel && ![0, 1, 2, 250, 251, 499, 500, 750, 751, 998, 997, 600].includes(i)).length);
   assert(others === 0, `models computed for ${others} pages nobody rested on`);
   const n = await t.eval(() => window.__tm.length);
   await t.click(600, 100, 104);

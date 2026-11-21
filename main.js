@@ -108,7 +108,7 @@ function createWindow(paths = []) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false,
+      spellcheck: true, // only the text editor asks for it (the page sets spellcheck=false everywhere else)
       backgroundThrottling: !HIDDEN,
     },
   });

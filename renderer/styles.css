@@ -116,10 +116,16 @@ input, select, textarea { font: inherit; }
   user-select: text; -webkit-user-select: text; caret-color: #e0245e; min-width: 4px; transform-origin: 50% 50%;
   font-kerning: none; font-synthesis: weight style;
 }
+/* Move tool: a text object's width handles */
+.sel-box .h.e, .sel-box .h.w { top: calc(50% - 6px); cursor: ew-resize; }
+.sel-box .h.e { right: -6px; }
+.sel-box .h.w { left: -6px; }
+/* Text tool: what a click will open */
+.text-hover { position: absolute; outline: 1px solid rgba(47, 111, 224, .7); background: rgba(47, 111, 224, .05); pointer-events: none; z-index: 4; }
 /* a text box being dragged out with the Text tool */
 .text-drag-box { position: absolute; border: 1px dashed var(--accent); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
-.text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
+.text-editor.offpage, .text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
 .text-box:not(.wraps) .ed-h { display: none; }
 .text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: #fff; border: calc(1px * var(--k)) solid var(--accent); border-radius: calc(2px * var(--k)); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
 .text-box .ed-h.w { left: calc(-9px * var(--k)); }

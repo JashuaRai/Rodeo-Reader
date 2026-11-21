@@ -20,6 +20,7 @@ function styleCss(st) {
     `word-spacing:${st.wordSpacing || 0}px`,
     st.underline ? 'text-decoration:underline' : '',
     st.stroke > 0 ? `-webkit-text-stroke:${st.stroke}px currentColor` : '',
+    st.rise ? `vertical-align:${st.rise}px` : '',
   ].filter(Boolean).join(';');
 }
 
@@ -36,6 +37,7 @@ function readStyle(el) {
     wordSpacing: n(cs.wordSpacing),
     underline: cs.textDecorationLine.includes('underline'),
     ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? { stroke: parseFloat(cs.webkitTextStrokeWidth) } : {}),
+    ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
 }
 
@@ -43,6 +45,8 @@ const MAC = /Mac/.test(navigator.platform);
 const sameStyle = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // the same text whatever line ends a clipboard gives it
+// a tab becomes four spaces: one definition of its advance for the editor and layoutText
+export const untab = (s) => s.replace(/\t/g, '    ');
 const clipKey = (s) => s.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
 
 // Rotated text turns about its box center, and the box grows as you type; what
@@ -189,7 +193,7 @@ function visualLines(ln, angle, pitch) {
 
 // ponytail: only for an editor that isn't laid out: words fill each line by
 // canvas widths (the browser's own line breaking may differ at the margin)
-function greedyWrap(lines, W) {
+export function greedyWrap(lines, W) {
   return lines.flatMap((ln) => {
     const toks = [];
     for (const r of ln.runs) for (const m of r.text.match(/\S+\s*|\s+/g) || []) toks.push({ text: m, style: r.style });
@@ -214,6 +218,8 @@ function greedyWrap(lines, W) {
   });
 }
 
+// the paragraph properties a close compares (text and runs are compared as parsed)
+const propsOf = (o) => JSON.stringify([o.ax, o.wrap, o.align, o.lineHeight, o.softness, o.rot]);
 const intersects = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const lineRect = (ln) => {
   if (!ln.angle) return { x: ln.x, y: ln.top, w: ln.w, h: ln.bottom - ln.top };
@@ -222,6 +228,66 @@ const lineRect = (ln) => {
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 };
+
+// The editor's content for an object: one block per hard line, or with a
+// wrap width one per paragraph (a run of soft lines and the line ending it).
+export function fillEditor(el, obj) {
+  const prim = obj.style || primaryStyle(obj); // the paragraph's default, as layoutText's strut
+  const just = obj.align === 'justify', left = just || obj.align === 'left';
+  el.style.cssText += ';' + styleCss(prim);
+  el.style.lineHeight = obj.lineHeight + 'px';
+  el.style.textAlign = obj.align;
+  el.style.textAlignLast = just ? 'left' : '';
+  el.style.whiteSpace = obj.wrap ? 'pre-wrap' : '';
+  el.style.overflowWrap = obj.wrap ? 'break-word' : '';
+  el.style.filter = obj.softness > 0 ? `blur(${obj.softness}px)` : '';
+  el.innerHTML = '';
+  // wrapped: one block per paragraph (a run of soft lines and the line ending it)
+  const blocks = [];
+  for (const ln of obj.lines) {
+    const b = blocks.at(-1);
+    if (obj.wrap && b?.open) {
+      b.runs.push(...ln.runs);
+      b.open = !!ln.soft;
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, runs: [...ln.runs], open: !!ln.soft });
+  }
+  for (const b of blocks) {
+    const d = document.createElement('div');
+    d.dataset.dx = b.dx;
+    if (obj.wrap) {
+      d.dataset.rest = b.rest;
+      if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });
+    } else {
+      if (b.jw) d.dataset.jw = b.jw;
+      if (left && b.dx) d.style.paddingLeft = b.dx + 'px';
+    }
+    for (const r of b.runs) {
+      if (!r.text) continue;
+      const s = document.createElement('span');
+      // justified: the browser stretches the spaces itself
+      s.style.cssText = styleCss(just && obj.wrap ? { ...r.style, wordSpacing: 0 } : r.style);
+      s.textContent = r.text;
+      d.appendChild(s);
+    }
+    if (!d.childNodes.length) d.appendChild(document.createElement('br'));
+    el.appendChild(d);
+  }
+}
+
+// The lines `obj` wraps into at its wrap width, as the editor would show
+// them: the same blocks in a hidden copy of the editor, read back the same way.
+export function reflowLines(obj) {
+  const host = document.createElement('div');
+  host.className = 'text-editor';
+  Object.assign(host.style, { left: '-100000px', top: '0', visibility: 'hidden', outline: 'none' });
+  fillEditor(host, obj);
+  host.style.width = obj.wrap + 'px';
+  document.body.appendChild(host);
+  let lines = parseEditor(host, obj.style, { wrap: true, angle: 0, pitch: obj.lineHeight });
+  host.remove();
+  if (obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: obj.wrap - (l.dx || 0) } : l));
+  return lines;
+}
 
 export class TextEditor {
   constructor(app) {
@@ -245,7 +311,8 @@ export class TextEditor {
     const el = document.createElement('div');
     el.className = 'text-editor';
     el.contentEditable = 'true';
-    el.spellcheck = false;
+    // the system spell checker, while editing only (Edit > Check Spelling While Typing)
+    el.spellcheck = this.app.spelling !== false;
     Object.assign(el.style, { pointerEvents: 'auto', position: 'relative' });
     box.appendChild(el);
     for (const side of ['w', 'e']) {
@@ -264,6 +331,7 @@ export class TextEditor {
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
     this.active.baseline = JSON.stringify(this.parse());
+    this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
     // the app keeps them (the clipboard itself gets the native copy)
     const remember = () => {
@@ -280,7 +348,7 @@ export class TextEditor {
       const text = this.app.hiddenMode ? this.app.testClip.text : e.clipboardData.getData('text/plain'); // tests never read the real clipboard
       const clip = this.app.textClip;
       if (text && clip?.key === clipKey(text)) this.insertRuns(clip.runs);
-      else document.execCommand('insertText', false, text || '');
+      else document.execCommand('insertText', false, untab(text || ''));
     });
     this.updateZoom();
     view.hideObject(obj.id, true);
@@ -290,6 +358,11 @@ export class TextEditor {
       this.checkOverlapSoon();
     });
     el.addEventListener('keydown', (e) => {
+      // a live drag (a width handle): Escape goes on to cancel it, other keys wait
+      if (this.app.drag) {
+        if (e.key !== 'Escape') e.preventDefault(), e.stopPropagation();
+        return;
+      }
       // Escape/Enter while composing (IME) belong to the composition
       const ime = e.isComposing || e.keyCode === 229;
       if (!ime && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
@@ -347,26 +420,28 @@ export class TextEditor {
     const a = this.active, sel = getSelection();
     if (!a || !sel.rangeCount || sel.isCollapsed || !a.el.contains(sel.anchorNode)) return null;
     const range = sel.getRangeAt(0), runs = [];
-    const w = document.createTreeWalker(a.el, NodeFilter.SHOW_TEXT);
-    let n, block = null;
-    while ((n = w.nextNode())) {
-      if (!range.intersectsNode(n)) continue;
-      const text = n.data.slice(n === range.startContainer ? range.startOffset : 0, n === range.endContainer ? range.endOffset : n.data.length);
-      if (!text) continue;
-      let b = n.parentElement;
-      while (b.parentElement && b.parentElement !== a.el) b = b.parentElement;
-      if (block && b !== block) runs.push({ text: '\n' });
-      block = b;
-      runs.push({ text, style: readStyle(n.parentElement) });
+    // block by block (an empty block is an empty line), its text in the range
+    let first = true;
+    for (const b of a.el.children) {
+      if (!range.intersectsNode(b)) continue;
+      if (!first) runs.push({ text: '\n' });
+      first = false;
+      const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        if (!range.intersectsNode(n)) continue;
+        const text = n.data.slice(n === range.startContainer ? range.startOffset : 0, n === range.endContainer ? range.endOffset : n.data.length);
+        if (text) runs.push({ text, style: readStyle(n.parentElement) });
+      }
     }
-    return runs.length ? runs : null;
+    return runs.some((r) => r.style) ? runs : null;
   }
 
   insertRuns(runs) {
     const just = this.active.obj.align === 'justify' && this.active.obj.wrap;
     for (const r of runs) {
       if (r.text === '\n') document.execCommand('insertParagraph');
-      else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(r.text)}</span>`);
+      else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(untab(r.text))}</span>`);
     }
   }
 
@@ -454,46 +529,7 @@ export class TextEditor {
   render(obj) {
     const { el } = this.active;
     const keep = this.selOffsets();
-    const prim = primaryStyle(obj);
-    const just = obj.align === 'justify', left = just || obj.align === 'left';
-    el.style.cssText += ';' + styleCss(prim);
-    el.style.lineHeight = obj.lineHeight + 'px';
-    el.style.textAlign = obj.align;
-    el.style.textAlignLast = just ? 'left' : '';
-    el.style.whiteSpace = obj.wrap ? 'pre-wrap' : '';
-    el.style.overflowWrap = obj.wrap ? 'break-word' : '';
-    el.style.filter = obj.softness > 0 ? `blur(${obj.softness}px)` : '';
-    el.innerHTML = '';
-    // wrapped: one block per paragraph (a run of soft lines and the line ending it)
-    const blocks = [];
-    for (const ln of obj.lines) {
-      const b = blocks.at(-1);
-      if (obj.wrap && b?.open) {
-        b.runs.push(...ln.runs);
-        b.open = !!ln.soft;
-      } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, runs: [...ln.runs], open: !!ln.soft });
-    }
-    for (const b of blocks) {
-      const d = document.createElement('div');
-      d.dataset.dx = b.dx;
-      if (obj.wrap) {
-        d.dataset.rest = b.rest;
-        if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });
-      } else {
-        if (b.jw) d.dataset.jw = b.jw;
-        if (left && b.dx) d.style.paddingLeft = b.dx + 'px';
-      }
-      for (const r of b.runs) {
-        if (!r.text) continue;
-        const s = document.createElement('span');
-        // justified: the browser stretches the spaces itself
-        s.style.cssText = styleCss(just && obj.wrap ? { ...r.style, wordSpacing: 0 } : r.style);
-        s.textContent = r.text;
-        d.appendChild(s);
-      }
-      if (!d.childNodes.length) d.appendChild(document.createElement('br'));
-      el.appendChild(d);
-    }
+    fillEditor(el, obj);
     if (keep) this.setSelOffsets(keep);
     this.reposition();
   }
@@ -522,43 +558,46 @@ export class TextEditor {
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
+  // A pure drag (app.drag): only the open editor changes until it's
+  // committed, and a cancelled drag (Escape, a lost pointer) puts the width back.
   sideDrag(e, side) {
     e.preventDefault();
     e.stopPropagation();
-    const a = this.active;
-    if (!a || e.button !== 0 || !a.obj.wrap) return;
-    const h = e.currentTarget;
-    h.setPointerCapture(e.pointerId);
-    const o0 = a.obj, W0 = o0.wrap;
+    const a = this.active, app = this.app;
+    if (!a || e.button !== 0 || !a.obj.wrap || app.drag) return;
+    // (no pointer capture here: the app's drag takes it for the viewport at the
+    // first move, and a capture lost on the way would cancel the drag)
+    const o0 = a.obj, W0 = o0.wrap, anchor0 = a.anchor;
     const L0 = o0.align === 'right' ? o0.ax - W0 : o0.align === 'center' ? o0.ax - W0 / 2 : o0.ax, R0 = L0 + W0;
-    const r = ((o0.rot || 0) * Math.PI) / 180, anchor0 = a.anchor;
+    const r = ((o0.rot || 0) * Math.PI) / 180;
     const size = primaryStyle(o0).size || 10, minW = 2 * size;
     // the pointer along the text's baseline, in the units of ax
     const frameX = (u) => (anchor0 ? o0.ax + (u.x - anchor0.x) * Math.cos(r) + (u.y - anchor0.y) * Math.sin(r) : u.x);
     // where on the handle it was grabbed: the edge keeps that distance
     const grab = frameX(a.view.toUnits(e.clientX, e.clientY)) - (side === 'e' ? R0 : L0);
-    const move = (ev) => {
-      if (ev.pointerId !== e.pointerId) return;
-      if (this.active !== a) return end();
-      const x = frameX(a.view.toUnits(ev.clientX, ev.clientY)) - grab;
-      const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
-      const ax = o0.align === 'right' ? R : o0.align === 'center' ? (L + R) / 2 : L;
-      if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
-      a.obj = { ...a.obj, ax, wrap: R - L };
-      a.dirtyProps = true;
-      this.reposition();
-      this.checkOverlapSoon();
+    app.drag = {
+      pointerId: e.pointerId,
+      ownerPage: a.page,
+      editorWidth: true,
+      move: (ev) => {
+        if (this.active !== a) return;
+        const x = frameX(a.view.toUnits(ev.clientX, ev.clientY)) - grab;
+        const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
+        const ax = o0.align === 'right' ? R : o0.align === 'center' ? (L + R) / 2 : L;
+        if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
+        a.obj = { ...a.obj, ax, wrap: R - L };
+            this.reposition();
+        this.checkOverlapSoon();
+      },
+      up: () => {}, // the editor already has the width; its commit saves it
+      cancel: () => {
+        if (this.active !== a) return;
+        a.obj = { ...a.obj, ax: o0.ax, wrap: W0 };
+        a.anchor = anchor0;
+        this.reposition();
+        this.checkOverlapSoon();
+      },
     };
-    const end = () => {
-      h.removeEventListener('pointermove', move);
-      h.removeEventListener('pointerup', end);
-      h.removeEventListener('pointercancel', end);
-      h.removeEventListener('lostpointercapture', end);
-    };
-    h.addEventListener('pointermove', move);
-    h.addEventListener('pointerup', end);
-    h.addEventListener('pointercancel', end);
-    h.addEventListener('lostpointercapture', end);
   }
 
   // A soft tint on the box while the text covers other page content (text,
@@ -569,8 +608,20 @@ export class TextEditor {
     a.overlapQueued = true;
     requestAnimationFrame(() => {
       a.overlapQueued = false;
-      if (this.active === a) a.el.classList.toggle('overlap', this.overlaps());
+      if (this.active !== a) return;
+      a.el.classList.toggle('overlap', this.overlaps());
+      const off = this.offPage();
+      if (off !== !!a.offPage) (a.offPage = off), this.app.renderPanel();
+      a.el.classList.toggle('offpage', off);
     });
+  }
+
+  // does the box reach past the page's edge?
+  offPage() {
+    const { el, view, page } = this.active, br = el.getBoundingClientRect();
+    const pts = [[br.left, br.top], [br.right, br.bottom]].map(([x, y]) => view.toUnits(x, y));
+    const x0 = Math.min(pts[0].x, pts[1].x), x1 = Math.max(pts[0].x, pts[1].x), y0 = Math.min(pts[0].y, pts[1].y), y1 = Math.max(pts[0].y, pts[1].y);
+    return x0 < -0.5 || y0 < -0.5 || x1 > page.width + 0.5 || y1 > page.height + 0.5;
   }
 
   overlaps() {
@@ -640,7 +691,6 @@ export class TextEditor {
   applyStyle(patch) {
     const a = this.active;
     if (!a) return;
-    a.dirtyProps = true;
     if (patch.all) {
       const lines = this.parse();
       for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch.set);
@@ -690,7 +740,6 @@ export class TextEditor {
     const sel = getSelection();
     if (!sel.rangeCount) return;
     const range = sel.getRangeAt(0);
-    a.dirtyProps = true;
     for (const b of a.el.children) {
       if (!range.intersectsNode(b)) continue;
       const dx = parseFloat(b.dataset.dx || '0') || 0, rest = b.dataset.rest != null ? parseFloat(b.dataset.rest) || 0 : dx;
@@ -706,7 +755,6 @@ export class TextEditor {
   setObjProps(props) {
     const a = this.active;
     if (!a) return;
-    a.dirtyProps = true;
     const lines = this.parse();
     let obj = { ...a.obj, lines, ...props };
     if (props.align && props.align !== a.obj.align) {
@@ -753,7 +801,8 @@ export class TextEditor {
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
-    return { obj, changed: commit && (changed || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor };
+    // (dirtyProps: a test's "commit anyway")
+    return { obj, changed: commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor };
   }
 }
 

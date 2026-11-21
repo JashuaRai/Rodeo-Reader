@@ -2,4 +2,5 @@
 // (merge=union in .gitattributes: parallel branches each add a line)
 module.exports = [
   require('./ping.js'),
+  require('./spelling.js'),
 ];

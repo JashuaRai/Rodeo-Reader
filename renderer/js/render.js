@@ -719,7 +719,9 @@ export function primaryStyle(o) {
 // box spans all of them, starting with the strut of the editor's root style.
 export function layoutText(o) {
   const L = o.lineHeight;
-  const strutExt = lineExtent(primaryStyle(o), L);
+  // the strut is the paragraph's default style (the editor's root), not
+  // whatever the first run was restyled to
+  const strutExt = lineExtent(o.style || primaryStyle(o), L);
   let y = o.y;
   let firstOff = null;
   const lines = o.lines.map((ln) => {
@@ -730,9 +732,10 @@ export function layoutText(o) {
       const out = { ...r, x: w, w: rw };
       w += rw;
       if (r.text) {
-        const [t, b] = lineExtent(r.style, L);
-        top = Math.min(top, t);
-        bottom = Math.max(bottom, b);
+        // a raised run (rise, CSS vertical-align in the editor) moves its box up
+        const [t, b] = lineExtent(r.style, L), rise = r.style.rise || 0;
+        top = Math.min(top, t - rise);
+        bottom = Math.max(bottom, b - rise);
       }
       return out;
     });
@@ -799,15 +802,16 @@ export function drawObject(ctx, o, scale, raw = false) {
         ctx.wordSpacing = `${r.style.wordSpacing || 0}px`;
         ctx.fillStyle = r.style.color || '#000';
         ctx.textBaseline = 'alphabetic';
-        ctx.fillText(r.text, ln.x + r.x, ln.baseline);
+        const base = ln.baseline - (r.style.rise || 0);
+        ctx.fillText(r.text, ln.x + r.x, base);
         if (r.style.stroke > 0) {
           ctx.lineWidth = r.style.stroke;
           ctx.strokeStyle = r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
-          ctx.strokeText(r.text, ln.x + r.x, ln.baseline);
+          ctx.strokeText(r.text, ln.x + r.x, base);
         }
-        if (r.style.underline) ctx.fillRect(ln.x + r.x, ln.baseline + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
+        if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
       }
     }
   }
