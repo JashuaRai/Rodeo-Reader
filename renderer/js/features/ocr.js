@@ -221,7 +221,7 @@ async function run(ctx, j, pages, redo) {
     while (inflight.size >= procs + 2) await Promise.race(inflight);
     if (j.cancelled) break;
     const p = onePage(ctx, j, page, redo)
-      .catch((e) => !j.cancelled && j.failed.push({ page: j.doc.pages.indexOf(page) + 1, error: String(e?.message || e) }))
+      .catch((e) => !j.cancelled && j.failed.push({ page: j.doc.pages.indexOf(page) + 1, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
       .finally(() => {
         j.done++;
         inflight.delete(p);
