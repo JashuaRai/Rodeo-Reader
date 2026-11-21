@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('host', {
   setState: (s) => ipcRenderer.send('set-state', s),
   forceClose: () => ipcRenderer.send('force-close'),
   saveCloseFailed: () => ipcRenderer.send('save-close-failed'),
+  idleForClose: (ask, busySeq) => ipcRenderer.send('idle-for-close', ask, busySeq),
+  cancelClose: (ask) => ipcRenderer.send('cancel-close', ask),
   paste: () => ipcRenderer.send('paste'),
   confirmClose: (name) => ipcRenderer.invoke('confirm-close', name),
   openTutorial: () => ipcRenderer.send('open-tutorial'),
