@@ -32,6 +32,14 @@ export default async ({ launch, OUT }) => {
   // the maybes the user sees, with their matched text
   for (const re of [/Room 101, Room 102, Room 103/, /ID 000201, ID 000202/, /2017, 2018, 2019/, /Ext\. 201, Ext\. 202/, /1 of 1, 1 of 1/]) assert(rv.rows.some((r) => re.test(r) && /maybe/.test(r)), `no maybe row matching ${re}: ${rv.rows.join(' / ')}`);
   assert(/Will remove 10 numbers on 10 pages/.test(rv.count), rv.count);
+  // a run of "1 of 1" at the spot of real "N of M" numbering is a maybe of its
+  // own; the stepped documents stay sure
+  const split = await t.eval(() => {
+    const C = (i, value, of) => ({ fam: 'page n of m', kind: 'page', value, of, i, row: 'b', col: 'c', edge: 30, cx: 0.5, text: `Page ${value} of ${of}` });
+    const cands = [C(0, 1, 3), C(1, 2, 3), C(2, 3, 3), C(9, 1, 1), C(10, 1, 1), C(11, 1, 1)];
+    return window.__ls.features.pagenumbers.findSeries(cands, 12).map((s) => [s.sure, s.items.length]);
+  });
+  assert(JSON.stringify(split) === '[[true,3],[false,3]]', '1 of 1 run split: ' + JSON.stringify(split));
   await t.win.click('#modal-root .modal-actions .btn.primary');
   await t.idle();
   const r = await t.eval(() => window.__ls.pnLastRemove);

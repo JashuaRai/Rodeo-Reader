@@ -329,13 +329,14 @@ export function findSeries(cands, pageCount) {
     }
     flush();
   }
-  // one entry per format and spot (a numbering that restarts is one series);
-  // sure only if every chain in it is
+  // one entry per format and spot (a numbering that restarts is one series),
+  // its unsure chains (a run of "1 of 1" between documents) a maybe of their own
   const merged = new Map();
   for (const s of series) {
-    const m = merged.get(s.key);
-    if (m) m.items.push(...s.items), (m.sure &&= s.sure);
-    else merged.set(s.key, { ...s, items: [...s.items] });
+    const key = s.key + (s.sure ? '' : '|maybe');
+    const m = merged.get(key);
+    if (m) m.items.push(...s.items);
+    else merged.set(key, { ...s, key, items: [...s.items] });
   }
   return [...merged.values()].map((s, id) => {
     s.items.sort((a, b) => a.i - b.i);
