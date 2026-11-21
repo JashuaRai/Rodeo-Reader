@@ -312,6 +312,44 @@ that report changes, with the arrays kept in a private store), so `{ ...page }`,
 `Object.assign` and `structuredClone` give plain objects with `layers` and `objects` as
 before. Replace the arrays, never push into them.
 
+## The edit queue, drags and dialogs
+
+Two invariants hold everything below together.
+
+1. **The edit queue is the only place where the document, its page list, a history or the
+   active tab change** (`mutate` in `app.js`). Every edit runs there, one at a time, and
+   so does every tab switch (`activate`), and a tab switch also waits for the queue to be
+   idle first. So no queued edit ever runs while a different tab is in front than the one
+   it was made in, and its undo step always lands in its own document's history. Opening
+   the text editor on existing text takes a checkpoint, so it is an edit too. It waits its
+   turn, while the keys typed meanwhile wait in the type-ahead, and then Cancel Text can
+   only roll back the text edit.
+2. **Every queued edit and every held gesture knows what it belongs to, and is dropped if
+   that is gone.** `mutate(fn, owner)` records the tab, the document and (when given) the
+   page when the user acted (`here(page)`, the default; `null` for the queue's own tab
+   bookkeeping). When its turn comes and that tab is closed, or that page has left its
+   document, the edit is skipped: no checkpoint, and a short toast ("That page was
+   removed; the edit was not applied."). A feature's `ctx.mutate(fn)` gets the same
+   default owner. Pure drags record their tab and page at pointer-down and are discarded
+   at release (or when `pages-changed` shows the page gone) if the page left the
+   document.
+
+Every path that changes the active tab, the tab or page list, or a history:
+
+| path | where it runs | check in `p100_registry.mjs` |
+| --- | --- | --- |
+| tab switch: tab click, Ctrl+Tab / ⇧⌘[ ], Window menu, `app.showTab`, the carry hover, a release over a tab, an external open, closing a tab, New Tab, save-and-close | `activate`: waits for an idle queue, then switches in the queue | "strokes queued around a tab switch", "a signature stamped behind a queued tab switch", "a waiting drag after a tab switch" |
+| a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
+| page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | "on a page that a queued Delete Page removed", "a queued edit for a removed page is skipped", s24_page_queue |
+| thumbnail drag reorder, Insert Pages from File | in the queue | s24_page_queue, s8_misc |
+| undo, redo | in the queue | "undo", "redo" checks |
+| a cancelled drag's restore | in the queue (no owner; it checks its own tab) | "after the cancel" loop |
+| lift, erase, remove brush, the PDF's own text, new text, editing existing text, signature, paste, `addImageObject`, background knockout, duplicate, delete, arrow nudge, the panel's object commands and fields | in the queue, owned by their page | the opCheck block, "Cancel Text after a queued edit keeps that edit", s7_photo, s13_bgcopy |
+| a provisional drag's commit on release (move, handle, selection drop, carry to another page or tab) | in the queue, right behind its own lift | "one undo step" block, "source tab after cancelling a carry" |
+| ⌥-drag's copy at pointer-down | only on an idle queue (a provisional drag never starts otherwise) | "⌥-drag of an object, Escape, mouse-up", "an object drag waits for a busy queue" |
+| `commitText` / `cancelText` | synchronous, on the editor's own checkpoint: the open was queued, and any later checkpoint commits the text first (`beforePush`) | "cancelled edit", "Cancel Text after a queued edit keeps that edit" |
+| saving | waits for the queue (`await queue`) before it freezes the snapshot | "events of a save with an edit after its snapshot" |
+
 ## Drags and dialogs
 
 A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds.
@@ -332,8 +370,11 @@ A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds
     pointer-down, the cursor shows "wait". The drag starts when the queue goes idle, and
     only if everything still holds: the same pointer is still down, the same tab (open,
     not closing), document and tool, and the same object, handle or selection under the
-    original down point. Otherwise it is dropped: no click, no drag. Nothing is recorded
-    or replayed.
+    original down point. When it does start, it re-hit-tests the live target (the handle
+    under the point now, the same page point, the same selection). Any scroll or zoom
+    while it waits, Space, a move of its pointer with no button down, or a change of the
+    selection drops it: no click, no drag. Nothing is recorded or replayed. While it waits
+    the wait cursor wins over page and handle cursors.
 - **Clicks that are not drags** happen when they happen, in event order, as they always
   did: a text click (and type-ahead), signature placement, plain selection clicks, a
   double-click to edit text, a wand click.
@@ -349,7 +390,8 @@ Rules for every live drag:
 - Window blur does not end it. Releasing outside the window still delivers the pointer-up
   (the viewport captures the pointer), and a release we never saw shows up as a move with
   no button down, which cancels.
-- An ordinary drag commits exactly one undo step; a marquee or lasso drawing commits none.
+- An ordinary drag commits exactly one undo step; a marquee or lasso drawing, and panning
+  (the hand tool, space, the middle button), commit none.
 
 **Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
 woken when the edit queue goes idle, when a drag ends, or when a dialog closes. There are no
@@ -367,13 +409,15 @@ What happens when a second thing comes along (each row has a check in
 | while a drag is live (or about to start), this happens | rule | check |
 | --- | --- | --- |
 | an edit is still running at pointer-down, pure drag | starts at once; its edit queues behind | "two fast strokes both landed", "Escape during the second stroke" |
-| an edit is still running at pointer-down, provisional drag | waits (wait cursor), starts on an idle queue if nothing changed, else dropped | "an object drag waits for a busy queue", "waiting drag dropped: released first / tool change / scroll / Escape", "a waiting drag after a tab switch", "a waiting drag whose document closed", "Escape after an earlier edit" |
+| an edit is still running at pointer-down, provisional drag | waits (wait cursor), starts on an idle queue if nothing changed, else dropped (also on scroll, zoom, Space, a selection change, a missed release) | "a waiting resize after a scroll / zoom", "waiting selection drag: selection replaced / space / missed release", "an object drag waits for a busy queue", "waiting drag dropped: released first / tool change / scroll / Escape", "a waiting drag after a tab switch", "a waiting drag whose document closed", "Escape after an earlier edit" |
 | a click (text, signature, double-click) with an edit running | handled at once, in order | "text click and typing while an edit runs", "double-click with Move while an edit runs" |
 | Escape, `pointercancel`, lost capture, a move with no button | cancels (a provisional one is restored) | "after the cancel" loop |
 | Undo / Redo (keys, native menu) | only cancels the drag, like Escape; redo branch kept | "native Redo during an ⌥-drag", "native Undo during a carry" |
-| any other command (menu, key, button), other keys, paste, cut | refused | "commands and keys during a drag" |
+| any other command (menu, key, button, panel button), other keys, paste, cut | refused | "commands and keys during a drag", "panel Delete during a drag" |
+| the page of a pure drag (stroke, marquee) leaves its document | the drag is discarded | "heal / marquee on a page that a queued Delete Page removed" |
+| Escape on a marquee drawing | the drawing is discarded; the selected object stays | "Escape on a marquee keeps the selected object" |
 | the close prompt's Save (`save-and-close`) | cancels, then runs | "save-and-close during a drag" |
-| an external open (Finder, second instance, menu Open, files dropped) | waits; checked again when its tab would come forward | "an external open during a drag waits", "a document that finished loading during a stroke waits for it" |
+| an external open (Finder, second instance, menu Open, files dropped) | waits before loading and again when its tab would come forward; a password prompt waits too | "an external open during a drag waits", "a document that finished loading during a stroke waits for it", "the password prompt waits for a live stroke" |
 | quit while an external open is still queued | quit goes ahead; the queued open is dropped with the window | (by design; no test, quitting ends the run) |
 | a feature's `ctx.mutate` (e.g. OCR results arriving) | cancels (restored), then runs | "a feature edit during a drag" |
 | a feature's `ctx.addImageObject` / `ctx.editTextObject` | cancels (restored), then runs | "addImageObject during a drag" |
@@ -389,10 +433,10 @@ What happens when a second thing comes along (each row has a check in
 | while a dialog is open, this happens | rule | check |
 | --- | --- | --- |
 | a menu or key command | refused; Undo, Redo, Select All go to the focused field | "commands while a dialog is open", "menu Undo in a dialog field" |
-| Escape, Tab, ⇧Tab | close it / cycle inside it, wherever focus is | "Escape with focus on body", "Tab order inside the dialog" |
+| Escape, Tab, ⇧Tab | close it / the browser's order inside it, wrapping at the ends (a radio group counts once) | "Escape with focus on body", "Tab order inside the dialog", "Tab wraps to the checked radio" |
 | a click or focus on the app behind it | inert; a click on the backdrop cancels the dialog | "a tab click under a dialog" |
 | another dialog opens | the open one resolves as cancelled | "two prompts on screen", "Go to Page replacing New Signature" |
-| an external open | waits until it closes, also when the file finished loading meanwhile | "an external open under a dialog waits", "a document that finished loading under a dialog waits for it" |
+| an external open, its password prompt | waits until it closes, also when the file finished loading meanwhile | "an external open under a dialog waits", "a document that finished loading under a dialog waits for it", "the password prompt waits for an open dialog" |
 | a feature's `ctx.mutate` | goes ahead (the dialog stays) | "a feature edit under a dialog" |
 | the close prompt's Save (`save-and-close`) | runs | (same path as above) |
 
