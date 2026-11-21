@@ -671,9 +671,19 @@ export function atSourceScale(page, l) {
 }
 
 // ---------- text layout ----------
+// Text objects are laid out and drawn without kerning, and so is the editor
+// (CSS font-kerning: none): the editor's DOM kerns across spaces while canvas
+// text is shaped word by word, so with kerning the two never agree. A PDF's
+// own Tj text isn't kerned either.
+const kctx = makeCanvas(4, 4).getContext('2d');
+kctx.fontKerning = 'none';
+export function textWidth(text, style, size = style.size) {
+  kctx.font = cssFont(style, size * 10);
+  return kctx.measureText(text).width / 10;
+}
 const countSpaces = (s) => (s.match(/ /g) || []).length;
 export function runWidth(r) {
-  return measure(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
+  return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
 }
 
 export function primaryStyle(o) {
@@ -704,12 +714,20 @@ export function layoutText(o) {
       }
       return out;
     });
-    const line = { dx: ln.dx || 0, width: w, runs, baseline: y - top };
+    // a wrapped line's trailing spaces hang past the edge (CSS pre-wrap): they
+    // don't count for alignment
+    if (ln.soft) for (let i = runs.length - 1; i >= 0; i--) {
+      const r = runs[i], t = r.text.replace(/ +$/, '');
+      if (t.length < r.text.length) w = r.x + runWidth({ ...r, text: t });
+      if (t) break;
+    }
+    const line = { dx: ln.dx || 0, width: w, runs, baseline: y - top, ...(ln.soft ? { soft: true } : {}) };
     if (firstOff === null) firstOff = -top;
     y += bottom - top;
     return line;
   });
-  const contentW = Math.max(2, ...lines.map((l) => l.dx + l.width));
+  // a paragraph box (o.wrap) is as wide as its wrap width
+  const contentW = Math.max(2, o.wrap || 0, ...lines.map((l) => l.dx + l.width));
   const x = o.align === 'right' ? o.ax - contentW : o.align === 'center' ? o.ax - contentW / 2 : o.ax;
   for (const l of lines) {
     l.x = o.align === 'right' ? x + contentW - l.width : o.align === 'center' ? x + (contentW - l.width) / 2 : x + l.dx;
@@ -754,6 +772,7 @@ export function drawObject(ctx, o, scale, raw = false) {
       for (const r of ln.runs) {
         if (!r.text) continue;
         ctx.font = cssFont(r.style, r.style.size);
+        ctx.fontKerning = 'none';
         ctx.letterSpacing = `${r.style.spacing || 0}px`;
         ctx.wordSpacing = `${r.style.wordSpacing || 0}px`;
         ctx.fillStyle = r.style.color || '#000';

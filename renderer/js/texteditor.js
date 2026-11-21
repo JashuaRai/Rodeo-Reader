@@ -1,6 +1,6 @@
 // In-place rich text editor for text objects. Works in page units inside a
 // wrapper scaled by the zoom, so computed styles read back directly in units.
-import { layoutText, withBox, primaryStyle } from './render.js';
+import { layoutText, withBox, primaryStyle, renderPristine, objectBounds } from './render.js';
 import { quote } from './fonts.js';
 
 const rgbToHex = (s) => {
@@ -57,30 +57,39 @@ export function keepAnchor(obj, at) {
   return withBox({ ...obj, ax: obj.ax + at.x - now.x, y: obj.y + at.y - now.y });
 }
 
-export function parseEditor(root, fallbackStyle) {
+// The editor's content as lines of runs. One block (div) is one hard line,
+// or with `wrap` one paragraph, split here into the lines the browser wrapped
+// it into (soft lines; a wrapped line keeps its hanging break space). The
+// wrap is read from the glyph boxes: a new line starts where the next
+// character sits left of the previous one and at least half a line lower, in
+// the text's own frame (`angle`: its total turn on screen, degrees;
+// `pitch`: the line height in CSS px).
+export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitch = 0 } = {}) {
   const lines = [];
   let cur = null;
-  const newLine = (dx = 0, jw = 0, fromBlock = null) => {
+  const newLine = (dx = 0, jw = 0, fromBlock = null, rest = dx) => {
     // a block nested directly inside the block that just opened reuses its
     // still-empty line (sibling empty blocks are real blank lines)
     if (fromBlock && cur && cur.fromBlock === fromBlock.parentNode && !cur.runs.length) {
       cur.dx = dx;
+      cur.rest = rest;
       if (jw) cur.jw = jw;
       return;
     }
-    cur = { dx, runs: [] };
+    cur = { dx, runs: [], segs: [], rest };
     if (jw) cur.jw = jw;
     if (fromBlock) cur.fromBlock = fromBlock;
     lines.push(cur);
   };
   let afterBlock = false;
-  const addText = (text, el) => {
-    if (!cur || afterBlock) newLine(afterBlock ? 0 : 0);
+  const addText = (text, el, node, off) => {
+    if (!cur || afterBlock) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0);
     afterBlock = false;
     const style = readStyle(el);
     const last = cur.runs[cur.runs.length - 1];
     if (last && sameStyle(last.style, style)) last.text += text;
     else cur.runs.push({ text, style });
+    cur.segs.push({ node, off, len: text.length });
   };
   const isBlock = (n) => n.nodeType === 1 && /^(DIV|P|LI|H\d)$/.test(n.tagName);
   // nothing follows n in its block (Chromium wraps a blank line's <br> in a span)
@@ -92,17 +101,20 @@ export function parseEditor(root, fallbackStyle) {
     for (const ch of node.childNodes) {
       if (ch.nodeType === 3) {
         // a literal newline in the text is a line break
+        let off = 0;
         ch.textContent.split('\n').forEach((part, k) => {
-          if (k) newLine(cur?.dx || 0);
-          if (part) addText(part, parentEl);
+          if (k) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0);
+          if (part) addText(part, parentEl, ch, off);
+          off += part.length + 1;
         });
       } else if (ch.nodeType === 1) {
         if (ch.tagName === 'BR') {
           // a trailing <br> inside a line just keeps an empty line open
           const isLast = endsBlock(ch);
-          if (!isLast) newLine(cur?.dx || 0);
+          if (!isLast) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0);
         } else if (isBlock(ch)) {
-          newLine(parseFloat(ch.dataset.dx || '0') || 0, parseFloat(ch.dataset.jw || '0') || 0, ch);
+          const dx = parseFloat(ch.dataset.dx || '0') || 0;
+          newLine(dx, parseFloat(ch.dataset.jw || '0') || 0, ch, ch.dataset.rest != null ? parseFloat(ch.dataset.rest) || 0 : dx);
           afterBlock = false;
           walk(ch, ch);
           afterBlock = true; // text after a nested block starts a new line
@@ -112,18 +124,78 @@ export function parseEditor(root, fallbackStyle) {
   };
   walk(root, root);
   if (!lines.length) newLine(0);
+  const out = [];
   for (const ln of lines) {
-    delete ln.fromBlock;
-    ln.runs = ln.runs.filter((r) => r.text);
-    if (!ln.runs.length) ln.runs.push({ text: '', style: fallbackStyle || readStyle(root) });
+    const pieces = wrap ? visualLines(ln, angle, pitch) : [ln];
+    for (const pc of pieces) {
+      delete pc.fromBlock;
+      delete pc.segs;
+      if (!wrap) delete pc.rest;
+      pc.runs = pc.runs.filter((r) => r.text);
+      if (!pc.runs.length) pc.runs.push({ text: '', style: fallbackStyle || readStyle(root) });
+      out.push(pc);
+    }
   }
-  return lines;
+  return out;
 }
+
+// Cut one hard line at the browser's wraps.
+function visualLines(ln, angle, pitch) {
+  const cuts = [];
+  const a = (angle * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  const range = document.createRange();
+  let pos = 0, prev = null;
+  for (const s of ln.segs) {
+    for (let i = 0; i < s.len; i++) {
+      const c = s.node.data.charCodeAt(s.off + i);
+      if (c >= 0xdc00 && c <= 0xdfff) continue; // second half of a pair
+      range.setStart(s.node, s.off + i);
+      range.setEnd(s.node, s.off + i + (c >= 0xd800 && c <= 0xdbff ? 2 : 1));
+      const r = range.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      const p = { x: cx * cos + cy * sin, y: -cx * sin + cy * cos };
+      if (prev && p.x < prev.x && p.y - prev.y > 0.5 * pitch) cuts.push(pos + i);
+      prev = p;
+    }
+    pos += s.len;
+  }
+  if (!cuts.length) return [{ ...ln }];
+  const pieces = [];
+  let at = 0, k = 0, piece = { dx: ln.dx, rest: ln.rest, runs: [] };
+  if (ln.jw) piece.jw = ln.jw;
+  for (const r of ln.runs) {
+    let text = r.text;
+    while (k < cuts.length && cuts[k] < at + text.length) {
+      const n = cuts[k] - at;
+      if (n > 0) piece.runs.push({ text: text.slice(0, n), style: r.style });
+      piece.soft = true;
+      pieces.push(piece);
+      piece = { dx: ln.rest ?? ln.dx, runs: [] };
+      text = text.slice(n);
+      at += n;
+      k++;
+    }
+    if (text) piece.runs.push({ text, style: r.style });
+    at += text.length;
+  }
+  pieces.push(piece);
+  return pieces;
+}
+
+const intersects = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const lineRect = (ln) => {
+  if (!ln.angle) return { x: ln.x, y: ln.top, w: ln.w, h: ln.bottom - ln.top };
+  const c = Math.cos(ln.angle), s = Math.sin(ln.angle);
+  const pts = [[ln.x, ln.top], [ln.x + ln.w, ln.top], [ln.x, ln.bottom], [ln.x + ln.w, ln.bottom]].map(([u, v]) => [u * c - v * s, u * s + v * c]);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+};
 
 export class TextEditor {
   constructor(app) {
     this.app = app;
-    this.active = null; // {page, view, obj, wrap, el, startedNew}
+    this.active = null; // {page, view, obj, wrap, box, el, startedNew}
   }
 
   get isOpen() {
@@ -135,16 +207,32 @@ export class TextEditor {
     const wrap = document.createElement('div');
     wrap.className = 'editor-wrap';
     Object.assign(wrap.style, { position: 'absolute', left: 0, top: 0, width: page.width + 'px', height: page.height + 'px', transformOrigin: '0 0', pointerEvents: 'none' });
+    // the box carries the position and turn; the text and its side handles sit in it
+    const box = document.createElement('div');
+    box.className = 'text-box';
+    box.style.position = 'absolute';
     const el = document.createElement('div');
     el.className = 'text-editor';
     el.contentEditable = 'true';
     el.spellcheck = false;
-    el.style.pointerEvents = 'auto';
-    wrap.appendChild(el);
+    Object.assign(el.style, { pointerEvents: 'auto', position: 'relative' });
+    box.appendChild(el);
+    for (const side of ['w', 'e']) {
+      const h = document.createElement('div');
+      h.className = 'ed-h ' + side;
+      h.dataset.side = side;
+      h.title = 'Drag to change the paragraph width';
+      h.addEventListener('pointerdown', (e) => this.sideDrag(e, side));
+      box.appendChild(h);
+    }
+    wrap.appendChild(box);
     view.inner.appendChild(wrap);
-    this.active = { page, view, obj, wrap, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null };
+    // where the text was when it opened: what it covers there isn't new
+    const own = obj.w ? objectBounds(obj) : { x: obj.ax, y: obj.y, w: 0.1, h: 0.1 };
+    this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
     this.render(obj);
-    this.active.baseline = JSON.stringify(parseEditor(el, obj.style));
+    if (obj.wrap && !fresh) this.keepOriginalLines();
+    this.active.baseline = JSON.stringify(this.parse());
     el.addEventListener('paste', (e) => {
       // plain text only: pasted HTML would bring foreign fonts and layout
       e.preventDefault();
@@ -154,7 +242,10 @@ export class TextEditor {
     });
     this.updateZoom();
     view.hideObject(obj.id, true);
-    el.addEventListener('input', () => this.reposition());
+    el.addEventListener('input', () => {
+      this.reposition();
+      this.checkOverlapSoon();
+    });
     el.addEventListener('keydown', (e) => {
       // Escape/Enter while composing (IME) belong to the composition
       if (!(e.isComposing || e.keyCode === 229) && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
@@ -170,7 +261,40 @@ export class TextEditor {
     const sel = getSelection();
     sel.selectAllChildren(el);
     if (!fresh) this.caretToEnd();
+    // the page as it was, to see what grown text runs into
+    const a = this.active;
+    renderPristine(page, page.workScale).then((c) => this.active === a && ((a.pristine = c), this.checkOverlapSoon())).catch(() => {});
     this.app.renderPanel();
+  }
+
+  // The lines as the editor shows them now.
+  parse() {
+    const a = this.active;
+    return parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom });
+  }
+
+  // Opening a paragraph must not move its text: where the browser wraps a
+  // line differently from the original (a word that fits in our font but
+  // didn't in the PDF's), that line end becomes a hard one; a line that no
+  // longer fits widens the box.
+  keepOriginalLines() {
+    const a = this.active;
+    const text = (ln) => ln.runs.map((r) => r.text).join('');
+    for (let k = 0; k < 2 * a.obj.lines.length + 4; k++) {
+      const got = this.parse(), want = a.obj.lines;
+      const i = want.findIndex((ln, j) => text(ln) !== text(got[j] || { runs: [] }));
+      if (i < 0) break;
+      const g = text(got[i] || { runs: [] }), w = text(want[i]);
+      if (g.length > w.length && want[i].soft) {
+        const runs = [...want[i].runs], r = runs.at(-1);
+        runs[runs.length - 1] = { ...r, text: r.text.replace(/ $/, '') };
+        const { soft, jw, ...hard } = want[i];
+        const next = { ...want[i + 1], rest: want[i + 1].soft ? want[i + 2]?.dx ?? 0 : want[i + 1].dx || 0 };
+        a.obj = { ...a.obj, lines: want.map((ln, j) => (j === i ? { ...hard, runs } : j === i + 1 ? next : ln)) };
+      } else a.obj = { ...a.obj, wrap: a.obj.wrap + 0.25 * (want[i].runs[0]?.style.size || 10) };
+      this.render(a.obj);
+    }
+    a.original = JSON.stringify(a.obj.lines);
   }
 
   // At the end of the last line, inside it (an empty trailing line too): an
@@ -196,20 +320,39 @@ export class TextEditor {
   render(obj) {
     const { el } = this.active;
     const prim = primaryStyle(obj);
+    const just = obj.align === 'justify', left = just || obj.align === 'left';
     el.style.cssText += ';' + styleCss(prim);
     el.style.lineHeight = obj.lineHeight + 'px';
     el.style.textAlign = obj.align;
+    el.style.textAlignLast = just ? 'left' : '';
+    el.style.whiteSpace = obj.wrap ? 'pre-wrap' : '';
+    el.style.overflowWrap = obj.wrap ? 'break-word' : '';
     el.style.filter = obj.softness > 0 ? `blur(${obj.softness}px)` : '';
     el.innerHTML = '';
+    // wrapped: one block per paragraph (a run of soft lines and the line ending it)
+    const blocks = [];
     for (const ln of obj.lines) {
+      const b = blocks.at(-1);
+      if (obj.wrap && b?.open) {
+        b.runs.push(...ln.runs);
+        b.open = !!ln.soft;
+      } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, runs: [...ln.runs], open: !!ln.soft });
+    }
+    for (const b of blocks) {
       const d = document.createElement('div');
-      d.dataset.dx = ln.dx || 0;
-      if (ln.jw) d.dataset.jw = ln.jw;
-      if (obj.align === 'left' && ln.dx) d.style.paddingLeft = ln.dx + 'px';
-      for (const r of ln.runs) {
+      d.dataset.dx = b.dx;
+      if (obj.wrap) {
+        d.dataset.rest = b.rest;
+        if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });
+      } else {
+        if (b.jw) d.dataset.jw = b.jw;
+        if (left && b.dx) d.style.paddingLeft = b.dx + 'px';
+      }
+      for (const r of b.runs) {
         if (!r.text) continue;
         const s = document.createElement('span');
-        s.style.cssText = styleCss(r.style);
+        // justified: the browser stretches the spaces itself
+        s.style.cssText = styleCss(just && obj.wrap ? { ...r.style, wordSpacing: 0 } : r.style);
         s.textContent = r.text;
         d.appendChild(s);
       }
@@ -223,24 +366,118 @@ export class TextEditor {
   reposition() {
     const a = this.active;
     if (!a) return;
-    const { el, obj, page } = a;
+    const { box, el, obj, page } = a;
     const lay = layoutText(obj);
     // rotated: turn about the anchor, placed where the text's anchor is
     const ax = a.anchor ? a.anchor.x : obj.ax;
-    el.style.top = (a.anchor ? a.anchor.y - lay.baseOff : obj.y) + 'px';
-    el.style.left = el.style.right = '';
-    el.style.transform = obj.rot ? `rotate(${obj.rot}deg)` : '';
-    el.style.transformOrigin = a.anchor ? `${obj.align === 'right' ? '100%' : obj.align === 'center' ? '50%' : '0'} ${lay.baseOff}px` : '';
-    if (obj.align === 'right') el.style.right = page.width - ax + 'px';
+    box.style.top = (a.anchor ? a.anchor.y - lay.baseOff : obj.y) + 'px';
+    box.style.left = box.style.right = '';
+    box.style.transform = obj.rot ? `rotate(${obj.rot}deg)` : '';
+    box.style.transformOrigin = a.anchor ? `${obj.align === 'right' ? '100%' : obj.align === 'center' ? '50%' : '0'} ${lay.baseOff}px` : '';
+    if (obj.align === 'right') box.style.right = page.width - ax + 'px';
     else if (obj.align === 'center') {
-      el.style.left = ax + 'px';
-      el.style.transform = `translateX(-50%)` + (obj.rot ? ` rotate(${obj.rot}deg)` : '');
-    } else el.style.left = ax + 'px';
+      box.style.left = ax + 'px';
+      box.style.transform = `translateX(-50%)` + (obj.rot ? ` rotate(${obj.rot}deg)` : '');
+    } else box.style.left = ax + 'px';
+    el.style.width = obj.wrap ? obj.wrap + 'px' : '';
     el.style.minHeight = lay.h + 'px';
   }
 
+  // Dragging a side handle sets the wrap width; the other side stays put.
+  sideDrag(e, side) {
+    e.preventDefault();
+    e.stopPropagation();
+    const a = this.active;
+    if (!a || e.button !== 0) return;
+    const h = e.currentTarget;
+    h.setPointerCapture(e.pointerId);
+    const o0 = a.obj, W0 = o0.wrap || a.el.offsetWidth;
+    const L0 = o0.align === 'right' ? o0.ax - W0 : o0.align === 'center' ? o0.ax - W0 / 2 : o0.ax, R0 = L0 + W0;
+    const r = ((o0.rot || 0) * Math.PI) / 180, anchor0 = a.anchor;
+    const size = primaryStyle(o0).size || 10, minW = 2 * size;
+    // the pointer along the text's baseline, in the units of ax
+    const frameX = (u) => (anchor0 ? o0.ax + (u.x - anchor0.x) * Math.cos(r) + (u.y - anchor0.y) * Math.sin(r) : u.x);
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (this.active !== a) return end();
+      const x = frameX(a.view.toUnits(ev.clientX, ev.clientY));
+      const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
+      const ax = o0.align === 'right' ? R : o0.align === 'center' ? (L + R) / 2 : L;
+      if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
+      const fresh = !a.obj.wrap;
+      a.obj = { ...a.obj, ax, wrap: R - L };
+      a.dirtyProps = true;
+      if (fresh) this.render({ ...a.obj, lines: this.parse() });
+      else this.reposition();
+      this.checkOverlapSoon();
+    };
+    const end = () => {
+      h.removeEventListener('pointermove', move);
+      h.removeEventListener('pointerup', end);
+      h.removeEventListener('pointercancel', end);
+      h.removeEventListener('lostpointercapture', end);
+    };
+    h.addEventListener('pointermove', move);
+    h.addEventListener('pointerup', end);
+    h.addEventListener('pointercancel', end);
+    h.addEventListener('lostpointercapture', end);
+  }
+
+  // A soft tint on the box while the text covers other page content (text,
+  // objects, ink) it didn't cover when it opened. Once per frame.
+  checkOverlapSoon() {
+    const a = this.active;
+    if (!a || a.overlapQueued) return;
+    a.overlapQueued = true;
+    requestAnimationFrame(() => {
+      a.overlapQueued = false;
+      if (this.active === a) a.el.classList.toggle('overlap', this.overlaps());
+    });
+  }
+
+  overlaps() {
+    const a = this.active, { page, view } = a;
+    const br = a.el.getBoundingClientRect();
+    const pts = [[br.left, br.top], [br.right, br.top], [br.left, br.bottom], [br.right, br.bottom]].map(([x, y]) => view.toUnits(x, y));
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const box = { x: Math.min(...xs) + 0.5, y: Math.min(...ys) + 0.5, w: Math.max(...xs) - Math.min(...xs) - 1, h: Math.max(...ys) - Math.min(...ys) - 1 };
+    const own = a.own;
+    const fresh = (r) => intersects(r, box) && !intersects(r, own);
+    for (const o of page.objects) if (o.id !== a.obj.id && o.w && fresh(objectBounds(o))) return true;
+    for (const ln of page._textModel?.lines || []) if (fresh(lineRect(ln)) && !page.layers.some((l) => l.srcLines?.includes(ln.id))) return true;
+    // ink outside where the text was, and outside earlier erase patches
+    const c = a.pristine;
+    if (!c) return false;
+    const s = c.width / page.width;
+    const strips = [
+      { x: box.x, y: box.y, w: box.w, h: own.y - box.y },
+      { x: box.x, y: own.y + own.h, w: box.w, h: box.y + box.h - own.y - own.h },
+      { x: box.x, y: Math.max(box.y, own.y), w: own.x - box.x, h: Math.min(box.y + box.h, own.y + own.h) - Math.max(box.y, own.y) },
+      { x: own.x + own.w, y: Math.max(box.y, own.y), w: box.x + box.w - own.x - own.w, h: Math.min(box.y + box.h, own.y + own.h) - Math.max(box.y, own.y) },
+    ];
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const patches = page.layers.filter((l) => l.kind === 'patch');
+    for (const st of strips) {
+      const x0 = Math.max(0, Math.floor(st.x * s)), y0 = Math.max(0, Math.floor(st.y * s));
+      const x1 = Math.min(c.width, Math.ceil((st.x + st.w) * s)), y1 = Math.min(c.height, Math.ceil((st.y + st.h) * s));
+      if (x1 <= x0 || y1 <= y0) continue;
+      const d = g.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+      let n = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = ((y - y0) * (x1 - x0) + (x - x0)) * 4;
+        if (d[i] + d[i + 1] + d[i + 2] > 480) continue;
+        const ux = (x + 0.5) / s, uy = (y + 0.5) / s;
+        if (patches.some((l) => ux >= l.x && ux <= l.x + l.w && uy >= l.y && uy <= l.y + l.h)) continue;
+        if (++n >= 4) return true;
+      }
+    }
+    return false;
+  }
+
   updateZoom() {
-    if (this.active) this.active.wrap.style.transform = `scale(${this.app.zoom})`;
+    if (!this.active) return;
+    this.active.wrap.style.transform = `scale(${this.app.zoom})`;
+    this.active.wrap.style.setProperty('--iz', 1 / this.app.zoom); // handles keep their screen size
   }
 
   hasSelection() {
@@ -269,7 +506,7 @@ export class TextEditor {
         }
       }
     } else {
-      const lines = parseEditor(a.el);
+      const lines = this.parse();
       for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch);
       a.obj = { ...a.obj, lines };
       if (patch.size && !patch.keepLineHeight) {
@@ -280,18 +517,20 @@ export class TextEditor {
       this.render(a.obj);
     }
     a.el.focus();
+    this.checkOverlapSoon();
   }
 
   setObjProps(props) {
     const a = this.active;
     if (!a) return;
     a.dirtyProps = true;
-    const lines = parseEditor(a.el, a.obj.style);
+    const lines = this.parse();
     let obj = { ...a.obj, lines, ...props };
     if (props.align && props.align !== a.obj.align) {
       const lay = layoutText({ ...a.obj, lines });
       obj.ax = props.align === 'right' ? lay.x + lay.w : props.align === 'center' ? lay.x + lay.w / 2 : lay.x;
-      obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
+      // a paragraph keeps its indents (they apply when it's left or justified)
+      if (!obj.wrap) obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
       if (a.anchor) {
         // the anchor moves along the rotated baseline to the new edge
         const d = obj.ax - a.obj.ax, r = ((obj.rot || 0) * Math.PI) / 180;
@@ -300,6 +539,7 @@ export class TextEditor {
     }
     a.obj = obj;
     this.render(obj);
+    this.checkOverlapSoon();
   }
 
   currentStyle() {
@@ -317,7 +557,9 @@ export class TextEditor {
     if (!a) return null;
     let obj = a.obj;
     if (commit) {
-      const lines = parseEditor(a.el, a.obj.style);
+      let lines = this.parse();
+      // a justified paragraph's wrapped lines are stretched to the box
+      if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
       obj = withBox({ ...a.obj, lines });
       if (a.anchor) obj = keepAnchor(obj, a.anchor);
     }

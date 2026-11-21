@@ -2,7 +2,7 @@
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, editPage, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
-import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle } from './render.js';
+import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
 import { keepAnchor } from './texteditor.js';
@@ -351,7 +351,25 @@ function compatible(a, b) {
   return leftOk || rightOk || centerOk;
 }
 
+// A list item's own marker ("2.", "a)", "•") split off by the column finder
+// sits just left of the item's first line: the item starts a new block, or
+// editing the item above would move this one away from its marker.
+const MARKER = /^(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])$/;
+function markedLines(lines) {
+  const out = new Set();
+  for (const m of lines) {
+    if (!MARKER.test(m.text.trim())) continue;
+    for (const b of lines) {
+      if (b === m || b.angle !== m.angle || Math.abs(b.baseline - m.baseline) > 0.3 * b.size) continue;
+      const gap = b.x - (m.x + m.w);
+      if (gap > -0.1 * b.size && gap < 3 * b.size) out.add(b);
+    }
+  }
+  return out;
+}
+
 function groupBlocks(lines) {
+  const marked = markedLines(lines);
   const sorted = [...lines].sort((a, b) => a.baseline - b.baseline || a.x - b.x);
   const next = new Map(), prev = new Map();
   for (let i = 0; i < sorted.length; i++) {
@@ -379,7 +397,7 @@ function groupBlocks(lines) {
     const minGap = Math.min(...gaps);
     let cur = [chain[0]];
     for (let i = 1; i < chain.length; i++) {
-      if (gaps[i - 1] > minGap * 1.3) {
+      if (gaps[i - 1] > minGap * 1.3 || marked.has(chain[i])) {
         blocks.push({ lines: cur });
         cur = [];
       }
@@ -479,7 +497,7 @@ function snapRect(x, y, w, h, ws, W, H) {
 }
 
 function spacingFor(text, style, targetW, justified = false) {
-  const measured = measure(text, style);
+  const measured = textWidth(text, style); // as runWidth lays it out
   const extra = targetW - measured;
   const n = [...text].length;
   const spaces = (text.match(/ /g) || []).length;
@@ -1240,7 +1258,7 @@ export async function buildTextEdit(page, lines) {
     for (const ln of lines.slice(0, -1)) {
       let nat = 0, sp = 0;
       for (const r of ln.runs) {
-        nat += measure(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
+        nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
         sp += (r.text.match(/ /g) || []).length;
       }
       if (sp) ratios.push((ln.w - nat) / sp / ln.size);
@@ -1267,7 +1285,7 @@ export async function buildTextEdit(page, lines) {
     id: uid(),
     ax,
     y: 0,
-    align,
+    align: justified ? 'justify' : align,
     lineHeight: L,
     lines: outLines.map((o, i) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs, ...(justified && i < outLines.length - 1 ? { jw: o.ln.w } : {}) })),
     style: outLines[0].runs[0].style,
@@ -1279,6 +1297,7 @@ export async function buildTextEdit(page, lines) {
     opacity: 1,
     matched: true,
   };
+  obj = paragraphize(obj);
   const lay = layoutText(obj);
   obj.y = baselines[0] - lay.baseOff;
   // laid out in the text's frame: turn it back and pin its anchor in place
@@ -1306,17 +1325,116 @@ export function newTextObject(ux, uy, style) {
   return withBox(obj);
 }
 
-// Re-solve word spacing so edited justified lines keep their original width.
+// Width of runs without their trailing spaces (which hang at a wrap).
+function trimmedWidth(runs) {
+  let w = 0, end = 0;
+  for (const r of runs) {
+    const t = r.text.replace(/ +$/, '');
+    if (t) end = w + runWidth({ ...r, text: t });
+    w += runWidth(r);
+  }
+  return end;
+}
+
+// Re-solve word spacing so edited justified lines keep their original width
+// (a paragraph's wrapped lines: its wrap width, the way CSS justifies them in
+// the editor, trailing spaces left out).
 export function rejustify(obj) {
   const lines = obj.lines.map((ln) => {
     if (!ln.jw) return ln;
     const runs = ln.runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: 0 } }));
-    const natural = runs.reduce((w, r) => w + measure(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length, 0);
-    const spaces = runs.reduce((n, r) => n + (r.text.match(/ /g) || []).length, 0);
+    const natural = trimmedWidth(runs);
+    const spaces = (runs.map((r) => r.text).join('').replace(/ +$/, '').match(/ /g) || []).length;
     const size = runs[0]?.style.size || 10;
     const ws = spaces ? (ln.jw - natural) / spaces : 0;
-    if (!spaces || ws < -0.12 * size || ws > 1.2 * size) return { ...ln, runs };
+    if (!spaces || ws < -0.12 * size || (!obj.wrap && ws > 1.2 * size)) return { ...ln, runs };
     return { ...ln, runs: runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: ws } })) };
   });
   return { ...obj, lines };
+}
+
+// ---------- paragraphs ----------
+// Which line ends of a block are wraps (soft) and which are real ends (hard):
+// a break is a wrap only if the next line's first word would not have fit at
+// the end of this line within the column, the next line is no list item,
+// keeps the paragraph's left edge, and this line doesn't end a sentence well
+// short of the edge. Wrapped lines keep their break space (it hangs, as in
+// CSS pre-wrap) and the object gets the column as its wrap width. A block
+// with no wraps stays a set of fixed lines (an address, a cell).
+const LIST_START = /^\s*(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])\s/;
+const lineText = (ln) => ln.runs.map((r) => r.text).join('');
+export function paragraphize(obj) {
+  let L = obj.lines;
+  if (L.length < 2) return obj;
+  const just = obj.align === 'justify', left = just || obj.align === 'left';
+  if (just) {
+    // our font next to the PDF's, from the unstretched last line: as letter
+    // spacing on every line, so words wrap where they did (the rest of each
+    // line's width is the justification)
+    const last = L.at(-1), chars = lineText(last).trim().length;
+    const bare = last.runs.map((r) => ({ ...r, style: { ...r.style, spacing: 0, wordSpacing: 0 } }));
+    const size0 = last.runs[0]?.style.size || 10;
+    let sp = chars >= 15 ? (trimmedWidth(last.runs) - trimmedWidth(bare)) / chars : 0;
+    if (Math.abs(sp) > 0.08 * size0) sp = 0;
+    L = L.map((ln) => ({ ...ln, runs: ln.runs.map((r) => ({ ...r, style: { ...r.style, spacing: sp, wordSpacing: 0 } })) }));
+  }
+  const plain = (r) => (just ? { ...r, style: { ...r.style, wordSpacing: 0 } } : r);
+  const nat = L.map((ln) => trimmedWidth(ln.runs.map(plain)));
+  const dx = L.map((ln) => (left ? ln.dx || 0 : 0));
+  const size = Math.max(...L.flatMap((ln) => ln.runs.map((r) => r.style.size || 0)));
+  // the column: its widest line as drawn (justified lines are stretched to it)
+  const W = Math.max(...obj.lines.map((ln, i) => dx[i] + trimmedWidth(ln.runs))) + 0.1;
+  // Nothing fits after the widest line, so its "didn't fit" says nothing. A
+  // narrower line that didn't take the next word says the block is wrapped
+  // text (or it's justified); without that, only a continuing sentence (the
+  // next line starts lowercase, or this one ends with a comma or hyphen) is
+  // a wrap after a wide line: an address block's lines stay lines.
+  const full = (i) => dx[i] + nat[i] > 0.97 * W;
+  const fits = (i) => {
+    const t0 = lineText(L[i]), last = L[i].runs.at(-1);
+    let fw = 0; // the next line's first word, across runs
+    for (const r of L[i + 1].runs) {
+      const m = r.text.match(/^\S*/)[0];
+      fw += runWidth(plain({ ...r, text: m }));
+      if (m.length < r.text.length) break;
+    }
+    const sp = /[-\s]$/.test(t0) ? 0 : runWidth(plain({ ...last, text: ' ' }));
+    return dx[i] + nat[i] + sp + fw <= W;
+  };
+  let evidence = just;
+  for (let i = 0; i + 1 < L.length && !evidence; i++) if (!full(i) && !fits(i) && lineText(L[i]).trim() && lineText(L[i + 1]).trim()) evidence = true;
+  const soft = [];
+  let start = 0; // first line of the current paragraph
+  for (let i = 0; i + 1 < L.length; i++) {
+    const t0 = lineText(L[i]), t1 = lineText(L[i + 1]);
+    let ok = !!t0.trim() && !!t1.trim() && !LIST_START.test(t1);
+    // the paragraph's other lines share one left edge (the first may differ)
+    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[i]) > 0.5 * size) ok = false;
+    if (ok) {
+      if (fits(i)) ok = false; // it would have fit: a real line end
+      else if (/[.!?:;]["'”’)\]]?$/.test(t0) && dx[i] + nat[i] < 0.8 * W) ok = false;
+      else if (!evidence && full(i) && !(/^[a-z]/.test(t1) || /[,-]$/.test(t0.trim()))) ok = false;
+    }
+    soft.push(ok);
+    if (!ok) start = i + 1;
+  }
+  if (!soft.some(Boolean)) return obj;
+  // each paragraph's wrapped lines start at `rest` (hanging or first-line indents)
+  const firsts = [];
+  for (let i = 0; i < L.length; i++) if (!i || !soft[i - 1]) firsts.push(i);
+  const pairs = firsts.filter((s) => soft[s]).map((s) => [dx[s], dx[s + 1]]);
+  const lines = L.map((ln, i) => {
+    const out = { ...ln };
+    if (soft[i]) {
+      out.soft = true;
+      const runs = [...ln.runs], r = runs.at(-1);
+      if (!/[-\s]$/.test(lineText(ln))) runs[runs.length - 1] = { ...r, text: r.text + ' ' };
+      out.runs = runs;
+    }
+    delete out.jw;
+    if (just && soft[i]) out.jw = W - dx[i];
+    if (left && firsts.includes(i)) out.rest = soft[i] ? dx[i + 1] : (pairs.find((p) => Math.abs(p[0] - dx[i]) < 0.5 * size)?.[1] ?? dx[i]);
+    return out;
+  });
+  return { ...obj, lines, wrap: W };
 }

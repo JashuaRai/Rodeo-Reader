@@ -1,0 +1,124 @@
+import { PDFDocument } from 'pdf-lib';
+import { readFileSync } from 'node:fs';
+// Helpers for the paragraph-editing scenarios (p210-p239). Not a scenario itself.
+export const assert = (c, m) => { if (!c) throw new Error(m); };
+export const FIX = 'test/fixtures/text_reflow.pdf';
+
+// The fixture's truth (lines as drawn, PDF coordinates), from its Subject.
+export const truth = async () => JSON.parse((await PDFDocument.load(readFileSync(new URL('../../' + FIX, import.meta.url)), { updateMetadata: false })).getSubject());
+
+// The open editor: its lines as shown (text, soft), wrap width, align.
+export const shown = (t) => t.eval(() => {
+  const ed = window.__ls.editor, a = ed.active;
+  if (!a) return null;
+  return { wrap: a.obj.wrap, align: a.obj.align, lines: ed.parse().map((l) => ({ text: l.runs.map((r) => r.text).join(''), soft: !!l.soft, dx: l.dx || 0 })), blocks: a.el.children.length, overlap: a.el.classList.contains('overlap') };
+});
+
+// Put the caret in the editor: `at` characters into the first occurrence of `str`.
+export const caret = (t, str, at = 0) => t.eval(([str, at]) => {
+  const ed = document.querySelector('.text-editor');
+  const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = w.nextNode())) {
+    const i = n.data.indexOf(str);
+    if (i >= 0) {
+      ed.focus();
+      getSelection().collapse(n, i + at);
+      return true;
+    }
+  }
+  return false;
+}, [str, at]);
+
+// Select `str` in the editor (it may span text nodes), or the caret `at` into it.
+export const select = (t, str, at = null) => t.eval(([str, at]) => {
+  const ed = document.querySelector('.text-editor');
+  const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), nodes = [];
+  let n, all = '';
+  while ((n = w.nextNode())) nodes.push([n, all.length]), (all += n.data);
+  const i = all.indexOf(str);
+  if (i < 0) return false;
+  const pos = (k) => { const [node, o] = nodes.findLast(([, o]) => o <= k); return [node, k - o]; };
+  ed.focus();
+  const sel = getSelection();
+  if (at !== null) sel.collapse(...pos(i + at));
+  else sel.setBaseAndExtent(...pos(i), ...pos(i + str.length));
+  return true;
+}, [str, at]);
+
+// Glyph-box centers (page units) of every visible character: in the editor
+// as the browser lays it out, and for a committed object through layoutText.
+export const editorGlyphs = (t) => t.eval(() => {
+  const a = window.__ls.editor.active, out = [];
+  const w = document.createTreeWalker(a.el, NodeFilter.SHOW_TEXT), r = document.createRange();
+  let n;
+  while ((n = w.nextNode())) for (let i = 0; i < n.data.length; i++) {
+    if (!n.data[i].trim()) continue;
+    r.setStart(n, i);
+    r.setEnd(n, i + 1);
+    const b = r.getBoundingClientRect();
+    const p = a.view.toUnits((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+    out.push({ ch: n.data[i], x: p.x, y: p.y });
+  }
+  return out;
+});
+export const objectGlyphs = (t, page, id) => t.eval(async ([page, id]) => {
+  const { layoutText, textWidth: measure } = await import('./js/render.js');
+  const { fontMetrics } = await import('./js/fonts.js');
+  const o = window.__ls.doc.pages[page].objects.find((x) => x.id === id);
+  if (!o) return null;
+  const lay = layoutText(o), out = [];
+  const a = ((o.rot || 0) * Math.PI) / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const turn = (x, y) => ({ x: cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), y: cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) });
+  for (const ln of lay.lines) for (const r of ln.runs) {
+    const st = r.style, m = fontMetrics(st), ch = [...r.text];
+    // pen positions as the shaper places them (a kerning pair narrows its first glyph's box)
+    let extra = 0;
+    const pen = ch.map((c, k) => {
+      const p = measure(ch.slice(0, k + 1).join(''), st) - measure(c, st) + extra;
+      extra += (st.spacing || 0) + (c === ' ' ? st.wordSpacing || 0 : 0);
+      return p;
+    });
+    pen.push(measure(r.text, st) + extra);
+    ch.forEach((c, k) => {
+      if (c.trim()) out.push({ ch: c, ...turn(ln.x + r.x + (pen[k] + pen[k + 1]) / 2, ln.baseline + (m.descent - m.ascent) / 2) });
+    });
+  }
+  return out;
+}, [page, id]);
+
+// Same characters in the same places (within tol page units).
+export function sameGlyphs(a, b, tol, what) {
+  assert(a && b && a.length === b.length, `${what}: ${a?.length} glyphs in the editor, ${b?.length} committed`);
+  // the browser's inline box and the canvas font box can differ by a constant
+  // (ascent tables): positions are compared after that one offset
+  const med = (v) => [...v].sort((p, q) => p - q)[v.length >> 1];
+  const ox = med(a.map((g, i) => g.x - b[i].x)), oy = med(a.map((g, i) => g.y - b[i].y));
+  assert(Math.hypot(ox, oy) < 1, `${what}: everything moved by ${ox.toFixed(2)}, ${oy.toFixed(2)}`);
+  let worst = 0, at = -1;
+  a.forEach((g, i) => {
+    assert(g.ch === b[i].ch, `${what}: glyph ${i} is ${JSON.stringify(g.ch)} in the editor, ${JSON.stringify(b[i].ch)} committed`);
+    const d = Math.hypot(g.x - b[i].x - ox, g.y - b[i].y - oy);
+    if (d > worst) (worst = d), (at = i);
+  });
+  assert(worst <= tol, `${what}: glyph ${at} (${JSON.stringify(a[at]?.ch)}) is ${worst.toFixed(2)} units from where the editor showed it`);
+  return worst;
+}
+
+// Commit with Escape and check the committed object lays out exactly as the editor showed it.
+export async function commitSame(t, page, what, tol = 0.35) {
+  const id = await t.eval(() => window.__ls.editor.active.obj.id);
+  const g = await editorGlyphs(t);
+  await t.key('Escape');
+  const c = await objectGlyphs(t, page, id);
+  const worst = sameGlyphs(g, c, tol, what);
+  return { id, worst };
+}
+
+export const objLines = (t, page, id) => t.eval(([page, id]) => {
+  const o = window.__ls.doc.pages[page].objects.find((x) => x.id === id);
+  return o && { wrap: o.wrap, align: o.align, lines: o.lines.map((l) => ({ text: l.runs.map((r) => r.text).join(''), soft: !!l.soft, dx: l.dx || 0, rest: l.rest })) };
+}, [page, id]);
+
+// Scroll a page into view (page units y near the middle of the window).
+export const scrollTo = (t, page, y = 0) => t.eval(([p, y]) => { const c = window.__ls.toClient(p, 0, y); document.getElementById('viewport').scrollBy(0, c.y - 400); }, [page, y]);
