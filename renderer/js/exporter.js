@@ -2620,6 +2620,43 @@ function mayHaveRaster(out, pg) {
   }
 }
 
+// An overlay picture as an image XObject: through PNG when it is opaque;
+// with transparency, as RGB plus a soft mask, the colour under transparent
+// pixels carried 2 px out from the opaque ones (a canvas keeps black there,
+// and viewers that smooth the image and its mask apart, Poppler among them,
+// would darken the edges with it).
+async function embedOverlay(out, canvas) {
+  const w = canvas.width, h = canvas.height;
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  let clear = false;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { clear = true; break; }
+  if (!clear) return (await out.embedPng(await canvasBytes(canvas))).ref;
+  const rgb = new Uint8Array(w * h * 3), a = new Uint8Array(w * h);
+  let known = new Uint8Array(w * h);
+  for (let p = 0; p < w * h; p++) {
+    a[p] = d[p * 4 + 3];
+    if (a[p]) (known[p] = 1), rgb.set(d.subarray(p * 4, p * 4 + 3), p * 3);
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const next = known.slice();
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (known[p]) continue;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy, q = Y * w + X;
+        if (X < 0 || Y < 0 || X >= w || Y >= h || !known[q]) continue;
+        r += rgb[q * 3], g += rgb[q * 3 + 1], b += rgb[q * 3 + 2], n++;
+      }
+      if (n) rgb.set([r / n, g / n, b / n], p * 3), (next[p] = 1);
+    }
+    known = next;
+  }
+  const ctx = out.context;
+  const mask = ctx.register(ctx.flateStream(a, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceGray', BitsPerComponent: 8 }));
+  return ctx.register(ctx.flateStream(rgb, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, SMask: mask }));
+}
+
 // The page's edits in stacking order, in one content stream: real text as its
 // operators (unless one of its fonts failed), everything else as images, and
 // an invisible Helvetica text layer over text drawn as a picture.
@@ -2630,8 +2667,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
     const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
-    const emb = await out.embedPng(await canvasBytes(canvas));
-    const name = String(pg.node.newXObject('LsImg', emb.ref));
+    const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
     // size from transformed corners too, so /UserUnit and rotation scale right
     const [px, py] = toPdf(r.x, r.y + r.h);
     const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
