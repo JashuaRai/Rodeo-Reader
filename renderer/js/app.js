@@ -533,7 +533,8 @@ async function pumpRender() {
   try {
     for (let v; (v = nextRender()); ) {
       // a render that never answers (its file closed) mustn't stall every other page
-      await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => setTimeout(r, 15000))]).catch(fail);
+      // (a render pdf.js cancelled, its file closing or its view torn down, is no error; integ)
+      await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => setTimeout(r, 15000))]).catch((e) => e?.name === 'RenderingCancelledException' || fail(e));
     }
   } finally {
     renderBusy = false;
