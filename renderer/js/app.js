@@ -129,25 +129,28 @@ class PageView {
   }
   get W() { return this.page.width * app.zoom; }
   get H() { return this.page.height * app.zoom; }
-  // box size only (cheap, every page); the layers too when mounted
+  // box size only (cheap, every page); the layers too when mounted. True when
+  // the box changed size.
   layout() {
     const r = this.page.userRotation, W = this.W, H = this.H;
     const swap = r % 180 !== 0;
     const size = `${swap ? H : W}x${swap ? W : H}`;
     this.bw = swap ? H : W;
     this.bh = swap ? W : H;
-    if (size !== this.size) {
+    const resized = size !== this.size;
+    if (resized) {
       this.size = size;
       this.el.style.width = (swap ? H : W) + 'px';
       this.el.style.height = (swap ? W : H) + 'px';
     }
-    if (!this.mounted) return;
+    if (!this.mounted) return resized;
     this.inner.style.width = W + 'px';
     this.inner.style.height = H + 'px';
     this.inner.style.transform = { 0: '', 90: `translate(${H}px,0) rotate(90deg)`, 180: `translate(${W}px,${H}px) rotate(180deg)`, 270: `translate(0,${W}px) rotate(270deg)` }[r];
     this.positionObjects();
     this.drawHandles();
     this.drawOverlay();
+    return resized;
   }
   mount() {
     if (this.mounted) return;
@@ -646,9 +649,12 @@ function refresh(page) {
 // doc.pages, boxes follow rotations, and the views on screen recompose.
 function refreshAll() {
   buildViews();
-  for (const v of app.views.values()) v.layout();
-  for (const p of app.doc.pages) sizeThumb(thumbOf(p));
-  sizeChunks();
+  let resized = false;
+  for (const v of app.views.values()) resized = v.layout() || resized;
+  if (resized) {
+    for (const p of app.doc.pages) sizeThumb(thumbOf(p));
+    sizeChunks();
+  }
   for (const v of shown) {
     v.compose();
     v.syncObjects();
@@ -945,9 +951,18 @@ function zoomFit() {
   setZoom(fitZoom(), null, true);
   if (app.current) scrollToPage(app.current, false);
 }
+// The page view under a client point: by geometry among the views on screen
+// (inside the viewport's client area). A hit test (elementFromPoint) costs
+// ~4x more per pointer event on a 600-page document than on a 5-page one.
 function viewFromPoint(x, y) {
-  const e = document.elementFromPoint(x, y)?.closest?.('.page');
-  return e?._view || null;
+  const r = viewport.getBoundingClientRect();
+  const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
+  if (x < left || y < top || x >= left + viewport.clientWidth || y >= top + viewport.clientHeight) return null;
+  for (const v of shown) {
+    const b = v.el.getBoundingClientRect();
+    if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) return v;
+  }
+  return null;
 }
 // Smooth only for short hops: a smooth scroll across 900 pages would mount and
 // render every page on the way.
