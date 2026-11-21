@@ -194,9 +194,10 @@ async function flatTextLayer(out, st, pg, page) {
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
+  const carry = prev ? { end: prev.slice(0, 2), dir: prev.slice(2) } : {};
   for (const o of texts) {
     await st.breathe();
-    ops += textLayer(page, o, toPdf, font, name, await showingChars(page, o));
+    ops += textLayer(page, o, toPdf, font, name, await showingChars(page, o), carry);
   }
   addContent(out, pg, 'q\n' + ops + 'Q\n');
   return { pg, words };
@@ -2039,8 +2040,10 @@ function ocName(out, pg, ref) {
 // glyphless font (glyphless.js: any Unicode text), so Find, copy and
 // pdftotext see what the page shows.
 // `keep` (showingChars): only these characters, each stretch where the page
-// shows it.
-function textLayer(page, o, toPdf, font, fontName, keep = null) {
+// shows it. `carry` (shared by the calls for one page): the last word
+// written, so a space goes between it and the next object's first word when
+// that one goes on along its baseline.
+function textLayer(page, o, toPdf, font, fontName, keep = null, carry = {}) {
   if (o.kind !== 'text') return '';
   const lay = layoutText(o);
   const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
@@ -2058,17 +2061,21 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
   };
   // each word (each stretch of kept characters of it) on its own, from where
   // the layout puts its first character to where its last one ends (without
-  // the letter spacing after it): its place on the page, whatever the
-  // glyphless font's own advances; a right-to-left run is written whole
-  // (the space between two words of a line, over the gap, whenever only
-  // whitespace stands between them, in whichever runs: extractors see a
-  // real space, however wide the gap)
+  // the letter spacing after it), whatever the glyphless font's own
+  // advances; a right-to-left run is written whole. The space between two
+  // words of a line goes over the gap whenever only whitespace stands
+  // between them, in whichever runs: extractors see a real space, however
+  // wide the gap. Poppler ignores spaces and breaks words by their gap alone
+  // (over 0.2 of the larger size: a 22 pt word, then a 14 pt space, is one
+  // word to it): a narrower gap is widened to WORD_GAP of the larger size,
+  // the two words' facing ends pulled back by half of that each, at most a
+  // fifth of a word.
   lay.lines.forEach((ln, li) => {
-    let prev = null, between = ''; // (where the last written word ended, and the text since)
+    const words = []; // [text, x0, x1, size, after a space]
+    let between = ''; // (the text since the last word)
     const word = (text, x0, x1, size) => {
-      if (prev && /^\s+$/.test(between)) write(' ', prev, Math.max(0.01, x0 - prev), ln.baseline, size, true);
-      write(text, x0, Math.max(0.01, x1 - x0), ln.baseline, size);
-      (prev = x1), (between = '');
+      words.push([text, x0, x1, size, words.length > 0 && /^\s+$/.test(between)]);
+      between = '';
     };
     ln.runs.forEach((r, ri) => {
       if (!r.text) return;
@@ -2092,9 +2099,36 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
         i = j;
       }
     });
+    // (gaps too narrow for Poppler widened, from the words' original extents)
+    const len = words.map((w) => w[2] - w[1]);
+    for (let n = 1; n < words.length; n++) {
+      const A = words[n - 1], B = words[n];
+      if (!B[4]) continue;
+      const need = WORD_GAP * Math.max(A[3], B[3]) - (B[1] - A[2]);
+      if (need <= 0) continue;
+      const da = Math.min(need / 2, 0.2 * len[n - 1]), db = Math.min(need / 2, 0.2 * len[n]);
+      (A[2] -= da), (B[1] += db);
+    }
+    words.forEach(([text, x0, x1, size, spaced], n) => {
+      if (spaced) write(' ', words[n - 1][2], Math.max(0.01, x0 - words[n - 1][2]), ln.baseline, size, true);
+      else if (!n && carry.end) {
+        // (the first word of a line: after the last object's last word, on its baseline)
+        const [sx, sy] = U(x0, ln.baseline), [ex, ey] = U(x0 + 1, ln.baseline);
+        const l = Math.hypot(ex - sx, ey - sy) || 1, dx = (ex - sx) / l, dy = (ey - sy) / l;
+        const gx = sx - carry.end[0], gy = sy - carry.end[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx), pt = size * l;
+        if (along > 0 && across < 0.1 * pt && carry.dir[0] * dx + carry.dir[1] * dy > 0.999) {
+          const t = [dx * pt, dy * pt, -dy * pt, dx * pt, ...carry.end].map(num).join(' ');
+          ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * along) / pt)} Tz ${t} Tm ${font.encode(' ').hex} Tj ET\n`;
+        }
+      }
+      write(text, x0, Math.max(0.01, x1 - x0), ln.baseline, size);
+      const [ex, ey] = U(x1, ln.baseline), [fx, fy] = U(x1 + 1, ln.baseline), l = Math.hypot(fx - ex, fy - ey) || 1;
+      Object.assign(carry, { end: [ex, ey], dir: [(fx - ex) / l, (fy - ey) / l] });
+    });
   });
   return ops;
 }
+const WORD_GAP = 0.25;
 
 // Embedded ICC profile of a PNG (iCCP) or JPEG (APP2 ICC_PROFILE), or null.
 async function iccProfile(b, mime) {
@@ -2940,7 +2974,8 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     const font = glyphlessFont(out, st.fontCache);
     const name = String(pg.node.newFontDictionary('LsText', font.ref)); // '/LsText-…'
     // (in q/Q: its 3 Tr and Tz are text state, which outlives ET)
-    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, font, name)).join('') + 'Q\n';
+    const carry = {};
+    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, font, name, null, carry)).join('') + 'Q\n';
   }
   addContent(out, pg, draw);
 }
