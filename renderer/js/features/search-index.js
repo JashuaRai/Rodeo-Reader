@@ -333,13 +333,13 @@ function layoutGroup(raw, f, idx) {
   const columns = [];
   if (cut) {
     // a column: each segment continues on the nearest segment below it (within
-    // four lines' height) that overlaps it, read top to bottom
+    // twelve lines' height: tall table cells too) that overlaps it, read top to bottom
     // (only the next lines within reach are looked at: near-linear on dense tables)
     const below = new Map(), above = new Set(), byLine = lines.map(() => []);
     for (const S of segs) byLine[S.li].push(S);
     for (const S of segs) {
       let best = null;
-      for (let lj = S.li + 1; lj < lines.length && !best && lines[lj].top - lines[S.li].top <= 4 * S.size; lj++) {
+      for (let lj = S.li + 1; lj < lines.length && !best && lines[lj].top - lines[S.li].top <= 12 * S.size; lj++) {
         best = byLine[lj].find((T) => !above.has(T) && T.a0 < S.a1 && T.a1 > S.a0) || null;
       }
       if (best) below.set(S, best), above.add(best);
@@ -466,19 +466,25 @@ export function buildEntry(page, raw) {
 // Where a normalized character is shown: { x, y, h } of its glyph's middle
 // (page units, as displayed; items spread their characters evenly here, which
 // is enough to order matches).
+// bl / size: its baseline's height and its font size, for horizontal text
+// (PDF text, unrotated text objects); null for OCR words and turned text.
 export function charPoint(entry, k) {
   const sg = entry.seg[k], off = entry.off[k];
-  let q;
+  let q, bl = null, size = null;
   if (sg < 0) return null;
-  if (sg < entry.nItems) q = roughQuad(entry.raw, sg, off, off + 1);
-  else {
+  if (sg < entry.nItems) {
+    q = roughQuad(entry.raw, sg, off, off + 1);
+    const f = frameOf(entry.raw, sg);
+    if (Math.abs(f.uy) < 0.05 && f.ux > 0) (bl = entry.raw.geo[sg * G + 5]), (size = f.size);
+  } else {
     const x = entry.extra[sg - entry.nItems];
     if (x.kind === 'obj') {
       const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, x.o.lines[x.li].runs[x.ri].text));
       q = objQuad(x.o, x.lay, x.li, x.ri, xs[off], xs[Math.min(off + 1, xs.length - 1)]);
+      if (!x.o.rot) (bl = x.lay.lines[x.li].baseline), (size = x.lay.lines[x.li].runs[x.ri].style.size);
     } else q = x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad;
   }
-  return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4, h: Math.max(1, Math.hypot(q[6] - q[0], q[7] - q[1])) };
+  return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4, h: Math.max(1, Math.hypot(q[6] - q[0], q[7] - q[1])), bl, size };
 }
 
 // Matches of one entry, once per set of glyphs (the reading orders find the
@@ -503,14 +509,20 @@ export function uniqueMatches(entry, m) {
     const p = charPoint(entry, a) || { x: 0, y: 0, h: 1 };
     keep.push({ s: m[j], e: m[j + 1], ...p });
   }
-  // visual lines: hits whose heights overlap (by 40% of the smaller) share one,
-  // whatever their sizes (the line's band is its tallest hit's)
-  keep.sort((u, v) => u.y - v.y || u.x - v.x);
-  let line = 0, b0 = Infinity, b1 = -Infinity;
+  // visual lines: by baseline where the hit has one (within half the smaller
+  // font size: one line whatever the sizes, two baselines never merge); hits
+  // without one (OCR words, turned text) by overlapping height (40% of the
+  // smaller; the line's band is its tallest hit's)
+  keep.sort((u, v) => (u.bl ?? u.y) - (v.bl ?? v.y) || u.x - v.x);
+  let line = 0, b0 = Infinity, b1 = -Infinity, lbl = null, lsize = null;
   for (const k of keep) {
     const t0 = k.y - k.h / 2, t1 = k.y + k.h / 2;
-    if (Math.min(b1, t1) - Math.max(b0, t0) < 0.4 * Math.min(b1 - b0, k.h)) (line++, (b0 = t0), (b1 = t1));
-    else if (k.h > b1 - b0) (b0 = t0), (b1 = t1);
+    const same = k.bl != null && lbl != null ? Math.abs(k.bl - lbl) <= 0.5 * Math.min(k.size, lsize) : Math.min(b1, t1) - Math.max(b0, t0) >= 0.4 * Math.min(b1 - b0, k.h);
+    if (!same) (line++, (b0 = t0), (b1 = t1), (lbl = k.bl), (lsize = k.size));
+    else {
+      if (k.h > b1 - b0) (b0 = t0), (b1 = t1);
+      if (lbl == null && k.bl != null) (lbl = k.bl), (lsize = k.size);
+    }
     k.line = line;
   }
   keep.sort((u, v) => u.line - v.line || u.x - v.x);

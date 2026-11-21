@@ -300,6 +300,32 @@ for i in range(3):
     row(62, y, 'FINDME left label', size=11)
 c.showPage()
 
+# ---------- the round-6 review's layouts ----------
+# tall table cells: each cell's two lines 24, 42 and 54 pt apart (11 pt type)
+for leading in (24, 42, 54):
+    start(f'table cells with lines {leading} pt apart',
+          *[(f'column {col} row {r} first wrap {col} row {r}', 1) for r in range(5) for col in (0, 1)])
+    c.setFont('Helvetica', 11)
+    for r in range(5):
+        top = 730 - r * 128
+        for y in (top, top - leading):
+            for col, x in enumerate((68, 330)):
+                row(x, y, f'column {col} row {r} first' if y == top else f'wrap {col} row {r} continued')
+        c.rect(60, top - leading - 16, 500, leading + 32)
+        c.line(315, top - leading - 16, 315, top + 16)
+    c.showPage()
+# two baselines 15 pt apart, a 32 pt hit on the lower one
+start('two baselines, a tall hit on the lower one (left)', ('FINDME', 3))
+row(180, 665, 'FINDME above', size=11)
+row(62, 650, 'FINDME left', size=11)
+row(350, 650, 'FINDME right', size=32)
+c.showPage()
+start('two baselines, a tall hit on the lower one (right column)', ('FINDME', 3))
+row(350, 665, 'FINDME above', size=11)
+row(350, 650, 'FINDME right', size=11)
+row(62, 650, 'FINDME left', size=32)
+c.showPage()
+
 c.save()
 
 # only what must be found (counts >= 1); the reviewer's 0s were joins across cells or fields

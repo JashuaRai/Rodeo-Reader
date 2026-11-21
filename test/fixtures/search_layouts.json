@@ -390,5 +390,158 @@
     6
    ]
   ]
+ },
+ {
+  "name": "table cells with lines 24 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "table cells with lines 42 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "table cells with lines 54 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "two baselines, a tall hit on the lower one (left)",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
+ },
+ {
+  "name": "two baselines, a tall hit on the lower one (right column)",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
  }
 ]

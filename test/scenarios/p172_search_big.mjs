@@ -200,10 +200,10 @@ export default async ({ launch }) => {
       times.push(performance.now() - t0);
       if (!e.text.includes('c 2999') || !e.extra) throw new Error('dense page not indexed');
     }
-    return times.sort((a, b) => a - b)[0];
+    return times;
   });
-  console.log('dense page (3,000 segments) indexed in', dense.toFixed(1), 'ms');
-  assert(dense < BUDGET.densePageMs, `a page of 3,000 segments took ${dense.toFixed(1)} ms (budget ${BUDGET.densePageMs})`);
+  console.log('dense page (3,000 segments) indexed in', dense.map((x) => x.toFixed(1)).join(', '), 'ms (first build cold)');
+  assert(dense[0] < BUDGET.densePageMs, `a page of 3,000 segments took ${dense[0].toFixed(1)} ms on its first build (budget ${BUDGET.densePageMs})`);
 
   // caches stay bounded: scroll through every page with 13,000 matches highlighted
   await t.win.fill('#find-q', 'lorem');
