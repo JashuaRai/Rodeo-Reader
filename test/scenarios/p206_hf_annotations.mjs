@@ -8,6 +8,13 @@ import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const annots = (f) => py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);print(json.dumps([len(pg.get('/Annots',[])) for pg in p.pages]))`, f);
+// each page's annotations, property by property: subtype, rect, flags, field
+// name and value, link target, and whether it has an appearance
+const annotProps = (f) => py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1])
+def v(x):
+  return None if x is None else [round(float(n),2) for n in x] if isinstance(x,pikepdf.Array) and all(isinstance(n,(int,float,pikepdf.Object)) and not isinstance(n,(pikepdf.Dictionary,pikepdf.Array)) for n in x) else str(x)
+print(json.dumps([[{k:v(a.get(k)) for k in ['/Subtype','/Rect','/F','/T','/V','/FT','/Ff']}|{'A':str(a.get('/A',{}).get('/URI','')),'AP':'/AP' in a} for a in pg.get('/Annots',[])] for pg in p.pages]))`, f);
 const set = (t, k, v) => t.eval(([k, v]) => {
   const el = document.querySelector(`#modal-root [data-k="${k}"]`);
   el.value = v;
@@ -49,9 +56,13 @@ export default async ({ launch, OUT }) => {
       return n;
     });
     assert(red > 10, `${name}: no red outline in the preview`);
+    const undo0 = await t.eval(() => window.__ls.history.undoStack.length);
     await t.win.click('#modal-root .modal-actions .btn.primary');
     await t.idle();
     const objs = await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.filter((o) => o.tag).length));
+    // (nothing placed: no undo step either)
+    const undo1 = await t.eval(() => window.__ls.history.undoStack.length);
+    assert(undo1 === undo0, `${name}: an Apply that placed nothing added an undo step (${undo0} -> ${undo1})`);
     const toast = await t.eval(() => document.getElementById('toast').textContent);
     assert(objs.join() === '0,0,0' && /3 pages got no stamp there: it would cover a link or form field/.test(toast), `${name}: stamps placed over annotations: ${objs} ${toast}`);
     // a place clear of them: every page stamped, every annotation kept
@@ -62,6 +73,8 @@ export default async ({ launch, OUT }) => {
     const after = annots(out);
     assert((await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.filter((o) => o.tag).length).join())) === '1,1,1', `${name}: top right not stamped`);
     assert(after.join() === before.join() && before.every((n) => n > 0), `${name}: annotations ${before} -> ${after}`);
+    const props0 = JSON.stringify(annotProps(`test/fixtures/${name}.pdf`)), props1 = JSON.stringify(annotProps(out));
+    assert(props0 === props1, `${name}: annotation properties changed:\n${props0}\n${props1}`);
     assert(!t.errors().length, `${name}: console errors: ${t.errors().join('\n')}`);
     await t.close();
   }

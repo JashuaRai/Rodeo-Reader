@@ -43,11 +43,14 @@ async function applySet(ctx, doc, s, set, annots) {
     const built = s ? buildSet(doc, s, set, null, annots) : new Map();
     res.misfit = built.misfit || [];
     res.blocked = built.blocked || [];
-    ctx.history().push();
+    // (an undo step only once a page really changes: an Apply that places
+    // nothing and removes nothing adds none)
+    let pushed = false;
     for (const page of doc.pages) {
       const had = page.objects.some((o) => isHf(o, set));
       const add = built.get(page);
-      if (!had && !add) continue;
+      if (!had && !add?.length) continue;
+      if (!pushed) (pushed = true), ctx.history().push();
       page.objects = [...(had ? page.objects.filter((o) => !isHf(o, set)) : page.objects), ...(add || [])];
       if (ctx.app.views.has(page)) ctx.refresh(page);
     }
