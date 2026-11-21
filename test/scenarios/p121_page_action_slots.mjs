@@ -4,7 +4,8 @@
 //    then asks (the import made the document edited);
 // 2. Undo and Delete Page pressed while it loads run after the import, in order;
 // 3. its anchor page removed by an edit queued ahead of it: the pages go in where the anchor
-//    was (after the nearest page before it that is left), and the toast says so;
+//    was (after the nearest page before it that is left), and the toast says so; Delete
+//    Pages 75 ms after the picker returned (two 600-page files) runs after the import;
 // 4. rotate, move and extract followed by Undo in the same task: the undo comes second.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -80,6 +81,25 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+
+  // 3b. the reviewer's case: page 9 selected, two 600-page files, Delete Pages 75 ms after the
+  //     picker returns (no delay hook): the import goes in first, after page 9, then page 9 goes
+  const f600a = await makeBig(TMP + 'big600a.pdf', 600, { scanEvery: 0 }), f600b = await makeBig(TMP + 'big600b.pdf', 600, { scanEvery: 0 });
+  await pick([f600a, f600b]);
+  const r3b = await t.eval(async () => {
+    const a = window.__ls, old = a.doc.pages.slice(), u0 = a.history.undoStack.length;
+    a.setPageSelection([old[8]]);
+    a.run('addPages');
+    await new Promise((r) => setTimeout(r, 75));
+    a.run('deletePage'); // the selection: page 9
+    await new Promise((r) => setTimeout(r, 200));
+    await a.mutate(() => {});
+    const pages = a.doc.pages, i8 = pages.indexOf(old[7]), i10 = pages.indexOf(old[9]);
+    return { n: pages.length, i8, i10, newAfter8: !old.includes(pages[i8 + 1]), steps: a.history.undoStack.length - u0, sizes: a.history.undoStack.slice(u0).map((st) => st.pages?.length ?? null) };
+  });
+  check(r3b.n === 1239 && r3b.newAfter8 && r3b.i10 === r3b.i8 + 1201 && r3b.steps === 2, 'Delete Pages 75 ms after the picker returned: ' + JSON.stringify(r3b));
+  await t.eval(async () => { const a = window.__ls; await a.run('undo'); await a.mutate(() => {}); await a.run('undo'); await a.mutate(() => {}); });
   await t.idle();
 
   // 4. rotate / move / extract, then Undo in the same task: undo takes back that action
