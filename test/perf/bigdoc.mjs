@@ -11,14 +11,20 @@ export const BUDGET = {
   idleTabMB: 500, // + the file bytes the tab must hold (see fileHoldMB)
   idleGpuMB: 300,
   landVectorMs: 400, landScanMs: 800, longTaskMs: 100,
-  scrollTabMB: 1200, leakMB: 100, // second pass may not grow the tab by more than this
+  scrollTabMB: 1200, leakMB: 100, // median growth over three more passes (each after a forced GC)
   thumbsKept: 80, // thumbnail canvases alive after scrolling the sidebar end to end
-  editRatio: 1.5, editSlackMs: 4, // big-doc action time <= 1.5x small-doc time (+ slack for sub-ms noise)
+  // big-doc action time <= the larger of 1.5x and +2 ms of the small-doc time
+  // (sub-millisecond actions: ratios are noise); no other slack
+  editRatio: 1.5, editPlusMs: 2,
   tabSwitchMs: 300, zoomMs: 200,
 };
 
-// pdf.js holds its own copy of the bytes in its worker (same process) and the app
-// keeps one for saving, so a PDF costs the tab twice its size.
+// Why 2x the file: the bytes live twice in the tab process. The app keeps one
+// copy (doc.sources[].bytes) because saving rebuilds the PDF from it with
+// pdf-lib; pdf.js gets its own copy (getDocument transfers the buffer to its
+// worker, a thread of the same process) and keeps it for the life of the
+// document. Text editing opens a second pdf.js document (pdfengine editPage) on
+// first use, a third copy, but not in these probes.
 export const fileHoldMB = (bytes) => (2 * bytes) / 2 ** 20;
 
 // working set (resident) per process type, plus the tab's macOS phys_footprint
@@ -27,6 +33,14 @@ export async function memory(t) {
   const m = await t.app.evaluate(({ app }) => app.getAppMetrics().map((x) => ({ type: x.type, pid: x.pid, kb: x.memory.workingSetSize })));
   const mb = (type) => Math.round(m.filter((x) => x.type === type).reduce((a, x) => a + x.kb, 0) / 1024);
   return { tab: mb('Tab'), gpu: mb('GPU'), tabFootprint: footprint(m.find((x) => x.type === 'Tab')?.pid) };
+}
+// memory after a forced garbage collection (main thread; the pdf.js worker's
+// own heap is small, see the W1-A report)
+export async function gcMemory(t) {
+  t._cdp ||= await t.win.context().newCDPSession(t.win);
+  await t._cdp.send('HeapProfiler.collectGarbage');
+  await t.win.waitForTimeout(1000);
+  return memory(t);
 }
 function footprint(pid) {
   if (!pid) return null;
@@ -112,106 +126,123 @@ export async function thumbPass(t, steps = 40) {
   }, steps);
 }
 
-// ms (median of `reps`) for each edit action on page `pageIdx`. Actions are driven
-// with synthetic pointer events and commands inside the page and timed until the
-// app is idle again (edit queue drained, nothing pending).
-export async function editCosts(t, pageIdx, reps = 7) {
-  return t.win.evaluate(async ([pageIdx, reps]) => {
+// Main-thread ms (median of `reps`) for each edit action on page `pageIdx`,
+// driven with real input (Playwright mouse / keyboard, as a user's events
+// arrive). An action's time is the run time of the tasks its input events
+// started (each measured from the event to the end of its task, microtasks
+// included) plus the drain until the app is idle again. Every repetition checks
+// that the edit really happened.
+export async function editCosts(t, pageIdx, reps = 9) {
+  const win = t.win;
+  await win.evaluate(async (i) => {
     const a = window.__ls;
-    const page = a.doc.pages[pageIdx];
-    a.scrollToPage(page, false);
-    const idle = async () => {
-      for (let i = 0; i < 400; i++) {
-        await a.mutate(() => {});
-        if (!a.pending && document.getElementById('busy').hidden) return;
-        await new Promise((r) => setTimeout(r, 2));
-      }
-    };
-    for (let i = 0; i < 200 && !a.views.get(page)?.paintedAt; i++) await new Promise((r) => setTimeout(r, 20));
-    await new Promise((r) => setTimeout(r, 300));
-    const vp = document.getElementById('viewport');
-    const fire = (type, x, y, target = vp) => {
-      const c = a.toClient(pageIdx, x, y);
-      const e = new PointerEvent(type, { clientX: c.x, clientY: c.y, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, pointerId: 1, isPrimary: true });
-      (type === 'pointerdown' ? document.elementFromPoint(c.x, c.y) || target : window).dispatchEvent(e);
-    };
-    // events are separate tasks in real life (the handlers run in microtasks)
-    const ch = new MessageChannel();
-    const tick = () => new Promise((r) => { ch.port1.onmessage = r; ch.port2.postMessage(0); });
-    const med = (xs) => xs.slice().sort((p, q) => p - q)[xs.length >> 1];
-    const time = async (fn) => {
-      const t0 = performance.now();
-      await fn();
-      await idle();
-      return performance.now() - t0;
-    };
-    const res = {};
-    // lasso drag: a 12-point loop
-    a.setTool('lasso');
-    const lasso = [];
-    for (let r = 0; r < reps; r++) {
-      lasso.push(await time(async () => {
-        fire('pointerdown', 100, 100);
-        await tick();
-        for (let k = 1; k <= 10; k++) fire('pointermove', 100 + k * 15, 100 + (k % 2) * 40), await tick();
-        fire('pointermove', 100, 160);
-        await tick();
-        fire('pointerup', 100, 160);
-      }));
-      a.commands.deselect();
-      await idle();
+    a.goToPage(i + 1);
+    for (let k = 0; k < 200 && !a.views.get(a.doc.pages[i])?.paintedAt; k++) await new Promise((r) => setTimeout(r, 20));
+    if (!window.__busyOn) {
+      window.__busyOn = true;
+      window.__busy = 0;
+      const ch = new MessageChannel(), starts = [];
+      ch.port1.onmessage = () => (window.__busy += performance.now() - starts.shift());
+      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'keydown', 'keyup', 'input'])
+        window.addEventListener(type, () => (starts.push(performance.now()), ch.port2.postMessage(0)), true);
     }
-    res.lasso = med(lasso);
-    // object move: a placed image, dragged 30 units and back
+  }, pageIdx);
+  await win.waitForTimeout(300);
+  const begin = () => win.evaluate(() => (window.__busy = 0));
+  const finish = () => win.evaluate(async () => {
+    const a = window.__ls, t0 = performance.now();
+    for (let i = 0; i < 400; i++) {
+      await a.mutate(() => {});
+      if (!a.pending && document.getElementById('busy').hidden) break;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    return window.__busy + (performance.now() - t0);
+  });
+  const med = (xs) => xs.slice().sort((p, q) => p - q)[xs.length >> 1];
+  const pt = (x, y) => win.evaluate(([i, x, y]) => window.__ls.toClient(i, x, y), [pageIdx, x, y]);
+  const check = async (what, fn, v) => {
+    const ok = await win.evaluate(fn, [pageIdx, v]);
+    if (!ok) throw new Error(`edit probe: ${what} had no effect on page ${pageIdx + 1}`);
+  };
+  const res = {};
+
+  // lasso: a 12-point loop; it must leave a selection with area
+  await win.evaluate(() => window.__ls.setTool('lasso'));
+  const loop = [];
+  for (let k = 0; k <= 10; k++) loop.push(await pt(100 + k * 15, 100 + (k % 2) * 40));
+  loop.push(await pt(100, 160));
+  const lasso = [];
+  for (let r = 0; r < reps; r++) {
+    await begin();
+    await win.mouse.move(loop[0].x, loop[0].y);
+    await win.mouse.down();
+    for (const p of loop.slice(1)) await win.mouse.move(p.x, p.y);
+    await win.mouse.up();
+    lasso.push(await finish());
+    await check('lasso', ([i]) => { const s = window.__ls.sel; return s && s.page === window.__ls.doc.pages[i] && s.mask.w > 10 && s.mask.h > 10; });
+    await win.evaluate(() => window.__ls.commands.deselect());
+  }
+  res.lasso = med(lasso);
+
+  // object move: a placed image dragged 30 units right / left; its x must change
+  await win.evaluate(async (i) => {
+    const a = window.__ls, page = a.doc.pages[i], c = document.createElement('canvas');
     a.setTool('move');
-    const c = document.createElement('canvas');
     c.width = c.height = 200;
     c.getContext('2d').fillRect(0, 0, 200, 200);
     a.features.addImageObject(c, 80, 80, { page, x: 300, y: 300 });
-    await idle();
-    const move = [];
+    await a.mutate(() => {});
+  }, pageIdx);
+  const move = [];
+  for (let r = 0; r < reps; r++) {
+    const x0 = await win.evaluate((i) => window.__ls.doc.pages[i].objects.at(-1).x, pageIdx);
+    const dx = r % 2 ? -30 : 30;
+    const a0 = await pt(x0 + 40, 340), a1 = await pt(x0 + 40 + dx, 340);
+    await begin();
+    await win.mouse.move(a0.x, a0.y);
+    await win.mouse.down();
+    for (let k = 1; k <= 6; k++) await win.mouse.move(a0.x + ((a1.x - a0.x) * k) / 6, a0.y);
+    await win.mouse.up();
+    move.push(await finish());
+    await check('object move', ([i, want]) => Math.abs(window.__ls.doc.pages[i].objects.at(-1).x - want) < 1, x0 + dx);
+  }
+  res.move = med(move);
+
+  // undo / redo of those moves: each must change the object's x
+  for (const cmd of ['undo', 'redo']) {
+    const xs = [];
     for (let r = 0; r < reps; r++) {
-      const dx = r % 2 ? -30 : 30;
-      const o = page.objects.at(-1);
-      move.push(await time(async () => {
-        fire('pointerdown', o.x + 40, o.y + 40);
-        await tick();
-        for (let k = 1; k <= 6; k++) fire('pointermove', o.x + 40 + (dx * k) / 6, o.y + 40), await tick();
-        fire('pointerup', o.x + 40 + dx, o.y + 40);
-      }));
+      const x0 = await win.evaluate((i) => window.__ls.doc.pages[i].objects.at(-1)?.x, pageIdx);
+      xs.push(await win.evaluate(async (cmd) => {
+        const a = window.__ls, t0 = performance.now();
+        await a.commands[cmd]();
+        await a.mutate(() => {});
+        return performance.now() - t0;
+      }, cmd));
+      await check(cmd, ([i, x0]) => window.__ls.doc.pages[i].objects.at(-1)?.x !== x0, x0);
     }
-    res.move = med(move);
-    if (a.history.undoStack.length < reps) throw new Error('edit probe: the object moves did not register');
-    // undo / redo of those moves
-    const undo = [], redo = [];
-    for (let r = 0; r < reps; r++) undo.push(await time(() => a.commands.undo()));
-    for (let r = 0; r < reps; r++) redo.push(await time(() => a.commands.redo()));
-    res.undo = med(undo);
-    res.redo = med(redo);
-    // typing: a new text box, then one character at a time through the editor
-    a.setTool('text');
-    await a.features.newTextObject?.length; // (exists)
-    const tc = a.toClient(pageIdx, 200, 60);
-    document.elementFromPoint(tc.x, tc.y).dispatchEvent(new PointerEvent('pointerdown', { clientX: tc.x, clientY: tc.y, button: 0, buttons: 1, bubbles: true }));
-    window.dispatchEvent(new PointerEvent('pointerup', { clientX: tc.x, clientY: tc.y, bubbles: true }));
-    for (let i = 0; i < 300 && !a.editor.isOpen; i++) await new Promise((r) => setTimeout(r, 20));
-    await idle();
-    const typing = [];
-    if (a.editor.isOpen) {
-      for (let r = 0; r < reps * 2; r++) {
-        typing.push(await time(async () => {
-          document.execCommand('insertText', false, 'x');
-          await new Promise((r) => requestAnimationFrame(r));
-        }));
-      }
-      a.features.commitText();
-      await idle();
-    }
-    res.typing = typing.length ? med(typing) : null;
-    a.setTool('move');
-    for (const k in res) if (res[k] != null) res[k] = Math.round(res[k] * 10) / 10;
-    return res;
-  }, [pageIdx, reps]);
+    res[cmd] = med(xs);
+  }
+
+  // typing into a new text box, one key at a time; the text must grow
+  await win.evaluate(() => window.__ls.setTool('text'));
+  const tp = await pt(200, 60);
+  await win.mouse.click(tp.x, tp.y);
+  await win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });
+  await finish();
+  const typing = [];
+  for (let r = 0; r < reps * 2; r++) {
+    const n0 = await win.evaluate(() => document.querySelector('.text-editor').innerText.split('x').length);
+    await begin();
+    await win.keyboard.press('x');
+    typing.push(await finish());
+    await check('typing', ([, n0]) => document.querySelector('.text-editor').innerText.split('x').length === n0 + 1, n0);
+  }
+  res.typing = med(typing);
+  await win.evaluate(() => { window.__ls.features.commitText(); window.__ls.setTool('move'); });
+  await finish();
+  for (const k in res) res[k] = Math.round(res[k] * 100) / 100;
+  return res;
 }
 
 // switch between tab i and tab j `reps` times; ms until the target's first visible page has painted

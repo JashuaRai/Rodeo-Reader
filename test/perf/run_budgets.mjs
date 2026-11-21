@@ -1,7 +1,7 @@
 // Runs every W1-A budget against one file and returns { numbers, misses }.
 // A miss is re-measured once before it counts (the machine is shared).
 import { statSync, writeFileSync } from 'node:fs';
-import { BUDGET as B, fileHoldMB, memory, openTimed, scrollPass, thumbPass, editCosts, tabSwitch, zoomCost, median } from './bigdoc.mjs';
+import { BUDGET as B, fileHoldMB, memory, gcMemory, openTimed, scrollPass, thumbPass, editCosts, tabSwitch, zoomCost, median } from './bigdoc.mjs';
 
 export async function runBudgets(launch, file, { small, label = file.split('/').pop(), editPage = 399, log = console.log } = {}) {
   const size = statSync(file).size;
@@ -39,10 +39,13 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   // first to last page in 40 jumps, twice (the second pass is the leak check).
   // The first pass after opening is the one a user gets, so a miss is measured
   // again in a fresh app, not by scrolling the warmed-up one again.
+  // Every pass is followed by a forced GC; the leak check is the median of the
+  // growth over the three passes after the first.
   const pass = async () => {
     const jumps = await scrollPass(t, 40);
     await t.win.waitForTimeout(1500);
-    return { jumps, mem: await memory(t) };
+    const mem = await memory(t);
+    return { jumps, mem, gc: await gcMemory(t) };
   };
   const worst = (js, scan) => Math.max(0, ...js.filter((j) => j.scan === scan).map((j) => j.ms));
   const evalPass = (p) => ({ vector: worst(p.jumps, false), scan: worst(p.jumps, true), longMs: Math.max(...p.jumps.map((j) => j.longMs)) });
@@ -63,8 +66,13 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   if (best.vector > B.landVectorMs) miss('vector landing ms', best.vector, B.landVectorMs);
   if (best.scan > B.landScanMs) miss('scan landing ms', best.scan, B.landScanMs);
   if (best.longMs > B.longTaskMs) miss('scroll long task ms', best.longMs, B.longTaskMs);
-  if (p2.mem.tab > B.scrollTabMB) miss('tab MB after scrolling', p2.mem.tab, B.scrollTabMB);
-  if (p2.mem.tab - p1.mem.tab > B.leakMB) miss('tab growth on 2nd pass MB', p2.mem.tab - p1.mem.tab, B.leakMB);
+  if (Math.max(p1.mem.tab, p2.mem.tab) > B.scrollTabMB) miss('tab MB after scrolling', Math.max(p1.mem.tab, p2.mem.tab), B.scrollTabMB);
+  const p3 = await pass(), p4 = await pass();
+  const gcs = [p1, p2, p3, p4].map((p) => p.gc.tab);
+  const growth = median([gcs[1] - gcs[0], gcs[2] - gcs[1], gcs[3] - gcs[2]]);
+  num.scroll.afterGC = gcs;
+  num.scroll.growthMedian = growth;
+  if (growth > B.leakMB) miss('tab growth per pass (median of 3, after GC) MB', growth, B.leakMB);
 
   // thumbnail sidebar end to end
   num.thumbs = await retry(() => thumbPass(t, 40), (r) => r.longMs > B.longTaskMs);
@@ -113,7 +121,7 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   num.edit = { big, small: smallDoc };
   for (const k of Object.keys(big)) {
     if (big[k] == null || smallDoc[k] == null) continue;
-    const limit = smallDoc[k] * B.editRatio + B.editSlackMs;
+    const limit = Math.max(smallDoc[k] * B.editRatio, smallDoc[k] + B.editPlusMs);
     if (big[k] > limit) miss(`edit ${k} ms (small ${smallDoc[k]})`, big[k], Math.round(limit * 10) / 10);
   }
   num.errors = t.errors();
