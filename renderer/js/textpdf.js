@@ -33,8 +33,8 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth } from './render.js';
-import { appFamilies, cssFont, measure } from './fonts.js';
+import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth } from './render.js';
+import { appFamilies, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
 const num = (v) => String(+(+v).toFixed(4));
@@ -207,7 +207,6 @@ async function shapeRun(r) {
     if (last && last.f === f) last.len += c.g.length;
     else segs.push({ f, start: c.at, len: c.g.length });
   }
-  // the browser turns optional ligatures off when letters are spaced out
   const spacing = st.spacing || 0, wordSpacing = st.wordSpacing || 0;
   const glyphs = [];
   let pen = 0;
@@ -218,7 +217,10 @@ async function shapeRun(r) {
     buf.addText(text, sg.start, sg.len);
     buf.setDirection(H.Direction.LTR);
     buf.guessSegmentProperties();
-    const feats = spacing ? ['liga', 'clig', 'dlig', 'hlig', 'calt'].map((t) => new H.Feature(t, 0)) : undefined;
+    // text objects are laid out and drawn without kerning or optional
+    // ligatures (render.js textWidth, drawObject: fontKerning 'none',
+    // textRendering 'optimizeSpeed'), so they are shaped without them too
+    const feats = ['kern', 'liga', 'clig', 'dlig', 'hlig', 'calt'].map((t) => new H.Feature(t, 0));
     H.shape(font, buf, feats);
     const infos = buf.getGlyphInfos(), pos = buf.getGlyphPositions();
     const end = sg.start + sg.len;
@@ -251,7 +253,7 @@ async function shapeRun(r) {
         const before = r.text.slice(0, g.cl);
         cps = [...before].length;
         spaces = (before.replace(/[\t\n\f\r]/g, ' ').match(WORD_SEP) || []).length;
-        const nx = measure(r.text.slice(0, g.cl + g.text.length), st) - measure(g.text, st) + spacing * cps + wordSpacing * spaces;
+        const nx = textWidth(r.text.slice(0, g.cl + g.text.length), st) - textWidth(g.text, st) + spacing * cps + wordSpacing * spaces;
         dx = nx - g.x;
       }
       g.x += dx;
@@ -301,6 +303,8 @@ export async function runMatches(r, glyphs) {
     const shown = draw((g, ox) => {
       g.setTransform(S, 0, 0, S, ox, 0);
       g.font = cssFont(st, size);
+      g.fontKerning = 'none';
+      g.textRendering = 'optimizeSpeed'; // (as drawObject)
       g.letterSpacing = `${st.spacing || 0}px`;
       g.wordSpacing = `${st.wordSpacing || 0}px`;
       g.fillStyle = '#000';
@@ -529,7 +533,7 @@ export function textWriter(out) {
       for (const { r, glyphs } of runs) {
         const st = r.style, size = st.size;
         const col = rgb(st.color).map(num).join(' ');
-        const x0 = ln.x + r.x, base = ln.baseline;
+        const x0 = ln.x + r.x, base = ln.baseline - (st.rise || 0); // (a raised or lowered run: drawObject)
         // pieces of glyphs sharing a face, synthesized style and baseline offset
         // (and at most half a subset's glyphs each, so one always fits)
         const pieces = [];

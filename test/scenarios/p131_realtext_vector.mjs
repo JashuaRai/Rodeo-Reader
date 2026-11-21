@@ -24,7 +24,8 @@ export default async ({ launch, OUT }) => {
   const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0' && /OpenType/.test(f.file || ''));
   assert(ours.length, 'no embedded Type0 font');
   assert(ours.every((f) => f.tounicode), 'no ToUnicode');
-  const txt = pdftext(out);
+  // (the longer line re-wraps in its paragraph: f-textedit's reflow; integ)
+  const txt = pdftext(out).replace(/\s+/g, ' ');
   for (const w of ['Margaret', '$57.25 more words']) assert(txt.includes(w), 'pdftotext misses ' + w);
   // Preview's engine renders it and reads the new words
   pdfkitCheck(out, { 1: ['Margaret', '$57.25 more words'] });
