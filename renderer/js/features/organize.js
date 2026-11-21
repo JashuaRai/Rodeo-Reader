@@ -36,6 +36,9 @@ async function open() {
 // user switches tabs (weak: it goes with the document)
 const kept = new WeakMap();
 function show(d) {
+  closeMenu(); // (a menu, the "+" or a drag of the document it leaves never acts on the next one)
+  if (plus) plus.hidden = true;
+  endDrag();
   if (doc) kept.set(doc, { top: scroller.scrollTop, anchor, focus, returnTo });
   const k = kept.get(d);
   kept.delete(d);
@@ -61,6 +64,7 @@ function close(target = null, scroll = true) {
   const d = doc;
   endDrag();
   closeMenu();
+  plus.hidden = true;
   target ||= ordered()[0] || (inDoc(returnTo) ? returnTo : app.current);
   doc = null;
   // nothing of the document stays here (its pages and, through them, its bytes)
@@ -124,6 +128,7 @@ function makeCell(p) {
 function releaseCell(c) {
   c.canvas.width = c.canvas.height = 1; // its pixels go with it
   c.sig = null;
+  c.el._page = null;
   c.el.remove();
 }
 function dropCells() {
@@ -322,11 +327,19 @@ const act = {
 };
 
 // ---------- menus ----------
+// (its items' handlers hold pages and the document; a node the browser still points at, the
+// last one under the mouse, must not keep them)
+const outsideMenu = (e) => !e.target.closest?.('.org-menu') && closeMenu();
 function closeMenu() {
-  document.querySelectorAll('.org-menu').forEach((m) => m.remove());
+  window.removeEventListener('pointerdown', outsideMenu, true);
+  document.querySelectorAll('.org-menu').forEach((m) => {
+    for (const b of m.children) b.onclick = null;
+    m.remove();
+  });
 }
 function menu(x, y, items) {
   closeMenu();
+  const d = doc;
   const m = document.createElement('div');
   m.className = 'org-menu';
   m.style.left = x + 'px';
@@ -334,14 +347,17 @@ function menu(x, y, items) {
   for (const [label, fn] of items) {
     const b = document.createElement('div');
     b.textContent = label;
-    b.onclick = () => (closeMenu(), ctx.guard(fn)());
+    // only for the document it was opened on, while that one is in front
+    b.onclick = () => (closeMenu(), d && doc === d && app.doc === d && ctx.guard(fn)());
     m.appendChild(b);
   }
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
   if (r.bottom > innerHeight) m.style.top = Math.max(0, y - r.height) + 'px';
   if (r.right > innerWidth) m.style.left = Math.max(0, x - r.width) + 'px';
-  setTimeout(() => window.addEventListener('pointerdown', (e) => !e.target.closest('.org-menu') && closeMenu(), { once: true }), 0);
+  // (one module-level handler, removed on close: a closure made here would hold this menu's
+  // document and pages for as long as it stayed on the window)
+  setTimeout(() => document.querySelector('.org-menu') && window.addEventListener('pointerdown', outsideMenu, true), 0);
 }
 function pageMenu(e, p) {
   e.preventDefault();
@@ -659,6 +675,9 @@ registerFeature({
     c.on('page-edited', (p) => cells.has(p) && pump());
     c.on('page-current', () => doc && markAll());
     // the grid follows the front tab
+    // a tab closing, or the window losing focus, closes any menu of the grid too
+    c.on('doc-close', () => (closeMenu(), plus && (plus.hidden = true)));
+    window.addEventListener('blur', () => (closeMenu(), plus && (plus.hidden = true)));
     c.on('tab-switch', () => {
       if (!doc || app.doc === doc) return;
       if (app.doc) show(app.doc);
