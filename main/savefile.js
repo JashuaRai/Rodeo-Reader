@@ -7,13 +7,37 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Saves of one file, in the order they started, across both write routes
+// (main.js's write-file uses these too): a save may only commit while no
+// newer save of the same file (its resolved path) has started; an older one
+// fails instead of replacing newer bytes.
+const order = new Map(); // resolved destination -> newest start number
+let started = 0;
+const dest = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+exports.beginSave = (p) => {
+  const n = ++started;
+  order.set(dest(p), n);
+  return n;
+};
+exports.mayCommit = (p, n) => {
+  if (order.get(dest(p)) !== n) throw new Error('Not saved: a newer save of this file started after this one, and its version is kept.');
+};
+
 exports.register = (api) => {
   const open = new Map(); // token -> { fd, tmp, dest, mode, p, sender }
   let next = 1;
+  const forget = (w) => w.sender.isDestroyed() || w.sender.removeListener('destroyed', w.gone);
   const abort = (token) => {
     const w = open.get(token);
     if (!w) return;
     open.delete(token);
+    forget(w);
     try { fs.closeSync(w.fd); } catch {}
     fs.rmSync(w.tmp, { force: true });
   };
@@ -28,8 +52,9 @@ exports.register = (api) => {
     const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.${next}.lasso-tmp`);
     const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
     const token = next++;
-    open.set(token, { fd, tmp, dest, mode, p, sender: e.sender });
-    e.sender.once('destroyed', () => abort(token));
+    const w = { fd, tmp, dest, mode, p, sender: e.sender, seq: exports.beginSave(p), gone: () => abort(token) };
+    open.set(token, w);
+    e.sender.once('destroyed', w.gone);
     return token;
   });
   api.handle('save-chunk', (_e, token, bytes) => {
@@ -48,6 +73,8 @@ exports.register = (api) => {
       fs.fsyncSync(w.fd);
       fs.closeSync(w.fd);
       open.delete(token);
+      forget(w);
+      exports.mayCommit(w.p, w.seq);
       fs.renameSync(w.tmp, w.dest);
     } catch (err) {
       abort(token);

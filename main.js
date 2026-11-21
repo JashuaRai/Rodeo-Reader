@@ -368,6 +368,7 @@ ipcMain.handle('save-dialog', async (e, { defaultPath, filters }) => {
 });
 // Written to a temp file next to the target and renamed over it only once
 // complete, so a failed save (disk full, ejected drive) leaves the old file intact.
+const saveOrder = require('./main/savefile.js');
 ipcMain.handle('write-file', (_e, p, bytes) => {
   let dest = p, mode = null; // a new file gets the default mode (0666 minus umask)
   if (fs.existsSync(p)) {
@@ -376,6 +377,7 @@ ipcMain.handle('write-file', (_e, p, bytes) => {
     fs.accessSync(dest, fs.constants.W_OK); // a locked / read-only file stays untouched (EACCES)
   }
   const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.lasso-tmp`);
+  const seq = saveOrder.beginSave(p); // (an older save of this file can't win: main/savefile.js)
   try {
     const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
     try {
@@ -385,6 +387,7 @@ ipcMain.handle('write-file', (_e, p, bytes) => {
     } finally {
       fs.closeSync(fd);
     }
+    saveOrder.mayCommit(p, seq);
     fs.renameSync(tmp, dest);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
