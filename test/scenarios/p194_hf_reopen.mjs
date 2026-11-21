@@ -5,6 +5,21 @@
 // too, and removes them with everything else left in place.
 import { pdftext, py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 const info = (f) => py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1]);print(json.dumps(sorted(str(k) for k in p.docinfo.keys())))`, f);
 
@@ -33,6 +48,8 @@ export default async ({ launch, OUT }) => {
   await t.eval(() => window.__ls.run('hf.removeNumbers'));
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
   await t.eval(() => window.__ls.pnReview.done());
+  assert((await t.eval(() => window.__ls.pnReview.selected().length)) === 0, 'something was pre-checked');
+  await tickLikely(t);
   const sel = await t.eval(() => window.__ls.pnReview.selected().map((c) => c.text));
   const stamps = sel.filter((x) => / of 14$/.test(x) && !/:/.test(x));
   console.log('selected', sel.length, stamps.length);

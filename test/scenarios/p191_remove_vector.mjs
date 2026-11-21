@@ -1,7 +1,8 @@
-// Remove Page Numbers on vector pages: "Page N of 12" with a skipped number
-// and "Page: N of 14" inside one text op with a name are sure (checked); the
-// roman front matter and the Bates stamp are maybes, ticked here with one
-// click each. Constant header text, an unordered table cell and numbers in
+// Remove Page Numbers on vector pages: nothing starts ticked. "Page N of 12"
+// with a skipped number and "Page: N of 14" inside one text op with a name
+// are listed first ("Looks like page numbering"), the roman front matter and
+// the Bates stamp under "Other repeating numbers"; here the two page-number
+// series and the Bates stamp are ticked, one click each, the roman one not. Constant header text, an unordered table cell and numbers in
 // body text stay. Series checkboxes, a page range, a click on a highlight to
 // leave one number, one undo step, the saved text.
 import { pdftext } from '../pdfcheck.mjs';
@@ -28,19 +29,26 @@ export default async ({ launch, OUT }) => {
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
   await t.eval(() => window.__ls.pnReview.done());
   const count = () => t.eval(() => document.querySelector('#modal-root .pn-count').textContent);
+  const tick = async (src) => {
+    await t.eval((src) => {
+      const row = [...document.querySelectorAll('#modal-root [data-serie]')].find((r) => new RegExp(src).test(r.textContent));
+      const cb = row.querySelector('[data-series]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change'));
+    }, src);
+    await t.eval(() => window.__ls.pnReview.done());
+  };
+  assert(/Nothing is ticked/.test(await count()), await count());
+  const groups = await t.eval(() => [...document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')].map((e) => (e.matches('.pn-group') ? '# ' + e.textContent : e.textContent.slice(0, 40))));
+  assert(groups[0] === '# Looks like page numbering' && groups.indexOf('# Other repeating numbers') === 3, 'groups: ' + groups.join(' / '));
+  await tick('“Page 1 of 12”');
+  await tick('“Page: 1 of 14”');
   assert(/Will remove 25 numbers on 14 pages/.test(await count()), await count());
   // the maybe rows say what they are: pattern, place, pages, samples
   const rows = await t.eval(() => [...document.querySelectorAll('#modal-root [data-serie]')].map((r) => r.textContent));
-  assert(rows.some((r) => /Bottom right: BATES-style|Bottom right: ABC \+ 6 digits/.test(r) && /maybe/.test(r) && /14 pages \(p\. 1–14\): p\. 1 “ABC000101”, p\. 2 “ABC000102”/.test(r)), 'Bates maybe row: ' + rows.join(' / '));
-  assert(rows.some((r) => /Bottom center: roman/.test(r) && /maybe/.test(r)), 'roman maybe row');
-  // tick the Bates series (one click)
-  await t.eval(() => {
-    const row = [...document.querySelectorAll('#modal-root [data-serie]')].find((r) => /ABC000101/.test(r.textContent));
-    const cb = row.querySelector('[data-series]');
-    cb.checked = true;
-    cb.dispatchEvent(new Event('change'));
-  });
-  await t.eval(() => window.__ls.pnReview.done());
+  assert(rows.some((r) => /Bottom right: ABC \+ 6 digits/.test(r) && /14 pages \(p\. 1–14\): p\. 1 “ABC000101”, p\. 2 “ABC000102”/.test(r)), 'Bates row: ' + rows.join(' / '));
+  assert(rows.some((r) => /Bottom center: roman/.test(r)), 'roman row');
+  await tick('ABC000101');
   await t.win.waitForTimeout(100);
   assert(/Will remove 39 numbers on 14 pages/.test(await count()), await count());
   // pages 1-13 only

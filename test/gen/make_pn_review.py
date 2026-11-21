@@ -19,6 +19,17 @@ pn2_linkap.pdf   3 pages: "Page N of 3" with a clickable link underline 2 pt
                  below it (its own appearance stream).
 pn2_middle.pdf   3 pages: "Printed 11/20/2026 14:32   Page N of 3   MRN 0012345"
                  in one text operator.
+Round 3 (nothing is pre-checked; these must stay untouched by default):
+pn3_consent.pdf  "Page N of the consent form"      pn3_see.pdf     "See page N"
+pn3_toc.pdf      "Introduction ........ Page N"     pn3_roomcode.pdf "Pg N"
+pn3_citation.pdf "P. 1N"                            pn3_tablecell.pdf "Page N of 3" in a ruled cell
+pn3_widget.pdf   "Page N of 3" as text-field values (widgets)
+pn3_late.pdf     page 1: a scanned "Page 1 of 1" and a vector body line; pages
+                 2-4: vector "Page 1 of 3".."Page 3 of 3"
+pn3_ocrmark.pdf  3 scans "Page N of 3" with a black mark just left of it; the
+                 invisible OCR text starts 12 pt left of the print, over the mark
+pn3_tilt.pdf     6 pages "DOSE 5MG    Page: N of 6"; page 4 turned 9 degrees
+pn3_annot.pdf    3 pages "Page N of 3" with a link over it (Header & Footer)
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -156,3 +167,86 @@ with pikepdf.open(raw, allow_overwriting_input=True) as pdf:
         line.BBox = pikepdf.Array([0, 0, 66, 4])
         a.AP = pikepdf.Dictionary(N=line)
     pdf.save(raw)
+
+
+# ---- round 3 ----
+def plain(name, label, extra=None):
+    def page(c, p):
+        c.setFont("Helvetica", 12)
+        c.drawString(72, 400, "Synthetic body record")
+        if extra:
+            extra(c, p)
+        if label:
+            c.drawString(216, 37, label(p))
+    make(name, 3, page)
+
+
+plain("pn3_consent", lambda p: f"Page {p + 1} of the consent form")
+plain("pn3_see", lambda p: f"See page {p + 2}")
+plain("pn3_toc", lambda p: f"Introduction ........ Page {p + 2}")
+plain("pn3_roomcode", lambda p: f"Pg {p + 1}")
+plain("pn3_citation", lambda p: f"P. {p + 11}")
+
+
+def cell(c, p):
+    c.rect(45, 24, 340, 34)
+    c.line(180, 24, 180, 58)
+    c.drawString(65, 37, "Attachment")
+
+
+plain("pn3_tablecell", lambda p: f"Page {p} of 3", cell)
+plain("pn3_widget", None, lambda c, p: c.acroForm.textfield(name=f"field{p}", value=f"Page {p} of 3", x=214, y=31, width=140, height=22, forceBorder=True))
+plain("pn3_annot", lambda p: f"Page {p} of 3", lambda c, p: c.linkURL("https://example.com", (214, 31, 348, 47), relative=0, thickness=0))
+
+FONT48 = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 48)
+
+
+def scan(c, labels, marks=()):
+    im = Image.new("RGB", (1836, 2376), "white")
+    d = ImageDraw.Draw(im)
+    for x, y, label in labels:
+        d.text((x * 3, (792 - y) * 3), label, font=FONT48, fill="black")
+    for m in marks:
+        d.rectangle(m, fill="black")
+    c.drawImage(ImageReader(im), 0, 0, 612, 792)
+
+
+def late(c, p):
+    c.setFont("Helvetica", 16)
+    if p == 1:
+        scan(c, [(216, 50, "Page 1 of 1")])
+        c.drawString(72, 400, "Synthetic body record")
+    else:
+        c.drawString(72, 400, "Synthetic body record")
+        c.drawString(216, 33, f"Page {p - 1} of 3")
+
+
+make("pn3_late", 4, late)
+
+
+def ocrmark(c, p):
+    scan(c, [(228, 50, f"Page {p} of 3")], [(650, 2244, 658, 2254)])
+    t = c.beginText(216, 39)
+    t.setFont("Helvetica", 16)
+    t.setTextRenderMode(3)
+    t.textOut(f"Page {p} of 3")
+    c.drawText(t)
+
+
+make("pn3_ocrmark", 3, ocrmark)
+
+
+def tilt(c, p):
+    body(c, p)
+    c.saveState()
+    c.translate(205, 48)
+    if p == 4:
+        c.rotate(9)
+    t = c.beginText(0, 0)
+    t.setFont("Helvetica", 10)
+    t.textOut(f"DOSE 5MG    Page: {p} of 6")
+    c.drawText(t)
+    c.restoreState()
+
+
+make("pn3_tilt", 6, tilt)

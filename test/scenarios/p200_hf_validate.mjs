@@ -1,4 +1,5 @@
-// Header & Footer input: bad values show a message and disable Apply; the
+// Header & Footer input: bad values (a range that selects no page among them)
+// show a message and disable Apply; the
 // {total} note says what it will print (last number of the range, or the
 // document's page count, or the number typed in); a stamp that wouldn't fit
 // on a page is reported and that page gets none, instead of a stamp drawn
@@ -44,6 +45,15 @@ export default async ({ launch }) => {
   await set(t, 'total', '500');
   s = await state(t);
   assert(/prints 500: typed in/.test(s.total), 'typed total: ' + JSON.stringify(s));
+  // pages 2 to 2, odd pages only: no page at all
+  await set(t, 'from', '2');
+  await set(t, 'to', '2');
+  await set(t, 'parity', 'odd');
+  s = await state(t);
+  assert(s.disabled && /select no pages/.test(s.errors), 'empty selection: ' + JSON.stringify(s));
+  await set(t, 'from', '1');
+  await set(t, 'to', '14');
+  await set(t, 'parity', 'all');
   await set(t, 'm.left', '11');
   s = await state(t);
   assert(s.disabled && /Margins: 0 to 10 inches/.test(s.errors), 'margin limit: ' + JSON.stringify(s));

@@ -7,6 +7,21 @@ import { writeFileSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 const SEARCH_BUDGET_MS = 15000;
 
 export default async ({ launch }) => {
@@ -34,7 +49,11 @@ export default async ({ launch }) => {
   await t.win.waitForFunction(() => window.__ls.pnReview.job.stage !== 'search', null, { timeout: 120000 });
   const search = await t.eval(() => ({ ms: window.__ls.pnReview.job.searchMs, gap: window.__gap, series: window.__ls.pnReview.series.map((s) => [s.sure, s.items.length]) }));
   await t.eval(() => window.__ls.pnReview.done());
-  const all = await t.eval(() => ({ ms: window.__ls.pnReview.job.allMs, gap: window.__gap, selected: window.__ls.pnReview.selected().length, count: document.querySelector('#modal-root .pn-count').textContent }));
+  assert((await t.eval(() => window.__ls.pnReview.selected().length)) === 0, 'something was pre-checked');
+  const c0 = performance.now();
+  await tickLikely(t);
+  console.log('checking the ticked series', Math.round(performance.now() - c0), 'ms');
+  const all = await t.eval(() => ({ ms: window.__ls.pnReview.job.searchMs, gap: window.__gap, selected: window.__ls.pnReview.selected().length, count: document.querySelector('#modal-root .pn-count').textContent }));
   console.log(`search ${Math.round(search.ms)} ms (longest frame gap ${Math.round(search.gap)} ms); search + check ${Math.round(all.ms)} ms (gap ${Math.round(all.gap)} ms);`, search.series, all.count);
   // the only sure series ("of page 7," in body text near the top isn't one)
   assert(search.series.filter(([sure]) => sure).join() === 'true,961', 'the page numbers: ' + JSON.stringify(search.series));

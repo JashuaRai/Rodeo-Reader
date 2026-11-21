@@ -6,6 +6,21 @@
 // - a page number whose patch would touch a link: refused, the link stays.
 import { pdftext, py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 
 async function review(launch, name) {
   const t = await launch(`test/fixtures/${name}.pdf`);
@@ -13,7 +28,9 @@ async function review(launch, name) {
     const m = Menu.getApplicationMenu().items.find((x) => x.label === 'Document');
     m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
   });
-  await t.win.waitForFunction(() => window.__ls.pnReview && !/Looking|Checking|being checked/.test(document.querySelector('#modal-root .pn-count')?.textContent || 'Looking'), null, { timeout: 120000 });
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 120000 });
+  await t.eval(() => window.__ls.pnReview.done());
+  await tickLikely(t);
   const info = await t.eval(() => ({ count: document.querySelector('#modal-root .pn-count').textContent, selected: window.__ls.pnReview.selected().length, items: window.__ls.pnReview.series.flatMap((s) => s.items.map((c) => ({ text: c.text, exact: c.exact, why: c.why }))) }));
   console.log(name, JSON.stringify(info).slice(0, 300));
   return { t, info };
@@ -43,7 +60,7 @@ export default async ({ launch, OUT }) => {
   let out = await finish(t, OUT, 'repeat');
   const r = await t.eval(() => window.__ls.pnLastRemove);
   const toast = await t.eval(() => document.getElementById('toast').textContent);
-  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are covered but still present as hidden text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
+  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are covered but still present as text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
   const pages = pdftext(out).split('\f');
   for (let p = 1; p <= 3; p++) assert((pages[p - 1].match(new RegExp(`Page ${p} of 3`, 'g')) || []).length === 2, `repeat p${p}: the text was reported as kept, and should be`);
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));

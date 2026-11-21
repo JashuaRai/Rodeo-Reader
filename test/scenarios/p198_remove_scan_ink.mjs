@@ -4,6 +4,21 @@
 // pixel. The preview is the exact fill mask. And the search is a background
 // job: Stop keeps what was found so far, and the dialog stays usable.
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 
 // the page composite's pixels in a unit rect, as a string
 const pixels = (t, i, r) => t.eval(async ([i, r]) => {
@@ -76,8 +91,10 @@ export default async ({ launch }) => {
   const text = await t.eval(() => document.querySelector('#modal-root .pn-dialog').textContent);
   console.log('frame while searching', Math.round(typed), 'ms;', text.slice(0, 160));
   assert(/Stopped: pages after \d were not searched/.test(text), 'no Stop message: ' + text);
+  assert(/Nothing is ticked/.test(text), 'something was pre-checked: ' + text);
+  await tickLikely(t);
   const kept = await t.eval(() => window.__ls.pnReview?.selected().length);
-  assert(kept > 0 && /Will remove [1-9]/.test(text), 'what was found before Stop is not offered: ' + kept);
+  assert(kept > 0, 'what was found before Stop is not offered: ' + kept);
   assert(typed < 500, 'the window froze while searching: ' + typed);
   await t.eval(() => [...document.querySelectorAll('#modal-root .modal-actions .btn')][0].click());
   await t.idle();

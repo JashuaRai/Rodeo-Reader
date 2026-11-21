@@ -6,6 +6,21 @@
 // still in the saved file's text.
 import { pdftext } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 
 export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/pn_records.pdf');
@@ -25,14 +40,17 @@ export default async ({ launch, OUT }) => {
     };
   });
   console.log(rv.series.map((s) => `${s.slot} ${s.sure ? 'SURE' : 'maybe'} ${s.checked ? '[x]' : '[ ]'} ${s.texts.slice(0, 3).join(', ')}`).join('\n'));
-  const sure = rv.series.filter((s) => s.sure || s.checked);
-  assert(sure.length === 1 && sure[0].texts.join('|') === Array.from({ length: 10 }, (_, i) => `Page ${i + 1} of 10`).join('|'), 'only "Page N of 10" may be sure/checked: ' + JSON.stringify(sure));
-  assert(rv.selected.length === 10 && rv.selected.every((x) => /^Page \d+ of 10$/.test(x)), 'pre-selected: ' + rv.selected);
+  const sure = rv.series.filter((s) => s.sure);
+  assert(sure.length === 1 && sure[0].texts.join('|') === Array.from({ length: 10 }, (_, i) => `Page ${i + 1} of 10`).join('|'), 'only "Page N of 10" may look like page numbering: ' + JSON.stringify(sure));
+  assert(rv.selected.length === 0 && rv.series.every((s) => !s.checked), 'pre-checked: ' + rv.selected);
   const record = /^(Room \d+|ID \d+|20\d\d|Ext\. \d+|1 of 1|\d+\/\d+\/2026|\d+ mg|Units|\d+)$/;
   for (const s of rv.series.filter((s) => !s.sure)) assert(s.texts.every((x) => record.test(x)), 'odd maybe: ' + s.texts);
   // the maybes the user sees, with their matched text
-  for (const re of [/p\. 1 “Room 101”, p\. 2 “Room 102”, p\. 3 “Room 103”/, /“ID 000201”, p\. 2 “ID 000202”/, /“2017”, p\. 2 “2018”, p\. 3 “2019”/, /“Ext\. 201”, p\. 2 “Ext\. 202”/, /“1 of 1”, p\. 2 “1 of 1”/]) assert(rv.rows.some((r) => re.test(r) && /maybe/.test(r)), `no maybe row matching ${re}: ${rv.rows.join(' / ')}`);
-  assert(/Will remove 10 numbers on 10 pages/.test(rv.count), rv.count);
+  for (const re of [/p\. 1 “Room 101”, p\. 2 “Room 102”, p\. 3 “Room 103”/, /“ID 000201”, p\. 2 “ID 000202”/, /“2017”, p\. 2 “2018”, p\. 3 “2019”/, /“Ext\. 201”, p\. 2 “Ext\. 202”/, /“1 of 1”, p\. 2 “1 of 1”/]) assert(rv.rows.some((r) => re.test(r)), `no row matching ${re}: ${rv.rows.join(' / ')}`);
+  assert(/Nothing is ticked/.test(rv.count), rv.count);
+  await tickLikely(t);
+  const sel = await t.eval(() => window.__ls.pnReview.selected().map((c) => c.text));
+  assert(sel.length === 10 && sel.every((x) => /^Page \d+ of 10$/.test(x)), 'ticked: ' + sel);
   // a run of "1 of 1" at the spot of real "N of M" numbering is a maybe of its
   // own; the stepped documents stay sure
   const split = await t.eval(() => {

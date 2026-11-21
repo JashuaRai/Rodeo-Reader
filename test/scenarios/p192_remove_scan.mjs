@@ -21,7 +21,7 @@ const ink = (t, i, rects) => t.eval(async ([i, rects]) => {
 // fixture spots (units = pt): "Page N" top right, "- N -" bottom center, "2026" bottom left, a body line
 const SPOTS = [[495, 30, 75, 22], [270, 740, 72, 24], [50, 740, 50, 24], [70, 102, 300, 16]];
 
-async function run(launch, OUT, file, { pageOcr = false, pages = 6 } = {}) {
+async function run(launch, OUT, file, { pageOcr = false, pages = 6, harder = false } = {}) {
   const t = await launch(file);
   let calls = 0;
   if (pageOcr) {
@@ -43,11 +43,11 @@ async function run(launch, OUT, file, { pageOcr = false, pages = 6 } = {}) {
     f.host = { ...real, ocr: (png) => (window.__ocrCalls++, real.ocr(png)) };
   });
   const before = await Promise.all([0, 3].map((i) => ink(t, i, SPOTS)));
-  const series = await t.eval(async () => {
-    const { series } = await window.__ls.features.pagenumbers.scan();
+  const series = await t.eval(async (harder) => {
+    const { series } = await window.__ls.features.pagenumbers.scan({ raster: harder });
     window.__found = series.flatMap((x) => x.items).filter((c) => c.exact && c.plan); // the maybe ticked too
     return series.map((x) => ({ label: `${x.slot}: “${x.items[0].text}” … “${x.items.at(-1).text}”`, n: x.items.length, sure: x.sure, ok: x.items.filter((c) => c.exact && c.plan).length, src: x.items[0].src }));
-  });
+  }, harder);
   calls = await t.eval(() => window.__ocrCalls);
   console.log(file, pageOcr ? '(page.ocr)' : '', series, 'ocr calls', calls);
   assert(series.length === 2 && series.every((s) => s.ok === s.n), 'want 2 series, all removable: ' + JSON.stringify(series));
@@ -96,6 +96,7 @@ export default async ({ launch, OUT }) => {
   await run(launch, OUT, 'test/fixtures/pn_scan.pdf', { pageOcr: true });
   await run(launch, OUT, 'test/fixtures/pn_scan_ocr.pdf');
   // a scan page with one typed (vector) line in its body: the margins still get OCR
-  await run(launch, OUT, 'test/fixtures/pn_scan_mixed.pdf', { pages: 4 });
+  // (pages with text are read from their pixels only when asked: "Look harder")
+  await run(launch, OUT, 'test/fixtures/pn_scan_mixed.pdf', { pages: 4, harder: true });
   console.log('p192 ok');
 };

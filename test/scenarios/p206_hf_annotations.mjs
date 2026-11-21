@@ -1,0 +1,53 @@
+// Header & Footer never places a stamp over a link or form field (Save would
+// flatten it): those pages get no stamp there, the dialog says how many and
+// why, the preview outlines it in red, and the saved file keeps every
+// annotation. A place clear of them stamps every page.
+import { py } from '../pdfcheck.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const annots = (f) => py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);print(json.dumps([len(pg.get('/Annots',[])) for pg in p.pages]))`, f);
+const set = (t, k, v) => t.eval(([k, v]) => {
+  const el = document.querySelector(`#modal-root [data-k="${k}"]`);
+  el.value = v;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}, [k, v]);
+
+export default async ({ launch, OUT }) => {
+  for (const name of ['pn3_annot', 'pn3_widget', 'pn2_linkap']) {
+    const t = await launch(`test/fixtures/${name}.pdf`);
+    const before = annots(`test/fixtures/${name}.pdf`);
+    await t.eval(() => window.__ls.run('hf.dialog'));
+    await t.win.waitForSelector('#modal-root .pn-dialog');
+    for (const k of ['tl', 'tc', 'tr', 'bl', 'br']) await set(t, 'slot.' + k, '');
+    await set(t, 'slot.bc', 'Footer {page}');
+    await set(t, 'm.bottom', '0.45');
+    await t.win.waitForFunction(() => /Not placed on 3 pages/.test(document.querySelector('#modal-root [data-errors]').textContent), null, { timeout: 15000 });
+    const msg = await t.eval(() => document.querySelector('#modal-root [data-errors]').textContent);
+    assert(/link or form field/.test(msg), `${name}: message: ${msg}`);
+    // the preview outlines the stamp that won't be placed in red
+    const red = await t.eval(() => {
+      const a = window.__ls, p = a.current, v = a.views.get(p), s = v.overlay.width / p.width;
+      const d = v.overlay.getContext('2d').getImageData(0, Math.round((p.height - 60) * s), v.overlay.width, Math.round(30 * s)).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 90 && d[i + 3] > 150) n++;
+      return n;
+    });
+    assert(red > 10, `${name}: no red outline in the preview`);
+    await t.win.click('#modal-root .modal-actions .btn.primary');
+    await t.idle();
+    const objs = await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.filter((o) => o.tag).length));
+    const toast = await t.eval(() => document.getElementById('toast').textContent);
+    assert(objs.join() === '0,0,0' && /3 pages got no stamp there: it would cover a link or form field/.test(toast), `${name}: stamps placed over annotations: ${objs} ${toast}`);
+    // a place clear of them: every page stamped, every annotation kept
+    await t.eval(() => window.__ls.features.pagenumbers.applySet({ slots: { tr: 'Footer {page}' } }));
+    await t.idle();
+    const out = OUT + `p206_${name}.pdf`;
+    await t.save(out);
+    const after = annots(out);
+    assert((await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.filter((o) => o.tag).length).join())) === '1,1,1', `${name}: top right not stamped`);
+    assert(after.join() === before.join() && before.every((n) => n > 0), `${name}: annotations ${before} -> ${after}`);
+    assert(!t.errors().length, `${name}: console errors: ${t.errors().join('\n')}`);
+    await t.close();
+  }
+  console.log('p206 ok');
+};

@@ -7,6 +7,21 @@
 // the search and Remove is left alone. Opening another dialog over the
 // review (or the review over Header & Footer) leaves exactly one painter.
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 const openReview = async (t) => {
   await t.eval(() => window.__ls.run('hf.removeNumbers'));
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
@@ -19,6 +34,7 @@ export default async ({ launch }) => {
   const t = await launch('test/fixtures/pn_vector.pdf');
   // the reviewer's case: range = page 1, Delete Page, Remove
   await openReview(t);
+  await tickLikely(t);
   await t.eval(() => window.__ls.pnReview.setRange(1, 1));
   assert(/Will remove 1 number on 1 page/.test(await count(t)), await count(t));
   assert(!(await t.eval(() => window.__ls.run('deletePage'))) && (await t.eval(() => window.__ls.doc.pages.length)) === 14, 'Delete Page ran behind a dialog');
@@ -45,6 +61,7 @@ export default async ({ launch }) => {
 
   // an edit on page 3 while the review is open drops page 3's finds
   await openReview(t);
+  await tickLikely(t);
   const n0 = await t.eval(() => window.__ls.pnReview.selected().length);
   await t.eval(async () => {
     const f = window.__ls.features, p = window.__ls.doc.pages[2];
@@ -86,6 +103,8 @@ export default async ({ launch }) => {
   // (runCommand refuses behind a dialog: straight from the command table, like a feature would)
   await t.eval(() => void window.__ls.features._tables.commands['hf.removeNumbers']()); // (it resolves when the dialog closes)
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
+  await tickLikely(t);
   await t.win.waitForTimeout(300);
   assert((await painters(t)) === 1, 'after replacing: ' + (await painters(t)));
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
@@ -98,6 +117,21 @@ export default async ({ launch }) => {
   await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
   await t.idle();
   assert((await painters(t)) === 0, 'painter left after closing: ' + (await painters(t)));
+  // closed while checking: nothing of that job calls back (no scroll to its first find)
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[8], false));
+  await t.idle();
+  await t.eval(() => window.__ls.run('hf.removeNumbers'));
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.job.searchDone);
+  await t.eval(() => {
+    const cb = document.querySelector('#modal-root [data-series]');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    document.querySelector('#modal-root .modal-bg, #modal-root > *').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  await t.win.waitForTimeout(1500);
+  const after2 = await t.eval(() => ({ open: !!document.querySelector('#modal-root .pn-dialog'), page: window.__ls.doc.pages.indexOf(window.__ls.current) }));
+  assert(!after2.open && after2.page === 8, 'a closed job called back: ' + JSON.stringify(after2));
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   console.log('p199 ok');
 };

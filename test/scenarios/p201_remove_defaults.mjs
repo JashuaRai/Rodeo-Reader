@@ -1,11 +1,27 @@
-// Remove Page Numbers with the defaults accepted, on the review-round-2
-// packets: only "Page N" / "Page N of M" chains are pre-checked, so MRNs,
+// Remove Page Numbers on the review-round-2 packets, with nothing pre-checked
+// and the user ticking what is listed as "Looks like page numbering": only
+// "Page N" / "Page N of M" chains are listed there, so MRNs,
 // Bates-style stamps, table values, dilution fractions and a "1 of 1" form
 // field are all still in the saved text; a page-number phrase inside a longer
 // footer goes and its neighbours stay; a character outside the BMP earlier in
 // the line doesn't shift what is removed.
 import { pdftext } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// tick every series listed under "Looks like page numbering"
+const tickLikely = async (t) => {
+  await t.eval(() => {
+    let on = false;
+    for (const e of document.querySelectorAll('#modal-root .pn-group, #modal-root [data-serie]')) {
+      if (e.matches('.pn-group')) on = e.textContent === 'Looks like page numbering';
+      else if (on) {
+        const cb = e.querySelector('[data-series]');
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change'));
+      }
+    }
+  });
+  await t.eval(() => window.__ls.pnReview.done());
+};
 
 // open, run the dialog through the menu, accept the defaults, save
 async function accept(launch, OUT, name) {
@@ -14,7 +30,11 @@ async function accept(launch, OUT, name) {
     const m = Menu.getApplicationMenu().items.find((x) => x.label === 'Document');
     m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
   });
-  await t.win.waitForFunction(() => window.__ls.pnReview && !/Looking|Checking|being checked/.test(document.querySelector('#modal-root .pn-count')?.textContent || 'Looking'), null, { timeout: 120000 });
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 120000 });
+  await t.eval(() => window.__ls.pnReview.done());
+  assert((await t.eval(() => window.__ls.pnReview.selected().length)) === 0, `${name}: something was pre-checked`);
+  // the user ticks what is listed as looking like page numbering
+  await tickLikely(t);
   const info = await t.eval(() => ({ count: document.querySelector('#modal-root .pn-count').textContent, selected: window.__ls.pnReview.selected().map((c) => c.text) }));
   const enabled = await t.eval(() => !document.querySelector('#modal-root .modal-actions .btn.primary').disabled);
   if (enabled) await t.win.click('#modal-root .modal-actions .btn.primary');
