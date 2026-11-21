@@ -13,3 +13,9 @@
 .pn-dialog .pn-note { color: var(--muted, #999); }
 .pn-dialog .pn-series { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
 .pn-dialog .pn-count { margin: 0 0 6px; }
+.pn-dialog .pn-serie { border-top: 1px solid var(--line, #444); padding: 4px 0; }
+.pn-dialog .pn-serie.maybe .pn-tag { color: #d9a400; }
+.pn-dialog .pn-serie .pn-tag { color: var(--muted, #999); }
+.pn-dialog details summary { cursor: pointer; color: var(--muted, #999); margin: 2px 0 2px 20px; }
+.pn-dialog .pn-items { display: flex; flex-direction: column; gap: 1px; margin-left: 24px; max-height: 160px; overflow: auto; }
+.pn-dialog .pn-errors { color: #e0664a; margin-top: 6px; }

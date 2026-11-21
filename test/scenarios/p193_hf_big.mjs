@@ -26,7 +26,7 @@ export default async ({ launch }) => {
       const orig = v.ensureRendered.bind(v);
       v.ensureRendered = (...a) => (renders.push(v.page.id), orig(...a));
     }
-    const ms = await f.pagenumbers.applySet({ slots: { bc: 'Page {page} of {total}', br: '{page}' }, prefix: 'X ', pad: 6 });
+    const { ms } = await f.pagenumbers.applySet({ slots: { bc: 'Page {page} of {total}', br: '{page}' }, prefix: 'X ', pad: 6 });
     const objs = window.__ls.doc.pages.reduce((n, p) => n + p.objects.length, 0);
     return { ms, objs, renders: [...new Set(renders)] };
   });

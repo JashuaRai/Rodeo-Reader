@@ -21,7 +21,7 @@ const ink = (t, i, rects) => t.eval(async ([i, rects]) => {
 // fixture spots (units = pt): "Page N" top right, "- N -" bottom center, "2026" bottom left, a body line
 const SPOTS = [[495, 30, 75, 22], [270, 740, 72, 24], [50, 740, 50, 24], [70, 102, 300, 16]];
 
-async function run(launch, OUT, file, { pageOcr = false } = {}) {
+async function run(launch, OUT, file, { pageOcr = false, pages = 6 } = {}) {
   const t = await launch(file);
   let calls = 0;
   if (pageOcr) {
@@ -44,23 +44,23 @@ async function run(launch, OUT, file, { pageOcr = false } = {}) {
   });
   const before = await Promise.all([0, 3].map((i) => ink(t, i, SPOTS)));
   const series = await t.eval(async () => {
-    const s = await window.__ls.features.pagenumbers.detect();
-    window.__found = s.flatMap((x) => x.items);
-    return s.map((x) => ({ label: x.label, n: x.items.length, src: x.items[0].src }));
+    const { series } = await window.__ls.features.pagenumbers.scan();
+    window.__found = series.filter((x) => x.sure).flatMap((x) => x.items).filter((c) => c.exact && c.plan);
+    return series.map((x) => ({ label: `${x.slot}: “${x.items[0].text}” … “${x.items.at(-1).text}”`, n: x.items.length, sure: x.sure, ok: x.items.filter((c) => c.exact && c.plan).length, src: x.items[0].src }));
   });
   calls = await t.eval(() => window.__ocrCalls);
   console.log(file, pageOcr ? '(page.ocr)' : '', series, 'ocr calls', calls);
-  assert(series.length === 2, 'want 2 series: ' + JSON.stringify(series));
-  assert(series.some((s) => /Top right: “Page 1” … “Page 6”/.test(s.label) && s.n === 6), 'top right Page N');
-  assert(series.some((s) => /Bottom center: “- ?1 ?-” … “- ?6 ?-”/.test(s.label) && s.n === 6), 'bottom center - N -');
+  assert(series.length === 2 && series.every((s) => s.sure && s.ok === s.n), 'want 2 sure series, all removable: ' + JSON.stringify(series));
+  assert(series.some((s) => /Top right: “Page 1” … “Page \d”/.test(s.label) && s.n === pages), 'top right Page N');
+  assert(series.some((s) => /Bottom center: “- ?1 ?-” … “- ?\d ?-”/.test(s.label) && s.n === pages), 'bottom center - N -');
   if (pageOcr || /ocr/.test(file)) assert(calls === 0, 'OCR ran although text was there: ' + calls);
-  else assert(calls > 0 && calls <= 12, 'strip OCR calls: ' + calls);
+  else assert(calls > 0 && calls <= pages * 2, 'strip OCR calls: ' + calls);
   const r = await t.eval(async () => {
-    const r = await window.__ls.features.pagenumbers.removeNumbers(window.__found);
+    const r = await window.__ls.features.pagenumbers.remove(window.__found);
     return { ...r, layers: window.__ls.doc.pages.map((p) => p.layers.length) };
   });
   await t.idle();
-  assert(r.removed === 12 && r.layers.every((n) => n === 2), 'removed: ' + JSON.stringify(r));
+  assert(r.removed === pages * 2 && r.layers.length === pages && r.layers.every((n) => n === 2), 'removed: ' + JSON.stringify(r));
   const after = await Promise.all([0, 3].map((i) => ink(t, i, SPOTS)));
   console.log('ink before', before, 'after', after);
   for (const k of [0, 1]) {
@@ -92,5 +92,7 @@ export default async ({ launch, OUT }) => {
   await run(launch, OUT, 'test/fixtures/pn_scan.pdf');
   await run(launch, OUT, 'test/fixtures/pn_scan.pdf', { pageOcr: true });
   await run(launch, OUT, 'test/fixtures/pn_scan_ocr.pdf');
+  // a scan page with one typed (vector) line in its body: the margins still get OCR
+  await run(launch, OUT, 'test/fixtures/pn_scan_mixed.pdf', { pages: 4 });
   console.log('p192 ok');
 };

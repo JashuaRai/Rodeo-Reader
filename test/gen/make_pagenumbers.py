@@ -14,6 +14,20 @@ pn_scan.pdf    6 image-only pages (150 dpi), "- N -" bottom center, "Page N"
                top right, a constant "2026" bottom left, body lines.
 pn_scan_ocr.pdf the same images with an invisible text layer (render mode 3)
                for every line, like OCRmyPDF.
+pn_records.pdf 10 pages: real "Page N of 10" bottom center, and record fields
+               in the margins that must never be removed or pre-checked:
+               Room 101.., ID 000201.. (pages 1-5), years 2017.., Ext. 201..,
+               "1 of 1" form fields, dates, dosages, a table row, line numbers.
+pn_shared.pdf  3 pages, Courier: "DOSE 5MG Page: N of 3" in one text op (only
+               the number may go); page 2 has /UserUnit 2.
+pn_nested.pdf  3 pages, "Page N of 3" drawn inside a form inside a form (Save
+               can't drop that text: it must be reported, not called removed).
+pn_touch.pdf   3 image pages, "- N -" bottom center; on page 2 a ruled line
+               runs into the number (refused), a mark 2 px beside it on page 3.
+pn_scan_mixed.pdf the pn_scan images plus one vector body line per page.
+pn_forged.pdf  3 pages with "ID 987" where its marker says a stamp
+               "Page N of 3" was (nothing may be erased), and a slot text with
+               HTML in the marker's settings.
 """
 import sys, os, io
 import numpy as np
@@ -127,5 +141,147 @@ def pn_scans():
         c.save()
 
 
+def pn_records():
+    c = canvas.Canvas(os.path.join(OUT, "pn_records.pdf"), pagesize=letter)
+    W, H = letter
+    for p in range(1, 11):
+        c.setFont("Helvetica", 9)
+        c.drawString(54, H - 30, f"Room {100 + p}")
+        c.drawCentredString(W / 2, H - 30, f"{2016 + p}")
+        if p <= 5:
+            c.drawRightString(W - 54, H - 30, f"ID {200 + p:06d}")
+        c.drawRightString(W - 54, H - 44, "1 of 1")
+        c.drawString(54, 30, f"11/{p:02d}/2026")
+        c.drawRightString(W - 54, 30, f"Ext. {200 + p}")
+        c.drawString(150, 70, f"{5 * p} mg")
+        c.drawString(250, 70, "Units")
+        for k, v in enumerate((12 + p, 15 + p, 18 + p)):  # a table row
+            c.drawString(300 + 40 * k, 70, str(v))
+        c.setFont("Times-Roman", 11)
+        for k in range(40):  # numbered lines down the left edge
+            y = H - 60 - k * 17.5
+            c.drawRightString(40, y, str(k + 1))
+            c.drawString(54, y, f"Line {k + 1} of the record text for page {p}.")
+        c.setFont("Helvetica", 10)
+        c.drawCentredString(W / 2, 18, f"Page {p} of 10")
+        c.showPage()
+    c.save()
+
+
+def pn_shared():
+    import pikepdf
+    path = os.path.join(OUT, "pn_shared.pdf")
+    c = canvas.Canvas(path, pagesize=letter)
+    W, H = letter
+    for p in range(1, 4):
+        c.setFont("Courier", 10)
+        c.drawString(54, H - 40, f"DOSE 5MG Page: {p} of 3")  # one Tj
+        c.setFont("Times-Roman", 12)
+        for k in range(8):
+            c.drawString(72, H - 140 - 18 * k, f"Body line {k + 1} on page {p}.")
+        c.showPage()
+    c.save()
+    pdf = pikepdf.open(path, allow_overwriting_input=True)
+    pdf.pages[1].obj.UserUnit = 2
+    pdf.save(path)
+
+
+def pn_nested():
+    c = canvas.Canvas(os.path.join(OUT, "pn_nested.pdf"), pagesize=letter)
+    W, H = letter
+    for p in range(1, 4):
+        c.beginForm(f"inner{p}")
+        c.setFont("Helvetica", 10)
+        c.drawCentredString(W / 2, 30, f"Page {p} of 3")
+        c.endForm()
+        c.beginForm(f"outer{p}")
+        c.doForm(f"inner{p}")
+        c.endForm()
+        c.setFont("Times-Roman", 12)
+        c.drawString(72, H - 100, f"Body text of page {p}.")
+        c.doForm(f"outer{p}")
+        c.showPage()
+    c.save()
+
+
+def image_pages(n, draw):
+    pages = []
+    for p in range(1, n + 1):
+        img = Image.new("RGB", (1275, 1650), (252, 250, 244))
+        d = ImageDraw.Draw(img)
+        y = 220
+        for k in range(10):
+            d.text((150, y), BODY[k % 4].format(s=p), font=font(26), fill=(25, 25, 30))
+            y += 44
+        draw(p, d)
+        a = np.asarray(img.filter(ImageFilter.GaussianBlur(0.5)), float) + rng.normal(0, 2.0, (1650, 1275))[..., None]
+        pages.append(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)))
+    return pages
+
+
+def save_images(name, pages, extra=None):
+    c = canvas.Canvas(os.path.join(OUT, name), pagesize=letter)
+    for i, img in enumerate(pages):
+        buf = io.BytesIO()
+        img.convert("L").save(buf, "JPEG", quality=75)
+        buf.seek(0)
+        c.drawImage(ImageReader(buf), 0, 0, 612, 792)
+        if extra:
+            extra(c, i + 1)
+        c.showPage()
+    c.save()
+
+
+def pn_touch():
+    def draw(p, d):
+        d.text((637, 1555), f"- {p} -", font=font(26), fill=(25, 25, 30), anchor="ma")
+        l, t, r, b = d.textbbox((637, 1555), f"- {p} -", font=font(26), anchor="ma")
+        if p == 2:  # a ruled line running into the number
+            d.line([(r - 4, t - 40), (r - 4, b + 60)], fill=(25, 25, 30), width=3)
+        if p == 3:  # a mark just beside it, not touching
+            d.rectangle([r + 3, t + 4, r + 9, b - 4], fill=(25, 25, 30))
+    save_images("pn_touch.pdf", image_pages(3, draw))
+
+
+def pn_scan_mixed():
+    def draw(p, d):
+        d.text((1275 - 120, 75), f"Page {p}", font=font(24), fill=(25, 25, 30), anchor="ra")
+        d.text((637, 1555), f"- {p} -", font=font(26), fill=(25, 25, 30), anchor="ma")
+
+    def extra(c, p):
+        c.setFont("Helvetica", 11)
+        c.drawString(72, 400, f"Typed note added on page {p}.")
+    save_images("pn_scan_mixed.pdf", image_pages(4, draw), extra)
+
+
+def pn_forged():
+    import json, pikepdf
+    path = os.path.join(OUT, "pn_forged.pdf")
+    c = canvas.Canvas(path, pagesize=letter)
+    W, H = letter
+    items = []
+    for p in range(1, 4):
+        c.setFont("Helvetica", 10)
+        c.drawCentredString(W / 2, 48, "ID 987")
+        c.setFont("Times-Roman", 12)
+        c.drawString(72, H - 100, f"Body text of page {p}.")
+        c.showPage()
+        # the marker says a 10 pt stamp "Page p of 3" was centered here
+        items.append([p - 1, "bc", "hf7", f"Page {p} of 3", W / 2, 48 + 3.5, 10])
+    c.save()
+    sets = {"hf7": {"slots": {"bc": "<b>Page</b> {page} of {total}"}, "start": 1, "pad": 0, "prefix": "", "suffix": "", "countFrom": "range", "total": None,
+                    "from": 1, "to": 0, "parity": "all", "skipFirst": False, "font": "Helvetica", "size": 10, "color": "#000000",
+                    "margins": {"top": 0.5, "bottom": 0.5, "left": 0.75, "right": 0.75}}}
+    pdf = pikepdf.open(path, allow_overwriting_input=True)
+    pdf.docinfo["/LassoProHF"] = pikepdf.String(json.dumps({"v": 2, "n": 3, "sets": sets, "items": items}))
+    pdf.save(path)
+
+
 pn_vector()
 pn_scans()
+pn_records()
+pn_shared()
+pn_nested()
+pn_touch()
+pn_scan_mixed()
+pn_forged()
