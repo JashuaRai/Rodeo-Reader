@@ -88,3 +88,20 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
   // each box was hit by at least one of the clicked lines
   return { boxes: text.length, refused: refused.length, clicks: n, lines: lines.length };
 }
+
+// Each box element of page i sits where its page-unit box is on screen (zoom, rotation,
+// scroll): its client rect against the corners through toClient, 2 CSS px around it.
+export async function boxesOnScreen(t, i) {
+  return t.eval((i) => {
+    const a = window.__ls, page = a.doc.pages[i], v = a.views.get(page), layer = v.inner.querySelector('.eb-layer');
+    const boxes = window.__lsEditBoxes.boxes(i), els = [...layer.children];
+    let worst = 0;
+    els.forEach((e, k) => {
+      const b = boxes[k], r = e.getBoundingClientRect();
+      const c = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]].map(([x, y]) => a.toClient(i, x, y));
+      const x0 = Math.min(...c.map((p) => p.x)) - 2, x1 = Math.max(...c.map((p) => p.x)) + 2, y0 = Math.min(...c.map((p) => p.y)) - 2, y1 = Math.max(...c.map((p) => p.y)) + 2;
+      worst = Math.max(worst, Math.abs(r.left - x0), Math.abs(r.right - x1), Math.abs(r.top - y0), Math.abs(r.bottom - y1));
+    });
+    return { n: els.length, boxes: boxes.length, worst };
+  }, i);
+}
