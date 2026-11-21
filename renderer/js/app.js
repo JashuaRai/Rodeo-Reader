@@ -3162,24 +3162,21 @@ const finishEdit = () => editor.isOpen && commitText();
 const textSettled = async () => {
   while (textLoad) await textLoad.catch(() => {});
 };
-// The owner (tab, document) is the one the user acted in, taken before the wait.
-const pageOp = (fn) => async (page, ...a) => {
-  const owner = here(page);
-  await textSettled();
-  return mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), owner);
-};
+// A page action takes its queue slot at the user's action (owner: the tab and document it
+// was asked in), so the document is busy from then on (Close and Quit wait for it) and a
+// later Undo or page edit queues behind it. Only a text click still loading goes first: it
+// was the earlier action, and its open needs a slot of its own.
+const pageSlot = (fn, owner) => (textLoad ? textSettled().then(() => mutate(fn, owner)) : mutate(fn, owner));
+const pageOp = (fn) => (page, ...a) => pageSlot(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), here(page));
 // the same for a list of pages: the ones still in the document, in document order
-const pagesOp = (fn) => async (pages, ...a) => {
-  const owner = here();
-  await textSettled();
-  return mutate(() => {
+const pagesOp = (fn) => (pages, ...a) =>
+  pageSlot(() => {
     finishEdit();
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
     return live.length && fn(live, ...a);
-  }, owner);
-};
+  }, here());
 const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
   for (const page of pages) {
@@ -3229,10 +3226,8 @@ const movePage = pageOp((page, dir) => {
   refreshAll();
 });
 // move `pages` (in document order) in front of `before` (null: to the end)
-const movePagesTo = async (pages, before) => {
-  const owner = here();
-  await textSettled();
-  return mutate(() => {
+const movePagesTo = (pages, before) =>
+  pageSlot(() => {
     finishEdit();
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
@@ -3244,8 +3239,7 @@ const movePagesTo = async (pages, before) => {
     app.history.push();
     app.doc.pages = next;
     refreshAll();
-  }, owner);
-};
+  }, here());
 app.movePagesTo = movePagesTo;
 const insertBlank = pageOp((ref) => {
   app.history.push();
@@ -3280,9 +3274,7 @@ function copyPage(p) {
 // It is built and added in the edit queue, for the tab it was asked in, and comes
 // forward like an opened file: when no drag is live and no dialog is open.
 async function extractPages(pages) {
-  const owner = here();
-  await textSettled();
-  const t = await mutate(() => {
+  const t = await pageSlot(() => {
     finishEdit();
     const doc = app.doc;
     const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
@@ -3301,7 +3293,7 @@ async function extractPages(pages) {
     tabs.push(t);
     renderTabs();
     return t;
-  }, owner);
+  }, here());
   if (!t) return;
   await untilFree();
   await tabRequest(async () => {
@@ -3314,41 +3306,46 @@ async function extractPages(pages) {
   emit('doc-open', t.doc);
   toast(`Extracted ${t.doc.pages.length} page${t.doc.pages.length > 1 ? 's' : ''} to a new tab.`);
 }
-// All chosen files are read first, then inserted in one edit (one undo step).
+// All chosen files are read first, then inserted in one edit (one undo step). The edit's
+// slot is taken when the file picker returns and the files load inside it.
 async function addPagesFromFileNow(after = app.current) {
-  const owner = here();
-  if (!owner.doc) return;
+  if (!app.doc) return;
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
-  await textSettled();
   // read into a staging list: the document gets the pages and their sources
   // together, or (a file failed, the edit was skipped) neither, and the staged
   // readers are destroyed
-  const doc = owner.doc, added = [], staged = [];
+  const doc = app.doc, order = doc.pages.slice(), added = [], staged = [];
   const drop = () => staged.forEach((src) => src.pdf?.loadingTask?.destroy?.());
-  try {
-    for (const path of paths) {
-      const f = await busy('Adding pages…', () => host.loadFile(path));
-      added.push(...(await pagesFromFile(f, doc, staged)));
+  const done = await pageSlot(async () => {
+    try {
+      for (const path of paths) {
+        const f = await busy('Adding pages…', () => host.loadFile(path));
+        if (app.insertDelay) await busy('Adding pages…', () => new Promise((r) => setTimeout(r, app.insertDelay))); // tests: a slow load
+        added.push(...(await pagesFromFile(f, doc, staged)));
+      }
+    } catch (err) {
+      app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
+      drop();
+      throw err;
     }
-  } catch (err) {
-    app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
-    drop();
-    throw err;
-  }
-  const done = await mutate(() => {
     finishEdit();
+    // after the anchor; if an edit ahead of this one removed it, after the nearest page
+    // before it that is left (else at the start)
+    const all = doc.pages.slice();
+    let k = order.indexOf(after);
+    while (k >= 0 && !all.includes(order[k])) k--;
+    const at = k >= 0 ? all.indexOf(order[k]) + 1 : 0;
     app.history.push();
     doc.sources.push(...staged);
-    const all = app.doc.pages.slice();
-    const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
-    all.splice(at + 1, 0, ...added);
-    app.doc.pages = all;
+    all.splice(at, 0, ...added);
+    doc.pages = all;
     refreshAll();
-    return true;
-  }, owner);
+    return { at, moved: order.includes(after) && order[k] !== after };
+  }, here());
   if (!done) return drop();
-  toast(`Added ${added.length} page${added.length > 1 ? 's' : ''}.`);
+  const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
+  toast(done.moved ? `Added ${n} at page ${done.at + 1}: the page they were to follow was removed first.` : `Added ${n}.`, done.moved ? 4200 : undefined);
 }
 
 // ---------- saving ----------
