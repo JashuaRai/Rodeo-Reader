@@ -919,6 +919,7 @@ function closeTab(t = activeTab) {
 }
 async function closeTabNow(t) {
   const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
+  if (t.doc) emit('doc-closing', t.doc); // (background work on it stops before the prompt)
   await activate(t);
   // hold the lock through the prompt and save so no other tab can come forward
   const outcome = await withTabLock(async () => {
@@ -2607,6 +2608,7 @@ async function exportPageImageNow() {
 
 // ---------- commands ----------
 async function saveAllForClose() {
+  for (const t of tabs) if (t.doc) emit('doc-closing', t.doc);
   for (const t of [...tabs]) {
     if (!tabDirty(t)) continue;
     if (t !== activeTab) await activate(t);

@@ -455,6 +455,10 @@ registerFeature({
     tb.textContent = 'OCR';
     document.querySelector('[data-cmd=open]')?.before(tb);
     ctx.on('tab-switch', () => showStatus(ctx));
+    // a close stops the run on its document as it starts: results stop arriving, so a Save
+    // at its prompt saves what's in and the close goes through (cancelling the prompt
+    // leaves the run stopped; pages already read are skipped as done next time)
+    ctx.on('doc-closing', (doc) => job?.doc === doc && cancel(ctx));
     ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
     // words dropped by an edit (or brought back by undo/redo): tell search
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));

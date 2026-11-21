@@ -209,6 +209,7 @@ await ctx.mutate(() => {
 | event | args | fired from |
 | --- | --- | --- |
 | `doc-open` | doc | a file finished opening in a tab |
+| `doc-closing` | doc | closing its tab (or the window's Save-and-close) has started, before the prompt; work that would keep changing it should stop |
 | `doc-close` | doc | its tab was closed |
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
 | `page-current` | page | the current page changed (scrolling, Go to Page, tab switch) |
