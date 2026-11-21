@@ -806,7 +806,7 @@ export class TextEditor {
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
     // (dirtyProps: a test's "commit anyway")
-    return { obj, changed: commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom };
+    return { obj, changed: commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
   }
 }
 

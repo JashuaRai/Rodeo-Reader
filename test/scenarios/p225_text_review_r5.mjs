@@ -9,7 +9,7 @@
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
-import { assert, shown, select, commitSame, snapPage, diffPage } from './lib_reflow.mjs';
+import { assert, shown, select, commitSame, snapPage, diffPage, lineRefused } from './lib_reflow.mjs';
 
 const clickAt = async (t, p, x, y) => { const c = await t.pt(p, x, y); await t.win.mouse.click(c.x, c.y); };
 const go = (t, p) => t.eval((p) => window.__ls.features.scrollToPage(window.__ls.doc.pages[p], false), p);
@@ -62,7 +62,8 @@ export default async ({ launch }) => {
     // click the line on "before"
     const b = show(c, ...Object.values(pdfPt(k1 + wd(' be'), 4)));
     await t.click(i, b.x, b.y);
-    assert(!(await shown(t)), `${what}: the line with the erased word does not open`);
+    assert(lineRefused(await shown(t)), `${what}: the line with the erased word does not open`);
+    await t.key('Escape');
     // edit the caption, then the erased word stays gone
     const cap = show(c, 310, 104);
     await t.click(i, cap.x, cap.y);
@@ -99,7 +100,8 @@ export default async ({ launch }) => {
     await t.tool('text');
     await snapPage(t, i, 'erased');
     await t.click(i, 108 + w2(str) - 4, 139);
-    assert(!(await shown(t)), `${what}: the line with the erased glyph does not open`);
+    assert(lineRefused(await shown(t)), `${what}: the line with the erased glyph does not open`);
+    await t.key('Escape');
     await t.eval((p) => { const a = window.__ls; const c = a.toClient(p, 310, 688); document.querySelector('#viewport').scrollBy(0, c.y - 320); }, i);
     await t.click(i, 310, 688);
     await t.type(' ZZ');

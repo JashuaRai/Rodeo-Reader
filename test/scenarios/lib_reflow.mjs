@@ -248,3 +248,7 @@ print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom'],base(w)] for w in p.ex
   });
   return { worst, at, words: ed.length };
 }
+
+// A click on a line that must not open: no editor on that line's text (an
+// empty box at the point is what such a click opens, for what is typed next).
+export const lineRefused = (s) => !s || s.lines.every((l) => !l.text.trim());
