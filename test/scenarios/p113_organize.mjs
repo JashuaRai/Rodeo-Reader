@@ -155,6 +155,27 @@ export default async ({ launch }) => {
   assert(ex2.copy.includes('QQZ') && ex2.orig.includes('QQZ'), 'extract while text loads: ' + JSON.stringify(ex2));
   await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
   await t.idle(300);
+  // the same, and a dialog opens while it waits: the new tab comes forward only once the
+  // dialog is closed (extract runs in the edit queue for the tab it was asked in, then
+  // waits for no drag and no dialog, like opening a file)
+  await t.eval(() => window.__ls.goToPage(8));
+  await t.idle(300);
+  await t.tool('text');
+  await t.eval(() => (window.__ls.textDelay = 1200));
+  const c8 = await t.pt(7, 120, 704 - 3 * 14.5 + 3);
+  await t.win.mouse.click(c8.x, c8.y);
+  const asked = await t.eval(() => { const a = window.__ls; a.setPageSelection([a.doc.pages[7]]); a.run('extractPages'); a.run('page.goto'); return { tabs: a.tabs.length, open: a.editor.isOpen }; });
+  assert(asked.tabs === 1 && !asked.open, 'test setup: the text click should still be loading: ' + JSON.stringify(asked));
+  await t.win.waitForSelector('#modal-root [data-in]', { timeout: 5000 });
+  await t.win.waitForTimeout(2200);
+  const under = await t.eval(() => ({ tabs: window.__ls.tabs.length, front: window.__ls.doc.pages.length }));
+  await t.win.keyboard.press('Escape');
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc.pages.length === 1, null, { timeout: 20000 });
+  await t.eval(() => (window.__ls.textDelay = 0));
+  assert(under.front === 40, 'extracted tab came forward under an open dialog: ' + JSON.stringify(under));
+  await t.idle();
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(300);
   await typeInto(4, 'ROTATEME');
   await t.eval(() => { window.__clickThumb(4); });
   await t.eval(() => window.__ls.run('rotatePage'));

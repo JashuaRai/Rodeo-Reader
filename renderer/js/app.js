@@ -3128,16 +3128,24 @@ const finishEdit = () => editor.isOpen && commitText();
 const textSettled = async () => {
   while (textLoad) await textLoad.catch(() => {});
 };
-const pageOp = (fn) => async (page, ...a) => (await textSettled(), mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), here(page)));
+// The owner (tab, document) is the one the user acted in, taken before the wait.
+const pageOp = (fn) => async (page, ...a) => {
+  const owner = here(page);
+  await textSettled();
+  return mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), owner);
+};
 // the same for a list of pages: the ones still in the document, in document order
-const pagesOp = (fn) => async (pages, ...a) =>
-  (await textSettled(), mutate(() => {
+const pagesOp = (fn) => async (pages, ...a) => {
+  const owner = here();
+  await textSettled();
+  return mutate(() => {
     finishEdit();
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
     return live.length && fn(live, ...a);
-  }, here()));
+  }, owner);
+};
 const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
   for (const page of pages) {
@@ -3187,8 +3195,10 @@ const movePage = pageOp((page, dir) => {
   refreshAll();
 });
 // move `pages` (in document order) in front of `before` (null: to the end)
-const movePagesTo = async (pages, before) =>
-  (await textSettled(), mutate(() => {
+const movePagesTo = async (pages, before) => {
+  const owner = here();
+  await textSettled();
+  return mutate(() => {
     finishEdit();
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
@@ -3200,7 +3210,8 @@ const movePagesTo = async (pages, before) =>
     app.history.push();
     app.doc.pages = next;
     refreshAll();
-  }));
+  }, owner);
+};
 app.movePagesTo = movePagesTo;
 const insertBlank = pageOp((ref) => {
   app.history.push();
@@ -3232,37 +3243,53 @@ function copyPage(p) {
   return n;
 }
 // Extract pages to a new tab (an unsaved PDF; the original is unchanged).
+// It is built and added in the edit queue, for the tab it was asked in, and comes
+// forward like an opened file: when no drag is live and no dialog is open.
 async function extractPages(pages) {
+  const owner = here();
   await textSettled();
-  await mutate(finishEdit);
-  const doc = app.doc;
-  const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
-  if (!live.length) return;
-  const nd = new Doc();
-  const first = doc.pages.indexOf(live[0]) + 1, last = doc.pages.indexOf(live.at(-1)) + 1;
-  nd.name = `${baseName()} (${live.length > 1 ? `pages ${first}-${last}` : `page ${first}`}).pdf`;
-  nd.kind = 'pdf';
-  nd.pages = live.map(copyPage);
-  const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
-  nd.sources = doc.sources.filter((s) => keys.has(s.key));
-  const history = new History(nd, onHistory);
-  history.beforePush = () => editor.isOpen && commitText();
-  // savedTop -1: never saved, so closing it asks first
-  const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
-  tabs.push(t);
-  renderTabs();
-  await activate(t);
-  emit('doc-open', nd);
-  toast(`Extracted ${live.length} page${live.length > 1 ? 's' : ''} to a new tab.`);
+  const t = await mutate(() => {
+    finishEdit();
+    const doc = app.doc;
+    const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
+    if (!live.length) return null;
+    const nd = new Doc();
+    const first = doc.pages.indexOf(live[0]) + 1, last = doc.pages.indexOf(live.at(-1)) + 1;
+    nd.name = `${baseName()} (${live.length > 1 ? `pages ${first}-${last}` : `page ${first}`}).pdf`;
+    nd.kind = 'pdf';
+    nd.pages = live.map(copyPage);
+    const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
+    nd.sources = doc.sources.filter((s) => keys.has(s.key));
+    const history = new History(nd, onHistory);
+    history.beforePush = () => editor.isOpen && commitText();
+    // savedTop -1: never saved, so closing it asks first
+    const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+    tabs.push(t);
+    renderTabs();
+    return t;
+  }, owner);
+  if (!t) return;
+  await untilFree();
+  await activate(t, isFree);
+  while (activeTab !== t && tabs.includes(t)) {
+    await untilFree();
+    await activate(t, isFree);
+  }
+  emit('doc-open', t.doc);
+  toast(`Extracted ${t.doc.pages.length} page${t.doc.pages.length > 1 ? 's' : ''} to a new tab.`);
 }
 // All chosen files are read first, then inserted in one edit (one undo step).
 async function addPagesFromFileNow(after = app.current) {
+  const owner = here();
+  if (!owner.doc) return;
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
   await textSettled();
   // read into a staging list: the document gets the pages and their sources
-  // together, or (a file failed) neither, and the staged readers are destroyed
-  const doc = app.doc, added = [], staged = [];
+  // together, or (a file failed, the edit was skipped) neither, and the staged
+  // readers are destroyed
+  const doc = owner.doc, added = [], staged = [];
+  const drop = () => staged.forEach((src) => src.pdf?.loadingTask?.destroy?.());
   try {
     for (const path of paths) {
       const f = await busy('Adding pages…', () => host.loadFile(path));
@@ -3270,12 +3297,11 @@ async function addPagesFromFileNow(after = app.current) {
     }
   } catch (err) {
     app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
-    for (const src of staged) src.pdf?.loadingTask?.destroy?.();
+    drop();
     throw err;
   }
-  await mutate(() => {
+  const done = await mutate(() => {
     finishEdit();
-    if (app.doc !== doc) return void staged.forEach((src) => src.pdf?.loadingTask?.destroy?.()); // (the tab lock keeps it, but never insert into another file)
     app.history.push();
     doc.sources.push(...staged);
     const all = app.doc.pages.slice();
@@ -3283,7 +3309,9 @@ async function addPagesFromFileNow(after = app.current) {
     all.splice(at + 1, 0, ...added);
     app.doc.pages = all;
     refreshAll();
-  });
+    return true;
+  }, owner);
+  if (!done) return drop();
   toast(`Added ${added.length} page${added.length > 1 ? 's' : ''}.`);
 }
 

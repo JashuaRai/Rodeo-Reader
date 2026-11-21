@@ -403,6 +403,7 @@ Every path that changes the active tab, the tab or page list, or a history:
 | a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
 | page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | "on a page that a queued Delete Page removed", "a queued edit for a removed page is skipped", s24_page_queue |
 | thumbnail drag reorder, Insert Pages from File | in the queue | s24_page_queue, s8_misc |
+| sidebar page actions on a selection (`pagesOp`: rotate, delete; `movePagesTo`), Extract to New Tab, Insert Pages from File | in the queue, owned by the tab they were asked in (taken before any wait for a loading text click); Extract builds and adds its tab there, then comes forward like an opened file (`untilFree`, `activate(t, isFree)`) | p113_organize ("a dialog opens while it waits") |
 | undo, redo | in the queue | "undo", "redo" checks |
 | a cancelled drag's restore | in the queue (no owner; it checks its own tab) | "after the cancel" loop |
 | lift, erase, remove brush, the PDF's own text, new text, editing existing text, signature, paste, `addImageObject`, background knockout, duplicate, delete, arrow nudge, the panel's object commands and fields | in the queue, owned by their page | the opCheck block, "Cancel Text after a queued edit keeps that edit", s7_photo, s13_bgcopy |
