@@ -189,6 +189,24 @@ const truth = {};
     t.sup.push({ text: s.replace('#', '1'), x: 72, y });
     y -= 14;
   }
+  // a 10 pt mark raised 6 pt on 12 pt text (as a word processor sets it)
+  y -= 20;
+  const pre2 = 'The second statement', post2 = ' has a larger mark that sits higher above its line than the first one.';
+  t.big = [];
+  for (const s2 of wrap(pre2 + '#' + post2, hv, 12, 300)) {
+    let x = 72;
+    for (const [k, part] of s2.split('#').entries()) {
+      if (k) {
+        p.drawText('1', { x, y: y + 6, size: 10, font: hv });
+        t.bigMark = { x, y: y + 6, size: 10 };
+        x += wid(hv, '1', 10);
+      }
+      p.drawText(part, { x, y, size: 12, font: hv });
+      x += wid(hv, part, 12);
+    }
+    t.big.push({ text: s2.replace('#', '1'), x: 72, y });
+    y -= 15;
+  }
   // near the bottom edge
   t.bottom = wrap('This paragraph sits near the bottom edge of the page, so typing a lot more makes it run past the edge.', hv, 11, 300).map((s, i) => ({ text: s, x: 72, y: 60 - 14 * i }));
   for (const l of t.bottom) p.drawText(l.text, { x: l.x, y: l.y, size: 11, font: hv });

@@ -358,9 +358,13 @@ export class TextEditor {
       this.checkOverlapSoon();
     });
     el.addEventListener('keydown', (e) => {
-      // a live drag (a width handle): Escape goes on to cancel it, other keys wait
+      // a live drag (a width handle): Escape goes on to cancel it, ⌘Z / ⇧⌘Z
+      // cancel it too (the app's rule for every drag), other keys wait
       if (this.app.drag) {
-        if (e.key !== 'Escape') e.preventDefault(), e.stopPropagation();
+        if (e.key === 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') this.app.run(e.shiftKey ? 'redo' : 'undo');
         return;
       }
       // Escape/Enter while composing (IME) belong to the composition

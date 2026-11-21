@@ -7,6 +7,10 @@ export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 
 export async function openPdf(bytes) {
+  return openPdfTask(bytes).promise;
+}
+// the loading task itself (its destroy() also stops one still loading)
+function openPdfTask(bytes) {
   return pdfjsLib.getDocument({
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
@@ -16,7 +20,7 @@ export async function openPdf(bytes) {
     fontExtraProperties: true,
     isEvalSupported: false,
     enableXfa: false,
-  }).promise;
+  });
 }
 
 // Viewport at 1 unit = 1 PDF point, honoring the page's own /Rotate.
@@ -55,10 +59,16 @@ const editDocs = new WeakMap();
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
+// The edit copy goes with its document (its worker and bytes), also while it's still opening.
+export function dropEditDoc(pdf) {
+  const task = editDocs.get(pdf);
+  editDocs.delete(pdf);
+  task?.destroy();
+}
 export async function editPage(page) {
   const pdf = page.source.pdf;
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes));
-  const doc2 = await editDocs.get(pdf);
+  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdfTask(page.source.bytes));
+  const doc2 = await editDocs.get(pdf).promise;
   return doc2.getPage(page.index + 1);
 }
 

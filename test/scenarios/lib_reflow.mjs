@@ -168,3 +168,24 @@ export const editArea = (t, page, id) => t.eval(async ([p, id]) => {
   const pg = window.__ls.doc.pages[p], o = pg.objects.find((x) => x.id === id);
   return [...(o ? [paintBounds(o)] : []), ...pg.layers.filter((l) => l.srcLines).map((l) => ({ x: l.x - 1, y: l.y - 1, w: l.w + 2, h: l.h + 2 }))];
 }, [page, id]);
+
+// The share of snapshot `key`'s dark pixels inside `rects` (page units) with
+// no dark pixel within 1 unit in the page as drawn now (objects included):
+// original glyphs that went missing (0 when every one is still shown).
+export const inkLost = (t, page, rects, key = 'orig') => t.eval(async ([p, rects, key]) => {
+  const { renderComposite } = await import('./js/render.js');
+  const c = await renderComposite(window.__ls.doc.pages[p], 2), s = window.__snaps[key];
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const dark = (a, i) => a[i] + a[i + 1] + a[i + 2] < 300;
+  let n = 0, lost = 0;
+  for (const r of rects) for (let y = Math.max(2, Math.floor(r.y * 2)); y < Math.min(s.h - 2, Math.ceil((r.y + r.h) * 2)); y++) for (let x = Math.max(2, Math.floor(r.x * 2)); x < Math.min(s.w - 2, Math.ceil((r.x + r.w) * 2)); x++) {
+    if (!dark(s.d, (y * s.w + x) * 4)) continue;
+    n++;
+    let near = false;
+    for (let dy = -2; dy <= 2 && !near; dy++) for (let dx = -2; dx <= 2 && !near; dx++) near = dark(d, ((y + dy) * s.w + x + dx) * 4);
+    if (!near) lost++;
+  }
+  return n ? lost / n : 0;
+}, [page, rects, key]);
+// The erase patches an open edit put down (where the original glyphs were).
+export const patchRects = (t, page) => t.eval((p) => window.__ls.doc.pages[p].layers.filter((l) => l.srcLines).map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })), page);

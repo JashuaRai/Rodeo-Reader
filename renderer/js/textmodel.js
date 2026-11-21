@@ -93,13 +93,22 @@ async function linesFrom(page, items, angle) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
-  // a raised or lowered mark in smaller type (a footnote number, a
-  // subscript) belongs to the line it sits on: its items join that band
-  // with their baseline offset (rise, up is positive)
+  // A raised or lowered mark (a footnote number, a subscript) belongs to the
+  // line it sits on, decided by where it is, whatever its size: a short run
+  // (a few characters) whose baseline is off the line's by less than 0.6 of
+  // the line's size, whose glyphs overlap the line's height, and which sits
+  // between or right after the line's glyphs (within 0.3 of its size). Its
+  // items join that band with their baseline offset (rise, up is positive).
+  const textLen = (b) => b.items.reduce((n, it) => n + it.str.trim().length, 0);
   for (let i = 0; i < bands.length; i++) {
-    const b = bands[i], small = Math.max(...b.items.map((it) => it.size));
-    const host = bands.filter((h) => h !== b && small <= 0.8 * h.size && Math.abs(h.base - b.base) < 0.6 * h.size)
-      .find((h) => b.items.every((it) => h.items.some((o) => it.x < o.x + o.w + h.size && it.x + it.w > o.x - h.size)));
+    const b = bands[i];
+    if (textLen(b) > 3) continue;
+    const host = bands.find((h) => {
+      if (h === b || textLen(h) <= textLen(b) || Math.abs(h.base - b.base) >= 0.6 * h.size) return false;
+      const hTop = h.base - 0.85 * h.size, hBot = h.base + 0.25 * h.size;
+      return b.items.every((it) => it.base - 0.85 * it.size < hBot && it.base + 0.25 * it.size > hTop
+        && h.items.some((o) => it.x >= o.x - 0.3 * h.size && it.x <= o.x + o.w + 0.3 * h.size));
+    });
     if (!host) continue;
     for (const it of b.items) host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
     bands.splice(i--, 1);
@@ -164,8 +173,9 @@ async function linesFrom(page, items, angle) {
         size: seg.size,
         asc,
         desc,
-        top: base - seg.size * asc,
-        bottom: base + seg.size * desc,
+        // (a raised or lowered mark reaches past the line's own type)
+        top: Math.min(base - seg.size * asc, ...seg.items.map((i) => base - (i.rise || 0) - i.size * i.asc)),
+        bottom: Math.max(base + seg.size * desc, ...seg.items.map((i) => base - (i.rise || 0) + i.size * i.desc)),
         angle,
       };
     })
@@ -511,6 +521,21 @@ export function warmText(app, page) {
   return page._textWarm || null;
 }
 
+// The lines a click on `ln` opens: the run of untouched lines around it in its
+// block (a line an earlier edit took, or one with erased or covered words, is
+// a boundary the paragraph never reaches past), or just `ln` (⌥-click, or a
+// line on its own). null when `ln` itself can't be retyped.
+export function editableRun(page, ln, single = false) {
+  const ok = (l) => !isConsumed(page, l) && !erasedPart(page, l);
+  if (!ok(ln)) return null;
+  if (single || !ln.block) return [ln];
+  const L = ln.block.lines;
+  let a = L.indexOf(ln), b = a;
+  while (a > 0 && ok(L[a - 1])) a--;
+  while (b < L.length - 1 && ok(L[b + 1])) b++;
+  return L.slice(a, b + 1);
+}
+
 // Page-space box around some lines (a paragraph's outline).
 export function linesBox(lines) {
   const bs = lines.map(pageBox);
@@ -692,8 +717,8 @@ async function vectorEdit(page, lines, allLines, justified) {
   const skipAll = opsForLines(ops, lines, allLines);
   const geo = lines.map((ln) => {
     const pad = 0.2 * ln.size;
-    const top = ln.baseline - ln.size * Math.max(ln.asc, 0.95);
-    const bottom = ln.baseline + ln.size * Math.max(ln.desc, 0.3);
+    const top = Math.min(ln.top, ln.baseline - ln.size * Math.max(ln.asc, 0.95));
+    const bottom = Math.max(ln.bottom, ln.baseline + ln.size * Math.max(ln.desc, 0.3));
     const pr = pageRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ln.angle);
     return { top, bottom, r: snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H) };
   });
@@ -1404,7 +1429,8 @@ export async function buildTextEdit(page, lines) {
     opacity: 1,
     matched: true,
   };
-  obj = paragraphize(obj);
+  // (a justified paragraph's wrapped lines stretched as the editor will show them)
+  obj = rejustify(paragraphize(obj));
   const lay = layoutText(obj);
   obj.y = baselines[0] - lay.baseOff;
   // laid out in the text's frame: turn it back and pin its anchor in place

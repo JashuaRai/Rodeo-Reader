@@ -1,12 +1,12 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf, editPage } from './pdfengine.js';
+import { openPdf, editPage, dropEditDoc } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderComposite, drawLayers, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
-import { getTextModel, textModelFor, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, warmText, linesBox, erasedPart } from './textmodel.js';
+import { getTextModel, textModelFor, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, warmText, linesBox, erasedPart, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -825,18 +825,43 @@ function save(as) {
     return run;
   });
 }
-// The latest text click. A click still loading when another one comes (or
-// the tool changes) is superseded: nothing of it is applied, and the keys
-// typed meanwhile go to the latest click's editor.
-let textRequest = 0;
+// Text clicks still opening. Keys typed after a text click belong to that
+// click (its own buffer) and are never dropped or given to another paragraph.
+// A newer click cancels an older pending one only if nothing was typed for it;
+// one with keys finishes first (opens, takes its keys, commits when the next
+// one opens), then the newer one opens. A tool change cancels the ones
+// without keys; the others still open, take their keys and commit.
+const pendingText = new Set(); // { ops, doc, cancelled, urgent, prev, done }
+function newTextRequest() {
+  for (const r of pendingText) if (!r.ops.length) r.cancelled = true;
+  const prev = [...pendingText].filter((r) => !r.cancelled).at(-1) || null;
+  const r = { ops: [], doc: app.doc, cancelled: false, urgent: false, prev };
+  r.done = new Promise((res) => (r.resolve = res));
+  pendingText.add(r);
+  return r;
+}
+// Every pending text click of `doc` settled: the ones with keys opened, their
+// keys applied (committed by the next checkpoint, i.e. the caller's own edit),
+// the others cancelled. Structural and history edits, save and tab close call
+// this before they take their snapshot, outside the edit queue.
+function settlePendingText(doc) {
+  const mine = [...pendingText].filter((r) => r.doc === doc);
+  for (const r of mine) if (!r.ops.length) r.cancelled = true;
+  else r.urgent = true; // no longer waits for a dialog
+  wake();
+  return Promise.all(mine.map((r) => r.done));
+}
+app.settlePendingText = settlePendingText;
 async function textToolDown(e, hit, opts) {
-  const req = ++textRequest;
+  const req = newTextRequest();
   const press = trackPress(e, hit);
-  startTypeAhead();
+  startTypeAhead(req.ops);
   try {
     return await withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
   } finally {
     press.stop();
+    pendingText.delete(req);
+    req.resolve();
     endTypeAhead();
   }
 }
@@ -900,6 +925,7 @@ async function closeTab(t = activeTab) {
 async function closeTabNow(t) {
   const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
   await activate(t);
+  if (t.doc) await settlePendingText(t.doc);
   // hold the lock through the prompt and save so no other tab can come forward
   const outcome = await withTabLock(async () => {
     if (t !== activeTab) return null;
@@ -925,6 +951,8 @@ async function closeTabNow(t) {
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   for (const src of t.doc?.sources || []) src.pdf?.loadingTask?.destroy?.();
+  // and the text edit copy of a source no other tab uses (also one still opening)
+  for (const src of t.doc?.sources || []) if (src.pdf && !tabs.some((o) => o.doc?.sources?.includes(src))) dropEditDoc(src.pdf);
   return true;
 }
 function cycleTab(step) {
@@ -1137,7 +1165,7 @@ function onPointerMove(e) {
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
-  }
+  } else if (app.tool === 'text') textHoverOff(); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -1808,12 +1836,22 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit, { existingOnly = false, press = null, req = textRequest } = {}) {
+async function textToolDownNow(e, hit, { existingOnly = false, press = null, req = newTextRequest() } = {}) {
   const { page, u } = hit;
   const owner = here(page); // the tab and page the click was in, whatever happens while it loads
-  const live = () => req === textRequest;
+  const live = () => !req.cancelled;
   const textAt = () => hitObject(page, u, (x) => x.kind === 'text');
-  if (textAt()) return mutate(() => live() && openTextObject(page, textAt()), owner);
+  // opening happens in the edit queue, after the click before it finished, and
+  // not under a dialog (its keys wait for it) unless something must settle it
+  const openNow = async (fn) => {
+    for (;;) {
+      await req.prev?.done;
+      await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
+      const r = await mutate(() => (!live() ? null : dialogOpen() && !req.urgent ? 'wait' : fn()), owner);
+      if (r !== 'wait') return r;
+    }
+  };
+  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops));
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = live() && hitLine(page, model, u.x, u.y);
@@ -1826,40 +1864,33 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   // meanwhile (a second click on the same paragraph)
   const holds = (lines) => app.doc?.pages.includes(page) && app.views.get(page) && !lines.some((l) => isConsumed(page, l));
   if (ln) {
-    let lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
-    // words the user erased or covered never come back: a line with some opens
-    // nowhere, and a paragraph opens only its untouched lines around the click
-    const hurt = new Set(lines.filter((l) => erasedPart(page, l)));
-    if (hurt.has(ln)) {
+    // the untouched lines around the click: a line taken by an earlier edit,
+    // erased or covered is a boundary (none of its words come back, and the
+    // paragraph never reaches past it)
+    const lines = editableRun(page, ln, e.altKey);
+    if (!lines) {
       toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
       return;
     }
-    let i0 = lines.indexOf(ln), i1 = i0;
-    while (i0 > 0 && !hurt.has(lines[i0 - 1])) i0--;
-    while (i1 < lines.length - 1 && !hurt.has(lines[i1 + 1])) i1++;
-    lines = lines.slice(i0, i1 + 1);
-    // (keys typed meanwhile go to the editor that is open, if any)
-    // decided in the queue, where nothing changes underneath: still the latest
-    // click, and the paragraph not opened meanwhile (then it's an object: open that)
-    await mutate(async () => {
-    if (!live()) return;
-    if (textAt()) return openTextObject(page, textAt());
-    if (!holds(lines)) return flushTypeAhead();
-    app.history.push();
-    try {
-      const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
-      if (!live()) return app.history.revertLast();
-      if (!holds(lines)) return app.history.revertLast(), flushTypeAhead();
-      page.layers = [...page.layers, ...patches];
-      page.objects = [...page.objects, obj];
-      refresh(page);
-      editor.open(page, app.views.get(page), obj);
-      flushTypeAhead();
-    } catch (err) {
-      app.history.revertLast();
-      throw err;
-    }
-    }, owner);
+    // decided in the queue, where nothing changes underneath: the paragraph
+    // not opened meanwhile (then it's an object: open that) nor taken
+    await openNow(async () => {
+      if (textAt()) return openTextObject(page, textAt(), req.ops);
+      if (!holds(lines)) return;
+      app.history.push();
+      try {
+        const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
+        if (!live() || !holds(lines)) return app.history.revertLast();
+        page.layers = [...page.layers, ...patches];
+        page.objects = [...page.objects, obj];
+        refresh(page);
+        editor.open(page, app.views.get(page), obj);
+        flushTypeAhead(req.ops);
+      } catch (err) {
+        app.history.revertLast();
+        throw err;
+      }
+    });
     return;
   }
   if (existingOnly) return;
@@ -1869,14 +1900,14 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   const base = app.lastTextStyle || defaultTextStyle(page);
   const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
   if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
-  await mutate(() => {
-    if (!live() || !app.views.get(page)) return;
+  await openNow(() => {
+    if (!app.views.get(page)) return;
     app.history.push();
     page.objects = [...page.objects, obj];
     refresh(page);
     editor.open(page, app.views.get(page), obj, { fresh: true });
-    flushTypeAhead();
-  }, owner);
+    flushTypeAhead(req.ops);
+  });
 }
 
 // A Text tool press: follows its pointer until it comes up, showing the box
@@ -1952,8 +1983,9 @@ function showTextHover(hit) {
     const o = hitObject(page, u, (x) => x.kind === 'text');
     if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
     else if (page._textModel) {
-      const ln = hitLine(page, page._textModel, u.x, u.y);
-      if (ln) r = linesBox(ln.block ? ln.block.lines.filter((l) => l === ln || !isConsumed(page, l)) : [ln]);
+      // exactly what a click here would open (nothing, if it would open nothing)
+      const ln = hitLine(page, page._textModel, u.x, u.y), run = ln && editableRun(page, ln, false);
+      if (run) r = linesBox(run);
     }
   }
   if (!r) return hideTextHover();
@@ -1966,7 +1998,12 @@ function showTextHover(hit) {
 function hideTextHover() {
   if (hoverBox) hoverBox.hidden = true;
 }
-viewport.addEventListener('pointerleave', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); });
+function textHoverOff() {
+  clearTimeout(textHoverTimer);
+  lastHover = null;
+  hideTextHover();
+}
+viewport.addEventListener('pointerleave', textHoverOff);
 viewport.addEventListener('scroll', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); }, { passive: true });
 
 // spelling is checked in the text editor only (it sets its own spellcheck)
@@ -1994,7 +2031,7 @@ function warmEditCopy(doc) {
 function textToolChosen(t) {
   if (t === app.tool) return;
   if (t !== 'text') {
-    textRequest++; // a text click still loading opens nothing now
+    for (const r of pendingText) if (!r.ops.length) r.cancelled = true; // ones with keys still open
     clearTimeout(textHoverTimer);
     return hideTextHover();
   }
@@ -2100,13 +2137,14 @@ function softenLines(o, W) {
 // list of edits (it stays empty itself) and they're replayed on the text once
 // the editor opens, so they act on the existing text just like after loading.
 let typeAhead = null;
-function startTypeAhead() {
+function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
     ta.className = 'type-ahead';
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
-    const ops = [];
+    // the keys go to the buffer of the latest click (typeAhead.buf)
+    const ops = { push: (op) => typeAhead.buf.push(op) };
     ta.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       const op = typeAheadOp(e);
@@ -2134,13 +2172,15 @@ function startTypeAhead() {
       if (e.data) ops.push({ text: e.data });
       ta.value = '';
     });
-    typeAhead = { ta, depth: 0, ops };
+    typeAhead = { ta, depth: 0, buf };
   }
+  typeAhead.buf = buf;
   typeAhead.depth++;
   const ta = typeAhead.ta;
   ta.focus({ preventScroll: true });
   // again once the click that started it has moved focus to the page
   setTimeout(() => typeAhead?.ta === ta && !editor.isOpen && ta.focus({ preventScroll: true }));
+  return buf;
 }
 // What a key does to a contentEditable (Chromium on macOS, measured): caret
 // moves and selections for Selection.modify, deletes, select all. Keys with
@@ -2183,11 +2223,15 @@ function typeAheadOp(e) {
   if (e.metaKey && e.altKey) return SWALLOW;
   return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
 }
-function flushTypeAhead() {
-  if (!typeAhead || !editor.isOpen) return;
-  const { ta, ops } = typeAhead;
-  if (ta.value) ops.push({ text: ta.value }); // a composition the editor's focus ended
-  ta.value = '';
+// The keys typed for one click, replayed in the editor that just opened for it
+// (focused, the selection in it); that editor commits if the Text tool was
+// left meanwhile.
+function flushTypeAhead(ops) {
+  if (!editor.isOpen || !ops) return;
+  const ta = typeAhead?.ta;
+  if (ta?.value && typeAhead.buf === ops) ops.push({ text: ta.value }); // a composition the editor's focus ended
+  if (ta && typeAhead.buf === ops) ta.value = '';
+  editor.refocus();
   const sel = getSelection();
   for (const op of ops.splice(0)) {
     if (op.text) {
@@ -2206,6 +2250,7 @@ function flushTypeAhead() {
     if (sel.isCollapsed) sel.modify('extend', op.back ? 'backward' : 'forward', op.unit);
     if (!sel.isCollapsed) document.execCommand('delete');
   }
+  if (app.tool !== 'text') commitText();
 }
 function endTypeAhead() {
   if (!typeAhead || --typeAhead.depth > 0) return;
@@ -2248,23 +2293,23 @@ function defaultTextStyle(page) {
 // Its checkpoint is an edit: it waits for earlier edits (the keys typed meanwhile wait in
 // the type-ahead), so Cancel Text only ever rolls back the text edit itself.
 // (in the queue) the editor on a text object as it is now
-function openTextObject(page, o) {
+function openTextObject(page, o, ops) {
   const cur = o && page.objects.find((x) => x.id === o.id);
   if (!cur || !app.views.get(page)) return;
   app.history.push();
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
-  flushTypeAhead();
+  flushTypeAhead(ops);
 }
 function editTextObject(page, o) {
-  startTypeAhead();
+  const ops = startTypeAhead([]);
   return mutate(() => {
     const cur = page.objects.find((x) => x.id === o.id);
     if (!cur) return;
     app.history.push();
     selectObject(null);
     editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
-    flushTypeAhead();
+    flushTypeAhead(ops);
   }, here(page)).finally(endTypeAhead);
 }
 
@@ -2608,7 +2653,11 @@ async function insertImageFileNow() {
 // ---------- pages ----------
 // Page edits go through the edit queue like every other edit, so each is its
 // own Undo step. By the time one runs, its page may be gone (undone, other tab).
-const pageOp = (fn) => (page, ...a) => mutate(() => fn(page, ...a), here(page));
+const pageOp = (fn) => async (page, ...a) => {
+  const owner = here(page);
+  await settlePendingText(owner.doc);
+  return mutate(() => fn(page, ...a), owner);
+};
 const rotatePage = pageOp((page, deg) => {
   app.history.push();
   page.userRotation = (page.userRotation + deg) % 360;
@@ -2671,6 +2720,7 @@ function dirOf(p) {
 // image, an encrypted PDF), ask where to save.
 async function saveNow(as = false) {
   if (!app.doc) return;
+  await settlePendingText(app.doc);
   if (editor.isOpen) commitText();
   const d = app.doc;
   let path = !as && d.savePath, asked = false;
@@ -2838,12 +2888,14 @@ const commands = {
   prevTab: () => cycleTab(-1),
   exportImage: exportPageImage,
   exportFlat,
-  undo: () => {
+  undo: async () => {
+    await settlePendingText(app.doc); // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
     return mutate(() => app.history?.undo() && afterHistory());
   },
-  redo: () => {
+  redo: async () => {
+    await settlePendingText(app.doc);
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
     return mutate(() => app.history?.redo() && afterHistory());
   },
@@ -3092,7 +3144,7 @@ function runCommand(cmd, arg) {
   }
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
     // ⌘A while text loads (the menu takes the key): select all once it opens
-    if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
+    if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.buf.push({ selectAll: true });
     else if (cmd === 'selectAll') document.execCommand('selectAll');
     return;
   }

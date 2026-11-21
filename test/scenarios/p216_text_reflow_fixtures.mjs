@@ -3,7 +3,7 @@
 // Each paragraph opens whole with soft wraps, closes without a change leaving
 // the page as it was, lays out after typing exactly as the editor showed it,
 // and reopens with the same lines. An address block stays fixed lines.
-import { assert, shown, select, commitSame, objLines, snapPage, diffPage, historyState, editArea } from './lib_reflow.mjs';
+import { assert, shown, select, commitSame, objLines, snapPage, diffPage, historyState, editArea, inkLost, patchRects } from './lib_reflow.mjs';
 
 export default async ({ launch }) => {
   const cases = [
@@ -29,6 +29,12 @@ export default async ({ launch }) => {
     let s = await shown(t);
     assert(s && s.wrap && s.lines.some((l) => l.soft), `${what}: opens as a paragraph: ` + JSON.stringify(s));
     console.log(`${what}: ${s.lines.length} lines, ${s.lines.filter((l) => l.soft).length} wraps, ${s.align}`);
+    // merely opened: the page outside the paragraph is pixel-identical, and no
+    // original glyph inside it is missing from what is shown
+    const open = await diffPage(t, page, 'orig', await editArea(t, page, await t.eval(() => window.__ls.editor.active.obj.id)));
+    assert(open.n === 0, `${what}: opened, the rest of the page as it was: ` + JSON.stringify(open));
+    const lost = await inkLost(t, page, await patchRects(t, page));
+    assert(lost < 0.03, `${what}: opened, every original glyph still shown (${(lost * 100).toFixed(1)}% lost)`);
     await t.key('Escape');
     assert(JSON.stringify(await state()) === JSON.stringify(before), `${what}: no change, page as it was`);
     let d = await diffPage(t, page);
