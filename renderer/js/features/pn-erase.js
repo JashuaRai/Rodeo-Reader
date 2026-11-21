@@ -120,7 +120,7 @@ export async function rasterPlan(page, c) {
   const long = 0.8 * h0 * s;
   if (pieces.some((pc) => { const pw = pc.x1 - pc.x0 + 1, ph = pc.y1 - pc.y0 + 1; return (pw > long && pw >= 6 * ph) || (ph > long && ph >= 6 * pw); })) return { why: other };
   // a little wider for the soft edge, never onto other ink or its edge
-  const fill = dilate(mask, w, h, Math.max(1, Math.round(s * 0.5)));
+  const fill = dilate(mask, w, h, Math.max(2, Math.round(s * 0.8))); // (the anti-aliased edge too)
   const theirs = new Uint8ClampedArray(w * h);
   for (let i = 0; i < w * h; i++) if (ink[i] && !mask[i]) theirs[i] = 255;
   const near = dilate(theirs, w, h, 1);
