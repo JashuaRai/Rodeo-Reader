@@ -52,6 +52,7 @@ pn5_deepform.pdf  "Page N of 3" six forms deep
 pn5_split.pdf     "Page N of 3" in one text operator split across two content streams
 pn5_tight.pdf     vector "Page N of 3" with a rule just under it (the "g" reaches it); pn5_tight_ref.pdf the same without the number
 pn5_tilt_ref.pdf  pn3_tilt without its "Page: N of 6"
+pn5_inline.pdf    "Page N of 3", then inline image data 4 bytes short (Save leaves the text)
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -427,3 +428,20 @@ def tiltref(c, p):
 
 
 make("pn5_tilt_ref", 6, tiltref)
+
+
+# "Page N of 3" followed by inline image data cut 4 bytes short: Save can't
+# read the page's content to its end, so it leaves the page's text as it was
+def inlinepage(c, p):
+    c.setFont("Helvetica", 14)
+    c.drawString(72, 400, "Synthetic body record")
+    c.drawString(270, 40, f"Page {p} of 3")
+
+
+inl = make("pn5_inline", 3, inlinepage)
+with pikepdf.open(inl, allow_overwriting_input=True) as pdf:
+    for page in pdf.pages:
+        b = page.Contents.read_bytes()
+        img = b"q 20 0 0 20 23 23 cm BI /W 20 /H 20 /BPC 8 /CS /G ID " + bytes([128]) * 396 + b" EI\nQ\n"
+        page.Contents = pdf.make_stream(b + b"\n" + img)
+    pdf.save(inl)

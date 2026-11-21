@@ -6,7 +6,8 @@
 // Text: a lowercase hidden copy elsewhere in the strip keeps the number in
 // the file (reported so); a tiny turned "X" over a scanned number found by
 // "Look harder" stays in the file; a number six forms deep or in an operator
-// split across two streams is reported as still present, as Save leaves it.
+// split across two streams, or on a page with inline image data Save can't
+// read, is reported as still present, as Save leaves it.
 import { execFileSync } from 'node:child_process';
 import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -44,7 +45,8 @@ async function tickRemove(launch, OUT, name, { harder = false } = {}) {
   const toast = await t.eval(() => document.getElementById('toast').textContent);
   const out = OUT + `p208_${name}.pdf`;
   await t.save(out);
-  const errs = t.errors();
+  // (pdf.js warns about pn5_inline's damaged image data, as it should)
+  const errs = t.errors().filter((e) => !(name === 'pn5_inline' && /^\[warning\] Warning: getOperatorList/.test(e)));
   await t.close();
   assert(!errs.length, `${name}: console errors: ${errs.join('\n')}`);
   console.log(name, JSON.stringify(r), JSON.stringify(items.map((c) => [c.page, c.src, c.exact, c.why])));
@@ -104,7 +106,8 @@ export default async ({ launch, OUT }) => {
     assert(xs === 3, `lookharder: the X went from ${3 - xs} pages (${JSON.stringify(r)})`);
   }
   // six forms deep; an operator split across two streams
-  for (const name of ['pn5_deepform', 'pn5_split']) {
+  // (and a page whose inline image data Save can't read: its text left as it was)
+  for (const name of ['pn5_deepform', 'pn5_split', 'pn5_inline']) {
     const { r, toast, out } = await tickRemove(launch, OUT, name);
     const kept = raw(out).filter((x, i) => x.includes(`Page ${i + 1} of 3`)).length;
     assert(r.removed === 3 - kept && r.textStays === kept && kept === 3 && /still present as text/.test(toast), `${name}: reported ${JSON.stringify(r)}, ${kept} still in the text`);

@@ -7,9 +7,9 @@
 // Scans: only ink connected to the number's own strokes inside its box is
 // filled; a number whose strokes run into other marks is refused.
 import { renderWithout, textOpBoxes } from '../pdfengine.js';
-import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT } from '../exporter.js';
+import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT, contentOps } from '../exporter.js';
 import { loadShared } from '../pdfsource.js';
-import { PDFArray } from '../../vendor/pdf-lib.mjs';
+import { PDFArray, PDFStream, decodePDFRawStream } from '../../vendor/pdf-lib.mjs';
 import { areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
 import { makeCanvas, ctxOf, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
@@ -341,14 +341,26 @@ async function saveDrops(page) {
   return answer;
 }
 
-// whether a page's content comes in more than one stream (an operator may be
-// split between them)
+// whether Save may be unable to rewrite a page's own content: it comes in
+// more than one stream (an operator may be split between them), or holds
+// image data Save can't read to its end (contentOps, Save's own reader)
 async function splitContent(doc, page, shared) {
   const key = page.source.key;
   if (!shared.has(key)) shared.set(key, loadShared(doc.sources.find((x) => x.key === key).bytes).catch(() => null));
   const pdf = await shared.get(key);
-  const c = pdf?.getPages()[page.index]?.node.Contents();
-  return !pdf || (c instanceof PDFArray && c.size() > 1);
+  const pg = pdf?.getPages()[page.index];
+  if (!pg) return true;
+  const c = pg.node.Contents();
+  if (c instanceof PDFArray && c.size() > 1) return true;
+  try {
+    const st = c instanceof PDFArray ? pdf.context.lookup(c.get(0)) : c;
+    if (!(st instanceof PDFStream)) return false;
+    let txt = '';
+    for (const b of decodePDFRawStream(st).decode()) txt += String.fromCharCode(b);
+    return contentOps(txt).unreadable != null;
+  } catch {
+    return true;
+  }
 }
 
 // How many erased characters a save of `page` (alone, as it is now) leaves in
