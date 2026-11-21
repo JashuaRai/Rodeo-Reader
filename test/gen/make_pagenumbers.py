@@ -5,6 +5,8 @@ pn_vector.pdf  14 pages, vector text. Mixed sizes: page 9 legal, page 11
                landscape. Two numbering systems: bottom center roman i-iii
                (pages 1-3) then "Page N of 12" (pages 4-14, skipping 6), and a
                Bates "ABC000101".."ABC000114" bottom right on every page.
+               A third, top left, inside one text op with a name:
+               "Doe, Jane (123) - Page: N of 14" (only the number goes).
                Not numbering: "Confidential" top left and "Printed 11/20/2026"
                top right on every page, a body table cell in the bottom strip
                with unordered numbers (pages 1-7), body text with numbers.
@@ -42,6 +44,7 @@ def pn_vector():
         c.setFont("Helvetica", 9)
         c.drawString(54, H - 36, "Confidential")
         c.drawRightString(W - 54, H - 36, "Printed 11/20/2026")
+        c.drawString(54, H - 50, f"Doe, Jane (123) - Page: {p} of 14")  # one op: name and number
         c.setFont("Times-Roman", 12)
         y = H - 110
         for k in range(14):

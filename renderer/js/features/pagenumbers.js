@@ -6,7 +6,7 @@
 // glyphs skipped on vector pages, the ink filled on scans.
 import { registerFeature } from '../features.js';
 import { textContent, baseViewport, Util, textOpBoxes, renderWithout } from '../pdfengine.js';
-import { FONT_CHOICES, familyStyle } from '../fonts.js';
+import { FONT_CHOICES, familyStyle, measure } from '../fonts.js';
 import { withBox, drawObject, areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
@@ -264,7 +264,7 @@ export function parseNumbering(raw, ocr = false) {
   // OCR misreads inside numbers: O for 0, l/I/| for 1
   if (ocr) t = t.replace(/\b[\dOolI|]+\b/g, (w) => (/\d/.test(w) ? w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1') : w));
   if (!t || t.length > 40) return null;
-  let m = /^(?:(page|pg\.?|p\.)\s*)?(\d{1,5})(?:\s*(of|\/)\s*(\d{1,5}))?$/i.exec(t);
+  let m = /^(?:(page|pg\.?|p\.)\s*[:#]?\s*)?(\d{1,5})(?:\s*(of|\/)\s*(\d{1,5}))?$/i.exec(t);
   if (m) {
     const value = +m[2], of = m[4] ? +m[4] : null;
     if (of != null && value > of) return null;
@@ -272,7 +272,7 @@ export function parseNumbering(raw, ocr = false) {
   }
   m = /^[-–—]\s*(\d{1,5})\s*[-–—]$/.exec(t);
   if (m) return { fam: '- n -', value: +m[1], of: null };
-  m = /^(?:(page|pg\.?|p\.)\s*)?([ivxlcdm]{1,9})$/i.exec(t);
+  m = /^(?:(page|pg\.?|p\.)\s*[:#]?\s*)?([ivxlcdm]{1,9})$/i.exec(t);
   if (m) {
     const v = romanValue(m[2]);
     if (v) return { fam: (m[1] ? 'page ' : '') + 'roman', value: v, of: null };
@@ -307,14 +307,33 @@ async function textSegments(page) {
     const near = cur && Math.abs(it.base - cur.base) < 0.3 * Math.min(it.size, cur.size);
     const gap = near ? it.x - (cur.x + cur.w) : Infinity;
     if (!near || gap > 1.0 * Math.max(it.size, cur.size) || gap < -0.5 * it.size) {
-      cur = { text: '', x: it.x, w: 0, base: it.base, size: it.size };
+      cur = { text: '', x: it.x, w: 0, base: it.base, size: it.size, items: [] };
       segs.push(cur);
     }
+    cur.items.push(it);
     cur.text += (cur.text && gap > 0.12 * it.size && !/\s$/.test(cur.text) && !/^\s/.test(it.str) ? ' ' : '') + it.str;
     cur.w = Math.max(cur.w, it.x + it.w - cur.x);
     cur.size = Math.max(cur.size, it.size);
   }
-  return { any, lines: segs.map((s) => ({ text: s.text.trim(), x: s.x, y: s.base - s.size * 0.85, w: s.w, h: s.size * 1.07, src: 'text' })) };
+  return {
+    any,
+    lines: segs.map((s) => {
+      const y = s.base - s.size * 0.85, h = s.size * 1.07;
+      return { text: s.text.trim(), x: s.x, y, w: s.w, h, words: s.items.flatMap((it) => itemWords(it, y, h)), src: 'text' };
+    }),
+  };
+}
+// An item's words, placed by their share of its measured width. Close, not
+// exact: the patch is cut at the real glyph edges later (vectorPatch).
+const HELV = { ...familyStyle('Helvetica'), size: 10 };
+function itemWords(it, y, h) {
+  const total = measure(it.str, HELV) || 1, out = [];
+  for (const m of it.str.matchAll(/\S+/g)) {
+    const x0 = it.x + (it.w * measure(it.str.slice(0, m.index), HELV)) / total;
+    const x1 = it.x + (it.w * measure(it.str.slice(0, m.index + m[0].length), HELV)) / total;
+    out.push({ text: m[0], x: x0, y, w: x1 - x0, h });
+  }
+  return out;
 }
 
 const toPng = (c) => new Promise((r) => c.toBlob((b) => b.arrayBuffer().then((a) => r(new Uint8Array(a))), 'image/png'));
@@ -366,12 +385,12 @@ async function marginLines(ctx, page) {
 function candidates(page, lines, pageIndex) {
   const out = [];
   const W = page.width, H = page.height, u = page.ptPerUnit || 1;
-  const add = (text, b, src) => {
+  const add = (text, b, src, part = false) => {
     const p = parseNumbering(text, src === 'ocr');
     if (!p) return false;
     const row = b.y + b.h / 2 < H / 2 ? 't' : 'b';
     const c = (b.x + b.w / 2) / W;
-    out.push({ ...p, text: text.trim(), x: b.x, y: b.y, w: b.w, h: b.h, src, page: pageIndex, row, col: c < 0.36 ? 'l' : c > 0.64 ? 'r' : 'c', edge: (row === 't' ? b.y : H - b.y - b.h) * u, cx: c });
+    out.push({ ...p, text: text.trim(), x: b.x, y: b.y, w: b.w, h: b.h, src, part, page: pageIndex, row, col: c < 0.36 ? 'l' : c > 0.64 ? 'r' : 'c', edge: (row === 't' ? b.y : H - b.y - b.h) * u, cx: c });
     return true;
   };
   for (const ln of lines) {
@@ -383,7 +402,7 @@ function candidates(page, lines, pageIndex) {
     };
     for (let k = ws.length - 1; k >= 1; k--) {
       const tail = ws.slice(ws.length - k), head = ws.slice(0, k);
-      if (add(tail.map((w) => w.text).join(' '), union(tail), ln.src) || add(head.map((w) => w.text).join(' '), union(head), ln.src)) break;
+      if (add(tail.map((w) => w.text).join(' '), union(tail), ln.src, true) || add(head.map((w) => w.text).join(' '), union(head), ln.src, true)) break;
     }
   }
   return out;
@@ -392,7 +411,10 @@ function candidates(page, lines, pageIndex) {
 // Series: candidates of one format at one spot (top/bottom, left/center/
 // right) chained page to page while the number goes up by about the page
 // step (gaps of a few for skipped numbers), at the same distance from the
-// edge. A chain of 3 or more is numbering; 2 when both steps are exact.
+// edge; "N of M" may restart at 1 after M. A chain of 3 or more is
+// numbering; 2 when its step is exact.
+// ponytail: bare numbers never restart and nothing counts down; add when a
+// packet shows numbering that does
 // Two numbering systems on a page are two series.
 export function findSeries(cands) {
   const groups = new Map();
@@ -402,40 +424,62 @@ export function findSeries(cands) {
     groups.get(k).push(c);
   }
   const series = [];
-  for (const [key, list] of groups) {
-    list.sort((a, b) => a.page - b.page || a.edge - b.edge);
+  for (const [key, all] of groups) {
+    // a grid of numbers (a flowsheet in the margin) is not numbering: 3 or
+    // more of one format in one spot on a page leave that page out
+    const per = new Map();
+    for (const c of all) per.set(c.page, (per.get(c.page) || 0) + 1);
+    const list = all.filter((c) => per.get(c.page) < 3).sort((a, b) => a.page - b.page || a.edge - b.edge);
     const chains = [];
     for (const c of list) {
       let best = null, bestCost = Infinity;
       for (const ch of chains) {
         const l = ch.at(-1);
         const dp = c.page - l.page, dv = c.value - l.value;
-        if (dp < 1 || dp > 4 || dv < 1 || dv > dp + 3) continue;
-        if (Math.abs(c.edge - l.edge) > 18 || Math.abs(c.cx - l.cx) > 0.12) continue;
-        if (c.of !== l.of && c.of != null && l.of != null) continue;
-        const cost = Math.abs(dv - dp) + dp * 0.01;
+        if (dp < 1 || dp > 4 || Math.abs(c.edge - l.edge) > 18 || Math.abs(c.cx - l.cx) > 0.12) continue;
+        // "N of M": the next document starts at 1 where the last one ended
+        // (merged packets of short forms: "1 of 1", "1 of 1", "1 of 2", "2 of 2")
+        const restart = c.of != null && l.of != null && c.value === 1 && l.value === l.of && dp <= 2;
+        if (!restart && (dv < 1 || dv > dp + 3 || (c.of !== l.of && c.of != null && l.of != null))) continue;
+        const cost = restart ? dp - 1 : Math.abs(dv - dp) + dp * 0.01;
         if (cost < bestCost) (best = ch), (bestCost = cost);
       }
       if (best) best.push(c);
       else chains.push([c]);
     }
+    const taken = new Set();
     for (const ch of chains) {
-      const exact = ch.every((c, i) => !i || c.value - ch[i - 1].value === c.page - ch[i - 1].page);
-      if (ch.length >= 3 || (ch.length === 2 && exact)) series.push({ key, items: ch });
+      const exact = ch.every((c, i) => !i || c.value - ch[i - 1].value === c.page - ch[i - 1].page || c.value === 1);
+      // two pages are enough only for a labeled format ("Page 2", "ii", "- 3 -")
+      if (ch.length >= 3 || (ch.length === 2 && exact && !/^n$/.test(ch[0].fam))) series.push({ key, items: ch }), ch.forEach((c) => taken.add(c));
     }
+    // the same bare "1" in one spot on page after page: each page printed on
+    // its own (likely numbering, maybe a form's field); offered unchecked
+    let run = [];
+    const flush = () => {
+      if (run.length >= 3) series.push({ key: key + '|ones', items: run, possible: true });
+      run = [];
+    };
+    for (const c of list) {
+      if (taken.has(c) || c.value !== 1 || c.of != null) continue;
+      const l = run.at(-1);
+      if (l && (c.page - l.page > 2 || c.page === l.page || Math.abs(c.edge - l.edge) > 18 || Math.abs(c.cx - l.cx) > 0.12)) flush();
+      if (!run.length || run.at(-1).page !== c.page) run.push(c);
+    }
+    flush();
   }
   // one entry per format and spot: a numbering that restarts (two packets
   // merged) is still one series
   const merged = new Map();
   for (const s of series) {
-    if (!merged.has(s.key)) merged.set(s.key, { key: s.key, items: [] });
+    if (!merged.has(s.key)) merged.set(s.key, { key: s.key, items: [], possible: !!s.possible });
     merged.get(s.key).items.push(...s.items);
   }
   return [...merged.values()].map((s, i) => {
     s.items.sort((a, b) => a.page - b.page);
     const a = s.items[0], z = s.items.at(-1);
     s.id = i;
-    s.label = `${SLOT_NAMES[a.row + a.col]}: “${a.text}” … “${z.text}”`;
+    s.label = s.possible ? `${SLOT_NAMES[a.row + a.col]}: “${a.text}” on every page (maybe)` : `${SLOT_NAMES[a.row + a.col]}: “${a.text}” … “${z.text}”`;
     return s;
   });
 }
@@ -449,16 +493,22 @@ function covered(page, c) {
   return false;
 }
 
-export async function detect(ctx, doc, { onProgress } = {}) {
-  const all = [];
-  for (let i = 0; i < doc.pages.length; i++) {
-    const page = doc.pages[i];
-    onProgress?.(i, doc.pages.length);
-    const lines = await marginLines(ctx, page);
-    for (const c of candidates(page, lines, i)) if (!covered(page, c)) all.push(c);
-  }
-  return findSeries(all);
+// ponytail: 4 pages at a time, so margin OCR (a process per strip) overlaps
+export async function scanCandidates(ctx, doc, { onProgress } = {}) {
+  const pages = doc.pages.slice(), per = new Array(pages.length);
+  let next = 0, done = 0;
+  const worker = async () => {
+    while (next < pages.length) {
+      const i = next++, page = pages[i];
+      const lines = await marginLines(ctx, page);
+      per[i] = candidates(page, lines, i).filter((c) => !covered(page, c));
+      onProgress?.(done++, pages.length);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return per.flat();
 }
+export const detect = async (ctx, doc, opts) => findSeries(await scanCandidates(ctx, doc, opts));
 
 // ---------- erasing ----------
 function snapRect(page, r, s) {
@@ -473,24 +523,61 @@ function differs(a, b) {
   return false;
 }
 
+// Page-unit boxes of an op's glyphs (as glyphBoxes in exporter.js): 'core'
+// is the advance up to the ascent, 'ink' adds the font's FontBBox.
+function glyphs(b, ink = false) {
+  const { m, x, y, fs, th, asc, bbox } = b.geo;
+  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+  const out = [];
+  let pen = 0;
+  b.parts.forEach((p, k) => {
+    const u0 = x + (pen / 1000) * fs * th;
+    pen -= p;
+    if (!b.glyph[k]) return;
+    const u1 = x + (pen / 1000) * fs * th;
+    let [ux0, ux1, vy0, vy1] = [Math.min(u0, u1), Math.max(u0, u1), y, y + asc * fs];
+    if (ink && bbox) (ux0 = Math.min(ux0, u0 + bbox[0] * fs * th)), (ux1 = Math.max(ux1, u0 + bbox[2] * fs * th)), (vy0 = Math.min(vy0, y + bbox[1] * fs)), (vy1 = Math.max(vy1, y + bbox[3] * fs));
+    const pts = [at(ux0, vy0), at(ux1, vy0), at(ux0, vy1), at(ux1, vy1)];
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    out.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) });
+  });
+  return out;
+}
+
 // Visible PDF text: the patch is the area drawn without those glyphs (what
-// the text tool does), so Save drops them from the content too.
+// the text tool does), so Save drops them from the content too. Numbering
+// that shares an op with other words ("Name (12) - Page: 1 of 2") gets a
+// patch cut between the glyphs: the op is blanked inside it only, and Save
+// keeps the glyphs it doesn't cover.
 async function vectorPatch(page, c, ops) {
   const pad = c.h * 0.3;
-  const inside = (b) => {
-    const mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2;
-    return mx > c.x - pad && mx < c.x + c.w + pad && my > c.y - pad && my < c.y + c.h + pad;
-  };
-  const mine = ops.filter(inside);
-  if (!mine.length) return null;
-  // an op that runs past the number also draws other text: leave it
-  if (mine.some((b) => b.x0 < c.x - c.h || b.x1 > c.x + c.w + c.h)) return 'skip';
+  const over = ops.filter((b) => b.x1 > c.x - pad && b.x0 < c.x + c.w + pad && b.y1 > c.y && b.y0 < c.y + c.h && (b.y0 + b.y1) / 2 > c.y - pad && (b.y0 + b.y1) / 2 < c.y + c.h + pad);
+  if (!over.length) return null;
+  let box = { x0: c.x - pad, x1: c.x + c.w + pad, y0: c.y - pad, y1: c.y + c.h + pad };
+  let lo = -Infinity, hi = Infinity; // kept glyphs' edges left and right of the number
+  for (const b of over) {
+    if (!b.parts) return 'skip';
+    const core = glyphs(b), ink = glyphs(b, true);
+    core.forEach((g, k) => {
+      const mid = (g.x0 + g.x1) / 2;
+      if (mid < c.x) lo = Math.max(lo, g.x1);
+      else if (mid > c.x + c.w) hi = Math.min(hi, g.x0);
+      else {
+        // all it could paint, within reason
+        const e = ink[k], cap = c.h;
+        box = { x0: Math.min(box.x0, Math.max(e.x0, g.x0 - cap)), x1: Math.max(box.x1, Math.min(e.x1, g.x1 + cap)), y0: Math.min(box.y0, Math.max(e.y0, g.y0 - cap)), y1: Math.max(box.y1, Math.min(e.y1, g.y1 + cap)) };
+      }
+    });
+  }
+  box.x0 = Math.max(box.x0, lo);
+  box.x1 = Math.min(box.x1, hi);
+  if (box.x1 - box.x0 < c.h * 0.3) return 'skip';
   const s = page.workScale;
-  const box = { x: Math.min(c.x, ...mine.map((b) => b.x0)) - pad, y: Math.min(c.y, ...mine.map((b) => b.y0)) - pad };
-  box.w = Math.max(c.x + c.w, ...mine.map((b) => b.x1)) + pad - box.x;
-  box.h = Math.max(c.y + c.h, ...mine.map((b) => b.y1)) + pad - box.y;
-  const { u } = snapRect(page, box, s);
-  const clean = await renderWithout(page, { scale: s, rect: u, skip: new Set(mine.map((b) => b.op)) });
+  const { u } = snapRect(page, { x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0 }, s);
+  // the snapped rect must not reach into a kept glyph
+  if (u.x < lo - 0.01) (u.w -= Math.ceil((lo - u.x) * s) / s), (u.x += Math.ceil((lo - u.x) * s) / s);
+  if (u.x + u.w > hi + 0.01) u.w -= Math.ceil((u.x + u.w - hi) * s) / s;
+  const clean = await renderWithout(page, { scale: s, rect: u, skip: new Set(over.map((b) => b.op)) });
   const orig = await renderWithout(page, { scale: s, rect: u, skip: new Set() });
   if (!differs(orig, clean)) return null; // invisible (an OCR layer): the ink is in the image
   const g = ctxOf(clean);
@@ -610,12 +697,12 @@ async function removeDialog(ctx) {
   if (!series.length) return ctx.toast('No page numbers found in the top or bottom margins.');
   for (const s of series) for (const c of s.items) c.series = s.id;
   const n = doc.pages.length;
-  review = { doc, series, chosen: new Set(series.map((s) => s.id)), from: 1, to: n };
+  review = { doc, series, chosen: new Set(series.filter((s) => !s.possible).map((s) => s.id)), from: 1, to: n };
   const box = document.createElement('div');
   box.className = 'pn-dialog';
   box.innerHTML = `
     <p class="pn-count" data-count></p>
-    <div class="pn-series">${series.map((s) => `<label><input type="checkbox" data-series="${s.id}" checked> ${esc(s.label)} <span class="pn-note">(${s.items.length} pages)</span></label>`).join('')}</div>
+    <div class="pn-series">${series.map((s) => `<label><input type="checkbox" data-series="${s.id}" ${s.possible ? '' : 'checked'}> ${esc(s.label)} <span class="pn-note">(${s.items.length} pages)</span></label>`).join('')}</div>
     <div class="pn-row"><label>Pages <input data-k="from" type="number" min="1" max="${n}" value="1"></label><label>to <input data-k="to" type="number" min="1" max="${n}" value="${n}"></label>
       <button class="btn" data-step="-1">‹ Found</button><button class="btn" data-step="1">Found ›</button></div>`;
   const count = box.querySelector('[data-count]');
