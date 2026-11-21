@@ -1,0 +1,661 @@
+// Organize Pages (View > Organize Pages, ⇧⌘O): a full-window grid of the front document's
+// pages over the page view. It adds no page operation: every action runs one of app.js's
+// (ctx.pageOps) on the grid's selection, which is the sidebar's page selection, so each is
+// one Undo step and goes through the edit queue like the sidebar's. See
+// docs/briefs/W3-G-organize-combine.md.
+import { registerFeature, dialogOpen } from '../features.js';
+import { renderComposite } from '../render.js';
+
+const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 10, LABEL = 20;
+const dpr = () => window.devicePixelRatio || 1;
+let ctx, app, ops, origScroll, origGoTo;
+let root, scroller, grid, countEl, slider, marker, plus;
+let doc = null; // the document shown (null: closed)
+let across = 6;
+let sel = new Set(), anchor = null, focus = null;
+const cells = new Map(); // page -> { page, el, box, canvas, label, i, sig, failed }
+let geo = null;
+let returnTo = null; // the current page when it opened
+let press = null; // a pointer-down on a cell, before it is a click or a drag
+let drag = null; // a live move drag: { pages, gap, pointerId, scrollTimer }
+let renders = 0; // thumbnail renders running
+
+const isOpen = () => !!doc;
+const inDoc = (p) => !!doc && doc.pages.includes(p);
+const ordered = () => (doc ? doc.pages.filter((p) => sel.has(p)) : []);
+
+// ---------- open / close ----------
+async function open() {
+  if (doc || !app.doc) return;
+  await ops.settleText(); // a pending or open text edit is settled before the view covers it
+  if (doc || !app.doc) return;
+  show(app.doc);
+  scroller.focus({ preventScroll: true });
+}
+function show(d) {
+  doc = d;
+  returnTo = app.current;
+  sel = new Set();
+  anchor = focus = null;
+  dropCells();
+  root.hidden = false;
+  app.coverPages(true); // the page views leave the render window (view-hidden)
+  layout();
+  const i = d.pages.indexOf(app.current);
+  scroller.scrollTop = i > 0 ? Math.max(0, rowTop(i) - geo.rowH / 2) : 0;
+  windowCells();
+  updateCount();
+}
+// back to the page view: at `target`, else the first selected page, else the page that was
+// current when it opened (scroll = false: the caller scrolls itself)
+function close(target = null, scroll = true) {
+  if (!doc) return;
+  const d = doc;
+  endDrag();
+  closeMenu();
+  target ||= ordered()[0] || (inDoc(returnTo) ? returnTo : app.current);
+  doc = null;
+  root.hidden = true;
+  dropCells();
+  app.coverPages(false); // the views in the render window come back (view-visible)
+  if (scroll && target && app.doc === d && d.pages.includes(target)) origScroll(target, false);
+}
+const toggle = () => (doc ? close() : open());
+
+// ---------- geometry ----------
+function layout() {
+  const n = doc.pages.length, W = Math.max(200, scroller.clientWidth - 2 * PAD);
+  const cellW = Math.floor(W / across), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
+  geo = { cols: across, cellW, boxW, boxH, rowH: boxH + LABEL + 2 * GAP, x0: PAD + Math.floor((W - cellW * across) / 2), n };
+  grid.style.height = 2 * PAD + Math.ceil(n / across) * geo.rowH + 'px';
+}
+const rowTop = (i) => PAD + Math.floor(i / geo.cols) * geo.rowH;
+const colLeft = (c) => geo.x0 + c * geo.cellW;
+// the gap under a grid point: 0 (before the first page) .. n (after the last)
+function gapAt(x, y) {
+  const row = Math.max(0, Math.floor((y - PAD) / geo.rowH));
+  const col = Math.max(0, Math.min(geo.cols, Math.round((x - geo.x0) / geo.cellW)));
+  return Math.min(geo.n, row * geo.cols + col);
+}
+// where the marker of gap g goes: the left edge of page g, or the right edge of the page
+// before it at the end of a row (atEnd)
+function gapPos(g, atEnd) {
+  const end = g === geo.n ? g > 0 : atEnd && g % geo.cols === 0 && g > 0;
+  const i = end ? g - 1 : g, c = end ? (i % geo.cols) + 1 : i % geo.cols;
+  return { x: colLeft(c), y: rowTop(i) };
+}
+const gridPoint = (e) => {
+  const r = grid.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+};
+// the page whose box is under a grid point (null: empty space)
+function pageAt(x, y) {
+  const row = Math.floor((y - PAD) / geo.rowH), col = Math.floor((x - geo.x0) / geo.cellW);
+  if (row < 0 || col < 0 || col >= geo.cols) return null;
+  const i = row * geo.cols + col, dx = x - colLeft(col), dy = y - PAD - row * geo.rowH;
+  if (i >= geo.n || dx < GAP || dx > geo.cellW - GAP || dy < GAP || dy > geo.rowH - GAP) return null;
+  return doc.pages[i];
+}
+
+// ---------- cells (only rows within a screen of the viewport are in the DOM) ----------
+function makeCell(p) {
+  const c = { page: p, el: document.createElement('div'), box: document.createElement('div'), canvas: document.createElement('canvas'), label: document.createElement('span'), sig: null, failed: null };
+  c.el.className = 'org-cell';
+  c.box.className = 'org-box';
+  c.canvas.width = c.canvas.height = 1;
+  c.box.appendChild(c.canvas);
+  c.el.append(c.box, c.label);
+  c.el._page = p;
+  grid.appendChild(c.el);
+  cells.set(p, c);
+  return c;
+}
+function releaseCell(c) {
+  c.canvas.width = c.canvas.height = 1; // its pixels go with it
+  c.sig = null;
+  c.el.remove();
+}
+function dropCells() {
+  for (const c of cells.values()) releaseCell(c);
+  cells.clear();
+}
+function windowCells() {
+  if (!doc) return;
+  const top = scroller.scrollTop, h = scroller.clientHeight || 800, { cols, rowH } = geo;
+  const r0 = Math.max(0, Math.floor((top - h - PAD) / rowH)), r1 = Math.floor((top + 2 * h) / rowH);
+  const i0 = r0 * cols, i1 = Math.min(doc.pages.length - 1, (r1 + 1) * cols - 1);
+  const want = new Set(doc.pages.slice(i0, i1 + 1));
+  for (const [p, c] of cells) if (!want.has(p)) (releaseCell(c), cells.delete(p));
+  for (let i = i0; i <= i1; i++) {
+    const p = doc.pages[i], c = cells.get(p) || makeCell(p);
+    c.i = i;
+    c.el.style.cssText = `left:${colLeft(i % cols)}px;top:${rowTop(i)}px;width:${geo.cellW}px;height:${rowH}px`;
+    c.box.style.cssText = `width:${geo.boxW}px;height:${geo.boxH}px`;
+    if (c.label.textContent !== String(i + 1)) c.label.textContent = String(i + 1);
+    markCell(c);
+  }
+  pump();
+}
+function markCell(c) {
+  c.el.classList.toggle('selected', sel.has(c.page));
+  c.el.classList.toggle('current', c.page === app.current);
+  c.el.classList.toggle('focus', c.page === focus);
+  c.el.classList.toggle('moving', !!drag?.pages.includes(c.page));
+}
+const markAll = () => cells.forEach(markCell);
+
+// ---------- thumbnails: the sidebar's renderer (renderComposite, edits included) ----------
+const sigOf = (p) => [p.layers, p.objects, p.userRotation, geo.boxW, dpr()];
+const same = (a, b) => !!a && !!b && a.every((x, i) => x === b[i]);
+function nextCell() {
+  const mid = scroller.scrollTop + scroller.clientHeight / 2;
+  let best = null, bd = Infinity;
+  for (const c of cells.values()) {
+    const s = sigOf(c.page);
+    if (same(c.sig, s) || same(c.failed, s) || c.busy) continue;
+    const d = Math.abs(rowTop(c.i) + geo.rowH / 2 - mid);
+    if (d < bd) (bd = d), (best = c);
+  }
+  return best;
+}
+// two at a time, nearest the middle of the viewport first
+function pump() {
+  while (doc && renders < 2) {
+    const c = nextCell();
+    if (!c) return;
+    renders++;
+    c.busy = true;
+    renderCell(c).finally(() => {
+      c.busy = false;
+      renders--;
+      pump();
+    });
+  }
+}
+async function renderCell(c) {
+  const p = c.page, sig = sigOf(p), rot = p.userRotation % 180 !== 0;
+  const pw = rot ? p.height : p.width, ph = rot ? p.width : p.height;
+  const k = Math.min(geo.boxW / pw, geo.boxH / ph);
+  let cv = await renderComposite(p, Math.min(k * dpr(), 4), { cache: false }).catch(() => null); // (holds the page while it renders)
+  if (cells.get(p) !== c) return void (cv && (cv.width = 0)); // scrolled away meanwhile
+  if (!cv) return void (c.failed = sig);
+  if (!same(sigOf(p), sig)) return void (cv.width = 0); // edited meanwhile: wanted again
+  if (p.userRotation) {
+    const r = document.createElement('canvas');
+    r.width = rot ? cv.height : cv.width;
+    r.height = rot ? cv.width : cv.height;
+    const g = r.getContext('2d');
+    g.translate(r.width / 2, r.height / 2);
+    g.rotate((p.userRotation * Math.PI) / 180);
+    g.drawImage(cv, -cv.width / 2, -cv.height / 2);
+    cv.width = 0;
+    cv = r;
+  }
+  c.canvas.width = cv.width;
+  c.canvas.height = cv.height;
+  c.canvas.getContext('2d').drawImage(cv, 0, 0);
+  c.canvas.style.width = Math.round(pw * k) + 'px';
+  c.canvas.style.height = Math.round(ph * k) + 'px';
+  cv.width = 0;
+  c.sig = sig;
+}
+
+// ---------- selection ----------
+function setSel(pages, a = anchor, f = focus) {
+  sel = new Set(pages);
+  anchor = a;
+  focus = f;
+  app.setPageSelection(ordered()); // the sidebar's selection: the Page menu acts on it too
+  markAll();
+  updateCount();
+}
+function updateCount() {
+  if (!doc) return;
+  const n = ordered().length;
+  countEl.textContent = n ? `${n} of ${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''} selected` : `${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''}`;
+}
+function clickPage(e, p) {
+  if (e.shiftKey && inDoc(anchor)) {
+    const i = doc.pages.indexOf(anchor), j = doc.pages.indexOf(p);
+    setSel(doc.pages.slice(Math.min(i, j), Math.max(i, j) + 1), anchor, p);
+  } else if (e.metaKey || e.ctrlKey) {
+    const s = new Set(sel);
+    s.has(p) ? s.delete(p) : s.add(p);
+    setSel(s, p, p);
+  } else setSel([p], p, p);
+}
+function moveFocus(dx, extend) {
+  const n = doc.pages.length;
+  if (!n) return;
+  const i0 = inDoc(focus) ? doc.pages.indexOf(focus) : -1;
+  const i = i0 < 0 ? 0 : Math.max(0, Math.min(n - 1, i0 + dx));
+  const p = doc.pages[i];
+  if (extend && inDoc(anchor)) {
+    const a = doc.pages.indexOf(anchor);
+    setSel(doc.pages.slice(Math.min(a, i), Math.max(a, i) + 1), anchor, p);
+  } else setSel([p], p, p);
+  revealIndex(i);
+}
+function revealIndex(i) {
+  const y = rowTop(i), h = scroller.clientHeight;
+  if (y < scroller.scrollTop) scroller.scrollTop = y - PAD;
+  else if (y + geo.rowH > scroller.scrollTop + h) scroller.scrollTop = y + geo.rowH - h + PAD;
+}
+// after an action: the result is selected; the scroll position stays unless none of it shows
+function showResult(pages) {
+  if (!doc) return;
+  pages = (pages || []).filter(inDoc);
+  setSel(pages, pages[0] || null, pages.at(-1) || null);
+  const idx = pages.map((p) => doc.pages.indexOf(p));
+  const top = scroller.scrollTop, h = scroller.clientHeight;
+  if (idx.length && !idx.some((i) => rowTop(i) + geo.rowH > top && rowTop(i) < top + h)) revealIndex(idx[0]);
+}
+
+// ---------- actions (each an existing page operation) ----------
+function need() {
+  const pages = ordered();
+  if (!pages.length) ctx.toast('Select pages first.');
+  return pages;
+}
+const act = {
+  rotate: async (deg) => {
+    const pages = need();
+    if (pages.length) await ops.rotatePages(pages, deg), showResult(pages);
+  },
+  delete: async () => {
+    const pages = need();
+    if (!pages.length) return;
+    await ops.deletePages(pages);
+    if (doc && !pages.some(inDoc)) setSel([], null, null); // (refused: every page; the selection stays)
+  },
+  extract: async () => {
+    const pages = need();
+    if (pages.length) await ops.extractPages(pages);
+  },
+  // move `pages` into gap g (0..n)
+  move: async (pages, g) => {
+    if (!doc) return;
+    const moving = new Set(pages);
+    const before = doc.pages.slice(g).find((p) => !moving.has(p)) || null;
+    await ops.movePagesTo(pages.filter(inDoc), before);
+    showResult(pages);
+  },
+  // a blank page into gap g
+  blank: async (g) => {
+    if (!doc) return;
+    const first = g === 0, ref = first ? doc.pages[0] : doc.pages[Math.min(g, doc.pages.length) - 1];
+    const p = await ops.insertBlank(ref, first);
+    if (p) showResult([p]);
+  },
+  // pages from files (picked, or `paths`) into gap g, in the order given
+  files: async (g, paths = null) => {
+    if (!doc) return;
+    const first = g === 0, ref = first ? doc.pages[0] : doc.pages[Math.min(g, doc.pages.length) - 1];
+    const added = await ops.addPagesFromFile(ref, { before: first, paths });
+    if (added?.length) showResult(added);
+  },
+  // the strip's inserts: after the last selected page, or at the end
+  afterSel: () => {
+    const last = ordered().at(-1);
+    return last ? doc.pages.indexOf(last) + 1 : doc.pages.length;
+  },
+};
+
+// ---------- menus ----------
+function closeMenu() {
+  document.querySelectorAll('.org-menu').forEach((m) => m.remove());
+}
+function menu(x, y, items) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.className = 'org-menu';
+  m.style.left = x + 'px';
+  m.style.top = y + 'px';
+  for (const [label, fn] of items) {
+    const b = document.createElement('div');
+    b.textContent = label;
+    b.onclick = () => (closeMenu(), ctx.guard(fn)());
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  if (r.bottom > innerHeight) m.style.top = Math.max(0, y - r.height) + 'px';
+  if (r.right > innerWidth) m.style.left = Math.max(0, x - r.width) + 'px';
+  setTimeout(() => window.addEventListener('pointerdown', (e) => !e.target.closest('.org-menu') && closeMenu(), { once: true }), 0);
+}
+function pageMenu(e, p) {
+  e.preventDefault();
+  if (!sel.has(p)) setSel([p], p, p);
+  const n = ordered().length, s = n > 1 ? `${n} pages` : 'page';
+  menu(e.clientX, e.clientY, [
+    [`Rotate ${s} right`, () => act.rotate(90)],
+    [`Rotate ${s} left`, () => act.rotate(270)],
+    ['Insert blank page after', () => act.blank(act.afterSel())],
+    ['Insert pages from file after…', () => act.files(act.afterSel())],
+    [`Extract ${s} to a new tab`, () => act.extract()],
+    [`Delete ${s}`, () => act.delete()],
+  ]);
+}
+function gapMenu(x, y, g) {
+  menu(x, y, [
+    ['Blank Page', () => act.blank(g)],
+    ['Pages from File…', () => act.files(g)],
+  ]);
+}
+
+// ---------- pointer: click, double-click, move drag (pure until release), the "+" ----------
+function onDown(e) {
+  if (e.button !== 0 || !doc || drag || e.target.closest('.org-plus') || e.offsetX >= scroller.clientWidth) return; // (not the scrollbar)
+  closeMenu();
+  const { x, y } = gridPoint(e), p = pageAt(x, y);
+  press = { p, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
+  scroller.setPointerCapture?.(e.pointerId);
+}
+function onMove(e) {
+  if (drag) {
+    if (e.pointerId !== drag.pointerId) return;
+    if (!e.buttons) return endDrag(); // a release we never saw
+    drag.client = { clientX: e.clientX, clientY: e.clientY };
+    trackDrag();
+    return;
+  }
+  if (press && e.pointerId === press.pointerId) {
+    if (!e.buttons) return void (press = null);
+    if (press.p && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) startDrag(e);
+    return;
+  }
+  if (!e.buttons) hoverPlus(e);
+}
+function onUp(e) {
+  if (drag && e.pointerId === drag.pointerId) {
+    const d = drag;
+    endDrag();
+    if (d.gap != null) ctx.guard(() => act.move(d.pages, d.gap))();
+    return;
+  }
+  if (!press || e.pointerId !== press.pointerId) return;
+  const p = press.p, ev = press.e;
+  press = null;
+  if (p && inDoc(p)) clickPage(ev, p);
+  else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
+}
+function startDrag(e) {
+  const p = press.p;
+  press = null;
+  if (!sel.has(p)) setSel([p], p, p);
+  drag = { pages: ordered(), gap: null, pointerId: e.pointerId, client: { clientX: e.clientX, clientY: e.clientY } };
+  plus.hidden = true;
+  root.classList.add('dragging');
+  drag.badge = document.createElement('div');
+  drag.badge.className = 'org-badge';
+  drag.badge.textContent = drag.pages.length > 1 ? `${drag.pages.length} pages` : `Page ${doc.pages.indexOf(p) + 1}`;
+  document.body.appendChild(drag.badge);
+  // near the top or bottom edge the grid scrolls (faster nearer the edge)
+  drag.timer = setInterval(() => {
+    if (!drag) return;
+    const r = scroller.getBoundingClientRect(), y = drag.client.clientY, edge = 48;
+    const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
+    if (v) (scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v))), trackDrag();
+  }, 30);
+  markAll();
+  trackDrag();
+}
+function trackDrag() {
+  const { x, y } = gridPoint(drag.client);
+  drag.gap = gapAt(x, y);
+  const col = Math.round((x - geo.x0) / geo.cellW);
+  const pos = gapPos(drag.gap, col >= geo.cols);
+  marker.hidden = false;
+  marker.style.cssText = `left:${pos.x - 2}px;top:${pos.y + GAP}px;height:${geo.boxH}px`;
+  drag.badge.style.left = drag.client.clientX + 12 + 'px';
+  drag.badge.style.top = drag.client.clientY + 12 + 'px';
+}
+// Escape, a lost pointer, closing the view: nothing was changed, so nothing to put back
+function endDrag() {
+  press = null;
+  if (!drag) return;
+  clearInterval(drag.timer);
+  drag.badge.remove();
+  drag = null;
+  marker.hidden = true;
+  root.classList.remove('dragging');
+  markAll();
+}
+// the "+" in the gap nearest the pointer, when it is close to one
+function hoverPlus(e) {
+  if (!doc || !geo) return;
+  const { x, y } = gridPoint(e);
+  const row = Math.floor((y - PAD) / geo.rowH), dy = y - PAD - row * geo.rowH;
+  const col = Math.round((x - geo.x0) / geo.cellW), dx = Math.abs(x - colLeft(col));
+  const g = row * geo.cols + col;
+  if (row < 0 || dy < GAP || dy > GAP + geo.boxH || dx > 18 || g > geo.n) return void (plus.hidden = true);
+  const pos = gapPos(g, col >= geo.cols);
+  plus.dataset.gap = String(g);
+  plus.hidden = false;
+  plus.style.left = pos.x - 11 + 'px';
+  plus.style.top = pos.y + GAP + geo.boxH / 2 - 11 + 'px';
+}
+
+// ---------- keys (while open; a dialog owns the keyboard, a field keeps its own keys) ----------
+function onKey(e) {
+  if (!doc || dialogOpen() || e.isComposing) return;
+  const typing = e.target.closest?.('input, textarea, select, [contenteditable]') && e.target !== slider;
+  if (typing) return;
+  const mod = e.metaKey || e.ctrlKey, k = e.key;
+  const stop = () => (e.preventDefault(), e.stopPropagation());
+  if (k === 'Escape') return stop(), drag ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
+  if (drag) return stop(), mod && k.toLowerCase() === 'z' && endDrag(); // (⌘Z only ends the drag, as for the page view's drags)
+  if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
+  const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
+  if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
+  if ((k === 'Backspace' || k === 'Delete') && !mod) return stop(), ctx.guard(act.delete)();
+  if (mod && k.toLowerCase() === 'a') return stop(), setSel(doc.pages, doc.pages[0], doc.pages.at(-1));
+  const h = scroller.clientHeight;
+  const jumps = { Home: () => 0, End: () => scroller.scrollHeight, PageUp: () => scroller.scrollTop - h, PageDown: () => scroller.scrollTop + h };
+  if (jumps[k] && !mod) return stop(), (scroller.scrollTop = jumps[k]());
+  if (k === 'Enter' && inDoc(focus)) return stop(), close(focus);
+}
+
+// ---------- files from Finder: inserted at the gap under the pointer ----------
+function onDragOver(e) {
+  if (!doc || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const { x, y } = gridPoint(e);
+  const g = gapAt(x, y), pos = gapPos(g, Math.round((x - geo.x0) / geo.cellW) >= geo.cols);
+  marker.hidden = false;
+  marker.style.cssText = `left:${pos.x - 2}px;top:${pos.y + GAP}px;height:${geo.boxH}px`;
+}
+function onDrop(e) {
+  if (!doc || !e.dataTransfer?.files.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  marker.hidden = true;
+  const { x, y } = gridPoint(e);
+  const paths = [...e.dataTransfer.files].map((f) => ctx.host.pathForFile(f)).filter(Boolean);
+  if (paths.length) ctx.guard(() => act.files(gapAt(x, y), paths))();
+}
+
+// ---------- build ----------
+const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>';
+function build() {
+  root = document.createElement('div');
+  root.id = 'organize';
+  root.hidden = true;
+  const bar = document.createElement('div');
+  bar.className = 'org-bar';
+  const btn = (label, fn, title = '') => {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = label;
+    b.title = title;
+    b.onclick = () => ctx.guard(fn)();
+    bar.appendChild(b);
+    return b;
+  };
+  btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left');
+  btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right');
+  btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)');
+  btn('Insert Blank Page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end');
+  btn('Insert from File…', () => act.files(act.afterSel()), 'After the last selected page, or at the end');
+  btn('Extract', () => act.extract(), 'The selected pages to a new tab');
+  btn('Combine Files…', () => ctx.runCommand('combine.open', { fromOrganize: true }));
+  countEl = document.createElement('span');
+  countEl.className = 'org-count';
+  bar.appendChild(countEl);
+  const size = document.createElement('label');
+  size.className = 'org-size';
+  size.title = 'Thumbnail size';
+  slider = document.createElement('input');
+  slider.type = 'range';
+  slider.min = '0';
+  slider.max = String(MAX_ACROSS - MIN_ACROSS);
+  try { across = Math.max(MIN_ACROSS, Math.min(MAX_ACROSS, +localStorage.getItem('organizeAcross') || across)); } catch {}
+  slider.value = String(MAX_ACROSS - across); // right: bigger thumbnails, fewer across
+  slider.oninput = () => setAcross(MAX_ACROSS - +slider.value);
+  size.append('Size', slider);
+  bar.appendChild(size);
+  btn('Close', () => close(), 'Back to the page view (Esc)').classList.add('primary');
+  scroller = document.createElement('div');
+  scroller.className = 'org-scroll';
+  scroller.tabIndex = -1;
+  grid = document.createElement('div');
+  grid.className = 'org-grid';
+  marker = document.createElement('div');
+  marker.className = 'org-marker';
+  marker.hidden = true;
+  plus = document.createElement('button');
+  plus.className = 'org-plus';
+  plus.textContent = '+';
+  plus.title = 'Insert pages here';
+  plus.hidden = true;
+  plus.onclick = (e) => {
+    const r = plus.getBoundingClientRect();
+    gapMenu(r.left, r.bottom + 2, +plus.dataset.gap);
+    e.stopPropagation();
+  };
+  grid.append(marker, plus);
+  scroller.appendChild(grid);
+  root.append(bar, scroller);
+  document.body.appendChild(root);
+  scroller.addEventListener('scroll', () => (closeMenu(), windowCells()));
+  scroller.addEventListener('pointerdown', onDown);
+  scroller.addEventListener('pointermove', onMove);
+  scroller.addEventListener('pointerup', onUp);
+  scroller.addEventListener('pointercancel', () => endDrag());
+  scroller.addEventListener('lostpointercapture', (e) => drag && e.pointerId === drag.pointerId && endDrag());
+  scroller.addEventListener('pointerleave', () => !drag && (plus.hidden = true));
+  scroller.addEventListener('dblclick', (e) => {
+    const { x, y } = gridPoint(e), p = pageAt(x, y);
+    if (p) close(p);
+  });
+  scroller.addEventListener('contextmenu', (e) => {
+    const { x, y } = gridPoint(e), p = pageAt(x, y);
+    if (p) pageMenu(e, p);
+    else e.preventDefault();
+  });
+  scroller.addEventListener('dragover', onDragOver);
+  scroller.addEventListener('dragleave', () => (marker.hidden = !drag));
+  scroller.addEventListener('drop', onDrop);
+  window.addEventListener('keydown', onKey, true);
+  new ResizeObserver(() => doc && relayoutKeepingTop()).observe(scroller);
+  // the title-bar button
+  const tb = document.createElement('div');
+  tb.className = 'tb-group';
+  const b = document.createElement('button');
+  b.className = 'tb';
+  b.id = 'organize-btn';
+  b.title = 'Organize Pages (⇧⌘O)';
+  b.innerHTML = ICON;
+  b.onclick = () => ctx.runCommand('organize.toggle');
+  tb.appendChild(b);
+  const first = document.querySelector('#titlebar .tb-group');
+  first ? first.before(tb) : document.getElementById('titlebar')?.appendChild(tb);
+}
+function relayoutKeepingTop() {
+  const i = Math.max(0, Math.floor((scroller.scrollTop - PAD) / geo.rowH)) * geo.cols;
+  layout();
+  scroller.scrollTop = i ? rowTop(i) - PAD : 0;
+  windowCells();
+}
+function setAcross(n) {
+  across = n;
+  try { localStorage.setItem('organizeAcross', String(n)); } catch {}
+  if (doc) relayoutKeepingTop();
+}
+
+registerFeature({
+  id: 'organize',
+  css: true,
+  menu: [{ menu: 'View', label: 'Organize Pages', accelerator: 'CmdOrCtrl+Shift+O', cmd: 'organize.toggle', separatorBefore: true }],
+  commands: { 'organize.toggle': () => toggle() },
+  init(c) {
+    ctx = c;
+    app = c.app;
+    ops = c.pageOps;
+    build();
+    // a feature (Find's hits, Header & Footer's preview) or Go to Page going to a page
+    // leaves the grid for the page view first
+    origScroll = c.scrollToPage;
+    c.scrollToPage = (p, ...a) => (doc && close(null, false), origScroll(p, ...a));
+    origGoTo = app.goToPage;
+    app.goToPage = (i) => (doc && close(null, false), origGoTo(i));
+    // while the grid shows, the menu's Select All, Deselect, Erase (Backspace) and the Page
+    // menu's commands act on its selection (none selected: nothing, not the current page)
+    const t = c._tables.commands;
+    const over = (name, fn) => {
+      const orig = t[name];
+      t[name] = (arg) => (doc ? fn(arg) : orig(arg));
+    };
+    over('selectAll', () => setSel(doc.pages, doc.pages[0], doc.pages.at(-1)));
+    over('deselect', () => setSel([], null, null));
+    over('delete', () => act.delete());
+    over('deletePage', () => act.delete());
+    over('rotatePage', () => act.rotate(90));
+    over('rotatePageLeft', () => act.rotate(270));
+    over('blankPage', () => act.blank(act.afterSel()));
+    over('addPages', () => act.files(act.afterSel()));
+    over('extractPages', () => act.extract());
+    // Undo / Redo (keys or the native menu) during a move drag only end it
+    for (const name of ['undo', 'redo']) {
+      const orig = t[name];
+      t[name] = (arg) => (drag ? endDrag() : orig(arg));
+    }
+    c.on('pages-changed', (d) => {
+      if (d !== doc) return;
+      const live = ordered();
+      if (live.length !== sel.size) setSel(live, inDoc(anchor) ? anchor : null, inDoc(focus) ? focus : null);
+      layout();
+      windowCells();
+      updateCount();
+    });
+    c.on('history', () => doc && queueMicrotask(() => doc && windowCells())); // (undo of a rotation: after the restore)
+    c.on('page-edited', (p) => cells.has(p) && pump());
+    c.on('page-current', () => doc && markAll());
+    // the grid follows the front tab
+    c.on('tab-switch', () => {
+      if (!doc || app.doc === doc) return;
+      if (app.doc) show(app.doc);
+      else close();
+    });
+    window.__lsOrganize = {
+      // tests
+      isOpen, open, close, act, setSel: (idx) => setSel(idx.map((i) => doc.pages[i]), doc.pages[idx[0]], doc.pages[idx.at(-1)]),
+      sel: () => ordered().map((p) => doc.pages.indexOf(p)),
+      geo: () => geo, cells: () => cells.size, held: () => [...cells.values()].filter((x) => x.canvas.width > 1).length,
+      painted: () => [...cells.values()].filter((x) => x.sig).map((x) => x.i),
+      quiet: () => !renders && !nextCell(), sync: () => windowCells(), scroller: () => scroller, gapPos, setAcross,
+      // client points: the middle of page i's thumbnail (scrolled into view), the middle of gap g
+      cellPoint: (i) => {
+        revealIndex(i);
+        windowCells();
+        const r = grid.getBoundingClientRect();
+        return { x: r.left + colLeft(i % geo.cols) + geo.cellW / 2, y: r.top + rowTop(i) + GAP + geo.boxH / 2 };
+      },
+      gapPoint: (g, atEnd = false) => {
+        const r = grid.getBoundingClientRect(), pos = gapPos(g, atEnd);
+        return { x: r.left + pos.x + (atEnd || g === geo.n ? -3 : 3), y: r.top + pos.y + GAP + geo.boxH / 2 };
+      },
+    };
+  },
+});
