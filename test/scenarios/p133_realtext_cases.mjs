@@ -1,7 +1,7 @@
 // Real text in the harder places: a page with /Rotate, rotated text, a Type3
 // original (saved in the substitute font the screen shows), scan text (stays a
-// picture with its invisible layer), patches over vector art (kept only when
-// they hide something), and reopening the saved file to edit the new text.
+// picture with its invisible layer), patches over vector art (kept), and
+// reopening the saved file to edit the new text.
 import { qpdfCheck, pdftext } from '../pdfcheck.mjs';
 import { parity, textBounds, pageInfo } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -67,9 +67,8 @@ export default async ({ launch, OUT }) => {
   assert(pdftext(out).includes('Harbourview'), 'scan edit not searchable');
   await t.close();
 
-  // 4. patches over vector art: a table-cell edit whose patch has the cell's
-  // border in it keeps no patch (the border still paints itself); a white
-  // patch hiding a border is kept
+  // 4. patches over vector art are kept: a table-cell edit whose patch has
+  // the cell's border in it, and a white patch hiding a border
   t = await launch('test/fixtures/word_letter.pdf');
   await editAt(t, 0, 500, 548, '$118,400.00', '$1,118,400.00');
   await t.eval(async () => {
@@ -91,7 +90,7 @@ export default async ({ launch, OUT }) => {
   qpdfCheck(out);
   info = pageInfo(out, 1);
   console.log('art: images', info.images);
-  assert(info.images === 1, 'expected only the white patch to be kept, got ' + info.images + ' images');
+  assert(info.images === 2, 'expected both patches over the border to be kept, got ' + info.images + ' images');
   assert(info.text.includes('$1,118,400.00') && !info.text.includes(' $118,400.00'), 'table text: ' + info.text);
   await checkParity(t, out, 0, OUT, 'p133_art');
   await t.close();

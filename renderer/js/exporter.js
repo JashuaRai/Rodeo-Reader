@@ -581,12 +581,20 @@ async function rewriteContent(out, pg, page) {
   return removed;
 }
 
-// A patch from a text edit that shows exactly what the page now paints there
-// (its glyphs removed from the content, nothing else changed) adds nothing but
-// bytes: true for those. Compared at the patch's own resolution, earlier
-// layers drawn in between as the patch has them.
-async function redundantPatch(page, l, removed) {
+// A patch from a text edit adds nothing but bytes when nothing at all is under
+// it once its glyphs are removed from the content: no annotation or form field
+// over it, no optional content in the document (a layer that is off now can
+// be turned on), and the page there renders as blank paper the patch's color
+// (earlier layers drawn in between, as the patch has them). Only then: true.
+async function redundantPatch(page, l, removed, pg, toPdf, src) {
   if (!l.srcLines || !removed.size || page.source.type !== 'pdf') return false;
+  if (src.pdf.catalog.get(N('OCProperties'))) return false;
+  const pts = [[l.x, l.y], [l.x + l.w, l.y], [l.x, l.y + l.h], [l.x + l.w, l.y + l.h]].map(([x, y]) => toPdf(x, y));
+  const box = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+  for (const ref of pg.node.Annots()?.asArray() || []) {
+    const r = numbers(pg.doc.context.lookup(ref)?.lookup?.(N('Rect')));
+    if (r?.length >= 4 && overlaps(box, [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])])) return false;
+  }
   const s = l.canvas.width / l.w;
   const c = await renderWithout(page, { scale: s, rect: { x: l.x, y: l.y, w: l.w, h: l.h }, skip: removed });
   if (c.width !== l.canvas.width || c.height !== l.canvas.height) return false;
@@ -597,7 +605,7 @@ async function redundantPatch(page, l, removed) {
   g.restore();
   const a = g.getImageData(0, 0, c.width, c.height).data;
   const b = l.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
-  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8) return false;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8 || Math.abs(a[i] - a[i & 3]) > 8) return false;
   return true;
 }
 
@@ -1696,7 +1704,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       const removed = await rewriteContent(out, pg, page);
       addContent(out, pg, baked);
       const keep = [];
-      for (const l of layers) if (!(await redundantPatch(page, l, removed))) keep.push(l);
+      for (const l of layers) if (!(await redundantPatch(page, l, removed, pg, toPdf, src))) keep.push(l);
       layers = keep;
     }
     // text on vector content becomes real text (textpdf.js); the rest, and
