@@ -16,6 +16,7 @@ export default async ({ launch }) => {
     for (const e of ['view-visible', 'view-hidden']) ls.features.on(e, (page, view) => window.__ev.push({ e, page: page.id, ok: view.page === page, vis: view.visible }));
     ls.features.on('page-current', (page) => window.__ev.push({ e: 'page-current', page: page ? page.id : null, idx: page ? ls.doc?.pages.indexOf(page) : null }));
     ls.features.on('pages-changed', () => window.__ev.push({ e: 'pages-changed', n: ls.doc.pages.length }));
+    ls.features.on('zoom', (z) => window.__ev.push({ e: 'zoom', z }));
   });
   const take = () => t.eval(() => window.__ev.splice(0));
   // contract over a whole log: per page alternate visible/hidden, starting with visible
@@ -129,6 +130,30 @@ export default async ({ launch }) => {
   checkViews(ev, 'tab back');
   for (const id of smallVisible) assert(state.get(id) === false, 'tab back: page of the small file still visible');
   assert(visibleNow().length >= 1, 'tab back: no view of the big file showed again');
+
+  // 6b. zoom fires on a tab switch only when the shown zoom changes
+  await t.eval(() => window.__ls.setZoom(0.5));
+  await t.eval(() => window.__ls.showTab(1));
+  await t.idle(200);
+  await t.eval(() => window.__ls.setZoom(0.5));
+  await t.idle(100);
+  await take().then((e) => checkViews(e, 'zoom setup'));
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(300);
+  ev = await take();
+  checkViews(ev, 'same-zoom switch');
+  assert(!ev.some((x) => x.e === 'zoom'), 'zoom fired switching between tabs at the same zoom: ' + JSON.stringify(ev.filter((x) => x.e === 'zoom')));
+  await t.eval(() => window.__ls.showTab(1));
+  await t.idle(200);
+  await t.eval(() => window.__ls.setZoom(0.75));
+  await t.idle(200);
+  checkViews(await take(), 'zoom 0.75');
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(300);
+  ev = await take();
+  checkViews(ev, 'zoom switch');
+  const zs = ev.filter((x) => x.e === 'zoom').map((x) => x.z);
+  assert(zs.length === 1 && zs[0] === 0.5, 'switching to a tab at another zoom: ' + JSON.stringify(zs));
 
   // 7. closing tabs: hidden before close; the last close clears the current page (null)
   await t.eval(() => window.__ls.showTab(1));

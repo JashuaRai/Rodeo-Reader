@@ -560,7 +560,7 @@ function buildViews() {
     setVisible(v, false);
     io.unobserve(v.el);
     const th = thumbState.get(p);
-    if (th) tio.unobserve(th.el), releaseThumb(th);
+    if (th) tio.unobserve(th.el), (th.observed = false), releaseThumb(th);
     u.views.delete(p);
     u.sel.delete(p);
   }
@@ -908,6 +908,7 @@ function closeMenu(e) {
 // ---------- zoom & scrolling ----------
 // `now`: a zoom command (button, menu, key) repaints at once; wheel and pinch
 // zooming waits until it settles.
+let shownZoom = 0;
 function setZoom(z, anchor, now = false) {
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
@@ -921,7 +922,10 @@ function setZoom(z, anchor, now = false) {
     const v = viewFromPoint(cx, cy) || app.views.get(app.current);
     if (v) pin = { v, u: v.toUnits(cx, cy), ax: cx, ay: cy };
   }
-  const changed = z !== app.zoom;
+  // the zoom on screen before (a tab switch has already loaded the tab's own
+  // into app.zoom): listeners hear only a change of what is shown
+  const changed = z !== shownZoom;
+  shownZoom = z;
   app.zoom = z;
   for (const v of app.views.values()) v.layout();
   sizeChunks();
@@ -1225,8 +1229,7 @@ function showTab(t) {
     } else {
       if (app.selObj && !getObj()) app.selObj = null;
       attachDoc();
-      app.zoom = 0;
-      setZoom(t.zoom || fitZoom(), null, true);
+      setZoom(t.zoom || fitZoom(), null, true); // (lays out every box whatever the zoom)
       if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
@@ -2823,16 +2826,32 @@ const rotatePages = pagesOp((pages, deg) => {
   sizeChunks();
 });
 const rotatePage = (page, deg) => rotatePages([page], deg);
+// The page that becomes current is the first one left after the old current
+// page (else the last before it), and it takes that page's place on screen, so
+// the viewport stays where the user was; page-current is announced once.
 const deletePages = pagesOp((pages) => {
   if (pages.length >= app.doc.pages.length) return toast(pages.length > 1 ? "Can't delete every page." : "Can't delete the only page.");
   app.history.push();
-  const gone = new Set(pages);
-  const i = app.doc.pages.indexOf(pages[0]);
-  app.doc.pages = app.doc.pages.filter((p) => !gone.has(p));
-  if (gone.has(app.current)) app.current = app.doc.pages[Math.min(i, app.doc.pages.length - 1)];
-  if (gone.has(app.sel?.page)) app.sel = null;
-  if (gone.has(app.selObj?.page)) app.selObj = null;
-  refreshAll();
+  const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
+  let keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
+  const ref = app.views.get(gone.has(app.current) ? app.current : keep);
+  const top0 = ref?.el.getBoundingClientRect().top;
+  holdCurrent++;
+  try {
+    app.doc.pages = old.filter((p) => !gone.has(p));
+    app.current = keep;
+    if (gone.has(app.sel?.page)) app.sel = null;
+    if (gone.has(app.selObj?.page)) app.selObj = null;
+    refreshAll();
+    const kv = app.views.get(keep);
+    if (top0 != null && kv) {
+      viewport.scrollTop += kv.el.getBoundingClientRect().top - top0;
+      jumpedTo = viewport.scrollTop; // (scroll events at this spot keep `keep` current)
+    }
+  } finally {
+    holdCurrent--;
+  }
+  noteCurrent();
 });
 const deletePage = (page) => deletePages([page]);
 const movePage = pageOp((page, dir) => {

@@ -150,6 +150,39 @@ export default async ({ launch }) => {
   assert((await t.eval(() => window.__ls.doc.pages[4].userRotation)) === 0 && (await textOf(0, 4)).includes('ROTATEME'), 'one undo takes back only the rotation');
   await t.tool('move');
 
+  // deleting pages 1 and 30 while page 30 is on screen: the page after it takes its
+  // place on screen, and becomes current, announced once
+  await t.eval(() => window.__ls.goToPage(30));
+  await t.idle(400);
+  const del = await t.eval(async () => {
+    const a = window.__ls, vp = document.getElementById('viewport');
+    const p30 = a.doc.pages[29], p31 = a.doc.pages[30];
+    const top0 = a.views.get(p30).el.getBoundingClientRect().top - vp.getBoundingClientRect().top;
+    a.setPageSelection([a.doc.pages[0], p30]);
+    const ev = [];
+    const off = a.features.on('page-current', (p) => ev.push(a.doc.pages.indexOf(p)));
+    await a.run('deletePage');
+    await a.mutate(() => {});
+    await new Promise((r) => setTimeout(r, 600));
+    off();
+    const top1 = a.views.get(p31).el.getBoundingClientRect().top - vp.getBoundingClientRect().top;
+    return { ev, cur: a.doc.pages.indexOf(a.current), want: a.doc.pages.indexOf(p31), top0: Math.round(top0), top1: Math.round(top1) };
+  });
+  assert(del.ev.length === 1 && del.ev[0] === del.want && del.cur === del.want && Math.abs(del.top1 - del.top0) < 30, 'delete 1 and 30: ' + JSON.stringify(del));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle(400);
+
+  // a thumbnail removed while off screen is drawn again after undo
+  await t.eval(() => { window.__ls.goToPage(1); document.getElementById('thumbs').scrollTop = 0; });
+  await t.idle(400);
+  await t.eval(() => { window.__ls.setPageSelection([window.__ls.doc.pages[33]]); return window.__ls.run('deletePage'); });
+  await t.idle(300);
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle(300);
+  await t.eval(() => window.__th(33).scrollIntoView());
+  await t.win.waitForTimeout(1200);
+  assert(await t.eval(() => window.__th(33).querySelector('canvas').width > 1), 'thumbnail of the restored page stays blank');
+
   // two files at once: inserted together, one undo step takes both out
   await t.app.evaluate(({ dialog }, fs) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: fs })), [root + 'test/fixtures/invoice.pdf', root + 'test/fixtures/rotated.pdf']);
   const before2 = await t.eval(() => ({ n: window.__ls.doc.pages.length, undo: window.__ls.history.undoStack.length }));
