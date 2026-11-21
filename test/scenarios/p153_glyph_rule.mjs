@@ -151,18 +151,20 @@ const SPECIMENS = [
   { key: 'textured fill', text: 'TEXTURE', y: 108, patch: 'texture', keep: '' },
   { key: 'OCR text over blank paper, second half covered', text: 'BLANK', y: 57, patch: 'secondhalf', blank: true, keep: 'BL' },
 ];
-async function specimens({ launch, OUT }, rows) {
+async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specimens') {
   const d = await PDFDocument.create();
   const F = await d.embedFont(StandardFonts.Helvetica), B = await d.embedFont(StandardFonts.HelveticaBold);
   const fonts = { F, B };
-  const spec = (ocr) => SPECIMENS.map((a) => {
+  const spec = (ocr) => LIST.map((a) => {
     const sz = a.size || 20, f = a.font || 'F', g = a.gray || 0;
-    const cap = a.patch === 'last' ? 'I' : a.patch === 'secondhalf' ? a.text.slice(Math.floor(a.text.length / 2)) : '';
+    const cap = a.patch === 'last' ? 'I' : a.patch === 'secondhalf' || a.patch === 'lasso' ? a.text.slice(Math.floor(a.text.length / 2)) : '';
     const adv = (str) => fonts[f].widthOfTextAtSize(str, sz) + (a.tc || 0) * str.length;
     const word = `q ${g} g BT /${f} ${sz} Tf ${a.tc || 0} Tc ${ocr || a.blank ? 3 : 0} Tr ${SX} ${a.y} Td (${a.text}) Tj ET Q\n`;
     let bg = '';
     if (a.bg) bg += `${a.bg} g ${SX - 4} ${a.y - 4} 174 ${sz + 7} re f\n`;
-    if (a.patch === 'pattern') for (let i = SX - 4; i < SX + 170; i += 4) bg += `0.91 g ${i + 1} ${a.y - 4} 1 ${sz + 7} re f\n`;
+    if (a.patch === 'pattern' || a.pattern === 'stripes') for (let i = SX - 4; i < SX + 170; i += 4) bg += `0.91 g ${i + (a.stripeW ? 0 : 1)} ${a.y - 4} ${a.stripeW || 1} ${sz + 7} re f\n`;
+    // (a halftone-shaded row: dots every 3 pt, 6 pt of it above and below the word)
+    if (a.pattern === 'dots') for (let yy = a.y - 6; yy < a.y + sz + 6; yy += 3) for (let xx = SX - 4; xx < SX + 170; xx += 3) bg += `0.5 g ${xx} ${yy} 1 1 re f\n`;
     if (a.rule) bg += `0 g ${SX - 4} ${a.y - 2} 174 3 re f\n`;
     return { ...a, sz, paint: ocr ? word : bg + word, edge: SX + adv(a.text.slice(0, a.text.length - cap.length)), width: adv(a.text) };
   });
@@ -190,7 +192,7 @@ async function specimens({ launch, OUT }, rows) {
   const form = d.context.register(d.context.flateStream(paintImage + ocr, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 240, SH], Resources: res({ Im: img.ref }) }));
   page('/Scan Do\n', { Scan: form });
   page('/Scan Do\nq 1 0 0 1 245 0 cm /Scan Do Q\n', { Scan: form });
-  const src = TMP + 'p153_specimens.pdf';
+  const src = TMP + `p153_${tag}.pdf`;
   writeFileSync(src, await d.save());
 
   const t = await launch(src);
@@ -218,13 +220,62 @@ async function specimens({ launch, OUT }, rows) {
           else for (let yy = 0; yy < c.height; yy += 4) for (let xx = (yy * 7) % 13; xx < c.width; xx += 13) g.fillRect(xx, yy, 3, 2);
           p.layers = [...p.layers, { kind: 'patch', id: Math.random(), ...r, canvas: c }];
         }, [i, { x, y: a.patch === 'pattern' ? y - a.sz * 0.76 : top, w, h: a.patch === 'pattern' ? a.sz * 0.76 + 1 : h }, a]);
+      } else if (a.patch === 'fill') await patch({ x, y: top, w, h }, a.color);
+      else if (a.patch === 'stacked') await patch({ x, y: top, w, h }, 'rgba(255,255,255,0.4)'), await patch({ x, y: top, w, h }, 'rgba(255,255,255,0.4)');
+      else if (a.patch === 'none') {}
+      else if (a.patch === 'brush' || a.patch === 'lasso') {
+        // white, opaque inside, fading to nothing over 3 px (brush: around
+        // the whole word; lasso: over its first half, the fade at that edge)
+        await t.eval(([i, r, kind, edge]) => {
+          const p = window.__ls.doc.pages[i], s = 4, c = document.createElement('canvas');
+          c.width = Math.round(r.w * s);
+          c.height = Math.round(r.h * s);
+          const g = c.getContext('2d'), im = g.createImageData(c.width, c.height), F = 12; // (3 px at 4 px/pt: 12 canvas px)
+          const ex = Math.round((edge - r.x) * s);
+          for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+            const dIn = kind === 'brush' ? Math.min(x, y, c.width - 1 - x, c.height - 1 - y) : Math.min(ex - x, y, c.height - 1 - y);
+            const a = dIn >= F ? 255 : dIn < 0 ? 0 : Math.round((255 * (dIn + 1)) / (F + 1));
+            im.data.set([255, 255, 255, a], (y * c.width + x) * 4);
+          }
+          g.putImageData(im, 0, 0);
+          p.layers = [...p.layers, { kind: 'patch', id: Math.random(), ...r, canvas: c }];
+        }, [i, a.patch === 'brush' ? { x: x - 3, y: top - 3, w: w + 6, h: h + 6 } : { x: x - 3, y: top - 3, w: a.edge - x + 6, h: h + 6 }, a.patch, a.edge + 3]);
+      } else if (a.patch === 'inkonly') {
+        // only the word's ink, replaced by the page's own paper pattern at the
+        // same phase, sampled above the word (stripes: the same column; dots:
+        // a whole number of 3 pt periods up)
+        await t.eval(async ([i, r, pattern, padTop]) => {
+          const { workRegion } = await import('./js/render.js');
+          const p = window.__ls.doc.pages[i], s = p.workScale;
+          const box = { x: Math.round(r.x * s), y: Math.round((r.y - padTop) * s), w: Math.round(r.w * s), h: Math.round((r.h + padTop) * s) };
+          const src = (await workRegion(p, box)).getContext('2d').getImageData(0, 0, box.w, box.h).data;
+          const off = Math.round(padTop * s), period = 3 * s, H = box.h - off;
+          const c = document.createElement('canvas');
+          c.width = box.w;
+          c.height = H;
+          const g = c.getContext('2d'), im = g.createImageData(box.w, H);
+          const dark = (X, Y) => X >= 0 && X < box.w && Y >= 0 && Y < box.h && src[(Y * box.w + X) * 4] < 100;
+          for (let Y = 0; Y < H; Y++) for (let X = 0; X < box.w; X++) {
+            let on = false;
+            for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1; dx++) if (dark(X + dx, Y + off + dy)) on = true;
+            if (!on) continue;
+            // a row above the word, at the same phase
+            let sy = pattern === 'stripes' ? Math.round(1 * s) : Y + off;
+            if (pattern === 'dots') while (sy >= off - 1) sy -= period;
+            sy = Math.max(0, Math.round(sy));
+            const k = (sy * box.w + X) * 4;
+            im.data.set([src[k], src[k + 1], src[k + 2], 255], (Y * box.w + X) * 4);
+          }
+          g.putImageData(im, 0, 0);
+          p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x: box.x / s, y: (box.y + off) / s, w: box.w / s, h: H / s, canvas: c }];
+        }, [i, { x, y: y - a.sz * 0.8, w, h: a.sz * 0.8 + 1.5 }, a.pattern, a.pattern === 'dots' ? 5.5 : 2.5]);
       } else await patch({ x, y: top, w, h }, '#2255aa');
     }
   }
   await t.idle();
   const screens = [];
-  for (let i = 0; i < 4; i++) screens.push(await appRender(t, i, 2, `${TMP}p153_screen${i}.png`));
-  const out = OUT + 'p153_specimens.pdf';
+  for (let i = 0; i < 4; i++) screens.push(await appRender(t, i, 2, `${TMP}p153_${tag}_screen${i}.png`));
+  const out = OUT + `p153_${tag}.pdf`;
   await t.eval((p) => window.__ls.writeDoc(p), out);
   qpdfCheck(out);
   const text = await items(t, out, [1, 2, 3, 4]);
@@ -237,13 +288,32 @@ async function specimens({ launch, OUT }, rows) {
     const ok = got === a.keep && (i < 3 || other === a.text);
     rows.push(`${ok ? 'ok  ' : 'FAIL'} ${kinds[i]} | ${a.key}: kept ${JSON.stringify(got)}${i === 3 ? ', other use ' + JSON.stringify(other) : ''} (want ${JSON.stringify(a.keep)})`);
   }
-  // what shows is what the screen showed (the underline's rule included)
-  for (let i = 0; i < 4; i++) {
-    const [moved] = diffShare(screens[i], gsRender(out, i + 1, 144, `${TMP}p153_saved${i}.png`), 48);
-    rows.push(`${moved < 0.002 ? 'ok  ' : 'FAIL'} ${kinds[i]} | saved page looks like the screen: ${(moved * 100).toFixed(3)}% differs`);
-  }
+  // what shows is what the screen showed (the underline's rule included),
+  // rendered by pdf.js as the screen is (Ghostscript draws 1 pt stripes and
+  // dots a little differently)
   await t.close();
+  const v = await launch(out);
+  for (let i = 0; i < 4; i++) {
+    const [moved] = diffShare(screens[i], await appRender(v, i, 2, `${TMP}p153_${tag}_saved${i}.png`), 48);
+    rows.push(`${moved < 0.002 ? 'ok  ' : 'FAIL'} ${kinds[i]} | saved page looks like the screen (${tag}): ${(moved * 100).toFixed(3)}% differs`);
+  }
+  await v.close();
 }
+
+// Translucent fills, soft edges and patterned paper (round 5)
+const SPECIMENS2 = [
+  { key: '40% yellow fill over a word', text: 'HILITE', y: 650, patch: 'fill', color: 'rgba(255,255,0,0.4)', keep: 'HILITE' },
+  { key: '40% green fill over a word', text: 'GREENED', y: 610, patch: 'fill', color: 'rgba(0,200,0,0.4)', keep: 'GREENED' },
+  { key: '40% pink fill over a word', text: 'PINKED', y: 570, patch: 'fill', color: 'rgba(255,100,180,0.4)', keep: 'PINKED' },
+  { key: 'two stacked 40% white fills (64%)', text: 'STACKED', y: 530, patch: 'stacked', keep: '' },
+  { key: 'soft-edged brush erase', text: 'BRUSHED', y: 490, patch: 'brush', keep: '' },
+  { key: 'feathered lasso fill over the first half', text: 'FEATHERED', y: 450, patch: 'lasso', keep: 'HERED' },
+  { key: 'ink-only erase on striped paper (2 pt stripes every 4 pt)', text: 'CHECK', y: 400, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'inkonly', keep: '' },
+  { key: 'stripes, nothing erased', text: 'STRIPED', y: 350, pattern: 'stripes', stripeW: 2, bg: 0.7, patch: 'none', keep: 'STRIPED' },
+  { key: 'ink-only erase on a halftone-shaded row', text: 'SHADED', y: 290, pattern: 'dots', patch: 'inkonly', keep: '' },
+  { key: 'dark patch 1 pt above a word on a halftone row', text: 'DOTTED', y: 230, pattern: 'dots', patch: 'above', keep: 'DOTTED' },
+];
+const specimens2 = (ctx, rows) => specimens(ctx, rows, SPECIMENS2, 'specimens2');
 
 // A scanned word at five ink levels with an OCR copy, a black patch just
 // above it: the word stays whole (the patch's pixels never touch its ink).
@@ -292,8 +362,9 @@ async function accent({ launch, OUT }, rows) {
 async function typed({ launch, OUT }, rows) {
   const t = await launch('test/fixtures/word_letter.pdf');
   const cases = [['WI', 48, true, 0, 'W'], ['WWI', 26, true, -1.5, 'WW'], ['SMALL', 6, false, 0, 'SM']];
-  await t.eval(async (cases) => {
+  const baselines = await t.eval(async (cases) => {
     const pg = window.__ls.doc.pages[0];
+    const at = [];
     const { familyStyle } = await import('./js/fonts.js');
     const { newTextObject } = await import('./js/textmodel.js');
     const { layoutText, runWidth, withBox } = await import('./js/render.js');
@@ -311,17 +382,17 @@ async function typed({ launch, OUT }, rows) {
       g.fillStyle = 'white';
       g.fillRect(0, 0, 200, 200);
       window.__ls.addImageObject(c, runWidth(r) - runWidth({ ...r, text: keep }) + 4, size * 1.4, { page: pg, x: edge + 0.2, y: line.baseline - size * 1.1 });
+      at.push((pg.height - line.baseline) * pg.ptPerUnit);
     });
+    return at;
   }, cases);
   await t.idle();
   const out = OUT + 'p153_typed_flat.pdf';
   await t.save(out, true);
-  // (each case's line: its items, top to bottom as the cases were placed)
-  const lines = new Map();
-  for (const j of (await items(t, out, [1]))[0]) if (j[1] > 300) lines.set(Math.round(j[2]), (lines.get(Math.round(j[2])) || '') + j[0].replace(/\s/g, ''));
-  const byY = [...lines].sort((a, b) => b[0] - a[0]).map((l) => l[1]);
+  // (each case by its baseline: the page's own words are in the flattened text too)
+  const text = (await items(t, out, [1]))[0];
   for (const [k, [word, size, , , keep]] of cases.entries()) {
-    const got = byY[k] ?? '';
+    const got = text.filter((j) => j[1] >= 325 && Math.abs(j[2] - baselines[k]) < 2).map((j) => j[0].replace(/\s/g, '')).join('');
     rows.push(`${got === keep ? 'ok  ' : 'FAIL'} typed, flattened | ${size} pt ${word}, covered letters under an image: ${JSON.stringify(got)} (want ${JSON.stringify(keep)})`);
   }
   await t.close();
@@ -329,7 +400,7 @@ async function typed({ launch, OUT }, rows) {
 
 export default async (ctx) => {
   const rows = [];
-  for (const section of [basic, specimens, neighbor, accent, typed]) await section(ctx, rows);
+  for (const section of [basic, specimens, specimens2, neighbor, accent, typed]) await section(ctx, rows);
   console.log(rows.join('\n'));
   assert(rows.every((r) => r.startsWith('ok')), rows.filter((r) => !r.startsWith('ok')).length + ' case(s) wrong');
 };

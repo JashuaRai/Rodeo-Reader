@@ -11,9 +11,14 @@
 // write go; also when it was waiting in main for its destination, which it
 // then never replaces. After any failed or cancelled write (a last piece
 // answered after the cancel, a temp file that can't be removed, a failed
-// rename) the same destination can be written again at once.
+// rename) the same destination can be written again at once. Main remembers
+// a write as committed only once its rename succeeded, keeps a waiting
+// write's cancellation for as long as it waits (whatever else is written
+// meanwhile), and closes the descriptor when fsync fails. A Save whose file
+// was replaced but whose answer is held is settled as saved by the watchdog,
+// and the next queued command runs.
 import { symlinkSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, chmodSync } from 'node:fs';
-import { pdftext } from '../pdfcheck.mjs';
+import { py } from '../pdfcheck.mjs';
 import { TMP } from '../tmp.mjs';
 const root = new URL('../..', import.meta.url).pathname;
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -156,7 +161,11 @@ export default async ({ launch }) => {
   await w.eval(async () => { window.released = true; window.release(); await Promise.all([window.first, window.second, window.third]); window.__unhook(); });
   const order = await w.eval(() => window.calls.filter((c, i, a) => c !== a[i - 1]));
   console.log('order', JSON.stringify(order));
-  assert(JSON.stringify(order) === '["normal","flat"]' && !/Harborview/.test(pdftext(shared)), 'Save As and Export Flattened out of order: ' + JSON.stringify(order) + ' ' + JSON.stringify(pdftext(shared).slice(0, 40)));
+  // (the flattened file: its pages are pictures, no font but the invisible layer's)
+  const fonts = JSON.stringify(py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1])
+print(json.dumps(sorted(set(str(f.get('/BaseFont')) for pg in p.pages for f in (pg.Resources.get('/Font') or {}).values()))))`, shared));
+  assert(JSON.stringify(order) === '["normal","flat"]' && fonts === '["/LassoGlyphless"]', 'Save As and Export Flattened out of order: ' + JSON.stringify(order) + ' ' + fonts);
 
   // 7. a Save waiting in main for its destination (held by a chunked write)
   // is given up on: when the destination frees, it doesn't replace the file
@@ -228,4 +237,76 @@ export default async ({ launch }) => {
   const left8 = readdirSync(dir, { recursive: true }).filter((n) => String(n).endsWith('.lasso-tmp'));
   assert(!left8.length, 'temp files left: ' + left8);
   await f.close();
+
+  // 9. main's write code on its own
+  const { createRequire } = await import('node:module');
+  const fsm = createRequire(import.meta.url)('node:fs');
+  const writer = createRequire(import.meta.url)(root + 'main/savefile.js');
+  const { EventEmitter } = await import('node:events');
+  const handlers = new Map(), sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  writer.register({ handle: (n, fn) => handlers.set(n, fn), app: { addRecentDocument() {} } });
+  const call = (name, ...a) => handlers.get('save-' + name)({ sender }, ...a);
+  const nine = dir + 'nine/';
+  mkdirSync(nine, { recursive: true });
+  // a. a failed rename is no commit
+  mkdirSync(nine + 'folder.pdf', { recursive: true });
+  await writer.writeWhole(nine + 'folder.pdf', new Uint8Array([1]), 'job-folder').catch(() => {});
+  assert(call('cancel', 'job-folder') === 'cancelled', 'a failed rename was remembered as committed');
+  // b. a cancelled write waiting for its destination stays cancelled through 300 other writes
+  writeFileSync(nine + 'kept.pdf', 'original');
+  const holder9 = await call('open', nine + 'kept.pdf', 'job-holder');
+  const waiting = writer.writeWhole(nine + 'kept.pdf', new Uint8Array([9]), 'job-waiting').then(() => 'written', (e) => e.message);
+  await new Promise((r) => setTimeout(r, 50));
+  assert(call('cancel', 'job-waiting') === 'cancelled', 'cancel of a waiting write');
+  for (let k = 0; k < 300; k++) await writer.writeWhole(nine + 'other.pdf', new Uint8Array([k & 255]), 'job-other-' + k);
+  call('close', holder9, false);
+  assert((await waiting) === 'cancelled' && readFileSync(nine + 'kept.pdf', 'latin1') === 'original', 'a cancelled write replaced the file after 300 others');
+  // c. fsync fails: the descriptor is closed, the file kept, a retry works
+  for (const mode of ['whole', 'chunked']) {
+    let fd = null;
+    const fsync = fsm.fsyncSync;
+    fsm.fsyncSync = (x) => { fd = x; throw Object.assign(new Error('injected EIO'), { code: 'EIO' }); };
+    try {
+      if (mode === 'whole') await writer.writeWhole(nine + 'kept.pdf', new Uint8Array([7]), 'job-eio-' + mode);
+      else { const k = await call('open', nine + 'kept.pdf', 'job-eio-' + mode); call('chunk', k, new Uint8Array([7])); call('close', k, true); }
+    } catch {}
+    fsm.fsyncSync = fsync;
+    let open = false;
+    try { fsm.fstatSync(fd); open = true; } catch {}
+    assert(fd !== null && !open && readFileSync(nine + 'kept.pdf', 'latin1') === 'original', `${mode}: after a failed fsync the descriptor is ${open ? 'still open' : 'closed'}`);
+    await writer.writeWhole(nine + 'kept.pdf', new Uint8Array([79]), 'job-retry-' + mode);
+    assert(readFileSync(nine + 'kept.pdf', 'latin1') === 'O', `${mode}: the retry after a failed fsync`);
+    writeFileSync(nine + 'kept.pdf', 'original');
+  }
+
+  // 10. the Save's file is replaced but its answer is held: the watchdog
+  // settles it as saved (with its warnings) and the queued Save As runs
+  const doc10 = dir + 'ten.pdf', as10 = dir + 'ten as.pdf';
+  copyFileSync(root + 'test/fixtures/word_letter.pdf', doc10);
+  rmSync(as10, { force: true });
+  const g = await launch(doc10);
+  await g.app.evaluate(({ dialog, ipcMain }, f) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: f });
+    const h = ipcMain._invokeHandlers, orig = h.get('write-file');
+    h.set('write-file', async (...a) => {
+      const r = await orig(...a);
+      if (globalThis.holdReply) (globalThis.holdReply = false), await new Promise((res) => (globalThis.releaseReply = res));
+      return r;
+    });
+    globalThis.holdReply = true;
+  }, as10);
+  const r10 = await g.eval(async () => {
+    window.__ls.writeStall = 1000;
+    await window.__ls.commands.rotatePage();
+    const first = window.__ls.commands.save(), second = window.__ls.commands.saveAs();
+    const t0 = Date.now();
+    const a = await first;
+    const cleanAfterFirst = window.__ls.history.stateId === window.__ls.savedTop;
+    const b = await Promise.race([second, new Promise((r) => setTimeout(() => r('still queued'), 8000))]);
+    return { a, cleanAfterFirst, b, ms: Date.now() - t0 };
+  });
+  await g.app.evaluate(() => globalThis.releaseReply?.());
+  console.log('held reply', JSON.stringify(r10));
+  assert(r10.a === true && r10.cleanAfterFirst && r10.b === true && existsSync(as10), 'a committed Save with a held answer: ' + JSON.stringify(r10));
+  await g.close();
 };

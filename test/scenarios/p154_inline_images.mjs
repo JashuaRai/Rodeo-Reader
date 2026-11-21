@@ -7,7 +7,11 @@
 // a binary inline image (the case that made Save skip operators: an erase
 // and a hook's text moved 80 pt). After erasing a word before the image, the
 // saved page looks like the source outside the erase, and the hook's text is
-// where the hook put it.
+// where the hook put it. The dictionary is read as PDF tokens (a comment in
+// it, #xx escapes, full key names, nested decode parameters). Image data that
+// can't be read to its own end (damaged or truncated) is never guessed at:
+// that page's content is left as it is (its text too, and said once), and
+// the hook's text still lands where the hook put it.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
@@ -48,8 +52,20 @@ export default async ({ launch, OUT }) => {
   const W = 30, H = 20, raw = Buffer.from(Array.from({ length: W * H }, (_, i) => 100 + ((i * 37) % 127)));
   const jpg = TMP + 'p154.jpg';
   py(`from PIL import Image; Image.new('RGB',(${W},${H}),(0,200,220)).save('${jpg}', quality=90)`);
-  const inline = (filter, bytes, { cs = 'G', dp = '' } = {}) => Buffer.concat([Buffer.from(`q ${W} 0 0 ${H} 23 23 cm BI /W ${W} /H ${H} /BPC 8 /CS /${cs} ${filter ? '/F ' + filter + ' ' : ''}${dp ? '/DP ' + dp + ' ' : ''}ID `), bytes, Buffer.from(' EI\nQ\n')]);
+  const inline = (filter, bytes, { cs = 'G', dp = '', dict = null } = {}) => Buffer.concat([Buffer.from(`q ${W} 0 0 ${H} 23 23 cm BI ${dict ?? `/W ${W} /H ${H} /BPC 8 /CS /${cs} ${filter ? '/F ' + filter + ' ' : ''}${dp ? '/DP ' + dp + ' ' : ''}`}ID `), bytes, Buffer.from(' EI\nQ\n')]);
+  const damaged = [
+    ['damaged: flate without its checksum', inline('/Fl', deflateSync(raw).subarray(0, -4))],
+    ['damaged: lzw without its end code', inline('/LZW', lzw(raw).subarray(0, -2))],
+    ['damaged: runlength without its end byte', inline('/RL', runLength(raw).subarray(0, -1))],
+    ['damaged: unfiltered, 4 bytes short', inline('', raw.subarray(0, -4))],
+    ['damaged: ascii85 without its end marker', inline('/A85', a85(raw).subarray(0, -2))],
+    ['damaged: asciihex without its end marker', inline('/AHx', hex(raw).subarray(0, -1))],
+    ['damaged: dct without its end marker', inline('/DCT', readFileSync(jpg).subarray(0, -2), { cs: 'RGB' })],
+  ];
   const variants = [
+    ['a comment between /F and /LZW', inline('', lzw(raw), { dict: `/W ${W} /H ${H} /BPC 8 /CS /G /F % a note\n/LZW ` })],
+    ['full key names, #xx escapes, EarlyChange 0', inline('', lzw(raw, 0), { dict: `/Width ${W} /Height ${H} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /LZW#44ecode /DecodeParms << /EarlyChange 0 >> ` })],
+    ['filter and parameters as arrays', inline('', lzw(raw, 0), { dict: `/W ${W} /H ${H} /BPC 8 /CS /G /F [/LZW] /DP [<< /EarlyChange 0 >>] ` })],
     ['raw', inline('', raw)],
     ['flate', inline('/Fl', deflateSync(raw))],
     ['lzw (table past 512 codes)', inline('/LZW', lzw(raw))],
@@ -60,6 +76,7 @@ export default async ({ launch, OUT }) => {
     ['dct', inline('/DCT', readFileSync(jpg), { cs: 'RGB' })],
     ['ascii85 over lzw', inline('[/A85 /LZW]', a85(lzw(raw)))],
     ['asciihex over flate', inline('[/AHx /Fl]', hex(deflateSync(raw)))],
+    ...damaged,
   ];
   const d = await PDFDocument.create(), c = d.context, font = await d.embedFont(StandardFonts.Helvetica);
   for (const [, image] of variants) {
@@ -86,8 +103,9 @@ export default async ({ launch, OUT }) => {
     });
   });
   const out = OUT + 'p154_inline.pdf';
-  await t.eval((p) => window.__ls.writeDoc(p), out);
+  const warnings = await t.eval((p) => window.__ls.writeDoc(p), out);
   await t.eval(() => window.__unhook());
+  console.log('warnings', JSON.stringify(warnings));
   qpdfCheck(out);
   const hooks = await t.eval(async (b64) => {
     const { openPdf } = await import('./js/pdfengine.js');
@@ -101,11 +119,18 @@ export default async ({ launch, OUT }) => {
     const a = gsRender(src, i + 1, 72, `${TMP}p154_a${i}.png`), b = gsRender(out, i + 1, 72, `${TMP}p154_b${i}.png`);
     // (the hook's text is new: left out of the comparison with the erase)
     const [moved] = diffShare(a, b, 40, [[patch.x - 2, patch.y - 2, patch.w + 4, patch.h + 4], [0, 0, 60, 30]]);
-    const text = execFileSync('pdftotext', ['-f', String(i + 1), '-l', String(i + 1), '-raw', out, '-']).toString();
-    const ok = moved < 0.001 && hooks[i] === 8 && !text.includes('LEFTEND') && text.includes('UNCHANGED');
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: changed ${(moved * 100).toFixed(3)}% outside the erase, hook at x=${hooks[i]}, text ${JSON.stringify(text.trim())}`);
+    const text = execFileSync('pdftotext', ['-f', String(i + 1), '-l', String(i + 1), '-raw', out, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+    const pop = Math.round(+(execFileSync('pdftotext', ['-f', String(i + 1), '-l', String(i + 1), '-bbox', out, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().match(/xMin="([\d.]+)"[^>]*>Hook</)?.[1] ?? -1));
+    // (damaged: the page's own text left as it was)
+    const broken = name.startsWith('damaged');
+    const ok = moved < 0.001 && hooks[i] === 8 && pop === 8 && text.includes('LEFTEND') === broken && (broken || text.includes('UNCHANGED'));
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: changed ${(moved * 100).toFixed(3)}% outside the erase, hook at x=${hooks[i]} (pdf.js), ${pop} (Poppler), text ${JSON.stringify(text.trim())}`);
     if (!ok) bad.push(name);
   }
   assert(!bad.length, 'inline images misread: ' + bad.join(', '));
-  assert(!t.errors().length, t.errors().join('\n'));
+  assert(warnings.some((w) => w.startsWith(`${damaged.length} pages have image data that couldn't be read`)), 'no warning for the damaged images: ' + JSON.stringify(warnings));
+
+  // (pdf.js says what it makes of the damaged images in the source)
+  const errs = t.errors().filter((e) => !/inline|image|EOD|EI/i.test(e));
+  assert(!errs.length, errs.join('\n'));
 };

@@ -44,17 +44,25 @@ exports.lock = async (key) => {
 
 // Writes carry the renderer's job id (its save watchdog's): save-cancel marks
 // one cancelled, and a cancelled write stops when it gets its destination and
-// again right before it replaces the file. A write that already replaced the
-// file says so instead ('committed'), so the renderer doesn't report a save
-// that happened as failed.
-const jobs = new Map(); // job id -> 'cancelled' | 'committed' (the last 256)
-const mark = (id, state) => {
-  if (id == null) return;
-  jobs.delete(id);
-  jobs.set(id, state);
-  if (jobs.size > 256) jobs.delete(jobs.keys().next().value);
+// again right before it replaces the file. A write's cancelled state lives
+// as long as the write does; a write that replaced its file says so instead
+// ('committed', remembered for the last 256 writes), so the renderer doesn't
+// report a save that happened as failed.
+const live = new Map(); // job id -> { cancelled } while its write runs
+const done = new Map(); // job id -> 'committed' | 'cancelled' (the last 256)
+const remember = (id, state) => {
+  done.delete(id);
+  done.set(id, state);
+  if (done.size > 256) done.delete(done.keys().next().value);
 };
-const cancelled = (id) => id != null && jobs.get(id) === 'cancelled';
+const begin = (id) => {
+  if (id == null) return () => {};
+  const w = live.get(id) || { cancelled: done.get(id) === 'cancelled', n: 0 };
+  w.n++;
+  live.set(id, w);
+  return () => --w.n || live.delete(id);
+};
+const cancelled = (id) => id != null && (live.get(id)?.cancelled || done.get(id) === 'cancelled');
 const stop = () => new Error('cancelled');
 
 // Where and how a write to `p` goes: { dest, mode }
@@ -72,19 +80,33 @@ const rm = (f) => {
     fs.rmSync(f, { force: true });
   } catch {}
 };
-// fsync and close `fd`, then (unless the job was cancelled meanwhile) replace dest
+// fsync and close `fd` (closed whatever happens), then, unless the job was
+// cancelled meanwhile, replace dest
 const commit = (fd, mode, tmp, dest, job) => {
-  if (mode != null) fs.fchmodSync(fd, mode); // replacing a file keeps its permissions
-  fs.fsyncSync(fd);
-  fs.closeSync(fd);
+  try {
+    if (mode != null) fs.fchmodSync(fd, mode); // replacing a file keeps its permissions
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   if (cancelled(job)) throw stop();
-  mark(job, 'committed');
   fs.renameSync(tmp, dest);
+  if (job != null) remember(job, 'committed');
 };
 
 // The whole file in one call.
 exports.writeWhole = async (p, bytes, job) => {
-  const release = await exports.lock(exports.destination(p));
+  const end = begin(job);
+  let release = () => {};
+  try {
+    release = await exports.lock(exports.destination(p));
+    return writeLocked(p, bytes, job);
+  } finally {
+    release();
+    end();
+  }
+};
+const writeLocked = (p, bytes, job) => {
   let tmp = null, fd = null;
   try {
     if (cancelled(job)) throw stop();
@@ -99,7 +121,6 @@ exports.writeWhole = async (p, bytes, job) => {
   } finally {
     if (fd != null) try { fs.closeSync(fd); } catch {}
     if (tmp) rm(tmp);
-    release();
   }
   return true;
 };
@@ -115,13 +136,21 @@ exports.register = (api) => {
     try {
       if (!w.sender.isDestroyed()) w.sender.removeListener('destroyed', w.gone);
       if (w.fd != null) try { fs.closeSync(w.fd); } catch {}
-      rm(w.tmp);
+      if (w.tmp) rm(w.tmp);
     } finally {
       w.release();
+      w.end();
     }
   };
   api.handle('save-open', async (e, p, job = null) => {
-    const release = await exports.lock(exports.destination(p));
+    const end = begin(job);
+    let release;
+    try {
+      release = await exports.lock(exports.destination(p));
+    } catch (err) {
+      end();
+      throw err;
+    }
     let tmp = null;
     try {
       if (cancelled(job)) throw stop();
@@ -130,13 +159,14 @@ exports.register = (api) => {
       tmp = tmpFor(dest);
       const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
       const token = next++;
-      const w = { fd, tmp, dest, mode, p, job, sender: e.sender, release, gone: () => abort(token) };
+      const w = { fd, tmp, dest, mode, p, job, sender: e.sender, release, end, gone: () => abort(token) };
       open.set(token, w);
       e.sender.once('destroyed', w.gone);
       return token;
     } catch (err) {
       if (tmp) rm(tmp);
       release();
+      end();
       throw err;
     }
   });
@@ -171,8 +201,9 @@ exports.register = (api) => {
   // the renderer's watchdog gave up on job `id`: 'committed' when it already
   // replaced its file, else 'cancelled' (an open chunked write of it ends now)
   api.handle('save-cancel', (_e, id) => {
-    if (jobs.get(id) === 'committed') return 'committed';
-    mark(id, 'cancelled');
+    if (done.get(id) === 'committed') return 'committed';
+    if (live.has(id)) live.get(id).cancelled = true;
+    else remember(id, 'cancelled'); // (its write hasn't reached main yet)
     for (const [token, w] of open) if (w.job === id) abort(token);
     return 'cancelled';
   });

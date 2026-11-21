@@ -7,7 +7,10 @@
 // between two streams (not rewritten: reported with its count); a Flate
 // inline image whose compressed bytes hold " EI zzzzz Q Q Q Q " (a hook's
 // output stays where the hook put it); a form invoked as `q /Fm` in one
-// stream and `Do Q` in the next (not rewritten: reported).
+// stream and `Do Q` in the next (not rewritten: reported). And content that
+// leaves the graphics state changed (more Q than q then a translation; an
+// open marked-content section, BX and text object; unmatched q under a
+// scale): a hook's text still lands where the hook asks.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -39,6 +42,10 @@ export default async ({ launch, OUT }) => {
   // 5. a form invocation split between two streams
   const split = d.context.register(d.context.flateStream('BT /F1 24 Tf 40 600 Td (SPLITFORM) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res() }));
   page(['q /Fm\n', 'Do Q\n'], { Fm: split });
+  // 6-8. imbalances a hook must not inherit
+  page(['q 1 0 0 1 100 0 cm BT /F1 20 Tf 20 600 Td (ORIGSIX) Tj ET Q Q Q 1 0 0 1 50 50 cm']);
+  page(['/Span << /ActualText (x) >> BDC BX BT /F1 20 Tf 20 600 Td (ORIGSEVEN) Tj']);
+  page(['q q 2 0 0 2 0 0 cm BT /F1 20 Tf 20 300 Td (ORIGEIGHT) Tj ET']);
   const src = TMP + 'p152_streams.pdf';
   writeFileSync(src, await d.save());
 
@@ -51,7 +58,7 @@ export default async ({ launch, OUT }) => {
     const { registerPageExportHook } = await import('./js/exporter.js');
     const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
     window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache }) => {
-      if (doc.pages.indexOf(page) !== 3) return;
+      if (![3, 5, 6, 7].includes(doc.pages.indexOf(page))) return;
       let f = fontCache.get('t:helv');
       if (!f) fontCache.set('t:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
       const name = String(pg.node.newFontDictionary('Hk', f.ref));
@@ -99,4 +106,24 @@ print(json.dumps([c.read_bytes().decode('latin1') for c in cs]))`, out);
   console.log('page 4', JSON.stringify(x4), JSON.stringify(pj));
   assert(x4.Hook === 8 && pj.Hook === 8, 'the hook text moved: ' + JSON.stringify([x4, pj]));
   assert(x4.ORIGINAL === x4src.ORIGINAL && pj.ORIGINAL === 120, 'the original text moved: ' + JSON.stringify([x4, x4src, pj]));
+  // 6-8. the hook's text at x=8, baseline 700, whatever the content left open
+  const at = await t.eval(async (b64) => {
+    const { openPdf } = await import('./js/pdfengine.js');
+    const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const out = [];
+    for (const n of [6, 7, 8]) {
+      const h = (await (await pdf.getPage(n)).getTextContent()).items.find((i) => i.str === 'Hook');
+      out.push(h ? [Math.round(h.transform[4]), Math.round(h.transform[5]), Math.round(h.transform[0])] : null);
+    }
+    return out;
+  }, (await import('node:fs')).readFileSync(out).toString('base64'));
+  const pop = [6, 7, 8].map((n) => {
+    const m = execFileSync('pdftotext', ['-f', String(n), '-l', String(n), '-bbox', out, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().match(/xMin="([\d.]+)" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">Hook</);
+    return m ? [Math.round(+m[1]), Math.round(792 - +m[3])] : null;
+  });
+  console.log('hooks on unbalanced pages', JSON.stringify({ pdfjs: at, poppler: pop }));
+  for (let k = 0; k < 3; k++) {
+    assert(JSON.stringify(at[k]) === '[8,700,20]', `page ${k + 6}: the hook's text (pdf.js) at ` + JSON.stringify(at[k]));
+    assert(pop[k] && pop[k][0] === 8 && Math.abs(pop[k][1] - 696) <= 3, `page ${k + 6}: the hook's text (Poppler) at ` + JSON.stringify(pop[k]));
+  }
 };
