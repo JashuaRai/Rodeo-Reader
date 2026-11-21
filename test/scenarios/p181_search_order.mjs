@@ -1,6 +1,7 @@
 // One ordered list of matches per document (page order, then top to bottom,
 // left to right as shown, across the PDF's text and text objects): the count,
-// Next / Previous and the sidebar all go by it. Find's own navigation never
+// Next / Previous and the sidebar all go by it; each step shows its "N of M"
+// and draws its hit as the current one. Find's own navigation never
 // moves the view under a drag that is live or waiting for the edit queue, and
 // a glyph render that settles late neither keeps data for a page out of view
 // nor pulls the reader back.
@@ -29,8 +30,32 @@ export default async ({ launch }) => {
         const start = at(await cur());
         assert(list.length && start >= 0, `${q}: no current match in the list`);
         const fwd = [], back = [];
-        for (let i = 0; i < list.length; i++) (await t.eval(() => window.__ls.search.step(1)), fwd.push(at(await cur())));
-        for (let i = 0; i < list.length; i++) (await t.eval(() => window.__ls.search.step(-1)), back.push(at(await cur())));
+        // what the user sees at each step: the "N of M" text, and the current hit drawn orange
+        const seen = async (pos) => {
+          const v = await t.eval(async () => {
+            const ls = window.__ls, s = ls.search.state(), pi = s.cur.page, page = ls.doc.pages[pi];
+            await new Promise((r) => setTimeout(r, 60));
+            const mine = ls.search.list().filter(([p]) => p === pi), j = mine.findIndex(([, st]) => st === s.cur.s);
+            const q = (await ls.search.geometry(pi))[j].quads[0], x = (q[0] + q[4]) / 2, y = (q[1] + q[5]) / 2;
+            const vw = ls.views.get(page), k = vw.overlay.width / page.width, c = document.createElement('canvas');
+            c.width = c.height = 1;
+            c.getContext('2d').drawImage(vw.overlay, -Math.round(x * k), -Math.round(y * k));
+            const px = [...c.getContext('2d').getImageData(0, 0, 1, 1).data];
+            return { count: document.getElementById('find-count').textContent, orange: px[0] > 200 && px[1] < 175 && px[3] > 60 };
+          });
+          if (v.count !== `${pos + 1} of ${list.length}` || !v.orange) throw new Error(`"${q}" at ${pos + 1}: shows ${JSON.stringify(v)}`);
+        };
+        const watch = ['alpha beta', 'result'].includes(q);
+        for (let i = 0; i < list.length; i++) {
+          await t.eval(() => window.__ls.search.step(1));
+          fwd.push(at(await cur()));
+          if (watch) await seen(fwd[fwd.length - 1]);
+        }
+        for (let i = 0; i < list.length; i++) {
+          await t.eval(() => window.__ls.search.step(-1));
+          back.push(at(await cur()));
+          if (watch) await seen(back[back.length - 1]);
+        }
         const want = (d) => list.map((_, i) => (((start + d * (i + 1)) % list.length) + list.length) % list.length);
         console.log(`1. "${q}": ${list.length} listed; Next visits`, JSON.stringify(fwd), 'Previous', JSON.stringify(back));
         assert(JSON.stringify(fwd) === JSON.stringify(want(1)), `${q}: Next skipped or repeated matches: ${fwd} (list ${list.length}, from ${start})`);
