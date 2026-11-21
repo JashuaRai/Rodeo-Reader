@@ -908,6 +908,12 @@ function textRaster(o) {
 
 // ---------- page composites ----------
 const pristineLRU = [];
+// a closed document's pages leave the cache (app.js forgetDoc)
+export function forgetPages(pages) {
+  const gone = new Set(pages);
+  for (let i = pristineLRU.length - 1; i >= 0; i--) if (gone.has(pristineLRU[i][0])) pristineLRU.splice(i, 1);
+  for (const p of pages) delete p._pristine;
+}
 const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina
 
 // Untouched page pixels at `scale`, uncached: the caller owns the canvas

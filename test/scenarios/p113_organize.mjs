@@ -211,6 +211,14 @@ export default async ({ launch }) => {
   await t.idle();
   assert((await t.eval(() => window.__ls.doc.pages.length)) === before2.n, 'one undo removes both files');
 
+  // a failing second file: nothing inserted, and the first file's source isn't kept
+  await t.app.evaluate(({ dialog }, fs) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: fs })), [root + 'test/fixtures/invoice.pdf', root + 'test/fixtures/no-such-file.pdf']);
+  const before3 = await t.eval(() => ({ n: window.__ls.doc.pages.length, undo: window.__ls.history.undoStack.length, sources: window.__ls.doc.sources.length }));
+  await t.eval(() => { window.__destroyed = 0; window.__ls.run('addPages'); });
+  await t.idle(800);
+  const after3 = await t.eval(() => ({ n: window.__ls.doc.pages.length, undo: window.__ls.history.undoStack.length, sources: window.__ls.doc.sources.length, staged: window.__ls.lastStaged?.map((w) => !!w.deref()?.destroyed) }));
+  assert(after3.n === before3.n && after3.undo === before3.undo && after3.sources === before3.sources && after3.staged?.length === 1 && after3.staged.every(Boolean), 'failed multi-file insert: ' + JSON.stringify({ before3, after3 }));
+
   // 961 pages: select all, rotate, undo, move 300 pages to the end, delete 500, undo; each timed
   const big = await makeBig(TMP + 'big961v.pdf', 961, { scanEvery: 0 });
   await t.eval((p) => window.__ls.openPath(p), big);
@@ -243,6 +251,6 @@ export default async ({ launch }) => {
   });
   console.log('961-page organize ms', JSON.stringify(times));
   for (const [k, ms] of Object.entries(times)) assert(ms < 400, `961 pages: ${k} took ${ms} ms`);
-  const errs = t.errors().filter((e) => !/Warning: /.test(e));
+  const errs = t.errors().filter((e) => !/Warning: /.test(e) && !/no-such-file/.test(e)); // (the failing insert above reports its error)
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 };

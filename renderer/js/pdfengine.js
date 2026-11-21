@@ -111,6 +111,18 @@ const editDocs = new WeakMap();
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
+// The text-edit reader of a document goes when its last tab closes (app.js
+// forgetDoc), worker and all.
+export function dropEditDoc(pdf) {
+  const d = editDocs.get(pdf);
+  if (!d) return;
+  editDocs.delete(pdf);
+  d.then((x) => x.loadingTask.destroy()).catch(() => {});
+}
+// page holds of a closed document's pages (their proxies are destroyed)
+export function forgetPageHolds(pps) {
+  for (const pp of pps) holds.delete(pp), cleanLater.delete(pp);
+}
 export async function editPage(page) {
   const pdf = page.source.pdf;
   if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { password: pdf._lsPassword }));

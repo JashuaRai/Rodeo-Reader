@@ -1,11 +1,11 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf, holdPage } from './pdfengine.js';
+import { openPdf, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderFresh, renderComposite, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
+import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
 import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
@@ -1279,7 +1279,8 @@ async function imageFromBytes(bytes, mime) {
   return c;
 }
 
-async function pagesFromFile(f, doc) {
+// `sources`: where a PDF's source record goes (the document's, or a staging list)
+async function pagesFromFile(f, doc, sources = doc.sources) {
   // own zero-offset bytes (IPC views can be offset); a whole-buffer view is used as is
   const whole = f.bytes instanceof Uint8Array && f.bytes.byteOffset === 0 && f.bytes.byteLength === f.bytes.buffer.byteLength;
   const bytes = whole ? f.bytes : new Uint8Array(f.bytes);
@@ -1287,7 +1288,7 @@ async function pagesFromFile(f, doc) {
     const key = 'src' + uid();
     const { pdf, pages } = await pdfPagesFrom(bytes, key);
     for (const p of pages) p.source.bytes = bytes;
-    doc.sources.push({ key, bytes, pdf, path: f.path });
+    sources.push({ key, bytes, pdf, path: f.path });
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);
@@ -1507,13 +1508,28 @@ async function closeTabNow(t) {
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   const inUse = new Set(tabs.flatMap((x) => x.doc?.sources.map((s) => s.pdf) || []));
-  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.();
+  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.(), dropEditDoc(src.pdf);
+  if (t.doc) forgetDoc(t.doc, t.history);
   return true;
 }
 function cycleTab(step) {
   if (tabs.length < 2) return;
   const i = tabs.indexOf(activeTab);
   return switchTab(tabs[(i + step + tabs.length) % tabs.length]);
+}
+
+// A closed document leaves nothing behind that keeps its pages (and through
+// them its source bytes) alive: caches and queues that hold pages, page holds.
+function forgetDoc(doc, history) {
+  const pages = new Set(doc.pages);
+  for (const st of [history?.undoStack || [], history?.redoStack || []]) for (const sn of st) for (const p of sn.pages || []) pages.add(p);
+  forgetPages(pages);
+  forgetPageHolds([...pages].map((p) => p.pdfPage).filter(Boolean));
+  for (const p of pages) infoWant.delete(p);
+  for (const t of [...thumbWant]) if (pages.has(t.page)) thumbWant.delete(t);
+  for (const v of [...renderWant]) if (pages.has(v.page)) renderWant.delete(v);
+  if (pages.has(jumpPage)) jumpPage = null;
+  if (pages.has(textPending)) textPending = null;
 }
 
 // Dragging a moved piece over a tab opens that tab so it can be dropped into
@@ -3112,15 +3128,24 @@ async function addPagesFromFileNow(after = app.current) {
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
   await textSettled();
-  const doc = app.doc, added = [];
-  for (const path of paths) {
-    const f = await busy('Adding pages…', () => host.loadFile(path));
-    added.push(...(await pagesFromFile(f, doc)));
+  // read into a staging list: the document gets the pages and their sources
+  // together, or (a file failed) neither, and the staged readers are destroyed
+  const doc = app.doc, added = [], staged = [];
+  try {
+    for (const path of paths) {
+      const f = await busy('Adding pages…', () => host.loadFile(path));
+      added.push(...(await pagesFromFile(f, doc, staged)));
+    }
+  } catch (err) {
+    app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
+    for (const src of staged) src.pdf?.loadingTask?.destroy?.();
+    throw err;
   }
   await mutate(() => {
     finishEdit();
-    if (app.doc !== doc) return; // (the tab lock keeps it, but never insert into another file)
+    if (app.doc !== doc) return void staged.forEach((src) => src.pdf?.loadingTask?.destroy?.()); // (the tab lock keeps it, but never insert into another file)
     app.history.push();
+    doc.sources.push(...staged);
     const all = app.doc.pages.slice();
     const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
     all.splice(at + 1, 0, ...added);
