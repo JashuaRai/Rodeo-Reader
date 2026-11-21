@@ -42,7 +42,7 @@ export function ocrOps(ocr, toPdf, fontName, font) {
     // baseline at its middle: viewers then read words and lines as horizontal text
     const level = ux > Math.cos((3 * Math.PI) / 180);
     // each word, as [start, end] along the line (level: x), then its Tj; a space
-    // glyph fills the gap to the next word so every reader sees a word break
+    // character after it so every reader sees a word break
     const placed = [];
     for (const w of ln.words) {
       const { hex, n } = font.encode(w.text);
@@ -68,15 +68,33 @@ export function ocrOps(ocr, toPdf, fontName, font) {
         span = s1 - s0;
       }
       if (!(span > 0)) continue;
-      const [ox, oy] = toPdf(px, py), [ax, ay] = toPdf(px + dx, py + dy), [bx, by] = toPdf(px - ex, py - ey);
-      const tm = [(ax - ox) * H, (ay - oy) * H, (bx - ox) * H, (by - oy) * H, ox, oy].map(num).join(' ');
       const start = level ? px : (px - nx * 0.8 * H - ox0) * ux + (py - ny * 0.8 * H - oy0) * uy;
-      placed.push({ start, end: start + span, op: `${num((100 * span) / (n * H))} Tz ${tm} Tm ${hex} Tj` });
+      placed.push({ start, end: start + span, n, hex, px, py, dx, dy, ex, ey });
     }
+    // (a word's text matrix, its origin moved `by` along it)
+    const tmOf = ({ px, py, dx, dy, ex, ey }, by) => {
+      const x = px + dx * by, y = py + dy * by;
+      const [ox, oy] = toPdf(x, y), [ax, ay] = toPdf(x + dx, y + dy), [bx, by2] = toPdf(x - ex, y - ey);
+      return [(ax - ox) * H, (ay - oy) * H, (bx - ox) * H, (by2 - oy) * H, ox, oy].map(num).join(' ');
+    };
+    // Vision's word boxes can all but touch: Poppler breaks words only at a gap of more
+    // than 0.2 em (measured), so two words closer than 0.24 em each give up half of what's
+    // missing, the first at its end, the next at its start (at most 15% of either's length)
+    const need = placed.map((p, i) => (placed[i + 1] ? Math.max(0, 0.24 * H - (placed[i + 1].start - p.end)) / 2 : 0));
     placed.forEach((p, i) => {
-      ops += p.op;
+      const cut = (v) => Math.min(v, 0.15 * (p.end - p.start));
+      const a = cut(i ? need[i - 1] : 0), b = cut(need[i]);
+      p.tm = tmOf(p, a);
+      p.start += a;
+      p.end -= b;
+    });
+    placed.forEach((p, i) => {
+      ops += `${num((100 * (p.end - p.start)) / (p.n * H))} Tz ${p.tm} Tm ${p.hex} Tj`;
       const next = placed[i + 1];
-      if (next) ops += ` ${num(Math.max(1, (100 * (next.start - p.end)) / H))} Tz <0020> Tj`;
+      // (a space character, all but zero wide where the word ends: readers that go by
+      // characters see the space, and the gap to the next word stays, which is how Poppler
+      // finds word breaks; Poppler skips space characters)
+      if (next) ops += ' 1 Tz <0020> Tj';
       ops += '\n';
     });
   }
