@@ -173,6 +173,7 @@ async function flatTextLayer(out, st, pg, page) {
   const toPdf = flatToPdf(page);
   let ops = '';
   const words = [];
+  let prev = null; // (the last word written: a space goes between it and the next on its line)
   for (const w of own) {
     const P = (x, y) => toPdf(x, y);
     const [sx, sy] = P(...w.s), [ex, ey] = P(...w.e), [ux, uy] = P(w.s[0] + w.up[0], w.s[1] + w.up[1]);
@@ -180,8 +181,13 @@ async function flatTextLayer(out, st, pg, page) {
     const { hex, n } = font.encode(w.text);
     if (!n || !size) continue;
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
-    const tm = [dx * size, dy * size, vx * size, vy * size, sx, sy].map(num).join(' ');
-    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+    const tm = (x, y) => [dx * size, dy * size, vx * size, vy * size, x, y].map(num).join(' ');
+    if (prev) {
+      const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
+      if (along > 0 && along < 1.5 * size && across < 0.1 * size) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(...prev)} Tm ${font.encode(' ').hex} Tj ET\n`;
+    }
+    prev = [ex, ey];
+    ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
@@ -2009,10 +2015,10 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
   let ops = '';
-  const write = (text, x, w, y, size) => {
+  const write = (text, x, w, y, size, space = false) => {
     // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
     const { hex, n } = font.encode(visualOrder(text.replace(/[\t\n\f\r]/g, ' ')));
-    if (!n || !size || !text.trim()) return;
+    if (!n || !size || (!space && !text.trim())) return;
     const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
     const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
     // (glyphs in the order the page shows them: right-to-left runs reversed)
@@ -2030,12 +2036,20 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
       return;
     }
     const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
+    let last = -1; // (where the last written word ended, as a character index)
     for (let i = 0; i < r.text.length;) {
       if (/\s/.test(r.text[i]) || (k && !k[i])) { i++; continue; }
       let j = i;
       while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
+      // (the space before it, over the gap, when the previous word ends just
+      // before that space: extractors see a real space between them)
+      if (last >= 0 && /^\s+$/.test(r.text.slice(last, i))) {
+        const s0 = at(last) - (r.style.spacing || 0), s1 = at(i);
+        write(' ', ln.x + r.x + s0, Math.max(0.01, s1 - s0), ln.baseline, r.style.size, true);
+      }
       const x0 = at(i), x1 = at(j) - (r.style.spacing || 0);
       write(r.text.slice(i, j), ln.x + r.x + x0, Math.max(0.01, x1 - x0), ln.baseline, r.style.size);
+      last = j;
       i = j;
     }
   }));
