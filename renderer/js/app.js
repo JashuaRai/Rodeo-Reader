@@ -10,7 +10,7 @@ import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejust
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
-import { exportPdf, exportImage, canvasBytes } from './exporter.js';
+import { exportPdf, exportImage, canvasBytes, writeFileInPieces } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, overlayPainters, featureKey, showDialog } from './features.js';
@@ -2405,7 +2405,7 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
     if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
     return exportPdf(doc, { flatten });
   });
-  await host.writeFile(path, bytes);
+  await writeFileInPieces(path, bytes);
   return bytes.warnings || [];
 }
 app.writeDoc = writeDoc;

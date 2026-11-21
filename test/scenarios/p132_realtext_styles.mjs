@@ -3,7 +3,7 @@
 // the typed words (CJK and Cyrillic through the system fallback fonts); an
 // emoji object stays a picture with its invisible text layer.
 import { qpdfCheck, py } from '../pdfcheck.mjs';
-import { parity, textBounds, pageInfo, textIn } from '../realtext.mjs';
+import { parity, textBounds, pageInfo, textIn, pdfkitCheck } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export const SPECS = [
   { text: 'Helvetica plain 0123', fam: 'Helvetica' },
@@ -64,6 +64,7 @@ export default async ({ launch, OUT }) => {
   // letters: compared without whitespace)
   const found = textIn(out, 2, bounds);
   SPECS.forEach((s, k) => assert(found[k].replace(/\s+/g, '').includes(s.text.replace(/\s+/g, '')), `text extraction misses "${s.text}": got "${found[k]}"`));
+  pdfkitCheck(out, { 2: SPECS.filter((s) => !s.rot).map((s) => s.text) });
   let worst = 0;
   for (const [k, r] of bounds.entries()) {
     const p = await parity(t, out, 1, r, 4, 60, OUT + 'p132_' + k);

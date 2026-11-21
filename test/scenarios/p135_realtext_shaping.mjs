@@ -4,7 +4,7 @@
 // reproduce (AAT ligatures, right-to-left text, bidi overrides) stay pictures.
 // The run checker itself must reject a misplaced or wrong glyph.
 import { qpdfCheck, py } from '../pdfcheck.mjs';
-import { parity, textBounds, pageInfo, textIn } from '../realtext.mjs';
+import { parity, textBounds, pageInfo, textIn, pdfkitCheck } from '../realtext.mjs';
 import { addObjects } from './p132_realtext_styles.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const CASES = [
@@ -54,6 +54,7 @@ print(json.dumps(out))`, out);
   CASES.forEach((c, k) => {
     if (c.real) assert(found[k].replace(/\s+/g, '') === c.text.replace(/\s+/g, ''), `extraction of "${c.text}": "${found[k]}"`);
   });
+  pdfkitCheck(out, { 2: CASES.filter((c) => c.real).map((c) => c.text) });
   for (const [k, r] of bounds.entries()) {
     const p = await parity(t, out, 1, r, 4, 60, OUT + 'p135_' + k);
     console.log(k, CASES[k].fam, CASES[k].real ? 'text' : 'picture', JSON.stringify(p));

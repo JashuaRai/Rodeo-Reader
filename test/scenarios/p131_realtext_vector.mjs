@@ -2,7 +2,7 @@
 // embedded font (Carlito subset in word_letter.pdf), with a ToUnicode map, and
 // the saved page looks like the screen.
 import { qpdfCheck, pdftext } from '../pdfcheck.mjs';
-import { parity, textBounds, pageInfo } from '../realtext.mjs';
+import { parity, textBounds, pageInfo, pdfkitCheck } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/word_letter.pdf');
@@ -26,6 +26,8 @@ export default async ({ launch, OUT }) => {
   assert(ours.every((f) => f.tounicode), 'no ToUnicode');
   const txt = pdftext(out);
   for (const w of ['Margaret', '$57.25 more words']) assert(txt.includes(w), 'pdftotext misses ' + w);
+  // Preview's engine renders it and reads the new words
+  pdfkitCheck(out, { 1: ['Margaret', '$57.25 more words'] });
   for (const [k, r] of (await textBounds(t, 0)).entries()) {
     const p = await parity(t, out, 0, r, 4, 60, OUT + 'p131_' + k);
     console.log('parity', JSON.stringify(p));

@@ -1743,10 +1743,31 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, sourceTextKept: kept });
     }
   }
+  // the source documents aren't needed any more: let them go before the
+  // file's bytes are made
+  st.srcs.clear();
+  st.pageSrc.clear();
+  st.deferred.length = 0;
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;
   return bytes;
+}
+
+// Write `bytes` to `path` atomically: a big file through main/savefile.js,
+// 8 MB at a time (each piece its own copy: IPC would carry a view's whole
+// buffer), so it isn't copied whole through IPC; a small one in one call.
+const PIECE = 8 * 1024 * 1024;
+export async function writeFileInPieces(path, bytes) {
+  if (bytes.length <= 2 * PIECE) return window.host.writeFile(path, bytes);
+  const token = await window.host.feat('save-open', path);
+  try {
+    for (let i = 0; i < bytes.length; i += PIECE) await window.host.feat('save-chunk', token, bytes.slice(i, i + PIECE));
+  } catch (e) {
+    await window.host.feat('save-close', token, false).catch(() => {});
+    throw e;
+  }
+  await window.host.feat('save-close', token, true);
 }
 
 // One page as PNG/JPEG: image pages and scans at their native resolution,

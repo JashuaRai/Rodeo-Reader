@@ -1,5 +1,8 @@
 // Checks for text saved as real PDF text (scenarios p131+).
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { TMP } from './tmp.mjs';
 import { py } from './pdfcheck.mjs';
 
 // The saved page `i` rendered by pdf.js against the app's on-screen composite
@@ -162,3 +165,23 @@ with pdfplumber.open(sys.argv[1]) as q:
     b=(max(0,r['x']),max(0,r['y']),min(p.width,r['x']+r['w']),min(p.height,r['y']+r['h']))
     out.append(p.within_bbox(b).extract_text() or '')
 print(json.dumps(out))`, pdf, String(page), JSON.stringify(rects));
+
+// The file through PDFKit / CoreGraphics (Preview's engine): every page must
+// render, and the strings must be in the given pages' text (1-based pages).
+// The checker is compiled once per checkout into the test TMP.
+export function pdfkitCheck(pdf, expect = {}) {
+  const src = new URL('./pdfkit_check.swift', import.meta.url).pathname;
+  const hash = createHash('sha1').update(readFileSync(src)).digest('hex').slice(0, 8);
+  const bin = `${TMP}pdfkit_check_${hash}`;
+  if (!existsSync(bin)) execFileSync('swiftc', ['-O', src, '-o', bin], { stdio: 'pipe' });
+  const res = JSON.parse(execFileSync(bin, [pdf], { maxBuffer: 64 * 1024 * 1024 }).toString());
+  if (res.error) throw new Error(`${pdf}: ${res.error}`);
+  const bad = res.pages.map((p, i) => (p.ok ? null : i + 1)).filter(Boolean);
+  if (bad.length) throw new Error(`${pdf}: PDFKit failed to render page(s) ${bad}`);
+  if (/error|invalid|failed/i.test(res.log)) throw new Error(`${pdf}: CoreGraphics complained: ${res.log.slice(0, 400)}`);
+  for (const [page, words] of Object.entries(expect)) {
+    const text = res.pages[page - 1].text.replace(/\s+/g, '');
+    for (const w of words) if (!text.includes(w.replace(/\s+/g, ''))) throw new Error(`${pdf}: PDFKit's text of page ${page} lacks "${w}"`);
+  }
+  return res;
+}

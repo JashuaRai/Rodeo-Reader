@@ -3,4 +3,5 @@
 module.exports = [
   require('./fonts.js'),
   require('./ping.js'),
+  require('./savefile.js'),
 ];

@@ -5,7 +5,7 @@
 // and copyright carried over; 2, 0x100, 0x200 stay pictures); subset tags are
 // unique in the file, also against the fonts copied from the source.
 import { qpdfCheck, py, pdftext } from '../pdfcheck.mjs';
-import { pageInfo } from '../realtext.mjs';
+import { pageInfo, pdfkitCheck } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const FS = [0, 4, 8, 2, 0x100, 0x200];
 
@@ -90,6 +90,7 @@ print(json.dumps(res))`, out);
   assert(ping.length >= 3 && ping.every((f) => f.n <= 3001 && f.fsType === 4), 'PingFang subsets: ' + JSON.stringify(ping.map((f) => [f.n, f.fsType])));
   const txt = pdftext(out);
   for (const ch of Object.values(cjk)) assert(txt.includes(ch), 'CJK character not extracted: ' + ch.codePointAt(0).toString(16));
+  pdfkitCheck(out, { 2: Object.values(cjk) });
   // fsType: 0, 4 and 8 embedded with their flags and the copyright; the rest pictures
   const carlitoCopyright = py(`import sys,json
 from fontTools.ttLib import TTFont
