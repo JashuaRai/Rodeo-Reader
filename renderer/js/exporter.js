@@ -1422,11 +1422,12 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
-// Features add to each saved page: fn({ out, pg, page, doc, fontCache,
+// Features add to each saved page: fn({ out, pg, page, doc, fontCache, toPdf,
 // sourceTextKept }) runs once per output page, in order, after the catalog is
 // final (out: the pdf-lib output document, pg: its page, page: the app's page
-// model, fontCache: a Map shared by the whole export, sourceTextKept: false on
-// a flattened page). A hook may write the output's Info dictionary.
+// model, fontCache: a Map shared by the whole export, toPdf(x, y): page units
+// to that output page's PDF space, sourceTextKept: false on a flattened page).
+// A hook may write the output's Info dictionary.
 const pageExportHooks = [];
 export function registerPageExportHook(fn) {
   pageExportHooks.push(fn);
@@ -1450,6 +1451,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
   }
   let textFont = null;
   const flat = new Set(); // pages saved as one picture
+  const toPdfs = []; // each output page's page-units-to-PDF transform
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
@@ -1503,6 +1505,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
     }
+    toPdfs[i] = toPdf;
     if (!page.layers.length && !page.objects.length) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
@@ -1542,7 +1545,12 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
   }
   await finishCatalog(st, doc, flatten);
   const fontCache = new Map();
-  for (let i = 0; i < doc.pages.length; i++) for (const fn of pageExportHooks) await fn({ out, pg: out.getPage(i), page: doc.pages[i], doc, fontCache, sourceTextKept: !flatten && !flat.has(i) });
+  for (let i = 0; i < doc.pages.length; i++) {
+    const page = doc.pages[i], k = page.ptPerUnit;
+    // a flattened page: the unrotated page at ptPerUnit, its rotation as /Rotate (flatPage)
+    const toPdf = toPdfs[i] || ((x, y) => [x * k, (page.height - y) * k]);
+    for (const fn of pageExportHooks) await fn({ out, pg: out.getPage(i), page, doc, fontCache, toPdf, sourceTextKept: !flatten && !flat.has(i) });
+  }
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();
   bytes.warnings = st.warnings;
