@@ -1,0 +1,82 @@
+# W4-H: show what can be edited, and the page box (scenarios p290 to p299)
+
+Branch `w4/h-editmode`, cut from the released commit e7df612. Read `docs/PRO-PLAN.md`,
+`docs/ARCHITECTURE.md` (registry, events, overlay painters, the edit queue, the anchor
+rule, page holds) and the README's Text editing limits first.
+
+## Files
+
+Mine: `renderer/js/features/editboxes.js` + `.css` (new), `renderer/js/features/gotopage.js`
++ `.css` (the sample feature, now the page control), one line in `features/index.js`,
+scenarios `p290..p299`, this brief, the Quick Start and tutorial lines.
+Small hooks: `app.js` (a `tool` event, the status-bar page box moved out),
+`textmodel.js` (a model read without ink, and a release for models it built),
+`features.js` + `main.js` (a checked menu item). Not touched: `ocr.js`, `ocrpage.js`,
+`search-index.js`, the OCR parts of `exporter.js` (another branch).
+
+## Part 1: Show Editable Boxes
+
+With the Text tool, every block a click would open is outlined on the pages in view,
+without hovering (Acrobat's edit mode).
+
+- One 1 px blue-gray box per paragraph the click would open: the page's model lines
+  grouped by the click's own `editableRun` (each untouched line belongs to exactly one
+  maximal run in its block, so the runs partition the lines), boxed by `linesBox`, the
+  hover's box. Typed text objects get `objectBounds`. Recognized paragraphs come with the
+  model on pages with `page.ocr`. Other placed objects (images, signatures, pieces) get a
+  lighter box; the Text tool still treats a click on them as today.
+- A line `editableRun` refuses (erased or covered, `erasedPart`) gets a faint dashed box.
+  Boxes never take the pointer, so its explanation ("Part of this line was erased. Click
+  to start a new text box.") is the page's tooltip while the pointer is over it.
+  Lines an edit took (`isConsumed`) get no box: their replacement object has one.
+- The hover outline stays as it is (stronger, on top). With Option held the boxes are
+  single lines, as the click and the hover are.
+- The block open in the editor has no box (its lines are consumed; the edited object is
+  skipped while `editor.active` holds it). The editor's open and close redraw that page.
+- Boxes live in a layer inside each mounted page view (`v.inner`), placed in percent of
+  the page: zoom needs no redraw, rotation is the page's own CSS, reorder moves the
+  views. `page-edited` (edit, Undo, Redo, erase) rebuilds that page. `view-hidden` drops a
+  page's boxes (scrolled away, tab switch, Organize grid, close); a tool change away from
+  Text and the toggle drop all.
+- View ▸ Show Editable Boxes, a checked item, on by default, kept in `localStorage` like
+  the sidebar width. Off, the Text tool works as before.
+
+Performance (1,000 pages): only pages with a mounted view (`view-visible`) are built,
+nearest the viewport middle first, one page per macrotask. Pages without pixel edits
+read the model without the ink pass (`textModelFor(..., { ink: false })`: same chain,
+same lines, so a later click sees the same identities; `erasedPart` cannot be true
+without a patch or image, so the boxes are the same). Pages with pixel edits read the
+ink, as a click does. Image pages are built only when they carry `page.ocr` (no OCR is
+run to draw boxes). On `view-hidden`, the page's boxes go and so does a model that this
+feature caused, unless the page is warmed, edited, being edited or still loading
+(`releaseModel` in textmodel.js, the warm list's own rule). `forgetDoc` and `doc-close`
+drop everything held for a closed document. The edit copy is not opened for boxes
+(the earlier decision on warming stays: at open only with the Text tool already chosen;
+choosing it later warms the current page as before).
+
+Budgets (p295): time to boxes for a visible page under 300 ms after its model is asked
+for; scroll landings and the worst long task with the Text tool on, on the 600- and
+1,200-page synthetic files, within the Select tool's p110 budgets (land 400 / 800 ms,
+long task 100 ms) and no more than 1.25x + 20 ms of the Select tool's numbers in the
+same run; nothing held after the tab closes.
+
+## Part 2: the page control
+
+- Title bar, beside the zoom group: previous / next page buttons, the page box and
+  "of N". Typing a number and Enter jumps (`app.goToPage`); Escape puts the number back
+  and gives focus back to the page; a click selects the box; a bad number gets the
+  existing "No page N" toast and the number back; Up / Down step a page (Up = previous,
+  as up the document). Both boxes (title bar and status bar) are one implementation and
+  follow `page-current`.
+- ⌥⌘G focuses the title-bar box with its text selected when a document is open (the
+  prompt is kept for when the box can't be shown); the menu item stays.
+- A text edit is settled before the jump (`pageOps.settleText`). In the Organize grid a
+  jump closes the grid and goes to the page (`app.goToPage`, which Organize wraps), so
+  the status box now does that too (it used to scroll behind the grid). Each tab shows
+  its own page; with no document both are hidden.
+
+## Scenarios
+
+p290 boxes = clicks on eight fixtures; p291 refused lines; p292 boxes after edits, undo,
+redo, erase, zoom, rotate, reorder; p293 tab switch, tool change, grid, toggle, Option;
+p294 nothing kept after close; p295 performance; p296 the page control.
