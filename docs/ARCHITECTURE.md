@@ -129,7 +129,7 @@ function or object, by reference.
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
 | `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command. Refused while a dialog is open or a drag is live (see Dialogs and Drags) |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
-| `mutate(fn)` | run a document edit in the one-at-a-time edit queue; a live drag is cancelled (put back) first |
+| `mutate(fn, owner?)` | run a document edit in the one-at-a-time edit queue. `fn({ history, doc, page })`. Without an owner it belongs to the tab in front (a live drag there is cancelled first); with `{ doc, page }` it belongs to that document, even in a background tab (see below) |
 | `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
 | `toast(msg, ms)` / `fail(err)` | messages |
@@ -139,7 +139,7 @@ function or object, by reference.
 | `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
 | `askText(message, value, password)` | text prompt, resolves the string (OK, Enter) or null (Cancel, Escape) |
 | `modal({ title, body, buttons, width })` | dialog in the signature dialog's style; resolves the clicked button's `value`, null on backdrop / Escape |
-| `history()` | the active `History` (`ctx.history().push()` before mutating, inside `mutate`) |
+| `history()` | inside a `mutate`: the history of the document that edit belongs to; elsewhere the front tab's. `ctx.history().push()` before mutating |
 | `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
 | `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
 | `renderPanel()` | redraw the right-hand panel |
@@ -176,6 +176,22 @@ checkbox input is not a field: ⌘Z after moving a slider undoes the document.
 
 A feature dialog built by hand should use `ctx.modal`, never write into `#modal-root`
 itself.
+
+Feature work that finishes later (a recognition result, a background job) names the
+document and page it was started for. The edit then lands in that document with its undo
+step, even if the user has switched tabs meanwhile; the front tab is untouched; it is
+skipped (with a toast) only if that document's tab was closed or the page left it.
+`page-edited`, the dirty state and the tab's Edited mark follow that document:
+
+```js
+const doc = ctx.app.doc, page = ctx.app.current;          // what the job is for, read now
+const text = await recognize(page);                         // the user may switch tabs meanwhile
+await ctx.mutate(({ history, page }) => {
+  history.push();                                           // that document's undo step
+  page.objects = [...page.objects, ctx.newTextObject(/* ... */)];
+  ctx.refresh(page);                                        // a no-op if its tab is in the back
+}, { doc, page });
+```
 
 An edit looks like this:
 
@@ -336,19 +352,39 @@ Two invariants hold everything below together.
 
 Every path that changes the active tab, the tab or page list, or a history:
 
-| path | where it runs | check in `p100_registry.mjs` |
-| --- | --- | --- |
-| tab switch: tab click, Ctrl+Tab / ⇧⌘[ ], Window menu, `app.showTab`, the carry hover, a release over a tab, an external open, closing a tab, New Tab, save-and-close | `activate`: waits for an idle queue, then switches in the queue | "strokes queued around a tab switch", "a signature stamped behind a queued tab switch", "a waiting drag after a tab switch" |
-| a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
-| page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | "on a page that a queued Delete Page removed", "a queued edit for a removed page is skipped", s24_page_queue |
-| thumbnail drag reorder, Insert Pages from File | in the queue | s24_page_queue, s8_misc |
-| undo, redo | in the queue | "undo", "redo" checks |
-| a cancelled drag's restore | in the queue (no owner; it checks its own tab) | "after the cancel" loop |
-| lift, erase, remove brush, the PDF's own text, new text, editing existing text, signature, paste, `addImageObject`, background knockout, duplicate, delete, arrow nudge, the panel's object commands and fields | in the queue, owned by their page | the opCheck block, "Cancel Text after a queued edit keeps that edit", s7_photo, s13_bgcopy |
-| a provisional drag's commit on release (move, handle, selection drop, carry to another page or tab) | in the queue, right behind its own lift | "one undo step" block, "source tab after cancelling a carry" |
-| ⌥-drag's copy at pointer-down | only on an idle queue (a provisional drag never starts otherwise) | "⌥-drag of an object, Escape, mouse-up", "an object drag waits for a busy queue" |
-| `commitText` / `cancelText` | synchronous, on the editor's own checkpoint: the open was queued, and any later checkpoint commits the text first (`beforePush`) | "cancelled edit", "Cancel Text after a queued edit keeps that edit" |
-| saving | waits for the queue (`await queue`) before it freezes the snapshot | "events of a save with an edit after its snapshot" |
+| path | where it runs | reads its target when? | check in `p100_registry.mjs` |
+| --- | --- | --- | --- |
+| tab switch: tab click, Ctrl+Tab / ⇧⌘[ ], Window menu, `app.showTab`, a release over a tab, an external open, closing a tab, New Tab | a tab request, in order (next/previous resolved when its turn comes); `activate` waits for an idle queue, then switches in the queue | when its turn comes (relative switches), at the request (a named tab) | "strokes queued around a tab switch", "a signature stamped behind a queued tab switch", "a pending close, then Ctrl+Tab", "two Ctrl+Tab presses during an edit", "a dropped waiting drag does not leave a tab switch stuck" |
+| the carry hover | `activate` directly (part of the drag) | the hovered tab, at the hover | "source tab after cancelling a carry" |
+| closing a window, quitting | main waits while the renderer reports `busy` (an edit queued or running), then decides with the state it leaves | at the decision, after the edits | "a window close while an edit runs waits", s29_quit_save |
+| a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | at its turn | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
+| page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | the current page at the command | "on a page that a queued Delete Page removed", "queued edits for a removed page are skipped", s24_page_queue |
+| thumbnail drag reorder | in the queue | the pages at the drop | s24_page_queue |
+| Insert Pages from File | in the queue, after the page current when the file was chosen | after the file dialog, before loading | s8_misc |
+| undo, redo | in the queue | at its turn (the history itself) | "undo", "redo" checks |
+| a cancelled drag's restore | in the queue (no owner; it checks its own tab) | the drag's snapshot | "after the cancel" loop |
+| lift, erase, remove brush | in the queue, owned by their page | the selection / stroke at the user's action | opCheck block, "two fast strokes both landed" |
+| the PDF's own text, new text | in the queue, owned by the page | the click point at the click (the text model is read before the slot) | "text click and typing while an edit runs" |
+| editing existing text (double-click, Enter, the panel's Edit) | in the queue | the object at the action, resolved by id | "Cancel Text after a queued edit keeps that edit" |
+| signature placement | in the queue, owned by the page | the click point at the click | "signature stamp", "a signature stamped behind a queued tab switch" |
+| paste (image, object, text) | its queue slot taken at the paste event, decoding inside it | the pointer (or view center) at the paste | "paste lands at the pointer of the paste" |
+| Insert Image | its queue slot taken when the file is chosen, loading inside it | the view center when the file is chosen | (same path as paste) |
+| images dropped on a page | its queue slot taken at the drop, decoding inside it | the drop point at the drop | (same path) |
+| `addImageObject` (features) | in the queue, owned by its page | its arguments | "queued edits for a removed page are skipped" |
+| Remove background (knockout) | in the queue, the worker inside it | the selected object at the click, by id | s13_bgcopy, s8_misc |
+| duplicate, delete, arrow nudge, the panel's object commands | in the queue | the selected object at the action, by id | "panel Delete during a drag", opCheck block |
+| a panel field (x, y, w, h, rotation, opacity) | in the queue | the object the panel was made for, by id, at the field's change | "a panel field edit followed by a click on blank space" |
+| wand | a selection, not an edit | the click point at the click; dropped if its page left meanwhile | s9_scanlasso |
+| a provisional drag's commit on release (move, handle, selection drop, carry to another page or tab) | in the queue, right behind its own lift | the drag's start and release points | "one undo step" block, "source tab after cancelling a carry" |
+| ⌥-drag's copy at pointer-down | only on an idle queue (a provisional drag never starts otherwise) | at pointer-down | "⌥-drag of an object, Escape, mouse-up", "an object drag waits for a busy queue" |
+| a feature's `ctx.mutate(fn, { doc, page })` | in the queue, against that document | its owner, named by the feature | "a feature edit for a background document" |
+| `commitText` / `cancelText` | synchronous, on the editor's own checkpoint: the open was queued, and any later checkpoint commits the text first (`beforePush`) | n/a | "cancelled edit", "Cancel Text after a queued edit keeps that edit" |
+| saving | waits for the queue (`await queue`) before it freezes the snapshot | at its turn | "events of a save with an edit after its snapshot" |
+
+Two more rules: the waiter set is woken whenever a wait ends (the queue goes idle, a drag
+ends or is dropped, a waiting drag starts or fails, a dialog closes). In test runs a check
+logs an error if, with the queue idle, no drag and no dialog, anything is still waiting a
+macrotask later; p100 asserts that after every section.
 
 ## Drags and dialogs
 

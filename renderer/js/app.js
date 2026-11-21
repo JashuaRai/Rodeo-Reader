@@ -94,7 +94,7 @@ let editsQueued = 0; // edits not finished yet (a provisional drag or a tab swit
 // tab is closed or that page is no longer in its document, it is skipped: no checkpoint.
 const here = (page) => ({ tab: activeTab, doc: app.doc, page });
 function mutate(fn, owner = here()) {
-  editsQueued++;
+  if (editsQueued++ === 0) host.setState({ busy: true }); // a close or quit waits for it (main.js)
   const run = queue.then(() => {
     const gone = owner && ownerGone(owner);
     if (!gone) return fn();
@@ -102,10 +102,19 @@ function mutate(fn, owner = here()) {
     console.debug('edit skipped:', gone);
   });
   queue = run.catch(() => {});
-  queue.then(() => --editsQueued || wake());
+  queue.then(() => {
+    if (--editsQueued) return;
+    host.setState({ busy: false });
+    wake();
+  });
   return run;
 }
-function ownerGone({ tab, doc, page }) {
+function ownerGone({ tab, doc, page, any }) {
+  // an explicit owner (a feature's background document): its tab need not be in front
+  if (any) {
+    if (!tab || !tabs.includes(tab) || tab.doc !== doc) return 'That document was closed; the edit was not applied.';
+    return page && !doc.pages.includes(page) ? 'That page was removed; the edit was not applied.' : null;
+  }
   if (!tab) return null; // queued with no document open
   if (!tabs.includes(tab) || tab.doc !== doc) return 'That document was closed; the edit was not applied.';
   if (page && !doc.pages.includes(page)) return 'That page was removed; the edit was not applied.';
@@ -717,11 +726,13 @@ async function loadDocument(f) {
     else tabs.push(t);
     renderTabs();
   }, null);
-  await activate(t, isFree);
-  while (activeTab !== t && tabs.includes(t)) {
-    await untilFree();
+  await tabRequest(async () => {
     await activate(t, isFree);
-  }
+    while (activeTab !== t && tabs.includes(t)) {
+      await untilFree();
+      await activate(t, isFree);
+    }
+  });
   emit('doc-open', doc);
   if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
@@ -814,7 +825,16 @@ async function activate(t, ok = () => true) {
     if (done) return;
   }
 }
-const switchTab = activate;
+// Tab requests (a tab click, next/previous, close, new tab, an opened file coming forward)
+// take their turn in the order they were made; next/previous is resolved when its turn
+// comes, so two presses move two tabs.
+let tabChain = Promise.resolve();
+function tabRequest(fn) {
+  const run = tabChain.then(fn);
+  tabChain = run.catch(() => {});
+  return run;
+}
+const switchTab = (t) => tabRequest(() => activate(t));
 app.showTab = (i) => switchTab(tabs[i]);
 // Commands that write a file (Save, Save As, Export Flattened, Export Page as
 // Image, and each save of save-and-close) run whole, file dialog included,
@@ -885,15 +905,17 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
 }
 let closing = false;
-async function closeTab(t = activeTab) {
-  if (!t) return host.forceClose(); // nothing open: ⌘W closes the window
-  if (closing || !tabs.includes(t)) return false;
-  closing = true;
-  try {
-    return await closeTabNow(t);
-  } finally {
-    closing = false;
-  }
+function closeTab(t = activeTab) {
+  return tabRequest(async () => {
+    if (!t) return host.forceClose(); // nothing open: ⌘W closes the window
+    if (closing || !tabs.includes(t)) return false;
+    closing = true;
+    try {
+      return await closeTabNow(t);
+    } finally {
+      closing = false;
+    }
+  });
 }
 async function closeTabNow(t) {
   const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
@@ -926,9 +948,11 @@ async function closeTabNow(t) {
   return true;
 }
 function cycleTab(step) {
-  if (tabs.length < 2) return;
-  const i = tabs.indexOf(activeTab);
-  return switchTab(tabs[(i + step + tabs.length) % tabs.length]);
+  return tabRequest(() => {
+    if (tabs.length < 2) return;
+    const i = tabs.indexOf(activeTab);
+    return activate(tabs[(i + step + tabs.length) % tabs.length]);
+  });
 }
 
 // Dragging a moved piece over a tab opens that tab so it can be dropped into
@@ -1558,6 +1582,7 @@ async function wandClick(page, u, mode) {
   const ws = page.workScale;
   const { W, H } = pageWork(page);
   const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { objects: true });
+  if (!app.doc?.pages.includes(page)) return; // the page left (or the tab changed) meanwhile
   const img = ctxOf(comp).getImageData(0, 0, W, H);
   const m = wandMask(img, u.x * ws, u.y * ws, app.opts.wandTol, app.opts.wandContig);
   applySelection(page, m, mode);
@@ -2174,8 +2199,10 @@ async function copySelectionNow(cut = false) {
 }
 app.copySelection = copySelection;
 
-function pasteTarget(w, h) {
-  const t = rawPasteTarget(w, h);
+// `at`: the point read when the user acted (pasteAnchor), so a later pointer move or
+// scroll can't send the piece elsewhere
+function pasteTarget(w, h, at) {
+  const t = at ? { page: at.page, x: at.x - w / 2, y: at.y - h / 2 } : rawPasteTarget(w, h);
   // keep it on the page (as much as fits)
   t.x = clamp(t.x, Math.min(0, t.page.width - w), Math.max(0, t.page.width - w));
   t.y = clamp(t.y, Math.min(0, t.page.height - h), Math.max(0, t.page.height - h));
@@ -2191,8 +2218,10 @@ function rawPasteTarget(w, h) {
   return { page, x: clamp(u.x, 0, page.width) - w / 2, y: clamp(u.y, 0, page.height) - h / 2 };
 }
 
-async function pasteFrom({ imageBlob, text }) {
-  if (!app.doc) return;
+const pasteAnchor = () => app.doc && rawPasteTarget(0, 0);
+// Runs inside the edit queue (its slot taken at the paste event), at the anchor read then.
+async function pasteFrom({ imageBlob, text }, at) {
+  if (!app.doc || !at) return;
   let canvas = null;
   if (imageBlob) {
     const bmp = await createImageBitmap(imageBlob);
@@ -2204,41 +2233,43 @@ async function pasteFrom({ imageBlob, text }) {
   if (ours) {
     if (clip.kind === 'object') {
       const o = clip.obj;
-      const k = clip.page.ptPerUnit / (pasteTarget(0, 0).page.ptPerUnit);
-      const t = pasteTarget(o.w * k, o.h * k);
-      return mutate(() => {
-        app.history.push();
-        const n = o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k };
-        t.page.objects = [...t.page.objects, n];
-        refresh(t.page);
-        selectObject(t.page, n);
-      }, here(t.page));
-    }
-    const k = clip.page.ptPerUnit / pasteTarget(0, 0).page.ptPerUnit;
-    return addImageObject(clip.canvas, clip.w * k, clip.h * k, null, clip.orig ? { orig: clip.orig, knock: clip.knock } : {});
-  }
-  if (canvas) {
-    const page = pasteTarget(0, 0).page;
-    let w = canvas.width / page.baseScale, h = canvas.height / page.baseScale;
-    const k = Math.min(1, (page.width * 0.9) / w, (page.height * 0.9) / h);
-    return addImageObject(canvas, w * k, h * k);
-  }
-  if (text && text.trim()) {
-    const page = pasteTarget(0, 0).page;
-    const base = app.lastTextStyle || defaultTextStyle(page);
-    const t = pasteTarget(0, base.size);
-    const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
-    return mutate(() => {
+      const k = clip.page.ptPerUnit / at.page.ptPerUnit;
+      const t = pasteTarget(o.w * k, o.h * k, at);
       app.history.push();
-      obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
-      const n = withBox(obj);
+      const n = o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k };
       t.page.objects = [...t.page.objects, n];
       refresh(t.page);
       selectObject(t.page, n);
-    }, here(t.page));
+      return;
+    }
+    const k = clip.page.ptPerUnit / at.page.ptPerUnit;
+    return addImageObjectNow(clip.canvas, clip.w * k, clip.h * k, pasteTarget(clip.w * k, clip.h * k, at), clip.orig ? { orig: clip.orig, knock: clip.knock } : {});
+  }
+  if (canvas) {
+    const page = at.page;
+    let w = canvas.width / page.baseScale, h = canvas.height / page.baseScale;
+    const k = Math.min(1, (page.width * 0.9) / w, (page.height * 0.9) / h);
+    return addImageObjectNow(canvas, w * k, h * k, pasteTarget(w * k, h * k, at));
+  }
+  if (text && text.trim()) {
+    const base = app.lastTextStyle || defaultTextStyle(at.page);
+    const t = pasteTarget(0, base.size, at);
+    const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
+    app.history.push();
+    obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
+    const n = withBox(obj);
+    t.page.objects = [...t.page.objects, n];
+    refresh(t.page);
+    selectObject(t.page, n);
   }
 }
-app.pasteFrom = pasteFrom;
+// a paste: where it goes is read now, its place in the edit queue taken now
+function pasteNow(data) {
+  const at = pasteAnchor();
+  if (!at) return Promise.resolve();
+  return mutate(() => withTabLock(() => pasteFrom(data, at)), here(at.page));
+}
+app.pasteFrom = pasteNow;
 
 // Tiny thumbnail fingerprint: tells our own clipboard image apart from a
 // different image that happens to have the same size.
@@ -2274,15 +2305,17 @@ function setKnockout(on, tol = app.opts.knockTol) {
 // resolves the new object (or undefined if its page went away first)
 function addImageObject(canvas, w, h, at, extra = {}) {
   const t = at || pasteTarget(w, h);
-  return mutate(() => {
-    app.history.push();
-    const o = atSource(t.page, { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra });
-    t.page.objects = [...t.page.objects, o];
-    refresh(t.page);
-    if (!['move', 'lasso', 'marquee'].includes(app.tool)) setTool('move');
-    selectObject(t.page, o);
-    return o;
-  }, here(t.page));
+  return mutate(() => addImageObjectNow(canvas, w, h, t, extra), here(t.page));
+}
+// the edit itself, for code already running in the edit queue
+function addImageObjectNow(canvas, w, h, t, extra = {}) {
+  app.history.push();
+  const o = atSource(t.page, { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra });
+  t.page.objects = [...t.page.objects, o];
+  refresh(t.page);
+  if (!['move', 'lasso', 'marquee'].includes(app.tool)) setTool('move');
+  selectObject(t.page, o);
+  return o;
 }
 
 // Hidden test runs keep text copied from editable fields off the real clipboard too.
@@ -2320,9 +2353,7 @@ document.addEventListener('paste', (e) => {
   const imageBlob = img?.getAsFile() || null;
   // hidden test runs paste from the private clipboard, never the real one
   const fake = app.hiddenMode ? app.testClip : null;
-  guard(() => withTabLock(() => (fake
-    ? pasteFrom({ imageBlob: fake.png ? new Blob([fake.png], { type: 'image/png' }) : null, text: fake.text })
-    : pasteFrom({ imageBlob, text }))))();
+  guard(() => pasteNow(fake ? { imageBlob: fake.png ? new Blob([fake.png], { type: 'image/png' }) : null, text: fake.text } : { imageBlob, text }))();
 });
 const isTyping = (t) => t && (t.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
 // an editable control outside the page (not the text editor or its type-ahead): edit
@@ -2333,15 +2364,18 @@ const editableField = (t) => !!t && !t.closest?.('.text-editor') && t !== typeAh
 async function insertImageFileNow() {
   const paths = await host.openDialog({ images: true });
   if (!paths.length) return;
-  const f = await host.loadFile(paths[0]);
-  const canvas = await imageFromBytes(f.bytes, f.mime);
+  // the place is the view as it is when the file is chosen; the edit's slot is taken then
   const page = app.current;
-  const sc = placeScale(page, f.dpi ?? imageDpi(new Uint8Array(f.bytes)));
-  let w = canvas.width / sc, h = canvas.height / sc;
-  const k = Math.min(1, (page.width * 0.8) / w, (page.height * 0.8) / h);
   const r = viewport.getBoundingClientRect();
   const u = app.views.get(page).toUnits(r.left + r.width / 2, r.top + r.height / 2);
-  addImageObject(canvas, w * k, h * k, { page, x: clamp(u.x, 0, page.width) - (w * k) / 2, y: clamp(u.y, 0, page.height) - (h * k) / 2 });
+  return mutate(async () => {
+    const f = await host.loadFile(paths[0]);
+    const canvas = await imageFromBytes(f.bytes, f.mime);
+    const sc = placeScale(page, f.dpi ?? imageDpi(new Uint8Array(f.bytes)));
+    let w = canvas.width / sc, h = canvas.height / sc;
+    const k = Math.min(1, (page.width * 0.8) / w, (page.height * 0.8) / h);
+    addImageObjectNow(canvas, w * k, h * k, { page, x: clamp(u.x, 0, page.width) - (w * k) / 2, y: clamp(u.y, 0, page.height) - (h * k) / 2 });
+  }, here(page));
 }
 
 // ---------- pages ----------
@@ -2383,16 +2417,17 @@ const insertBlank = pageOp((ref) => {
 });
 async function addPagesFromFileNow() {
   const paths = await host.openDialog({ multi: true });
+  const ref = app.current, doc = app.doc; // after the page the user was on when choosing
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
-    const pages = await pagesFromFile(f, app.doc);
+    const pages = await pagesFromFile(f, doc);
     await mutate(() => {
       app.history.push();
-      const all = app.doc.pages.slice();
-      all.splice(all.indexOf(app.current) + 1, 0, ...pages);
-      app.doc.pages = all;
+      const all = doc.pages.slice();
+      all.splice(all.indexOf(ref) + 1, 0, ...pages);
+      doc.pages = all;
       refreshAll();
-    });
+    }, here(ref));
     toast(`Added ${pages.length} page${pages.length > 1 ? 's' : ''}.`);
   }
 }
@@ -2607,13 +2642,13 @@ const commands = {
     host.paste();
   },
   // empty tab with the start screen; reuses one that's already open
-  newTab: () => {
+  newTab: () => tabRequest(() => {
     const t = tabs.find((x) => !x.doc) || { doc: null, history: null, savedTop: 0, current: null, zoom: 0, sel: null, selObj: null, scroll: null };
     return mutate(() => {
       if (!tabs.includes(t)) tabs.push(t);
       renderTabs();
     }, null).then(() => activate(t));
-  },
+  }),
   nextTab: () => cycleTab(1),
   prevTab: () => cycleTab(-1),
   exportImage: exportPageImage,
@@ -2646,9 +2681,9 @@ const commands = {
         selectObject(page, n);
       });
     }
-    const page = app.selObj?.page;
+    const page = app.selObj?.page, id = app.selObj?.id;
     return mutate(() => {
-      const o = getObj();
+      const o = page?.objects.find((x) => x.id === id);
       if (!o) return;
       app.history.push();
       const n = translateObj({ ...o, id: uid() }, 10, 10);
@@ -2715,6 +2750,7 @@ function waitForQueue(e, hit, kind) {
     if (waitingDrag !== w) return;
     waitingDrag = null;
     viewport.classList.remove('waiting');
+    queueMicrotask(wake); // whatever waited for no waiting drag (a tab switch), started or not
     // the live target: the page point under the original screen point, the handle there now
     const h = pagePoint(e), handle = document.elementFromPoint(e.clientX, e.clientY)?.dataset?.h;
     // (a tab being closed goes idle on the way: closeTab activates it first, then closes it)
@@ -2741,7 +2777,13 @@ function wake() {
     waiters.delete(w);
     w.run();
   }
+  if (app.hiddenMode) setTimeout(checkWaiters);
 }
+// test runs: with the queue idle, no drag and no dialog, no waiter may be left behind
+function checkWaiters() {
+  if (!editsQueued && !app.drag && !waitingDrag && !dialogOpen() && waiters.size) console.error(`stuck waiters: ${waiters.size} with nothing to wait for`);
+}
+app._checkWaiters = checkWaiters;
 Object.defineProperty(app, 'drag', {
   get: () => dragNow,
   set(d) {
@@ -2847,6 +2889,13 @@ function afterHistory() {
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
 function runCommand(cmd, arg) {
+  // a close or quit is waiting for pending edits (main.js): finish them, then report back
+  if (cmd === 'wait-idle') {
+    return void busy('Finishing edits…', () => whenP(() => !editsQueued)).then(() => {
+      updateTitle(); // the edited state the close decides on
+      host.idleForClose();
+    });
+  }
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -2968,10 +3017,10 @@ window.addEventListener('keydown', (e) => {
   if (arrows[e.key]) {
     if (!getObj()) return;
     e.preventDefault();
-    const step = e.shiftKey ? 10 : 1, [dx, dy] = arrows[e.key], page = app.selObj.page;
+    const step = e.shiftKey ? 10 : 1, [dx, dy] = arrows[e.key], page = app.selObj.page, id = app.selObj.id;
     mutate(() => {
-      const o = getObj();
-      if (!o || app.selObj.page !== page) return;
+      const o = page.objects.find((x) => x.id === id);
+      if (!o) return;
       app.history.push();
       replaceObj(page, translateObj(o, dx * step, dy * step));
       refresh(page);
@@ -3002,15 +3051,10 @@ viewport.addEventListener('drop', guard(async (e) => {
   e.preventDefault();
   const paths = files.map((f) => host.pathForFile(f)).filter(Boolean);
   const hit = pagePoint(e);
-  // like any external open: after a live drag or an open dialog, in order
-  return external(async () => {
-  if (!app.doc) {
-    for (const p of paths) await openPath(p);
-    return;
-  }
   const images = files.filter((f) => f.type.startsWith('image/'));
-  if (hit && images.length && app.doc.pages.includes(hit.page)) {
-    return withTabLock(async () => {
+  // images dropped on a page: placed there, their slot in the edit queue taken at the drop
+  if (app.doc && hit && images.length) {
+    return mutate(async () => {
     for (const f of images) {
       const bmp = await createImageBitmap(f);
       const c = makeCanvas(bmp.width, bmp.height);
@@ -3018,11 +3062,13 @@ viewport.addEventListener('drop', guard(async (e) => {
       const sc = placeScale(hit.page, imageDpi(new Uint8Array(await f.arrayBuffer())));
       let w = c.width / sc, h = c.height / sc;
       const k = Math.min(1, (hit.page.width * 0.8) / w, (hit.page.height * 0.8) / h);
-      addImageObject(c, w * k, h * k, { page: hit.page, x: hit.u.x - (w * k) / 2, y: hit.u.y - (h * k) / 2 });
+      addImageObjectNow(c, w * k, h * k, { page: hit.page, x: hit.u.x - (w * k) / 2, y: hit.u.y - (h * k) / 2 });
     }
-    });
+    }, here(hit.page));
   }
-  for (const p of paths) await openPath(p);
+  // other files are external opens: after a live drag or an open dialog, in order
+  return external(async () => {
+    for (const p of paths) await openPath(p);
   });
 }));
 
@@ -3062,10 +3108,10 @@ function panelCmd(cmd, b) {
 }
 // a panel edit of the selected object, in the edit queue (the selection read when it runs)
 function editSelected(fn) {
-  const page = app.selObj?.page;
+  const page = app.selObj?.page, id = app.selObj?.id; // read at the click
   return mutate(() => {
-    const o = getObj();
-    if (o && app.selObj.page === page) fn(o, page);
+    const o = page?.objects.find((x) => x.id === id);
+    if (o) fn(o, page);
   }, here(page));
 }
 
@@ -3165,11 +3211,12 @@ function objectPanel(o) {
   for (const inp of panel.querySelectorAll('[data-f]')) {
     const live = inp.type === 'range';
     inp.addEventListener(live ? 'input' : 'change', () => {
-      const f = inp.dataset.f, v = +inp.value, first = !panel._pushed || !live;
+      // the object this panel was made for, by id (a click elsewhere may deselect it first)
+      const f = inp.dataset.f, v = +inp.value, first = !panel._pushed || !live, id = o.id;
       panel._pushed = live;
       mutate(() => {
-      const cur = getObj();
-      if (!cur || app.selObj.page !== page) return;
+      const cur = page.objects.find((x) => x.id === id);
+      if (!cur) return;
       if (first) app.history.push();
       let n;
       if (f === 'x' || f === 'y') n = translateObj(cur, f === 'x' ? v - cur.x : 0, f === 'y' ? v - cur.y : 0);
@@ -3310,6 +3357,26 @@ loadSignatures().catch(fail);
 setTool('move');
 
 // ---------- features ----------
+// ctx.mutate(fn, owner?). Without an owner the edit belongs to the tab in front when it was
+// asked for, like any edit, and a live drag there is cancelled (put back) first. With
+// `{ doc, page }` it belongs to that document, which may be in a background tab: it runs in
+// the edit queue against that document (fn({ history, doc, page }); ctx.history() is that
+// history until fn settles), and is skipped only if that tab closed or the page left it.
+let editHistory = null;
+function featureMutate(fn, o) {
+  const tab = o?.doc ? tabs.find((t) => t.doc === o.doc) : activeTab;
+  if (!o?.doc || o.doc === app.doc || app.drag?.carry) cancelDrag(true);
+  const owner = o?.doc ? { tab, doc: o.doc, page: o.page, any: true } : here(o?.page);
+  return mutate(async () => {
+    const history = owner.tab?.history || app.history;
+    editHistory = history;
+    try {
+      return await fn({ history, doc: owner.doc, page: owner.page });
+    } finally {
+      editHistory = null;
+    }
+  }, owner);
+}
 // fn now, or after a live drag has been cancelled and put back
 const afterCancel = (fn) => {
   const restoring = cancelDrag(true);
@@ -3319,15 +3386,15 @@ const afterCancel = (fn) => {
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
-  // a feature's edit ends a live drag first (put back), then runs after that restore
-  mutate: (fn) => (cancelDrag(true), mutate(fn)),
+  // a feature's edit; see featureMutate (an explicit owner may be a background document)
+  mutate: (fn, owner) => featureMutate(fn, owner),
   editTextObject: (page, o) => afterCancel(() => editTextObject(page, o)),
   addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
   _beforeDialog: () => cancelDrag(true), // features.js showDialog: a dialog never opens over a drag
   _dialogClosed: () => wake(), // waiters for "no dialog open"
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
-  history: () => app.history,
+  history: () => editHistory || app.history, // inside a feature edit: its document's history
   redrawOverlays(page) {
     for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
   },
