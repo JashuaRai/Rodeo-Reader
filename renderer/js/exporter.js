@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -155,6 +155,8 @@ function rotateCanvas(src, deg) {
   return c;
 }
 
+// page units -> PDF space of a page flatPage made (its own size, origin bottom left)
+const flatToPdf = (page) => (x, y) => [x * page.ptPerUnit, (page.height - y) * page.ptPerUnit];
 async function flatPage(out, page, dpi) {
   const scale = await pageScale(page, dpi);
   const c = await renderComposite(page, Math.min(scale, 5000 / Math.max(page.width, page.height)));
@@ -307,8 +309,12 @@ function visibleGlyphs(page, b, s) {
 // the OCR text actually lies. Its ink is what differs, in the original page, from the
 // background around it (the dominant color there, so a highlight band or
 // tinted paper is background and pale print is ink). It stays while 15% of
-// that ink still shows outside the patches; without ink (OCR text over blank
-// paper) it goes when the patches cover 90% of its box.
+// that ink still shows on the result: the page with the layers drawn over it,
+// a pixel showing while what is left of its ink still stands out from the
+// background (so an erase that paints over just the ink, like a wand or lasso
+// mask with soft edges, hides it, and one that redraws the same ink doesn't);
+// without ink (OCR text over blank paper) it goes when the patches cover 90%
+// of its box.
 async function hiddenGlyphs(page, b, s) {
   const boxes = glyphBoxes(b);
   if (!boxes.length) return false;
@@ -323,7 +329,16 @@ async function hiddenGlyphs(page, b, s) {
   lctx.translate(-R.x * s, -R.y * s);
   drawLayers(lctx, page, s);
   const alpha = lctx.getImageData(0, 0, W, H).data;
-  const base = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d').getImageData(0, 0, W, H).data;
+  const bctx = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d', { willReadFrequently: true });
+  const base = bctx.getImageData(0, 0, W, H).data;
+  // the page as it now looks, with the layers over it: an erase that paints
+  // paper over exactly the ink (a wand or lasso mask, partly transparent at
+  // its resampled edges) hides it; a layer that redraws the same ink doesn't
+  // (set outright: the render may leave its own transform on the context)
+  bctx.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
+  drawLayers(bctx, page, s);
+  bctx.setTransform(1, 0, 0, 1, 0, 0);
+  const now = bctx.getImageData(0, 0, W, H).data;
   const px = (r) => [Math.max(0, Math.floor((r.x0 - R.x) * s)), Math.min(W, Math.ceil((r.x1 - R.x) * s)), Math.max(0, Math.floor((r.y0 - R.y) * s)), Math.min(H, Math.ceil((r.y1 - R.y) * s))];
   const hide = boxes.map((g) => {
     // background: the dominant color around the glyph, and how noisy it is
@@ -343,21 +358,33 @@ async function hiddenGlyphs(page, b, s) {
       bg[0] += base[i], bg[1] += base[i + 1], bg[2] += base[i + 2], nb++;
     }
     bg.forEach((v, c) => (bg[c] = v / (nb || 1)));
-    const dist = (i) => Math.max(Math.abs(base[i] - bg[0]), Math.abs(base[i + 1] - bg[1]), Math.abs(base[i + 2] - bg[2]));
+    const dist = (i, d = base) => Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2]));
     let sq = 0, nq = 0;
     for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
       const d = dist((y * W + x) * 4);
       if (d < 24) sq += d * d, nq++;
     }
     const thr = Math.max(12, 3 * Math.sqrt(sq / (nq || 1)));
-    // the glyph's own ink, and how much of it the patches leave visible
+    // how much of an ink pixel's ink is left on the result: its difference
+    // from the background measured along the ink's own (so paper painted over
+    // a tinted background is no ink either)
+    const left = (i) => {
+      let dot = 0, nn = 0;
+      for (let c = 0; c < 3; c++) {
+        const ink0 = base[i + c] - bg[c];
+        dot += (now[i + c] - bg[c]) * ink0;
+        nn += ink0 * ink0;
+      }
+      return nn ? dot / Math.sqrt(nn) : 0;
+    };
+    // the glyph's own ink, and how much of it still shows on the result
     const [gx0, gx1, gy0, gy1] = px(g);
     let all = 0, covered = 0, ink = 0, shown = 0;
     for (let y = gy0; y < gy1; y++) for (let x = gx0; x < gx1; x++) {
       const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
       all++;
       if (under) covered++;
-      if (dist(i) > thr) ink++, under || shown++;
+      if (dist(i) > thr) ink++, left(i) > thr && shown++;
     }
     if (ink < Math.max(4, 0.01 * all)) return all > 0 && covered >= 0.9 * all;
     return shown < Math.max(3, 0.15 * ink);
@@ -617,7 +644,7 @@ function addContent(out, pg, ops) {
 // Functions that add to every output page once the whole document is final
 // (the OCR text layer, page numbers). After the pages, the fonts and the
 // catalog are written, each hook is awaited once per output page, in page
-// order, as fn({ out, pg, page, doc, fontCache, sourceTextKept }):
+// order, as fn({ out, pg, page, doc, fontCache, toPdf, sourceTextKept }):
 //   out       the pdf-lib PDFDocument being written (a hook may also change
 //             its catalog or Info dictionary)
 //   pg        the output PDFPage; its rotation is already set, coordinates are
@@ -626,6 +653,9 @@ function addContent(out, pg, ops) {
 //   page, doc the model Page it was made from, and the Doc
 //   fontCache one Map for this whole export, for fonts or other objects a hook
 //             embeds once (key them with the hook's own prefix)
+//   toPdf     (x, y) in page units (as page.width/height and objects use,
+//             y down, before the user's rotation) -> [x, y] in pg's default
+//             user space
 //   sourceTextKept  true when the source page's own text operators are in pg's
 //             content (a copied PDF page); false for flattened pages, the
 //             raster fallback of an encrypted source, and image/blank pages
@@ -1613,10 +1643,16 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
 
 export async function exportPdf(doc, opts = {}) {
   shareStreams(true);
+  // edit copies this export opens (to find the glyphs edits hide) are closed after it
+  const had = new Set(doc.sources.filter((s) => s.pdf && hasEditDoc(s.pdf)).map((s) => s.pdf));
   try {
     return await writePdf(doc, opts);
   } finally {
     shareStreams(false);
+    for (const s of doc.sources) {
+      if (!s.pdf || !hasEditDoc(s.pdf)) continue;
+      await (had.has(s.pdf) ? cleanEditDoc(s.pdf) : dropEditDoc(s.pdf)).catch(() => {});
+    }
   }
 }
 async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
@@ -1640,7 +1676,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     onProgress?.(i, doc.pages.length);
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      st.outPages.push({ pg: await flatPage(out, page, dpi), page, kept: false });
+      st.outPages.push({ pg: await flatPage(out, page, dpi), page, kept: false, toPdf: flatToPdf(page) });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -1648,7 +1684,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        st.outPages.push({ pg: await flatPage(out, page, 300), page, kept: false });
+        st.outPages.push({ pg: await flatPage(out, page, 300), page, kept: false, toPdf: flatToPdf(page) });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
@@ -1692,7 +1728,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-      st.outPages.push({ pg, page, kept: !!src });
+      st.outPages.push({ pg, page, kept: !!src, toPdf });
       continue;
     }
     // (the raster survey sets the scale glyph removal works at, and pictures'
@@ -1731,16 +1767,16 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     if (overlays.some((ov) => ov.real)) st.deferred.push(job);
     else await drawOverlays(out, st, job, null);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-    st.outPages.push({ pg, page, kept: !!src });
+    st.outPages.push({ pg, page, kept: !!src, toPdf });
   }
   const failed = st.text?.finish() || new Set();
   for (const job of st.deferred) await drawOverlays(out, st, job, failed);
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
   if (pageHooks.length) {
-    for (const { pg, page, kept } of st.outPages) {
+    for (const { pg, page, kept, toPdf } of st.outPages) {
       balanceContent(out, pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, sourceTextKept: kept });
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept });
     }
   }
   // the source documents aren't needed any more: let them go before the

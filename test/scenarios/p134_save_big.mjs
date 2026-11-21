@@ -70,6 +70,8 @@ export default async ({ launch, OUT }) => {
   const runs = [];
   for (let k = 0; k < 5; k++) {
     const before = await settle();
+    // (after the forced GC, itself a long pause, has been reported)
+    await new Promise((r) => setTimeout(r, 300));
     await t.eval(() => (window.__blocked = 0));
     let peak = before, saving = true;
     const life0 = await lifePeakMB();

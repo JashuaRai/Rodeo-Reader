@@ -89,6 +89,10 @@ for (const file of files) {
     };
     const runs = [];
     for (let rep = 0; rep < repeat; rep++) {
+      const before = await settle();
+      const heap0 = heapMB;
+      // (watchers start after the forced GC, which is itself a long pause)
+      await new Promise((r) => setTimeout(r, 300));
       await t.eval(() => {
         window.__blocked = 0;
         window.__obs?.disconnect();
@@ -99,8 +103,7 @@ for (const file of files) {
         clearInterval(window.__gapTimer);
         window.__gapTimer = setInterval(() => { const now = performance.now(); window.__gap = Math.max(window.__gap, now - last - 10); last = now; }, 10);
       });
-      const before = await settle();
-      const heap0 = heapMB;
+
       const life0 = Math.round((await tab())[1] / 1024);
       let peak = before, saving = true;
       const poll = (async () => { while (saving) { peak = Math.max(peak, await tabMB().catch(() => 0)); await new Promise((r) => setTimeout(r, 50)); } })();

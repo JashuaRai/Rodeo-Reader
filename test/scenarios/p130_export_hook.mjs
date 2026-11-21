@@ -1,6 +1,6 @@
 // registerPageExportHook: one call per output page, in page order, after the
 // catalog is final (PageLabels there, the hook may set Info), with
-// { out, pg, page, doc, fontCache, sourceTextKept }. Two copies of one source
+// { out, pg, page, doc, fontCache, toPdf, sourceTextKept }. Two copies of one source
 // page don't share what a hook adds; a source whose content leaves a `q` open
 // (and a cm in force) still gives hooks a clean graphics state.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -13,11 +13,11 @@ const install = (t) => t.eval(async () => {
   const { registerPageExportHook } = await import('./js/exporter.js');
   const { StandardFonts, PDFName } = await import('./vendor/pdf-lib.mjs');
   window.__hookSeen = [];
-  window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache, sourceTextKept }) => {
+  window.__unhook = registerPageExportHook(async ({ out, pg, page, doc, fontCache, toPdf, sourceTextKept }) => {
     const n = window.__hookSeen.length;
     let f = fontCache.get('test:helv');
     if (!f) fontCache.set('test:helv', (f = await out.embedFont(StandardFonts.Helvetica)));
-    window.__hookSeen.push({ i: doc.pages.indexOf(page), at: out.getPages().indexOf(pg), pages: out.getPageCount(), labels: !!out.catalog.get(PDFName.of('PageLabels')), kept: sourceTextKept, cache: fontCache.size });
+    window.__hookSeen.push({ i: doc.pages.indexOf(page), at: out.getPages().indexOf(pg), pages: out.getPageCount(), labels: !!out.catalog.get(PDFName.of('PageLabels')), kept: sourceTextKept, cache: fontCache.size, corner: toPdf(0, 0).map((v) => Math.round(v)), h: Math.round(pg.getHeight()) });
     pg.drawText('HOOKMARK' + n + 'X', { x: 5, y: 5, size: 6, font: f });
     out.setTitle('Hooked title');
   });
@@ -48,6 +48,8 @@ export default async ({ launch, OUT }) => {
   const blank = await t.eval(() => window.__ls.doc.pages.findIndex((p) => p.source.type === 'blank'));
   seen.forEach((s, j) => assert(s.kept === (j !== blank), `sourceTextKept on page ${j}: ${s.kept}`));
   assert(seen.every((s) => s.cache === 1), 'fontCache not shared');
+  // toPdf: the page's top left corner (units) is the PDF's (0, height) on these unrotated pages
+  assert(seen.every((s) => s.corner[0] === 0 && s.corner[1] === s.h), 'toPdf: ' + JSON.stringify(seen.map((s) => [s.corner, s.h])));
   qpdfCheck(a);
   const m = marks(a);
   m.forEach((list, j) => assert(list.length === 1 && list[0][0] === `HOOKMARK${j}X`, `page ${j + 1} hook marks: ${JSON.stringify(list)}`));
@@ -57,6 +59,7 @@ print(json.dumps(str(d['/Title']) if '/Title' in d else None))`, a) === 'Hooked 
   await t.save(OUT + 'p130_hook_flat.pdf', true);
   seen = await t.eval(() => window.__hookSeen.splice(0));
   assert(seen.length === n && seen.every((s) => s.kept === false), 'flattened pages: ' + JSON.stringify(seen.map((s) => s.kept)));
+  assert(seen.every((s) => s.corner[0] === 0 && s.corner[1] === s.h), 'toPdf on flattened pages: ' + JSON.stringify(seen.map((s) => [s.corner, s.h])));
   assert(marks(OUT + 'p130_hook_flat.pdf').every((l, j) => l.length === 1 && l[0][0] === `HOOKMARK${j}X`), 'flattened marks');
   await t.eval(() => { window.__unhook(); window.__hookSeen = []; });
   await t.save(OUT + 'p130_nohook.pdf');

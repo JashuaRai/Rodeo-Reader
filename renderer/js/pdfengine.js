@@ -62,6 +62,26 @@ export async function editPage(page) {
   return doc2.getPage(page.index + 1);
 }
 
+// Is there an edit copy of `pdf`, free its caches, or let it go (each after
+// the renders queued before it): an export cleans up after itself, so saving
+// leaves no second parse of the file and no decoded images behind.
+export const hasEditDoc = (pdf) => editDocs.has(pdf);
+// Free what renders cached in the edit copy (decoded images, operator lists).
+export function cleanEditDoc(pdf) {
+  return serial(async () => {
+    const d = editDocs.get(pdf);
+    if (d) await (await d).cleanup();
+  });
+}
+export function dropEditDoc(pdf) {
+  return serial(async () => {
+    const d = editDocs.get(pdf);
+    if (!d) return;
+    editDocs.delete(pdf);
+    await (await d).loadingTask?.destroy?.();
+  });
+}
+
 // Text state that decides how far a showText op moves the pen.
 function trackText(st, stack, fn, args) {
   const setFont = (name, size) => {
