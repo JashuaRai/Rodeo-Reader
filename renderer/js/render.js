@@ -126,6 +126,12 @@ export function rasterInfo(page) {
   })());
 }
 
+// a macrotask turn without setTimeout's 4 ms clamp
+const yieldTask = () => new Promise((r) => {
+  const ch = new MessageChannel();
+  ch.port1.onmessage = () => r();
+  ch.port2.postMessage(0);
+});
 async function pdfRaster(pp) {
   // A page or document destroyed meanwhile (tab closed) may never answer:
   // then the analysis settles as "nothing here" instead of staying pending.
@@ -306,6 +312,7 @@ async function pdfRasterOf(pp, gone) {
   };
   // an image's own alpha, coarse (32x32 at most), or null when it is opaque
   const alphaMap = (src, data) => {
+    if (amaps.has(data)) return amaps.get(data);
     const sw = src?.width || data?.width, sh = src?.height || data?.height;
     if (!src || !(sw > 0 && sh > 0)) return null;
     const w = Math.max(1, Math.min(32, Math.round(sw))), h = Math.max(1, Math.min(32, Math.round(sh)));
@@ -315,11 +322,32 @@ async function pdfRasterOf(pp, gone) {
     } catch {
       return null; // a frame pdf.js already closed: JPEG pixels, opaque
     }
+    return alphaOf(x, w, h);
+  };
+  const alphaOf = (x, w, h) => {
     const d = x.getImageData(0, 0, w, h).data, a = new Uint8Array(w * h);
     let opaque = true;
     for (let i = 0; i < a.length; i++) if ((a[i] = d[i * 4 + 3]) < 250) opaque = false;
     return opaque ? null : { w, h, a };
   };
+  // Decoded bitmaps live on the GPU: drawing a full-size scan into a canvas we
+  // read back stalls the main thread ~60 ms. Their 32x32 alpha maps are made
+  // first, scaled off the main thread (createImageBitmap resize).
+  const amaps = new Map();
+  await Promise.all([...imageData.values()].map(async (data) => {
+    const bm = data?.bitmap, sw = data?.width, sh = data?.height;
+    if (!bm || !(sw > 0 && sh > 0)) return;
+    const w = Math.max(1, Math.min(32, Math.round(sw))), h = Math.max(1, Math.min(32, Math.round(sh)));
+    try {
+      const small = await createImageBitmap(bm, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' });
+      const x = makeCanvas(w, h).getContext('2d', { willReadFrequently: true });
+      x.drawImage(small, 0, 0);
+      small.close();
+      amaps.set(data, alphaOf(x, w, h));
+    } catch {
+      amaps.set(data, null); // closed frame: JPEG pixels, opaque
+    }
+  }));
   // soft masks (gs /SMask): their form is rendered into a page grid, as
   // luminosity over the backdrop or as alpha, while `maskMode` is on
   let maskMode = null, lastMask = null;
@@ -361,10 +389,14 @@ async function pdfRasterOf(pp, gone) {
     const ax = Math.hypot(t[0], t[1]), ay = Math.hypot(t[2], t[3]);
     if (!(ax > 0 && ay > 0)) return;
     const src = stencil ? null : drawable(data);
+    // an opaque bitmap covers its whole square: fill that instead of reading
+    // the GPU pixels back into the mask (same coverage)
+    const solid = data?.bitmap && amaps.has(data) && amaps.get(data) === null;
     const paint = (ctx) => {
       ctx.globalAlpha = Math.min(1, st.ca);
       const sw = src?.width || data?.width, sh = src?.height || data?.height;
-      if (src && sw > 0 && sh > 0) {
+      if (solid) ctx.fillRect(0, 0, 1, 1);
+      else if (src && sw > 0 && sh > 0) {
         ctx.transform(1 / sw, 0, 0, -1 / sh, 0, 1);
         try {
           ctx.drawImage(src, 0, 0, sw, sh);
@@ -451,8 +483,8 @@ async function pdfRasterOf(pp, gone) {
     }
     ({ st, tm, tx, ty, lx, ly, pendingClip } = saved);
   };
-  const run = (fnArray, argsArray, depth) => {
-  for (let i = 0; i < fnArray.length; i++) {
+  const run = (fnArray, argsArray, depth, from = 0, to = fnArray.length) => {
+  for (let i = from; i < to; i++) {
     const f = fnArray[i], a = argsArray[i];
     if (f === OPS.beginAnnotation) annot++, stack.push(st);
     else if (f === OPS.endAnnotation) annot--, (st = stack.pop() || st);
@@ -597,7 +629,19 @@ async function pdfRasterOf(pp, gone) {
     }
   }
   };
-  run(fnArray, argsArray, 0);
+  // A dense vector page is thousands of operators, 200+ ms of drawing in one
+  // go: run them in slices of 100, rasterize each (a 1-pixel read flushes the
+  // canvas) and yield to the page every ~8 ms.
+  let t0 = performance.now();
+  for (let i = 0; i < fnArray.length; i += 100) {
+    run(fnArray, argsArray, 0, i, Math.min(fnArray.length, i + 100));
+    if (i + 100 >= fnArray.length) break;
+    mx.getImageData(0, 0, 1, 1);
+    if (performance.now() - t0 > 8) {
+      await yieldTask();
+      t0 = performance.now();
+    }
+  }
   let vectorInk = null;
   flushStrokes();
   if (inked) {

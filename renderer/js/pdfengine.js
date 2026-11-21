@@ -16,6 +16,11 @@ export async function openPdf(bytes) {
     fontExtraProperties: true,
     isEvalSupported: false,
     enableXfa: false,
+    // pdf.js decodes JPEGs with WebCodecs ImageDecoder when it can; on 500-page
+    // scan packets that keeps ~0.6 GB of native memory per scroll through the file
+    // that neither GC nor cleanup() gives back (W1-A, test/perf). Its own decoder
+    // does not.
+    isImageDecoderSupported: false,
   }).promise;
 }
 
