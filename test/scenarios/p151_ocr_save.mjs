@@ -2,6 +2,7 @@
 // pdf.js (and poppler) sit on the OCR boxes, accents survive, pages that had a
 // text layer get no second one, and words the user erased aren't saved.
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
 import { qpdfCheck, pdftext, py } from '../pdfcheck.mjs';
 
@@ -52,6 +53,12 @@ function err(got, want, l) {
 const popplerWords = (pdf, page) => [...execFileSync('pdftotext', ['-bbox', '-f', String(page), '-l', String(page), pdf, '-']).toString()
   .matchAll(/xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</g)]
   .map((m) => ({ x: +m[1], y: +m[2], w: m[3] - m[1], h: m[4] - m[2], text: m[5].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&') }));
+// PDFKit's selection of each word (test/pdfkit_words.swift, built once per checkout)
+const PDFKIT = `${TMP}pdfkit_words`;
+const pdfkitWords = (pdf, page) => {
+  if (!existsSync(PDFKIT)) execFileSync('swiftc', ['-O', new URL('../pdfkit_words.swift', import.meta.url).pathname, '-o', PDFKIT]);
+  return JSON.parse(execFileSync(PDFKIT, [pdf, String(page)]).toString());
+};
 const near = (a, b, d) => Math.abs(a.x + a.w / 2 - (b.x + b.w / 2)) < d && Math.abs(a.y + a.h / 2 - (b.y + b.h / 2)) < d;
 
 export default async ({ launch }) => {
@@ -86,22 +93,23 @@ export default async ({ launch }) => {
   }
   console.log(`pdf.js: ${n} lines, worst edge error ${worst.toFixed(2)} pt`);
   if (saved[9].map((x) => x.text).join(' ') !== 'This page is vector text only and needs no OCR.') throw new Error('vector page text changed: ' + JSON.stringify(saved[9]));
-  // poppler, word by word
-  worst = 0;
-  n = 0;
-  for (let i = 0; i < 9; i++) {
-    const pw = popplerWords(out, i + 1);
-    for (const l of ocr[i].lines) for (const w of l.words) {
-      const dist = (p) => Math.hypot(p.x + p.w / 2 - (w.x + w.w / 2), p.y + p.h / 2 - (w.y + w.h / 2));
-      const hit = pw.filter((p) => p.text === w.text && near(p, w, 8)).sort((p, q) => dist(p) - dist(q))[0];
-      if (!hit) throw new Error(`poppler: "${w.text}" missing on page ${i + 1}`);
-      const e = err(hit, w, l);
-      worst = Math.max(worst, e);
-      n++;
-      if (e > 2) throw new Error(`poppler page ${i + 1}: "${w.text}" ${JSON.stringify(hit)} vs OCR ${JSON.stringify(w)}`);
+  // poppler and PDFKit (Preview), word by word
+  for (const [name, read] of [['poppler', popplerWords], ['PDFKit', pdfkitWords]]) {
+    let worst = 0, n = 0;
+    for (let i = 0; i < 9; i++) {
+      const pw = read(out, i + 1);
+      for (const l of ocr[i].lines) for (const w of l.words) {
+        const dist = (p) => Math.hypot(p.x + p.w / 2 - (w.x + w.w / 2), p.y + p.h / 2 - (w.y + w.h / 2));
+        const hit = pw.filter((p) => p.text === w.text && near(p, w, 8)).sort((p, q) => dist(p) - dist(q))[0];
+        if (!hit) throw new Error(`${name}: "${w.text}" missing on page ${i + 1}`);
+        const e = err(hit, w, l);
+        worst = Math.max(worst, e);
+        n++;
+        if (e > 2) throw new Error(`${name} page ${i + 1}: "${w.text}" ${JSON.stringify(hit)} vs OCR ${JSON.stringify(w)}`);
+      }
     }
+    console.log(`${name}: ${n} words, worst edge error ${worst.toFixed(2)} pt`);
   }
-  console.log(`poppler: ${n} words, worst edge error ${worst.toFixed(2)} pt`);
   const txt = pdftext(out);
   for (const name of ['Zoë Müller', 'Ångström']) if (!txt.normalize('NFC').includes(name)) throw new Error(`"${name}" lost in the saved text`);
   const font = py(`import sys,json,pikepdf
