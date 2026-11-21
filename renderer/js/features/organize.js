@@ -444,7 +444,7 @@ function onKey(e) {
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
   if (k === 'Escape') return stop(), drag ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
-  if (drag) return mod && k.toLowerCase() === 'z' ? endDrag() : stop(); // (⌘Z: the menu's Undo; the drag ends)
+  if (drag) return stop(), mod && k.toLowerCase() === 'z' && endDrag(); // (⌘Z only ends the drag, as for the page view's drags)
   if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
@@ -616,6 +616,11 @@ registerFeature({
     over('blankPage', () => act.blank(act.afterSel()));
     over('addPages', () => act.files(act.afterSel()));
     over('extractPages', () => act.extract());
+    // Undo / Redo (keys or the native menu) during a move drag only end it
+    for (const name of ['undo', 'redo']) {
+      const orig = t[name];
+      t[name] = (arg) => (drag ? endDrag() : orig(arg));
+    }
     c.on('pages-changed', (d) => {
       if (d !== doc) return;
       const live = ordered();

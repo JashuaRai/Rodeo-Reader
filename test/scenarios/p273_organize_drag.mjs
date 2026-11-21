@@ -84,10 +84,30 @@ export default async ({ launch }) => {
   await t.idle(200);
   assert((await order()) === all && (await t.eval(() => window.__ls.history.stateId)) === steps0, 'Escape cancels the drag');
   assert(await t.eval(() => window.__o.isOpen() && document.querySelector('.org-marker').hidden), 'the grid stays open, the marker goes');
+  // after a real move, ⌘Z (key, then the menu's Undo) during a second drag only ends that drag
+  await dragTo(t, 4, 0);
+  const moved = await order();
+  await t.win.mouse.move(b.x, b.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(b.x + 200, b.y + 10, { steps: 5 });
+  await t.win.keyboard.press('Meta+Z');
+  await t.win.mouse.up();
+  await t.idle(200);
+  assert((await order()) === moved, '⌘Z during a drag ended it and undid nothing: ' + (await order()));
+  await t.win.mouse.move(b.x, b.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(b.x + 200, b.y + 10, { steps: 5 });
+  await t.eval(() => window.__ls.run('undo'));
+  await t.win.mouse.up();
+  await t.idle(200);
+  assert((await order()) === moved, 'menu Undo during a drag ended it and undid nothing');
+  await undo();
+  assert((await order()) === all, 'then Undo takes the move back');
 
   // dropping a page onto its own place changes nothing
+  const steps1 = await t.eval(() => window.__ls.history.stateId);
   await dragTo(t, 3, 4);
-  assert((await order()) === all && (await t.eval(() => window.__ls.history.stateId)) === steps0, 'a drop in its own gap is no edit');
+  assert((await order()) === all && (await t.eval(() => window.__ls.history.stateId)) === steps1, 'a drop in its own gap is no edit');
 
   // final: three moves, then Save
   await top();
