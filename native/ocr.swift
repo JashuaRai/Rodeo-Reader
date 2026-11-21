@@ -1,11 +1,13 @@
-// lsocr: OCR an image with Apple Vision and print JSON lines + word boxes.
+// lsocr: OCR an image with Apple Vision and print JSON lines + word boxes
+// (and each word's character boxes).
 // Usage: lsocr <image-path>
 // Boxes are normalized (0..1) with a TOP-LEFT origin.
 import Foundation
 import Vision
 import AppKit
 
-struct Word: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double }
+struct Char: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double }
+struct Word: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double; let chars: [Char] }
 struct Line: Codable {
     let text: String; let confidence: Float
     let x: Double; let y: Double; let w: Double; let h: Double
@@ -49,7 +51,17 @@ for obs in req.results ?? [] {
         while end < s.endIndex && !s[end].isWhitespace { end = s.index(after: end) }
         if let box = try? cand.boundingBox(for: idx..<end) {
             let (x, y, w, h) = flip(box.boundingBox)
-            words.append(Word(text: String(s[idx..<end]), x: x, y: y, w: w, h: h))
+            var chars: [Char] = []
+            var c = idx
+            while c < end {
+                let n = s.index(after: c)
+                if let cb = try? cand.boundingBox(for: c..<n) {
+                    let (cx, cy, cw, ch) = flip(cb.boundingBox)
+                    chars.append(Char(text: String(s[c..<n]), x: cx, y: cy, w: cw, h: ch))
+                }
+                c = n
+            }
+            words.append(Word(text: String(s[idx..<end]), x: x, y: y, w: w, h: h, chars: chars))
         }
         idx = end
     }
