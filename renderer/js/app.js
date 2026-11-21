@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey, showDialog } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -3036,18 +3036,32 @@ pageEdits.beforeChange = (p) => {
   if (!editedPages.size) queueMicrotask(flushEdits);
   editedPages.add(p);
 };
+// What to report is decided (and recorded) before any listener runs; their writes are the
+// next flush's. emitPageEdited also skips a listener that already saw a page's arrays.
 function flushEdits() {
   const batch = editedPages;
   editedPages = new Set();
+  const out = [];
   for (const t of tabs) {
     for (const p of t.doc?.pages || []) {
       if (!batch.has(p)) continue;
       const r = reported.get(p);
       if (r[0] === p.layers && r[1] === p.objects) continue;
       reported.set(p, [p.layers, p.objects]);
-      emit('page-edited', p, t.doc);
+      out.push([p, t.doc]);
     }
   }
+  for (const [p, d] of out) emitPageEdited(p, d);
 }
 startFeatures(featureCtx);
-featureCtx.on('pages-changed', () => dragPage() && !dragDoc()?.pages.includes(dragPage()) && cancelDrag(true));
+featureCtx.on('pages-changed', (doc) => {
+  // a page back in the document (undo of a delete) may hold arrays it got while it was
+  // out: check every page we have reported (or seen change) against what was reported
+  for (const p of doc.pages) {
+    if (!reported.has(p)) continue;
+    if (!editedPages.size) queueMicrotask(flushEdits);
+    editedPages.add(p);
+  }
+  // a drag whose page left its document is over
+  if (dragPage() && !dragDoc()?.pages.includes(dragPage())) cancelDrag(true);
+});

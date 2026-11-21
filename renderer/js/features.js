@@ -30,6 +30,24 @@ export function emit(event, ...args) {
   }
 }
 
+// page-edited per listener: a listener is skipped when it already saw this page with these
+// arrays (it read the page live during an earlier flush), so none sees one state twice
+const seenBy = new WeakMap(); // listener -> WeakMap(page -> [layers, objects])
+export function emitPageEdited(page, doc) {
+  for (const fn of listeners.get('page-edited') || []) {
+    let seen = seenBy.get(fn);
+    if (!seen) seenBy.set(fn, (seen = new WeakMap()));
+    const s = seen.get(page);
+    if (s && s[0] === page.layers && s[1] === page.objects) continue;
+    seen.set(page, [page.layers, page.objects]);
+    try {
+      fn(page, doc);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+}
+
 function on(event, fn) {
   if (!listeners.has(event)) listeners.set(event, new Set());
   listeners.get(event).add(fn);
