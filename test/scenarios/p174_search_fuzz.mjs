@@ -87,6 +87,7 @@ const { parentPort, workerData } = require('node:worker_threads');
   e = entryOf(['cafe', '\\u0301 noir']); // a letter and its accent in two runs
   m = find(e, 'caf\\u00E9');
   assert(m.length === 2 && src(e, m[0], m[1]).join('|') === 'cafe|\\u0301', 'grapheme across runs: ' + JSON.stringify(src(e, m[0], m[1])));
+  assert(find(entryOf(['red ', ' ', ' ', ' blue']), 'red blue').length === 2, 'whitespace over four runs');
   e = entryOf(['a ', ' b']); // whitespace split across runs
   m = find(e, 'a b');
   assert(m.length === 2 && src(e, m[0], m[1]).join('|') === 'a |' + ' b', 'whitespace across runs keeps both parts: ' + JSON.stringify(src(e, m[0], m[1])));
@@ -101,13 +102,14 @@ const { parentPort, workerData } = require('node:worker_threads');
   const t0 = Date.now(); let n = 0, worst = 0;
   while (Date.now() - t0 < workerData.ms) {
     const parts = [];
-    for (let k = rnd(6) + 1; k > 0; k--) parts.push(str(rnd(40) + 1), ['\\n', '|', '\\n'][rnd(3)]);
+    // lines of one to several runs ('' = the next run continues the line), wraps and block ends
+    for (let k = rnd(10) + 1; k > 0; k--) parts.push(str(rnd(30) + 1), ['\\n', '|', '\\n', '', '', ''][rnd(6)]);
     const b = new T.Builder(); const segs = [];
-    for (const p of parts) { if (p === '\\n') b.eol(); else if (p === '|') b.bound(); else b.add(p, segs.push(p) - 1); }
+    for (const p of parts) { if (p === '\\n') b.eol(); else if (p === '|') b.bound(); else if (p) b.add(p, segs.push(p) - 1); }
     const e = b.done();
     // the same text as blocks of lines of segments, for the reference
     const blocks = [[[]]];
-    for (const p of parts) { if (p === '\\n') blocks[blocks.length - 1].push([]); else if (p === '|') blocks.push([[]]); else blocks[blocks.length - 1].at(-1).push(p); }
+    for (const p of parts) { if (p === '\\n') blocks[blocks.length - 1].push([]); else if (p === '|') blocks.push([[]]); else if (p) blocks[blocks.length - 1].at(-1).push(p); }
     assert(e.seg.length === e.text.length && e.off.length === e.text.length && e.len.length === e.text.length, 'span arrays');
     for (let k = 0; k < e.text.length; k++) if (e.seg[k] >= 0) assert(e.off[k] >= 0 && e.off[k] + e.len[k] <= segs[e.seg[k]].length, 'span out of its segment');
     const all = e.text.replace(/[\\x00\\x01]/g, '');

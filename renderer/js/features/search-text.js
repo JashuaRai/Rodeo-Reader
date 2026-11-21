@@ -70,11 +70,13 @@ export class Builder {
     this.len.push(len);
   }
   // text of segment `seg`; skip(off) true for characters no longer on the page
-  add(text, seg, skip) {
+  // (they leave a word break), drop(off) true for characters to leave out entirely
+  add(text, seg, skip, drop) {
     for (let i = 0; i < text.length; ) {
       const ch = String.fromCodePoint(text.codePointAt(i));
       const off = i, n0 = ch.length;
       i += n0;
+      if (drop?.(off)) continue;
       if (skip?.(off)) {
         this.space(-1, 0, 0);
         continue;
@@ -106,7 +108,10 @@ export class Builder {
     const k = this.out.length - 1;
     if (k < 0 || this.out[k] === BOUND) return;
     const last = this.out[k];
-    if (last === ' ' || (last === SKIP && this.out[k - 1] === ' ')) {
+    // in a whitespace run when the last unit that isn't a SKIP is a space
+    let j = k;
+    while (j > 0 && this.out[j] === SKIP) j--;
+    if (this.out[j] === ' ') {
       // a run of whitespace is one space; its characters in other segments ride along as SKIPs
       if (seg < 0) return;
       if (this.seg[k] === seg && this.off[k] + this.len[k] === off) this.len[k] += n;
@@ -233,6 +238,13 @@ export function compileQuery(qtext, key) {
   for (const c of f) parts.push(c === '-' ? '[-\\x01]' : escapeRe(c));
   return { f, re: f ? new RegExp(parts.join('[\\x01\\x02]*'), 'gu') : null };
 }
+
+// Accepted limits (for now): case folding never changes length, so 'Straße'
+// doesn't match 'STRASSE'; combining marks must come in the same order in the
+// text and the query (no canonical reordering); emoji sequences (flags, ZWJ
+// families) aren't treated as one grapheme, so part of one can match; an
+// apostrophe right after a combining accent doesn't count as between letters,
+// so 'café' is a whole word inside "café's".
 
 // ---------- words ----------
 // Word characters: letters, combining marks, digits, underscore, and an
