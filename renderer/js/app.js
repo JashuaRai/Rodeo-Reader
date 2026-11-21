@@ -2501,16 +2501,18 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
   doc ??= app.doc;
   page ??= app.current;
   const ext = path.split('.').pop().toLowerCase();
-  const job = { id: crypto.randomUUID(), cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()) };
+  const job = { id: crypto.randomUUID(), cancelled: false, at: Date.now(), tick: () => (job.at = Date.now()), warnings: [] };
   let timer;
-  // (given up on: main is told, and a write it already committed isn't failed)
-  const stalled = new Promise((_, fail) => {
+  // (given up on: main is told; a write it had already committed is a save
+  // that happened, settled as one, with the export's warnings)
+  const stalled = new Promise((done, fail) => {
     timer = setInterval(() => {
       if (job.cancelled || Date.now() - job.at < app.writeStall) return;
       job.cancelled = true;
       clearInterval(timer);
       host.feat('save-cancel', job.id).catch(() => 'cancelled').then((r) => {
-        if (r !== 'committed') fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
+        if (r === 'committed') done(job.warnings);
+        else fail(new Error(`it stopped making progress for ${Math.round(app.writeStall / 1000)} seconds`));
       });
     }, Math.min(1000, app.writeStall / 4));
   });
@@ -2520,7 +2522,7 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
       return [];
     }
     // (streamed to the file as it is made: never the whole file in memory)
-    return (await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job) })).warnings;
+    return (await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job), warnings: job.warnings })).warnings;
   };
   try {
     return await busy('Saving…', () => {

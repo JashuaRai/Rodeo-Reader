@@ -2321,9 +2321,9 @@ async function writePdf(doc, opts) {
     if (saveTick === tick) saveTick = textProgress.tick = null;
   }
 }
-async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null } = {}) {
+async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null, warnings = [] } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
   st.breathe = async () => {
     onProgress?.();
