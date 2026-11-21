@@ -77,21 +77,25 @@ export async function rasterPlan(page, c) {
   const thr = otsu(hist, tot);
   const ink = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) if (luma(i) <= thr) ink[i] = 1;
-  // the number's strokes: ink connected (8 ways) to ink inside its box
-  const mask = new Uint8ClampedArray(w * h), stack = [];
-  let touches = false, n = 0;
-  let mx0 = w, mx1 = 0, my0 = h, my1 = 0; // the connected ink's extent (px), for the reason given
+  // The ink in its box, as connected (8 ways) pieces. Every piece must be the
+  // number's own: wholly inside the box (a stroke may reach a fifth of its
+  // height past it), the colour of its ink (a red mark beside black digits
+  // isn't), and not a long thin run (an underline or rule). Anything else in
+  // the box and the number is left alone: refusing is safe, erasing a
+  // neighbour never is.
+  const mask = new Uint8ClampedArray(w * h), stack = [], pieces = [];
   const ox0 = bx0 - tol, ox1 = bx1 + tol, oy0 = by0 - tol, oy1 = by1 + tol;
   for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
     const i = y * w + x;
     if (!ink[i] || mask[i]) continue;
+    const pc = { n: 0, x0: w, x1: 0, y0: h, y1: 0, out: false };
     mask[i] = 255;
     stack.push(i);
     while (stack.length) {
       const j = stack.pop(), jx = j % w, jy = (j - jx) / w;
-      n++;
-      (mx0 = Math.min(mx0, jx)), (mx1 = Math.max(mx1, jx)), (my0 = Math.min(my0, jy)), (my1 = Math.max(my1, jy));
-      if (jx < ox0 || jx >= ox1 || jy < oy0 || jy >= oy1 || jx === 0 || jy === 0 || jx === w - 1 || jy === h - 1) touches = true;
+      pc.n++;
+      (pc.x0 = Math.min(pc.x0, jx)), (pc.x1 = Math.max(pc.x1, jx)), (pc.y0 = Math.min(pc.y0, jy)), (pc.y1 = Math.max(pc.y1, jy));
+      if (jx < ox0 || jx >= ox1 || jy < oy0 || jy >= oy1 || jx === 0 || jy === 0 || jx === w - 1 || jy === h - 1) pc.out = true;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const qx = jx + dx, qy = jy + dy;
         if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
@@ -99,10 +103,23 @@ export async function rasterPlan(page, c) {
         if (ink[q] && !mask[q]) (mask[q] = 255), stack.push(q);
       }
     }
+    pieces.push(pc);
   }
-  if (!n) return { why: 'no ink' };
-  // how far past the number's box (units) the ink it is joined to runs
-  if (touches) return { why: 'it touches other marks', reach: { left: (bx0 - mx0) / s, right: (mx1 + 1 - bx1) / s, up: (by0 - my0) / s, down: (my1 + 1 - by1) / s, h: h0 } };
+  if (!pieces.length) return { why: 'no ink' };
+  const other = "other marks are inside the number's area";
+  const crossing = pieces.find((pc) => pc.out);
+  // (how far past the box, in units, the joined ink runs: for the record)
+  if (crossing) return { why: other, reach: { left: (bx0 - crossing.x0) / s, right: (crossing.x1 + 1 - bx1) / s, up: (by0 - crossing.y0) / s, down: (crossing.y1 + 1 - by1) / s, h: h0 } };
+  // colour, pixel by pixel (a mark can touch a digit and join its piece)
+  const chromaAt = (i) => Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) - Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+  const cs = [];
+  for (let i = 0; i < w * h; i++) if (mask[i]) cs.push(chromaAt(i));
+  cs.sort((a, b) => a - b);
+  const typical = cs[cs.length >> 1], odd = cs.filter((v) => Math.abs(v - typical) > 60).length;
+  // (a few pixels: a mark mostly drawn over by a digit still shows a corner)
+  if (odd > 5) return { why: other };
+  const long = 0.8 * h0 * s;
+  if (pieces.some((pc) => { const pw = pc.x1 - pc.x0 + 1, ph = pc.y1 - pc.y0 + 1; return (pw > long && pw >= 6 * ph) || (ph > long && ph >= 6 * pw); })) return { why: other };
   // a little wider for the soft edge, never onto other ink or its edge
   const fill = dilate(mask, w, h, Math.max(1, Math.round(s * 0.5)));
   const theirs = new Uint8ClampedArray(w * h);
