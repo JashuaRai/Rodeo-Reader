@@ -58,8 +58,12 @@ app.editor = editor;
 
 // ---------- small UI helpers ----------
 let busyCount = 0;
+// operations in flight (guard, mutate, busy, withTabLock): page-edited waits for none
+let opsRunning = 0;
+const opDone = () => --opsRunning || flushEditsSoon();
 async function busy(text, fn) {
   busyCount++;
+  opsRunning++;
   const timer = setTimeout(() => {
     $('#busy-text').textContent = text;
     $('#busy').hidden = false;
@@ -69,6 +73,7 @@ async function busy(text, fn) {
   } finally {
     clearTimeout(timer);
     if (--busyCount === 0) $('#busy').hidden = true;
+    opDone();
   }
 }
 let toastTimer;
@@ -88,17 +93,23 @@ app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
 function mutate(fn) {
+  opsRunning++;
   const run = queue.then(fn);
   queue = run.catch(() => {});
+  queue.then(opDone);
   return run;
 }
 app.mutate = mutate;
 const guard = (fn) => (...a) => {
   app.pending++;
+  opsRunning++;
   return Promise.resolve()
     .then(() => fn(...a))
     .catch(fail)
-    .finally(() => app.pending--);
+    .finally(() => {
+      app.pending--;
+      opDone();
+    });
 };
 
 // ---------- page views ----------
@@ -753,10 +764,12 @@ function showTab(t) {
 let tabLock = 0;
 async function withTabLock(fn) {
   tabLock++;
+  opsRunning++;
   try {
     return await fn();
   } finally {
     tabLock--;
+    opDone();
   }
 }
 async function whenTabFree() {
@@ -1925,6 +1938,7 @@ function commitText() {
   }
   refresh(page);
   renderPanel();
+  flushEditsSoon(); // page-edited waits for the editor to close
 }
 app.commitText = commitText;
 function cancelText() {
@@ -1933,6 +1947,7 @@ function cancelText() {
   app.history.revertLast();
   refresh(res.page);
   renderPanel();
+  flushEditsSoon();
 }
 
 // ---------- signatures ----------
@@ -2396,11 +2411,13 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
 app.writeDoc = writeDoc;
 // A message that stays until dismissed.
 function note(message) {
-  const root = $('#modal-root');
-  root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:460px"><h2>${escapeHtml(message)}</h2>
-    <div class="modal-actions"><button class="btn primary" data-ok>OK</button></div></div></div>`;
-  root.querySelector('[data-ok]').onclick = () => (root.innerHTML = '');
+  const bg = el('div', 'modal-bg');
+  bg.innerHTML = `<div class="modal" style="width:460px"><h2>${escapeHtml(message)}</h2>
+    <div class="modal-actions"><button class="btn primary" data-ok>OK</button></div></div>`;
+  const close = showDialog(bg, () => {});
+  bg.querySelector('[data-ok]').onclick = () => close(null);
 }
+app.note = note; // test hook
 async function exportFlatNow() {
   if (editor.isOpen) commitText();
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
@@ -2993,17 +3010,37 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
-// page-edited (page, doc): once per changed page, after the code that changed its
-// objects/layers has finished (a microtask later), for pages in an open tab
-const editedPages = new Set();
-pageEdits.onChange = (p) => {
-  if (!editedPages.size) {
-    queueMicrotask(() => {
-      const batch = new Set(editedPages);
-      editedPages.clear();
-      for (const t of tabs) for (const pg of t.doc?.pages || []) if (batch.has(pg)) emit('page-edited', pg, t.doc);
-    });
-  }
+// page-edited (page, doc): pages whose objects/layers changed (model.js setters) are
+// reported once the operation that changed them is over: no guard/mutate/busy/withTabLock
+// running, no drag, no text editor open; a microtask later for a change outside those.
+// Each flush reports a page at most once, in its state at that moment, and only if that
+// state differs from the last one reported (or the one before its first change).
+let editedPages = new Set();
+const reported = new WeakMap(); // page -> [layers, objects] last reported
+let flushQueued = false;
+pageEdits.beforeChange = (p) => {
+  if (!reported.has(p)) reported.set(p, [p.layers, p.objects]);
   editedPages.add(p);
+  flushEditsSoon();
 };
+function flushEditsSoon() {
+  if (flushQueued || !editedPages.size) return;
+  flushQueued = true;
+  queueMicrotask(() => {
+    flushQueued = false;
+    // still busy: the operation's end (opDone, drag end, editor close) calls again
+    if (opsRunning || app.drag || editor.isOpen) return;
+    const batch = editedPages;
+    editedPages = new Set(); // listeners' edits: the next batch
+    for (const t of tabs) {
+      for (const p of t.doc?.pages || []) {
+        if (!batch.has(p)) continue;
+        const r = reported.get(p);
+        if (r[0] === p.layers && r[1] === p.objects) continue;
+        reported.set(p, [p.layers, p.objects]);
+        emit('page-edited', p, t.doc);
+      }
+    }
+  });
+}
 startFeatures(featureCtx);
