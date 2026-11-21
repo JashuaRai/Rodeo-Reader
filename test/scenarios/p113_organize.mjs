@@ -139,6 +139,22 @@ export default async ({ launch }) => {
   assert(srcText.includes('EXTRACTME') && exText.includes('EXTRACTME'), 'extract with an open edit: source ' + srcText + ' / extracted ' + exText);
   await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
   await t.idle(300);
+  // Extract while the text click is still loading (1.5 s): the copy gets what was typed too
+  await t.eval(() => window.__ls.goToPage(7));
+  await t.idle(300);
+  await t.tool('text');
+  await t.eval(() => (window.__ls.textDelay = 1500));
+  const c7 = await t.pt(6, 120, 704 - 3 * 14.5 + 3);
+  await t.win.mouse.click(c7.x, c7.y);
+  await t.win.keyboard.type('QQZ', { delay: 15 });
+  await t.eval(() => { window.__clickThumb(6); return window.__ls.run('extractPages'); });
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc.pages.length === 1 && window.__ls.views.get(window.__ls.current)?.paintedAt, null, { timeout: 20000 });
+  await t.idle();
+  await t.eval(() => (window.__ls.textDelay = 0));
+  const ex2 = { copy: await textOf(1, 0), orig: await textOf(0, 6) };
+  assert(ex2.copy.includes('QQZ') && ex2.orig.includes('QQZ'), 'extract while text loads: ' + JSON.stringify(ex2));
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(300);
   await typeInto(4, 'ROTATEME');
   await t.eval(() => { window.__clickThumb(4); });
   await t.eval(() => window.__ls.run('rotatePage'));

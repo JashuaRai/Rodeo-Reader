@@ -1411,12 +1411,16 @@ function save(as) {
   });
 }
 let textPending = null; // the page a text click is loading (pinned, see isPinned)
+let textLoad = null; // that click's promise: page actions wait for it (textSettled)
 async function textToolDown(e, hit, opts) {
   startTypeAhead();
   textPending = hit.page;
+  const run = withTabLock(() => textToolDownNow(e, hit, opts));
+  textLoad = run;
   try {
-    return await withTabLock(() => textToolDownNow(e, hit, opts));
+    return await run;
   } finally {
+    if (textLoad === run) textLoad = null;
     if (textPending === hit.page) textPending = null;
     endTypeAhead();
     refreshPins();
@@ -2968,19 +2972,24 @@ async function insertImageFileNow() {
 // ---------- pages ----------
 // Page edits go through the edit queue like every other edit, so each is its
 // own Undo step. By the time one runs, its page may be gone (undone, other tab).
-// Page actions finish an open text edit first, so what they copy or move is
-// the edited page (its own undo step, before the action's).
+// Page actions first wait for a text click that is still loading (what was
+// typed meanwhile goes into its editor), then finish the open text edit, so
+// what they copy or move is the edited page (its own undo step, before the
+// action's). The pages are rechecked after the wait.
 const finishEdit = () => editor.isOpen && commitText();
-const pageOp = (fn) => (page, ...a) => mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)));
+const textSettled = async () => {
+  while (textLoad) await textLoad.catch(() => {});
+};
+const pageOp = (fn) => async (page, ...a) => (await textSettled(), mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a))));
 // the same for a list of pages: the ones still in the document, in document order
-const pagesOp = (fn) => (pages, ...a) =>
-  mutate(() => {
+const pagesOp = (fn) => async (pages, ...a) =>
+  (await textSettled(), mutate(() => {
     finishEdit();
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
     return live.length && fn(live, ...a);
-  });
+  }));
 const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
   for (const page of pages) {
@@ -3030,8 +3039,8 @@ const movePage = pageOp((page, dir) => {
   refreshAll();
 });
 // move `pages` (in document order) in front of `before` (null: to the end)
-const movePagesTo = (pages, before) =>
-  mutate(() => {
+const movePagesTo = async (pages, before) =>
+  (await textSettled(), mutate(() => {
     finishEdit();
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
@@ -3043,7 +3052,7 @@ const movePagesTo = (pages, before) =>
     app.history.push();
     app.doc.pages = next;
     refreshAll();
-  });
+  }));
 app.movePagesTo = movePagesTo;
 const insertBlank = pageOp((ref) => {
   app.history.push();
@@ -3076,6 +3085,7 @@ function copyPage(p) {
 }
 // Extract pages to a new tab (an unsaved PDF; the original is unchanged).
 async function extractPages(pages) {
+  await textSettled();
   await mutate(finishEdit);
   const doc = app.doc;
   const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
@@ -3101,6 +3111,7 @@ async function extractPages(pages) {
 async function addPagesFromFileNow(after = app.current) {
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
+  await textSettled();
   const doc = app.doc, added = [];
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
