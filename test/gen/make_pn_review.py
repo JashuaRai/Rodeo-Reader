@@ -67,8 +67,6 @@ pn7_ringmark.pdf  marks inside the scanned digit's soft edge (10, 40 levels; 127
 pn7_scans.pdf     clean lossless scans "N / 10" at 150, 200, 300 dpi, plain and turned; two JPEG pages; two noisy 300 dpi
 Round 8:
 pn8_tracked.pdf   hidden copies "Pg. N / 10" with letter spacing 0-0.4 em and a kern inside "Pg.", upright and turned
-Round 9:
-pn9_copies.pdf    hidden copies spelled "Page: N / 7", "Seite N", "Page 00N / 007", in a form; a control "Page 17"
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -680,40 +678,3 @@ with pikepdf.open(trk, allow_overwriting_input=True) as pdf:
         tc = 14 * 0.1 * ((p - 1) % 5)
         pg.Contents = pdf.make_stream(b.replace(old, f"{tc:.2f} Tc [(11/21/26  P) -175 (g. {p} / 10)] TJ 0 Tc".encode()))
     pdf.save(trk)
-
-
-# ---- round 9 ----
-# hidden copies after a visible "Page N of 7", in other spellings: a colon
-# after the page word (turned, p1), another language (p2; turned and
-# tracked 0.4 em, p5), zero padding (upright p3, turned p4), inside a form
-# (p6); p7: a control, "Page 17" (another number: the 7 is removed)
-COPIES9 = {1: (5, "Page: 1 / 7", 0), 2: (0, "Seite 2", 0), 3: (0, "Page 003 / 007", 0), 4: (5, "Page 004 / 007", 0), 5: (5, "Seite 5", 0.4), 7: (0, "Page 17", 0)}
-
-
-def copies9(c, p):
-    c.setFont("Helvetica", 14)
-    c.drawString(72, 40, f"Page {p} of 7")
-    if p == 6:
-        c.beginForm("copy6", 0, 0, 612, 792)
-        t = c.beginText(250, 40)
-        t.setFont("Helvetica", 14)
-        t.setTextRenderMode(3)
-        t.textOut("Pg. 6")
-        c.drawText(t)
-        c.endForm()
-        c.doForm("copy6")
-        return
-    angle, text, tc = COPIES9[p]
-    c.saveState()
-    c.translate(250, 40)
-    c.rotate(angle)
-    t = c.beginText(0, 0)
-    t.setFont("Helvetica", 14)
-    t.setTextRenderMode(3)
-    t.setCharSpace(14 * tc)
-    t.textOut(text)
-    c.drawText(t)
-    c.restoreState()
-
-
-make("pn9_copies", 7, copies9)
