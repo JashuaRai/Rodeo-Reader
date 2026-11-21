@@ -39,6 +39,20 @@ pn4_scannear.pdf  3 scans "Page N of 3" with a short underline 2 px under it
 pn4_pale.pdf      3 scans "Page N of 3", a pale gray rule just above, and an
                   invisible OCR layer 2 pt left of the print
 pn4_shifted.pdf   3 scans "Page N of 3" with the invisible OCR text 120 pt right
+Round 5:
+pn5_blackstamp.pdf / pn5_bluestamp.pdf  a detached black (or muted blue) mark
+                  beside the scanned digit
+pn5_darkocr.pdf   a black rule just above the scanned number, touching a digit
+pn5_faintrule.pdf a pale gray rule just under the scanned number
+pn5_clean.pdf     a scanned number standing alone (removable)
+pn5_partly.pdf    hidden "Page N of 3" over the print and a lowercase hidden
+                  copy "page N of 3" 120 pt right
+pn5_lookharder.pdf a scanned number with a tiny vector "X" turned 4 degrees over its P
+pn5_deepform.pdf  "Page N of 3" six forms deep
+pn5_split.pdf     "Page N of 3" in one text operator split across two content streams
+pn5_tight.pdf     vector "Page N of 3" with a rule just under it (the "g" reaches it); pn5_tight_ref.pdf the same without the number
+pn5_tilt_ref.pdf  pn3_tilt without its "Page: N of 6"
+pn5_inline.pdf    "Page N of 3", then inline image data 4 bytes short (Save leaves the text)
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -287,7 +301,147 @@ def r4scan(name, draw, layer_x=None, dx=0):
     make(name, 3, page)
 
 
-r4scan("pn4_hiddenstamp", lambda d, p: d.rectangle((790, 2259, 796, 2264), fill="darkred"), layer_x=216)
+r4scan("pn4_hiddenstamp", lambda d, p: d.rectangle((799, 2259, 805, 2264), fill="darkred"), layer_x=216)
 r4scan("pn4_scannear", lambda d, p: d.line((648, 2267, 906, 2267), fill="black", width=2))
 r4scan("pn4_pale", lambda d, p: d.line((655, 2240, 908, 2240), fill=(205, 205, 205), width=3), layer_x=216, dx=2)
 r4scan("pn4_shifted", lambda d, p: None, layer_x=336)
+
+
+# ---- round 5 ----
+def r5scan(name, draw, layer=None):
+    def page(c, p):
+        im = Image.new("RGB", (1836, 2376), "white")
+        d = ImageDraw.Draw(im)
+        if name == "pn5_darkocr":
+            d.line((655, 2240, 908, 2240), fill="black", width=3)
+        d.text(((216 + (2 if name == "pn5_darkocr" else 0)) * 3, 2226), f"Page {p} of 3", font=FONT48, fill="black")
+        draw(d, p)
+        c.drawImage(ImageReader(im), 0, 0, 612, 792)
+        if layer:
+            layer(c, p)
+    make(name, 3, page)
+
+
+def hidden(x, text):
+    def put(c, p):
+        t = c.beginText(x, 39)
+        t.setFont("Helvetica", 16)
+        t.setTextRenderMode(3)
+        t.textOut(text(p))
+        c.drawText(t)
+    return put
+
+
+r5scan("pn5_blackstamp", lambda d, p: d.rectangle((799, 2259, 805, 2264), fill="black"), hidden(216, lambda p: f"Page {p} of 3"))
+r5scan("pn5_bluestamp", lambda d, p: d.rectangle((799, 2259, 805, 2264), fill="#1b2742"), hidden(216, lambda p: f"Page {p} of 3"))
+r5scan("pn5_darkocr", lambda d, p: None, hidden(216, lambda p: f"Page {p} of 3"))
+r5scan("pn5_faintrule", lambda d, p: d.line((640, 2266, 909, 2266), fill="#bdbdbd", width=3), hidden(216, lambda p: f"Page {p} of 3"))
+r5scan("pn5_clean", lambda d, p: None)
+
+
+def partly(c, p):
+    hidden(216, lambda q: f"Page {q} of 3")(c, p)
+    hidden(336, lambda q: f"page {q} of 3")(c, p)
+
+
+r5scan("pn5_partly", lambda d, p: None, partly)
+
+
+def xover(c, p):
+    c.setFont("Helvetica", 3)
+    c.saveState()
+    c.translate(217.8, 39.6)
+    c.rotate(4)
+    c.drawString(0, 0, "X")
+    c.restoreState()
+
+
+r5scan("pn5_lookharder", lambda d, p: None, xover)
+
+
+def deepform(c, p):
+    inner = f"F{p}X0"
+    c.beginForm(inner, 0, 0, 612, 792)
+    c.setFont("Helvetica", 14)
+    c.drawString(242, 40, f"Page {p} of 3")
+    c.endForm()
+    for k in range(5):
+        outer = f"F{p}X{k + 1}"
+        c.beginForm(outer, 0, 0, 612, 792)
+        c.doForm(inner)
+        c.endForm()
+        inner = outer
+    c.doForm(inner)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 400, "Synthetic body record")
+
+
+make("pn5_deepform", 3, deepform)
+
+
+def splitpage(c, p):
+    c.setFont("Helvetica", 14)
+    c.drawString(242, 40, f"Page {p} of 3")
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 400, "Synthetic body record")
+
+
+raw = make("pn5_split", 3, splitpage)
+with pikepdf.open(raw, allow_overwriting_input=True) as pdf:
+    for page in pdf.pages:
+        b = page.Contents.read_bytes()
+        i = b.index(b" of 3)")
+        page.Contents = pikepdf.Array([pdf.make_stream(b[:i]), pdf.make_stream(b[i:])])
+    pdf.save(raw)
+
+
+# vector patches: a rule just under a vector number ("g" reaching it), and the
+# turned footer of pn3_tilt; each with a reference drawn without the number
+def tight(number):
+    def page(c, p):
+        body(c, p)
+        if number:
+            c.setFont("Helvetica", 12)
+            c.drawString(270, 48, f"Page {p} of 3")
+        c.setLineWidth(0.8)
+        c.line(216, 44.6, 396, 44.6)
+        c.setFont("Helvetica", 9)
+        c.drawString(290, 34, "MED")
+    return page
+
+
+make("pn5_tight", 3, tight(True))
+make("pn5_tight_ref", 3, tight(False))
+
+
+def tiltref(c, p):
+    body(c, p)
+    c.saveState()
+    c.translate(205, 48)
+    if p == 4:
+        c.rotate(9)
+    t = c.beginText(0, 0)
+    t.setFont("Helvetica", 10)
+    t.textOut("DOSE 5MG    ")
+    c.drawText(t)
+    c.restoreState()
+
+
+make("pn5_tilt_ref", 6, tiltref)
+
+
+# "Page N of 3" followed by inline image data cut 4 bytes short: Save can't
+# read the page's content to its end, so it leaves the page's text as it was
+def inlinepage(c, p):
+    c.setFont("Helvetica", 14)
+    c.drawString(72, 400, "Synthetic body record")
+    c.drawString(270, 40, f"Page {p} of 3")
+
+
+inl = make("pn5_inline", 3, inlinepage)
+with pikepdf.open(inl, allow_overwriting_input=True) as pdf:
+    for page in pdf.pages:
+        b = page.Contents.read_bytes()
+        img = b"q 20 0 0 20 23 23 cm BI /W 20 /H 20 /BPC 8 /CS /G ID " + bytes([128]) * 396 + b" EI\nQ\n"
+        page.Contents = pdf.make_stream(b + b"\n" + img)
+    pdf.save(inl)

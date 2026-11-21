@@ -1,7 +1,6 @@
-// Scans: the fill takes only ink connected to the number's own strokes
-// inside its box. A number a ruled line runs into is refused (unselectable,
-// counted), and the line stays; a bar 6 px under a number stays pixel for
-// pixel. The preview is the exact fill mask. And the search is a background
+// Scans: a number is removed only when it stands alone. A number a ruled
+// line runs into, or with a bar 6 px under it, is refused (unselectable,
+// counted), and the line and the bar stay pixel for pixel. The preview is the exact fill mask. And the search is a background
 // job: Stop keeps what was found so far, and the dialog stays usable.
 import { execFileSync } from 'node:child_process';
 import { py } from '../pdfcheck.mjs';
@@ -48,8 +47,10 @@ export default async ({ launch, OUT }) => {
   const s = found.find((x) => x.items.length === 3);
   assert(s?.sure, 'the "Page N" series: ' + JSON.stringify(found));
   const [p1, p2, p3] = s.items;
-  assert(p1.exact && p3.exact && p1.mask && p3.mask, 'pages 1 and 3 removable, with a fill mask');
-  assert(!p2.exact && /other marks are inside the number's area/.test(p2.why), 'page 2 (a line runs into the number) must be refused: ' + JSON.stringify(p2));
+  assert(p1.exact && p1.mask, 'page 1 removable, with a fill mask');
+  assert(!p2.exact && /other marks are next to the number/.test(p2.why), 'page 2 (a line runs into the number) must be refused: ' + JSON.stringify(p2));
+  // (a bar 6 px under the number is other ink next to it: refused too)
+  assert(!p3.exact && /other marks are next to the number/.test(p3.why), 'page 3 (a bar just under the number) must be refused: ' + JSON.stringify(p3));
   // the line on page 2 (running down from the number) and the bar under page 3's
   const [x, y, w, h] = p2.box, [x3, y3, w3, h3] = p3.box;
   const line = { x: x + w - 8, y: y + h + 3, w: 8, h: 22 };
@@ -57,7 +58,7 @@ export default async ({ launch, OUT }) => {
   const before = { line: await pixels(t, 1, line), mark: await pixels(t, 2, mark), n1: await dark(t, 0, { x: p1.box[0], y: p1.box[1], w: p1.box[2], h: p1.box[3] }) };
   const r = await t.eval(async () => window.__ls.features.pagenumbers.remove(window.__items.filter((c) => c.exact && c.plan)));
   await t.idle();
-  assert(r.removed === 2, 'removed: ' + JSON.stringify(r));
+  assert(r.removed === 1, 'removed: ' + JSON.stringify(r));
   const after = { line: await pixels(t, 1, line), mark: await pixels(t, 2, mark), n1: await dark(t, 0, { x: p1.box[0], y: p1.box[1], w: p1.box[2], h: p1.box[3] }) };
   assert(before.n1 > 30 && after.n1 === 0, `page 1 number not erased: ${before.n1} -> ${after.n1}`);
   // the saved page, drawn by Poppler: the number's box is clean there too (no
@@ -72,7 +73,7 @@ im=Image.open(sys.argv[1]).convert('L');x,y,w,h=[int(float(v)) for v in sys.argv
 print(json.dumps(sum(1 for i in range(x-4,x+w+4) for j in range(y-4,y+h+4) if im.getpixel((i,j))<140)))`, png + '.png', String(bx * k), String(by * k), String(bw * k), String(bh * k));
   assert(poppler === 0, `Poppler still draws ${poppler} dark pixels where the number was`);
   assert(before.line === after.line, 'the ruled line on page 2 changed');
-  assert(await t.eval(() => !window.__ls.doc.pages[1].layers.length), 'page 2 got a patch');
+  assert(await t.eval(() => !window.__ls.doc.pages[1].layers.length && !window.__ls.doc.pages[2].layers.length), 'page 2 or 3 got a patch');
   if (before.mark !== after.mark) {
     const a = before.mark.split(','), b = after.mark.split(','), W = Math.round(mark.w * 150 / 72);
     const rows = new Map();

@@ -7,9 +7,11 @@
 // Scans: only ink connected to the number's own strokes inside its box is
 // filled; a number whose strokes run into other marks is refused.
 import { renderWithout, textOpBoxes } from '../pdfengine.js';
-import { hiddenGlyphs } from '../exporter.js';
+import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT, contentOps } from '../exporter.js';
+import { loadShared } from '../pdfsource.js';
+import { PDFArray, PDFStream, decodePDFRawStream } from '../../vendor/pdf-lib.mjs';
 import { areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
-import { makeCanvas, ctxOf, otsu, dilate, fillHole } from '../raster.js';
+import { makeCanvas, ctxOf, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -47,84 +49,151 @@ export function vectorPlan(page, c, all) {
   return { kind: 'vector', u, s, skip };
 }
 
-// Plan for scanned ink (OCR lines, or invisible OCR text over a scan):
-// { kind: 'raster', u, px, s, fill (mask, w*h), preview (canvas) }
-// or { why }.
+// Plan for scanned ink (OCR lines, or invisible OCR text over a scan). A
+// scanned number is removed only when it stands alone: in the zone around its
+// confirmed print box (grown by half the text height), every piece of ink, at
+// any colour or faintness (more than 8 levels off the paper, or 4 times the
+// paper's own noise if that is more), must lie inside the box (grown by a
+// fifth of the height) with at least 80% of it inside the recognizer's
+// character boxes; any other ink there (a rule, a border, a stamp, a mark,
+// other text) and the number is left alone. The fill is exactly those pieces
+// grown by 2 px, which can touch nothing else since the zone is otherwise
+// clean. { kind: 'raster', u, px, s, fill (mask, w*h), preview } or { why }.
+// Glyphs are told apart at a core level (half the zone's strongest contrast)
+// and counted per character box (one piece per character); at the low level
+// each piece of ink must hold a glyph's core and stay in the number's box.
+// ponytail: specks (6 px, or a tenth of the text height across; fainter than half the core level) are scanner
+// noise, not marks: ignored (filled only inside the number's box)
 export async function rasterPlan(page, c) {
+  if (!c.chars?.length) return { why: "the recognizer didn't place each character" };
   await rasterInfo(page);
   const s = page.workScale;
-  const h0 = c.h;
-  const { px, u } = snap(page, { x: c.x - h0, y: c.y - h0, w: c.w + 2 * h0, h: c.h + 2 * h0 }, s);
+  const th = c.h, ring = 0.3 * th;
+  const zoneU = { x: c.x - th / 2, y: c.y - th / 2, w: c.w + th, h: c.h + th };
+  const { px, u } = snap(page, { x: zoneU.x - ring, y: zoneU.y - ring, w: zoneU.w + 2 * ring, h: zoneU.h + 2 * ring }, s);
   const region = await areaRegion(page, u, s);
   const img = ctxOf(region).getImageData(0, 0, region.width, region.height);
   const { width: w, height: h, data: d } = img;
-  const luma = (i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-  // the box (OCR boxes can clip a stroke: a little past it); the number's own
-  // strokes may reach a fifth of its height past that, no further, or they
-  // touch something else (measured on Bensonhurst: every refusal was the
-  // number's own strokes 1 to 9 pt past a too-tight box)
-  const m = Math.max(2, Math.round(0.12 * h0 * s)), tol = Math.max(1, Math.round(0.2 * h0 * s));
-  const bx0 = clamp(Math.round(c.x * s - px.x) - m, 0, w), bx1 = clamp(Math.round((c.x + c.w) * s - px.x) + m, 0, w);
-  const by0 = clamp(Math.round(c.y * s - px.y) - m, 0, h), by1 = clamp(Math.round((c.y + c.h) * s - px.y) + m, 0, h);
-  const hist = new Uint32Array(256);
-  let tot = 0;
-  for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) hist[Math.round(luma(y * w + x))]++, tot++;
-  if (!tot) return { why: 'no ink' };
-  let lo = 255, hi = 0;
-  for (let i = 0; i < 256; i++) if (hist[i]) (lo = Math.min(lo, i)), (hi = i);
-  if (hi - lo < 60) return { why: 'no ink' };
-  const thr = otsu(hist, tot);
-  const ink = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) if (luma(i) <= thr) ink[i] = 1;
-  // The ink in its box, as connected (8 ways) pieces. Every piece must be the
-  // number's own: wholly inside the box (a stroke may reach a fifth of its
-  // height past it), the colour of its ink (a red mark beside black digits
-  // isn't), and not a long thin run (an underline or rule). Anything else in
-  // the box and the number is left alone: refusing is safe, erasing a
-  // neighbour never is.
-  const mask = new Uint8ClampedArray(w * h), stack = [], pieces = [];
-  const ox0 = bx0 - tol, ox1 = bx1 + tol, oy0 = by0 - tol, oy1 = by1 + tol;
-  for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
-    const i = y * w + x;
-    if (!ink[i] || mask[i]) continue;
-    const pc = { n: 0, x0: w, x1: 0, y0: h, y1: 0, out: false };
-    mask[i] = 255;
-    stack.push(i);
+  const rect = (r, grow = 0) => [clamp(Math.floor((r.x - grow) * s - px.x), 0, w), clamp(Math.ceil((r.x + r.w + grow) * s - px.x), 0, w), clamp(Math.floor((r.y - grow) * s - px.y), 0, h), clamp(Math.ceil((r.y + r.h + grow) * s - px.y), 0, h)];
+  const Z = rect(zoneU), B = rect(c, 0.2 * th), C = c.chars.map((r) => rect(r));
+  // characters sharing one box (the recognizer places letters within a word
+  // by the word's box) are pooled: how many separate pieces of ink each box
+  // may hold (one per character; two for those drawn in two: i j : ; % ! ? = ")
+  const pool = new Map();
+  c.chars.forEach((ch, k) => {
+    const key = C[k].join();
+    const p = pool.get(key) || pool.set(key, { r: C[k], allowed: 0, have: 0 }).get(key);
+    p.allowed += /[ij:;%!?="]/.test(ch.text || '') ? 2 : /\S/.test(ch.text || 'x') ? 1 : 0;
+  });
+  const inR = (r, x, y) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3];
+  // the paper: the ring between the zone and the region's edge
+  const ringPx = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) ringPx.push(y * w + x);
+  if (ringPx.length < 20) return { why: 'other marks are next to the number' };
+  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+  const paper = [0, 1, 2].map((k) => med(ringPx.map((i) => d[i * 4 + k])));
+  const dev = (i) => Math.max(Math.abs(d[i * 4] - paper[0]), Math.abs(d[i * 4 + 1] - paper[1]), Math.abs(d[i * 4 + 2] - paper[2]));
+  const sigma = 1.4826 * med(ringPx.map(dev));
+  const t = Math.max(8, 4 * sigma);
+  // Glyphs are told apart on their core (more than half the zone's strongest
+  // contrast: anti-aliased halos at the low level would join a digit to a mark
+  // a pixel or two away); every bit of ink at the low level must then lie
+  // within 2 px of a core piece (its halo), or it is a mark of its own
+  let top = 0;
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) top = Math.max(top, dev(y * w + x));
+  if (top <= t) return { why: 'no ink' };
+  const T = Math.max(2 * t, top / 2);
+  const seen = new Uint8Array(w * h), mask = new Uint8ClampedArray(w * h), stack = [];
+  const refuse = { why: 'other marks are next to the number' };
+  let pieces = 0;
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
+    const i0 = y * w + x;
+    if (seen[i0] || dev(i0) <= T) continue;
+    const comp = [];
+    seen[i0] = 1;
+    stack.push(i0);
     while (stack.length) {
-      const j = stack.pop(), jx = j % w, jy = (j - jx) / w;
-      pc.n++;
-      (pc.x0 = Math.min(pc.x0, jx)), (pc.x1 = Math.max(pc.x1, jx)), (pc.y0 = Math.min(pc.y0, jy)), (pc.y1 = Math.max(pc.y1, jy));
-      if (jx < ox0 || jx >= ox1 || jy < oy0 || jy >= oy1 || jx === 0 || jy === 0 || jx === w - 1 || jy === h - 1) pc.out = true;
+      const j = stack.pop();
+      comp.push(j);
+      const jx = j % w, jy = (j - jx) / w;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const qx = jx + dx, qy = jy + dy;
-        if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+        if (!inR(Z, qx, qy)) continue;
         const q = qy * w + qx;
-        if (ink[q] && !mask[q]) (mask[q] = 255), stack.push(q);
+        if (!seen[q] && dev(q) > T) (seen[q] = 1), stack.push(q);
       }
     }
-    pieces.push(pc);
+    let inChars = 0;
+    for (const j of comp) {
+      const jx = j % w, jy = (j - jx) / w;
+      if (!inR(B, jx, jy)) return refuse; // past the number's own box: something else
+      if (C.some((r) => inR(r, jx, jy))) inChars++;
+    }
+    if (inChars < 0.8 * comp.length) return refuse;
+    // the box holding most of it gets it; one piece too many is a mark, not a glyph
+    let best = null, bestN = 0;
+    for (const p of pool.values()) {
+      let n = 0;
+      for (const j of comp) if (inR(p.r, j % w, (j - (j % w)) / w)) n++;
+      if (n > bestN) (best = p), (bestN = n);
+    }
+    if (!best || ++best.have > best.allowed) return refuse;
+    // a piece reaching well into another character's box joins them (a rule
+    // run through the text): not a glyph of its own
+    const g = 0.1 * th * s, own = [best.r[0] - g, best.r[1] + g, best.r[2] - g, best.r[3] + g];
+    let outside = 0;
+    for (const j of comp) if (!inR(own, j % w, (j - (j % w)) / w)) outside++;
+    if (outside > 0.1 * comp.length) return refuse;
+    for (const j of comp) mask[j] = 255;
+    pieces++;
   }
-  if (!pieces.length) return { why: 'no ink' };
-  const other = "other marks are inside the number's area";
-  const crossing = pieces.find((pc) => pc.out);
-  // (how far past the box, in units, the joined ink runs: for the record)
-  if (crossing) return { why: other, reach: { left: (bx0 - crossing.x0) / s, right: (crossing.x1 + 1 - bx1) / s, up: (by0 - crossing.y0) / s, down: (crossing.y1 + 1 - by1) / s, h: h0 } };
-  // colour, pixel by pixel (a mark can touch a digit and join its piece)
-  const chromaAt = (i) => Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) - Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
-  const cs = [];
-  for (let i = 0; i < w * h; i++) if (mask[i]) cs.push(chromaAt(i));
-  cs.sort((a, b) => a - b);
-  const typical = cs[cs.length >> 1], odd = cs.filter((v) => Math.abs(v - typical) > 60).length;
-  // (a few pixels: a mark mostly drawn over by a digit still shows a corner)
-  if (odd > 5) return { why: other };
-  const long = 0.8 * h0 * s;
-  if (pieces.some((pc) => { const pw = pc.x1 - pc.x0 + 1, ph = pc.y1 - pc.y0 + 1; return (pw > long && pw >= 6 * ph) || (ph > long && ph >= 6 * pw); })) return { why: other };
-  // a little wider for the soft edge, never onto other ink or its edge
-  const fill = dilate(mask, w, h, Math.max(2, Math.round(s * 0.8))); // (the anti-aliased edge too)
-  const theirs = new Uint8ClampedArray(w * h);
-  for (let i = 0; i < w * h; i++) if (ink[i] && !mask[i]) theirs[i] = 255;
-  const near = dilate(theirs, w, h, 1);
-  for (let i = 0; i < w * h; i++) if (near[i] && !mask[i]) fill[i] = 0;
+  if (!pieces) return { why: 'no ink' };
+  // a mark of another colour fused to a glyph (a red or muted-blue stamp
+  // touching a digit) is one piece with it: the core's hues must agree (hue
+  // only: each pixel less its own gray level, so dark and light ink compare)
+  // ponytail: a black mark fused to a black glyph passes; that needs a model of the glyph's shape
+  const hue = (i) => { const m = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; return [d[i * 4] - m, d[i * 4 + 1] - m, d[i * 4 + 2] - m]; };
+  const core = [];
+  for (let i = 0; i < w * h; i++) if (mask[i]) core.push(hue(i));
+  const typ = [0, 1, 2].map((k) => core.map((v) => v[k]).sort((a, b) => a - b)[core.length >> 1]);
+  if (core.filter((v) => Math.max(...v.map((x, k) => Math.abs(x - typ[k]))) > 14).length > 5) return refuse;
+  // all ink at the low level, piece by piece: a piece holding a glyph's core
+  // is that glyph with its soft edge (it must stay in the number's box, and
+  // is filled); a piece with no core is a mark of its own, unless it is a
+  // speck of scanner noise (a tenth of the text height across at most, fainter
+  // than half the core level)
+  const low = new Uint8ClampedArray(w * h), seen2 = new Uint8Array(w * h), speck = Math.max(6, (0.1 * th * s) ** 2);
+  // (a glyph's soft edge reaches a tenth of the text height from its core at
+  // most, but for a speck's worth of pixels: more ink further out, joined to
+  // it, is a pale rule or border)
+  const edge = dilate(mask, w, h, Math.max(2, Math.round(0.1 * th * s)));
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
+    const i0 = y * w + x;
+    if (seen2[i0] || dev(i0) <= t) continue;
+    const comp = [];
+    let glyph = false, peak = 0;
+    seen2[i0] = 1;
+    stack.push(i0);
+    while (stack.length) {
+      const j = stack.pop();
+      comp.push(j);
+      glyph ||= mask[j] > 0;
+      peak = Math.max(peak, dev(j));
+      const jx = j % w, jy = (j - jx) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = jx + dx, qy = jy + dy;
+        if (!inR(Z, qx, qy)) continue;
+        const q = qy * w + qx;
+        if (!seen2[q] && dev(q) > t) (seen2[q] = 1), stack.push(q);
+      }
+    }
+    const inside = comp.every((j) => inR(B, j % w, (j - (j % w)) / w));
+    if (glyph && (!inside || comp.filter((j) => !edge[j]).length > speck)) return refuse; // a faint rule or border joined to it
+    if (!glyph && (comp.length > speck || peak >= T / 2)) return refuse;
+    if (glyph || inside) for (const j of comp) low[j] = 255;
+  }
+  const fill = dilate(low, w, h, 2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
   const preview = makeCanvas(w, h);
   const pi = ctxOf(preview).createImageData(w, h);
   for (let i = 0; i < w * h; i++) if (fill[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
@@ -145,11 +214,21 @@ export async function patchFor(page, plan) {
     const clean = await renderWithout(page, { scale: plan.s, rect: plan.u, skip: plan.skip });
     const orig = await renderWithout(page, { scale: plan.s, rect: plan.u, skip: new Set() });
     if (!differs(orig, clean)) return null; // its glyphs weren't painted after all
-    const g = ctxOf(clean);
+    // only where the glyphs had ink (grown 2 px for their soft edges): around
+    // them the page's own artwork shows through as drawn (a rule under the
+    // number keeps its thickness, a neighbouring letter isn't repainted)
+    const g = ctxOf(clean), W = clean.width, H = clean.height;
+    const da = ctxOf(orig).getImageData(0, 0, W, H).data, db = g.getImageData(0, 0, W, H).data;
+    const ink = new Uint8ClampedArray(W * H);
+    for (let i = 0; i < W * H; i++) if (Math.abs(da[i * 4] - db[i * 4]) + Math.abs(da[i * 4 + 1] - db[i * 4 + 1]) + Math.abs(da[i * 4 + 2] - db[i * 4 + 2]) > 6) ink[i] = 255;
+    const keep = dilate(ink, W, H, 2);
     g.save();
     g.translate(-plan.u.x * plan.s, -plan.u.y * plan.s);
     drawLayers(g, page, plan.s);
     g.restore();
+    const img = g.getImageData(0, 0, W, H);
+    for (let i = 0; i < W * H; i++) if (keep[i] <= 4) img.data[i * 4 + 3] = 0;
+    g.putImageData(img, 0, 0);
     return { kind: 'patch', id: uid(), ...plan.u, canvas: clean };
   }
   const region = await areaRegion(page, plan.u, plan.s);
@@ -175,6 +254,7 @@ export async function removeCandidates(ctx, doc, cands, { onProgress } = {}) {
   const byPage = new Map();
   for (const c of cands) (byPage.get(c.pg) || byPage.set(c.pg, []).get(c.pg)).push(c);
   const r = { removed: 0, textStays: 0, changed: 0, refused: 0, pages: 0 };
+  const shared = new Map(); // source key -> its pdf-lib document (read once)
   await ctx.mutate(async () => {
     // (owned by `doc`: it runs against that document even behind another tab)
     ctx.history().push();
@@ -199,16 +279,24 @@ export async function removeCandidates(ctx, doc, cands, { onProgress } = {}) {
         }
         if (!done.length) continue;
         // Save's answer, glyph by glyph
-        const answer = page.source.type === 'pdf' ? await saveDrops(page) : () => true;
+        const answer = page.source.type === 'pdf' ? await saveDrops(page) : Object.assign(() => true, { others: () => false });
+        // only the numbers' own glyphs and their copies may go; text that lies
+        // over a pixel find without spelling it (c.over) is someone else's
         const mine = new Set(done.flatMap((c) => [...(c.glyphs || []), ...(c.copies || [])]).map((g) => `${g.op}:${g.j}`));
         if (answer.others(mine)) {
           page.layers = before;
           r.refused += done.length;
           continue;
         }
+        // what Save drops it may still be unable to take out of the file (a
+        // form nested too deep, an operator split between streams): Save says
+        // so; a page where it might is saved alone, as a trial, and asked
+        // ponytail: per page, so every number on such a page counts as staying; per glyph if pages with several numbers there matter
+        const ownKeys = new Set(done.flatMap((c) => c.glyphs || []).map((g) => `${g.op}:${g.j}`));
+        const stuck = page.source.type === 'pdf' && (answer.deep(ownKeys) || ((answer.inForm(ownKeys) || (await splitContent(doc, page, shared))) && (await leftInText(doc, page)) > 0));
         for (const c of done) {
-          const text = [...(c.glyphs || []), ...(c.copies || [])].filter((g) => g.ch && !/^\s+$/.test(g.ch));
-          if (text.every((g) => answer(g))) r.removed++;
+          const text = [...(c.glyphs || []), ...(c.copies || []), ...(c.over || [])].filter((g) => g.ch && !/^\s+$/.test(g.ch));
+          if (!stuck && text.every((g) => answer(g))) r.removed++;
           else r.textStays++;
         }
         r.pages++;
@@ -245,7 +333,44 @@ async function saveDrops(page) {
     }
     return false;
   };
+  // whether any of these glyphs Save drops sits in a form, or in one nested
+  // deeper than Save rewrites
+  const dropped = (keys, f) => boxes.some((b) => f(b) && (b.glyph || []).filter(Boolean).some((_, j) => keys.has(`${b.op}:${j}`) && answer({ op: b.op, j })));
+  answer.inForm = (keys) => dropped(keys, (b) => b.form >= 0);
+  answer.deep = (keys) => dropped(keys, (b) => b.ord < 0);
   return answer;
+}
+
+// whether Save may be unable to rewrite a page's own content: it comes in
+// more than one stream (an operator may be split between them), or holds
+// image data Save can't read to its end (contentOps, Save's own reader)
+async function splitContent(doc, page, shared) {
+  const key = page.source.key;
+  if (!shared.has(key)) shared.set(key, loadShared(doc.sources.find((x) => x.key === key).bytes).catch(() => null));
+  const pdf = await shared.get(key);
+  const pg = pdf?.getPages()[page.index];
+  if (!pg) return true;
+  const c = pg.node.Contents();
+  if (c instanceof PDFArray && c.size() > 1) return true;
+  try {
+    const st = c instanceof PDFArray ? pdf.context.lookup(c.get(0)) : c;
+    if (!(st instanceof PDFStream)) return false;
+    let txt = '';
+    for (const b of decodePDFRawStream(st).decode()) txt += String.fromCharCode(b);
+    return contentOps(txt).unreadable != null;
+  } catch {
+    return true;
+  }
+}
+
+// How many erased characters a save of `page` (alone, as it is now) leaves in
+// its text: Save's own count (Infinity if it leaves the page's text as it was)
+async function leftInText(doc, page) {
+  const warnings = [];
+  await exportPdf(Object.create(doc, { pages: { value: [page] } }), { warnings });
+  if (warnings.some((w) => /original text was left unchanged|saved as (a picture|pictures)|left out of/.test(w))) return Infinity;
+  const m = warnings.map((w) => LEFT_IN_TEXT.exec(w)).find(Boolean);
+  return m ? +m[1] : 0;
 }
 // the TJ element of an op's j-th glyph
 function glyphElement(b, j) {

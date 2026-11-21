@@ -1,8 +1,7 @@
 // What Remove reports is what the saved file holds.
 // - A stale OCR layer 12 pt left of the printed "Page N of 3", over a
-//   separate black mark: the fill starts from the confirmed print only, the
-//   mark keeps every dark pixel, and the hidden text Save can't drop (its
-//   glyphs over the mark) is counted as still present, not removed.
+//   separate black mark next to the print: the number doesn't stand alone,
+//   so it is refused; mark, print and saved text unchanged.
 // - A footer turned 9 degrees, found only by "Look harder" (pixel OCR): it is
 //   mapped to the PDF glyphs under it and removed from the text too, or
 //   reported as still present.
@@ -34,13 +33,17 @@ async function tickAndRemove(t, re, harder = false) {
   await t.eval(() => window.__ls.pnReview.done());
   const items = await t.eval(() => window.__ls.pnReview.series.flatMap((s) => s.items.map((c) => ({ page: window.__ls.doc.pages.indexOf(c.pg) + 1, text: c.text, src: c.src, exact: c.exact, why: c.why, stays: !!c.plan?.textStays }))));
   console.log(JSON.stringify(items));
-  await t.win.click('#modal-root .modal-actions .btn.primary');
+  const enabled = await t.eval(() => !document.querySelector('#modal-root .modal-actions .btn.primary').disabled);
+  if (enabled) await t.win.click('#modal-root .modal-actions .btn.primary');
+  else await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
   await t.idle();
-  return { items, r: await t.eval(() => window.__ls.pnLastRemove) };
+  return { items, r: enabled ? await t.eval(() => window.__ls.pnLastRemove) : null };
 }
 
 export default async ({ launch, OUT }) => {
-  // the stale OCR layer beside a mark
+  // the stale OCR layer beside a mark: the mark lies within the printed
+  // number's zone, so the number doesn't stand alone and is refused; the
+  // mark, the print and the saved text stay exactly as they were
   let t = await launch('test/fixtures/pn3_ocrmark.pdf');
   const mark = { x: 215.5, y: 747, w: 5, h: 5 }, print = { x: 226, y: 740, w: 75, h: 18 };
   const before = await Promise.all([0, 1, 2].map((i) => dark(t, i, mark)));
@@ -48,15 +51,12 @@ export default async ({ launch, OUT }) => {
   let { items, r } = await tickAndRemove(t, /Page 1 of 3/);
   const after = await Promise.all([0, 1, 2].map((i) => dark(t, i, mark)));
   console.log('mark dark px', before, '->', after, 'print', printBefore, '->', await dark(t, 0, print), r);
+  assert(items.length === 3 && items.every((c) => !c.exact && /other marks are next to the number|printed text here doesn't match/.test(c.why)) && r === null, 'ocrmark: not refused: ' + JSON.stringify(items));
   assert(before.every((n) => n > 40) && after.join() === before.join(), 'the separate mark lost ink: ' + before + ' -> ' + after);
-  assert(printBefore > 200 && (await dark(t, 0, print)) < 5, 'the printed number was not erased');
+  assert(printBefore > 200 && (await dark(t, 0, print)) === printBefore, 'the printed number changed');
   let out = OUT + 'p205_ocrmark.pdf';
   await t.save(out);
-  // (these scans carry no other text: any text left on a page is the number's,
-  // here the "P" whose hidden glyph lies over the mark)
-  let pages = pdftext(out).split('\f');
-  let gone = [1, 2, 3].filter((p) => !pages[p - 1].trim()).length;
-  assert(r.removed + r.textStays === 3 && r.removed === gone, `reported ${JSON.stringify(r)} but ${gone} numbers are wholly gone from the saved text`);
+  assert(pdftext(out) === pdftext('test/fixtures/pn3_ocrmark.pdf'), 'ocrmark: the saved text changed');
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
 
@@ -72,7 +72,7 @@ export default async ({ launch, OUT }) => {
   const raw = (f) => execFileSync('pdftotext', ['-raw', f, '-']).toString().split('\f').map((x) => x.replace(/\s+/g, ''));
   const saved = raw(out), orig = raw('test/fixtures/pn3_tilt.pdf');
   const body = orig.map((x, i) => x.replace(`Page:${i + 1}of6`, ''));
-  gone = 0;
+  let gone = 0;
   for (let i = 0; i < 6; i++) {
     assert(saved[i] === body[i] || saved[i] === orig[i], `page ${i + 1}: neither its body text nor the original: ${saved[i]}`);
     if (saved[i] === body[i]) gone++;

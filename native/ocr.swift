@@ -1,5 +1,5 @@
 // lsocr: OCR an image with Apple Vision and print JSON lines + word boxes.
-// Usage: lsocr <image-path>          one image, one JSON result on stdout
+// Usage: lsocr <image-path>          one image, one JSON result on stdout (with character boxes)
 //        lsocr --serve [threads]     persistent helper (see below)
 // Boxes are normalized (0..1) with a TOP-LEFT origin. Vision's .accurate reads
 // sideways and upside-down text by itself (an orientation hint only hurts), so
@@ -9,7 +9,8 @@
 //   {"id":1,"w":2550,"h":3300,"n":8415000}            8-bit gray pixels, row-major; n must be
 //                                                       w * h (sides <= 20000, n <= 100M) or it's refused
 //   {"id":2,"path":"/x/page.png"}                       an image file (n absent)
-//   optional: "fast":true (.fast recognition, no language correction)
+//   optional: "fast":true (.fast recognition, no language correction),
+//             "chars":true (each word's character boxes too, as the one-image mode gives)
 // Replies on stdout, one JSON line each, in completion order:
 //   {"id":1,"width":..,"height":..,"lines":[..],"ms":123}  or  {"id":1,"error":".."}
 // Up to `threads` requests run at once (default: performance cores). EOF on stdin quits.
@@ -17,7 +18,8 @@ import Foundation
 import Vision
 import AppKit
 
-struct Word: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double }
+struct Char: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double }
+struct Word: Codable { let text: String; let x: Double; let y: Double; let w: Double; let h: Double; let chars: [Char]? }
 struct Line: Codable {
     let text: String; let confidence: Float
     let x: Double; let y: Double; let w: Double; let h: Double
@@ -36,7 +38,7 @@ func corners(_ r: CGRect) -> [CGPoint] {
     [CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.minY)]
 }
 
-func recognize(_ cg: CGImage, fast: Bool) throws -> [Line] {
+func recognize(_ cg: CGImage, fast: Bool, chars: Bool = false) throws -> [Line] {
     let req = VNRecognizeTextRequest()
     req.recognitionLevel = fast ? .fast : .accurate
     req.usesLanguageCorrection = !fast
@@ -56,7 +58,21 @@ func recognize(_ cg: CGImage, fast: Bool) throws -> [Line] {
             while end < s.endIndex && !s[end].isWhitespace { end = s.index(after: end) }
             if let box = try? cand.boundingBox(for: idx..<end) {
                 let (x, y, w, h) = boxOf([box.topLeft, box.topRight, box.bottomRight, box.bottomLeft])
-                words.append(Word(text: String(s[idx..<end]), x: x, y: y, w: w, h: h))
+                // (each character's box: Remove Page Numbers erases a scanned number by them)
+                var cs: [Char]? = nil
+                if chars {
+                    cs = []
+                    var c = idx
+                    while c < end {
+                        let n = s.index(after: c)
+                        if let cb = try? cand.boundingBox(for: c..<n) {
+                            let (cx, cy, cw, ch) = boxOf([cb.topLeft, cb.topRight, cb.bottomRight, cb.bottomLeft])
+                            cs!.append(Char(text: String(s[c..<n]), x: cx, y: cy, w: cw, h: ch))
+                        }
+                        c = n
+                    }
+                }
+                words.append(Word(text: String(s[idx..<end]), x: x, y: y, w: w, h: h, chars: cs))
             }
             idx = end
         }
@@ -165,9 +181,9 @@ if args.count > 1 && args[1] == "--serve" {
                 else if let path = hdr["path"] as? String { cg = fileImage(path) }
                 else { cg = nil }
                 guard let img = cg else { reply(["id": id, "error": "cannot read image"]); return }
-                let fast = hdr["fast"] as? Bool ?? false
+                let fast = hdr["fast"] as? Bool ?? false, chars = hdr["chars"] as? Bool ?? false
                 do {
-                    let enc = try JSONEncoder().encode(try recognize(img, fast: fast))
+                    let enc = try JSONEncoder().encode(try recognize(img, fast: fast, chars: chars))
                     reply(["id": id, "width": img.width, "height": img.height, "lines": try JSONSerialization.jsonObject(with: enc),
                            "ms": Int(Date().timeIntervalSince(t0) * 1000)])
                 } catch {
@@ -186,7 +202,7 @@ guard args.count > 1, let cg = fileImage(args[1]) else {
     exit(1)
 }
 do {
-    let data = try JSONEncoder().encode(Result(width: cg.width, height: cg.height, lines: try recognize(cg, fast: false)))
+    let data = try JSONEncoder().encode(Result(width: cg.width, height: cg.height, lines: try recognize(cg, fast: false, chars: true)))
     FileHandle.standardOutput.write(data)
 } catch {
     FileHandle.standardError.write("vision failed: \(error)\n".data(using: .utf8)!)
