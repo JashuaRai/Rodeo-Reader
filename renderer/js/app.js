@@ -859,13 +859,19 @@ function settleCurrent(cur0 = app.current, took = null) {
   const c = jumpPage || (visiblePage(cur0) ? cur0 : null) || (gone && visiblePage(took) ? took : null);
   if (c) app.current = c;
   else {
-    const vr = viewportRect(), p = visibleNearY(vr.top + vr.height / 3);
+    const p = currentFromView();
     if (p) app.current = p;
   }
 }
+// the page a third of the way down among those in view; none in view (on both axes): the
+// current page stays while it is in the document
+const currentFromView = () => {
+  const vr = viewportRect();
+  return visibleNearY(vr.top + vr.height / 3, false) || (app.doc.pages.includes(app.current) ? app.current : pageNearY(vr.top + vr.height / 3));
+};
 // The page a third of the way down, among the pages in the viewport on both axes (the one
 // over that line, else the nearest to it; a tie to the earlier); none across: pageNearY.
-function visibleNearY(y) {
+function visibleNearY(y, orNear = true) {
   const u = app.doc && uiOf(app.doc);
   if (!u?.chunks || !app.doc.pages.length) return null;
   const g = layoutOf(u), pr = pagesEl.getBoundingClientRect(), vr = viewportRect();
@@ -876,7 +882,7 @@ function visibleNearY(y) {
     const d = y < b.top ? b.top - y : y >= b.bottom ? y - b.bottom : 0;
     if (d < bestD) (best = g.pages[k]), (bestD = d);
   }
-  return best || pageNearY(y);
+  return best || (orNear ? pageNearY(y) : null);
 }
 let lastAnchor = null; // where the view was after the last scroll or layout change (a resize restores it)
 const noteAnchor = () => (lastAnchor = captureAnchor());
@@ -1346,10 +1352,15 @@ function scrollToPage(p, smooth = false, at = null) {
       top = g.tops[i] + (c.y - b.top) - viewport.clientHeight / 3;
       const x = viewport.scrollLeft + (c.x - vr.left);
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
-    } else if (Math.min(b.right, vr.right) - Math.max(b.left, vr.left) < Math.min(40, b.width)) {
-      // (less than 40 px of it across the view): centred if it fits, else its near edge in view
+    } else {
+      // across: a page that fits and is cut is centred; a wider one that leaves part of the
+      // view empty shows its nearer edge
       const x0 = viewport.scrollLeft + (b.left - vr.left);
-      left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : b.left >= vr.right ? x0 : x0 + b.width - vr.width;
+      if (b.width <= vr.width) {
+        if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
+      } else if (b.left > vr.left || b.right < vr.right) {
+        left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
+      }
     }
     return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left: Math.max(0, Math.min(left, viewport.scrollWidth - viewport.clientWidth)) };
   };
@@ -1383,7 +1394,10 @@ Object.defineProperty(app, 'current', {
   get: () => currentPage,
   set(p) {
     currentPage = p || null;
-    if (!holdCurrent) noteCurrent();
+    // (whatever route changed it, a click, a key, Go to Page, Find, a feature: a resize from
+    // now on keeps this page, even while the announcement waits for the edit queue; held
+    // changes refresh it when they're done, and scrolls refresh it too)
+    if (!holdCurrent) noteAnchor(), noteCurrent();
   },
 });
 let currentPending = false;
@@ -1399,9 +1413,6 @@ function noteCurrent() {
   }
   thumbState.get(lastCurrent)?.el.classList.remove('current');
   thumbState.get(currentPage)?.el.classList.add('current');
-  // (whatever route changed it, a click, a key, Go to Page, Find, a feature: a resize from
-  // now on keeps this page; scrolls and layout changes refresh the anchor too)
-  if (!holdCurrent) noteAnchor();
   emit('page-current', (lastCurrent = currentPage));
 }
 // The page nearest a third of the way down the viewport is current (by the
@@ -1414,7 +1425,7 @@ function updateCurrentPage(force, keepOnScreen = false) {
     else {
       jumpPage = null;
       if (!(keepOnScreen && visiblePage(app.current))) {
-        const r = viewportRect(), p = visibleNearY(r.top + r.height / 3);
+        const p = currentFromView();
         if (p) app.current = p;
       }
     }

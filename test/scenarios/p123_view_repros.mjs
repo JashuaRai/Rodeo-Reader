@@ -10,6 +10,11 @@
 // 5. a deleted range at 400%, scrolled to the middle across: the page that takes its place
 //    is painted (reused views are observed again when their groups are rebuilt);
 // 6. Go to Page at 300% with the view scrolled fully left: the page comes into view across.
+// Round 6 (each failed at b26491d):
+// 7. with an edit queued (a slow Insert Pages), a click, PageDown, Go to Page or Find
+//    makes a page current, then a shorter viewport: that page stays in view and current;
+// 8. Go to Page across: a page that fits is centred, a wider one shows its nearer edge;
+// 9. a vertical scroll with no page in the viewport keeps the current page (no event).
 // After each: every page in the viewport is painted, and the current page is in it.
 import { PDFDocument, degrees } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
@@ -161,5 +166,83 @@ export default async ({ launch }) => {
   await t6.eval(() => window.__ls.goToPage(22));
   await t6.idle(500);
   await settled(t6, '6. Go to Page 22 at 300%, scrolled fully left', 22);
+  await t6.close();
+
+  // 7. an edit queued, a route makes page 27 current, then the viewport gets shorter
+  const t7 = await launch(await probeFile());
+  await t7.idle();
+  await t7.eval(LOOK);
+  const small = new URL('../fixtures/invoice.pdf', import.meta.url).pathname;
+  await t7.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), small);
+  await t7.eval(() => window.__ls.run('search.find'));
+  await t7.win.fill('#find-q', 'Page 27');
+  await t7.win.waitForFunction(() => window.__ls.search.state().cur?.page === 26, null, { polling: 50 });
+  await t7.win.keyboard.press('Escape').catch(() => {});
+  for (const route of ['click', 'PageDown', 'Go to Page', 'Find']) {
+    await emulate(t7, 1440, 900);
+    await t7.eval(() => { const a = window.__ls; a.setSideWidth(132); a.setZoom(1); a.goToPage(26); });
+    await t7.idle(700);
+    await t7.eval(() => { const a = window.__ls, vp = document.getElementById('viewport'), r = vp.getBoundingClientRect(); vp.scrollTop += a.pageRectModel(25).bottom - r.top - 670; });
+    await t7.idle(400);
+    await t7.tool('move');
+    await t7.eval(() => { const a = window.__ls; a.insertDelay = 2500; a.setPageSelection([a.doc.pages.at(-1)]); a.run('addPages'); });
+    await t7.win.waitForFunction(() => !document.getElementById('busy').hidden && /Adding pages/.test(document.getElementById('busy-text').textContent), null, { polling: 25 });
+    if (route === 'click') { const b = await t7.eval(() => { const b = window.__ls.pageRectModel(26); return { x: (b.left + b.right) / 2, y: b.top + 25 }; }); await t7.win.mouse.click(b.x, b.y); }
+    if (route === 'PageDown') { await t7.eval(() => document.getElementById('viewport').focus()); await t7.win.keyboard.press('PageDown'); }
+    if (route === 'Go to Page') await t7.eval(() => window.__ls.goToPage(27));
+    if (route === 'Find') await t7.eval(() => window.__ls.search.step(1));
+    await t7.win.waitForTimeout(400);
+    const mid = await t7.eval(() => window.__look());
+    await emulate(t7, 1440, 700);
+    await t7.win.waitForTimeout(450);
+    const during = await t7.eval(() => window.__look());
+    await t7.win.waitForFunction(() => window.__ls.doc.pages.length > 40, null, { timeout: 20000 });
+    await t7.idle(400);
+    const after = await settled(t7, `7. ${route} during a queued insert, then a shorter viewport`, mid.cur);
+    check(during.shown.includes(mid.cur) && during.cur === mid.cur, `7. ${route}: the page made current left the view on the resize: ` + JSON.stringify({ mid, during, after }));
+    await t7.eval(() => { window.__ls.insertDelay = 0; window.__ls.run('undo'); });
+    await t7.idle(400);
+  }
+  await t7.close();
+
+  // 8 and 9: pages of 792, 612, 420 and 400 pt wide; sidebar 520
+  const wpdf = await PDFDocument.create();
+  for (let i = 1; i <= 40; i++) wpdf.addPage([i === 1 ? 792 : i === 20 ? 612 : i === 21 ? 420 : 400, 792]).drawText(`Page ${i}`, { x: 40, y: 60 });
+  const wfile = TMP + 'p123-widths.pdf';
+  writeFileSync(wfile, await wpdf.save());
+  const t8 = await launch(wfile);
+  await t8.idle();
+  await t8.eval(LOOK);
+  const across = (p) => t8.eval((p) => { const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect(), b = window.__ls.pageRect(p - 1); return { l: Math.round(b.left - r.left - vp.clientLeft), r: Math.round(r.left + vp.clientLeft + vp.clientWidth - b.right), w: vp.clientWidth, pw: Math.round(b.width) }; }, p);
+  const jumpBox = async (p) => { await t8.win.locator('#page-box').fill(String(p)); await t8.win.locator('#page-box').press('Enter'); await t8.idle(450); };
+  // 125%, scrolled fully right, Go to Page 23: a 500 px page in a ~600 px view is centred
+  await t8.eval(() => { const a = window.__ls; a.setSideWidth(520); a.setZoom(1.25); a.goToPage(22); });
+  await t8.idle(300);
+  await t8.eval(() => { const vp = document.getElementById('viewport'); vp.scrollLeft = vp.scrollWidth - vp.clientWidth; });
+  await t8.idle(250);
+  await jumpBox(23);
+  const x8a = await across(23);
+  check(x8a.pw <= x8a.w && Math.abs(x8a.l - x8a.r) <= 2 && x8a.l >= 0, '8. a page that fits, centred: ' + JSON.stringify(x8a));
+  await settled(t8, '8. Go to Page 23 at 125% from fully right', 23);
+  // 300%, scrolled fully left, Go to Page 21: only its left edge showed, so its left edge comes in
+  await t8.eval(() => { const a = window.__ls; a.setZoom(3); a.goToPage(20); });
+  await t8.idle(300);
+  await t8.eval(() => { document.getElementById('viewport').scrollLeft = 0; });
+  await t8.idle(300);
+  await jumpBox(21);
+  const x8b = await across(21);
+  check(x8b.pw > x8b.w && Math.abs(x8b.l) <= 2, '8. a wider page shows its nearer (left) edge: ' + JSON.stringify(x8b));
+  await settled(t8, '8. Go to Page 21 at 300% from fully left', 21);
+  // 9. 300%, page 22, fully left (the 400 pt pages are right of the view), scroll down 2,400 px
+  await t8.eval(() => window.__ls.goToPage(22));
+  await t8.idle(300);
+  await t8.eval(() => { document.getElementById('viewport').scrollLeft = 0; });
+  await t8.idle(300);
+  const e9 = await t8.eval(() => { window.__pc9 = []; window.__off9 = window.__ls.features.on('page-current', (p) => window.__pc9.push(window.__ls.doc.pages.indexOf(p) + 1)); return window.__look(); });
+  await t8.win.mouse.move(800, 300);
+  await t8.win.mouse.wheel(0, 2400);
+  await t8.idle(450);
+  const l9 = await t8.eval(() => ({ ...window.__look(), events: window.__pc9 }));
+  check(!e9.shown.length && !l9.shown.length && l9.cur === e9.cur && !l9.events.length, '9. a scroll with no page in view changed the current page: ' + JSON.stringify({ e9, l9 }));
   assert(!bad.length, bad.join('\n'));
 };
