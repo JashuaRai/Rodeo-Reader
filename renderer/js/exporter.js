@@ -201,8 +201,7 @@ async function flatTextLayer(out, st, pg, page) {
 // source's own render, over its whole height (not one its own fill already
 // hides), an invisible one must sit on ink in the finished picture, and no
 // glyph may be gone under the pixel edits or the placed objects
-// (hiddenGlyphs). A word goes on across operators that continue its
-// baseline with a gap under a third of a space. A word runs from its first glyph's baseline start to its
+// (hiddenGlyphs). Words by glyphWords' rule, across operators. A word runs from its first glyph's baseline start to its
 // last glyph's end (that glyph's own advance, without character spacing),
 // through the glyph's whole matrix (forms included), in page units:
 // [{ text, s, e, up }] (up: one em up from s). An exact overprint (the same
@@ -215,14 +214,9 @@ async function sourceWords(page) {
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
-  let ol;
+  release();
   try {
-    ol = await p2.getOperatorList();
-  } finally {
-    release();
-  }
-  try {
-    return await wordsOf(page, p2, ol, boxes, gone, geom);
+    return await wordsOf(page, boxes, gone, geom);
   } finally {
     // (each page is read once per flattened export: pdf.js's caches for it
     // on the edit copy go, or hundreds of pages pile up)
@@ -230,7 +224,7 @@ async function sourceWords(page) {
     p2.cleanup?.();
   }
 }
-async function wordsOf(page, p2, ol, boxes, gone, geom) {
+async function wordsOf(page, boxes, gone, geom) {
   // printed text (fill, stroke and clipping modes) that paints something:
   // the page against itself without its text; invisible text that sits on
   // ink: its box in the finished picture (the pixel edits and objects over
@@ -296,32 +290,26 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     const n4 = await count(g, ocr, 4);
     return n4 >= 3 ? true : n4 === 0 ? false : null;
   };
-  const words = [], seen = new Set();
-  let word = null, joint = null; // (joint: where a word could go on in the next operator)
-  const flush = () => {
-    if (word?.text.trim()) {
-      const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
-      if (!seen.has(key)) seen.add(key), words.push(word);
-    }
-    word = joint = null;
-  };
+  // the glyphs that show, in content order, then the one word rule (glyphWords). Every
+  // glyph's character, width and position come from textOpBoxes, the list its bounds
+  // come from (post/kept-layer: a second operator list's indices differ when images
+  // repeat)
+  const glyphs = [];
   for (const b of boxes) {
-    const els = ol.argsArray[b.op]?.[0];
-    if (!Array.isArray(els)) continue;
-    const v = geom(b), core = glyphBoxes(v), full = glyphBoxes(v, 'full'), hidden = gone.get(b);
-    const f = fontObject(p2, b.font), fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
-    const { m, x, y, fs, th } = b.geo;
-    const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
-    const em = Math.hypot(at(0, fs)[0] - at(0, 0)[0], at(0, fs)[1] - at(0, 0)[1]) || 1;
-    const space = (els.find((g) => g?.isSpace)?.width ?? 250) * fm / 1000 * em * th;
+    const v = geom(b), uni = b.uni || b.allUni;
+    if (!uni) {
+      glyphs.push({ brk: true });
+      continue;
+    }
+    const core = glyphBoxes(v), full = glyphBoxes(v, 'full'), hidden = gone.get(b), inv = !printed.has(b.op);
     // (which of its glyphs show, decided first: an undecided one as the
     // nearest decided one of this operator)
     const vis = [];
     for (let jj = 0, k = 0; k < v.parts.length; k++) {
       if (!v.glyph[k]) continue;
-      const g = els[k], ch = g?.unicode ?? '';
+      const ch = uni[k] ?? '';
       const show = !(hidden === true || (hidden && !hidden.keep[jj]));
-      vis.push(!show || !ch || /^\s+$/.test(ch) ? false : await shows(full[jj], !printed.has(b.op)));
+      vis.push(!show || !ch || /^\s+$/.test(ch) ? false : await shows(full[jj], inv));
       jj++;
     }
     for (let jj = 0; jj < vis.length; jj++) if (vis[jj] === null) {
@@ -332,40 +320,28 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
       }
       if (vis[jj] === null) vis[jj] = true; // (carry when in doubt)
     }
-    let pen = 0, j = 0, first = true;
+    const { m, x, y, fs, th } = b.geo;
+    const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
+    let pen = 0, j = 0;
     v.parts.forEach((part, k) => {
       const u0 = x + (pen / 1000) * fs * th;
       pen -= part;
-      if (!v.glyph[k]) {
-        // (a gap in a TJ array: a new word, by ocrpage.js ownWords' rule, so the
-        // flattened carry and the kept layer's pairing see the same words: 0.1 of the
-        // text height ahead, or 0.3 back; post/kept-layer)
-        const gap = (-part / 1000) * th, hh = (b.geo.asc ?? 0.8) - (b.geo.desc ?? -0.2);
-        if (gap >= 0.1 * hh || gap < -0.3 * hh) flush();
-        return;
-      }
-      const g = els[k], visible = vis[j];
-      j++;
-      const ch = g?.unicode ?? '';
-      const start = at(u0, y);
-      // a word goes on from the previous operator when this one starts where
-      // it ended, on its baseline (a gap under a third of a space)
-      if (first && word) {
-        const [dx, dy] = joint.dir, gx = start[0] - word.e[0], gy = start[1] - word.e[1];
-        const along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
-        if (!(along > -0.05 * em && along < joint.space / 3 && across < 0.05 * em)) flush();
-      }
-      first = false;
-      if (!visible) return flush();
-      const u1 = u0 + (((g.width || 0) * fm) / 1000) * fs * th;
-      if (!word) word = { text: '', s: start, up: [at(u0, y + fs)[0] - start[0], at(u0, y + fs)[1] - start[1]] };
-      word.text += ch;
-      word.e = at(u1, y);
-      const len = Math.hypot(word.e[0] - word.s[0], word.e[1] - word.s[1]) || 1;
-      joint = { dir: [(word.e[0] - word.s[0]) / len, (word.e[1] - word.s[1]) / len], space };
+      if (!v.glyph[k]) return; // (a TJ gap: glyphWords judges the glyphs' positions)
+      const jj = j++;
+      if (!vis[jj]) return void glyphs.push({ brk: true });
+      // (its end: its own width, without character spacing)
+      const wd = b.gl?.widths?.[k], u1 = wd != null ? u0 + (wd / 1000) * fs * th : x + (pen / 1000) * fs * th;
+      const s0 = at(u0, y), up = at(u0, y + fs);
+      glyphs.push({ ch: uni[k] ?? '', quad: core[jj].quad, em: core[jj].em, inv, s: s0, e: at(u1, y), up: [up[0] - s0[0], up[1] - s0[1]] });
     });
   }
-  flush();
+  // (an exact overprint, the same text from the same start to the same end, is one word)
+  const words = [], seen = new Set();
+  for (const w of glyphWords(glyphs)) {
+    const word = { text: w.text, s: w.first.s, e: w.last.e, up: w.first.up };
+    const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
+    if (!seen.has(key)) seen.add(key), words.push(word);
+  }
   return words;
 }
 
@@ -1404,7 +1380,9 @@ function markGone(area, me, owned, paper) {
 // 'core', each glyph's advance from the baseline to the font's ascent (where
 // OCR text lies; descender space is mostly empty), or 'ink', everything the
 // glyph could paint (its FontBBox, joined with its advance, plus how far a
-// stroked outline reaches past it).
+// stroked outline reaches past it), or 'painted', what it paints (its own width, from
+// descent to ascent; null for a space), or 'own', the core box to its own width.
+// Each with `em`: one em of its font, in page units.
 export function glyphBoxes(b, kind = 'core') { // (exported: ocrpage.js reads the page's own words where Save sees their glyphs; integ)
   const { m, x, y, fs, th, asc, desc = -0.2, bbox, reach = 0 } = b.geo;
   const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
@@ -1414,9 +1392,18 @@ export function glyphBoxes(b, kind = 'core') { // (exported: ocrpage.js reads th
     const u0 = x + (pen / 1000) * fs * th;
     pen -= p;
     if (!b.glyph[k]) return;
-    const u1 = x + (pen / 1000) * fs * th;
-    // ('full': from the font's descent to its ascent, descenders included)
-    const lo = kind === 'full' ? y + desc * fs : y;
+    let u1 = x + (pen / 1000) * fs * th;
+    // ('painted': the glyph's own width, not its advance (character and word spacing,
+    // a TJ gap paint nothing), from textOpBoxes' gl, the list the bounds come from;
+    // a space has no width and paints nothing)
+    // ('own': the core box, to the glyph's own width)
+    if (kind === 'painted' || kind === 'own') {
+      const wd = b.gl?.widths?.[k], ch = (b.uni || b.allUni)?.[k];
+      if (kind === 'painted' && ((b.gl?.widths && wd == null) || (ch != null && !ch.trim()) || b.gl?.chars?.[k] === ' ')) return void out.push(null);
+      if (wd != null) u1 = u0 + (wd / 1000) * fs * th;
+    }
+    // ('full', 'painted': from the font's descent to its ascent, descenders included)
+    const lo = kind === 'full' || kind === 'painted' ? y + desc * fs : y;
     let pts = [at(u0, lo), at(u1, lo), at(u0, y + asc * fs), at(u1, y + asc * fs)];
     if (kind === 'ink') {
       // the FontBBox from the glyph's origin (or, when the font has none, a generous
@@ -1428,8 +1415,52 @@ export function glyphBoxes(b, kind = 'core') { // (exported: ocrpage.js reads th
     }
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     const r = kind === 'ink' ? reach : 0;
-    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r, el: k, ...(kind === 'ink' ? {} : { quad: [pts[0], pts[1], pts[3], pts[2]] }) });
+    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r, el: k, em: Math.hypot(m[2] * fs, m[3] * fs), ...(kind === 'ink' ? {} : { quad: [pts[0], pts[1], pts[3], pts[2]] }) });
   });
+  return out;
+}
+
+// Words from glyphs in content order: the one word-break rule (ocrpage.js ownWords,
+// the kept layer's words for pairing and Find, and Export Flattened's carried text).
+// A glyph is { ch, quad: [baseline start, baseline end (its advance: character spacing
+// stays inside a word), top end, top start], em, inv } or { brk: true }. A word runs on
+// while the next glyph starts where the last one's advance ended on its baseline (a TJ
+// gap or a move between operators): ahead by at most 0.102 em (pdf.js's own word
+// break, so a reader of the saved file sees the same words), back by under 0.3 em,
+// across by under 0.3 em, in the same direction and render mode (invisible or not). A
+// space, a break, or anything else ends it; a combining mark joins the letter before
+// it. Text is NFC.
+// [{ text, quad, c, h, inv, first, last }] (first, last: its glyphs).
+export function glyphWords(glyphs) {
+  const out = [];
+  let cur = null;
+  const flush = () => {
+    if (cur?.text.trim()) {
+      const q = [cur.a.quad[0], cur.z.quad[1], cur.z.quad[2], cur.a.quad[3]];
+      out.push({ text: cur.text.normalize('NFC'), quad: q, c: [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2], h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv: cur.inv, first: cur.a, last: cur.z });
+    }
+    cur = null;
+  };
+  const follows = (z, g) => {
+    const [b0, b1, , t0] = z.quad, ux = b1[0] - b0[0], uy = b1[1] - b0[1], L = Math.hypot(ux, uy);
+    const h = Math.hypot(t0[0] - b0[0], t0[1] - b0[1]) || 1, em = z.em || h / 0.72;
+    // (direction: the last glyph's baseline; a zero-width one, its up vector turned)
+    const [dx, dy] = L ? [ux / L, uy / L] : [-(t0[1] - b0[1]) / h, (t0[0] - b0[0]) / h];
+    const gx = g.quad[0][0] - b1[0], gy = g.quad[0][1] - b1[1];
+    const along = gx * dx + gy * dy, across = -gx * dy + gy * dx;
+    const [g0, g1] = g.quad, gl = Math.hypot(g1[0] - g0[0], g1[1] - g0[1]);
+    const same = !gl || ((g1[0] - g0[0]) * dx + (g1[1] - g0[1]) * dy) / gl > 0.98;
+    return same && Math.abs(across) < 0.3 * em && along > -0.3 * em && along <= 0.102 * em;
+  };
+  for (const g of glyphs) {
+    if (!g || g.brk || !g.ch || !g.ch.trim()) { flush(); continue; }
+    if (cur && cur.inv === g.inv && /^\p{M}+$/u.test(g.ch)) { cur.text += g.ch; continue; }
+    if (cur && (cur.inv !== g.inv || !follows(cur.z, g))) flush();
+    if (!cur) cur = { text: '', a: g, z: g, inv: g.inv };
+    cur.text += g.ch;
+    cur.z = g;
+  }
+  flush();
   return out;
 }
 

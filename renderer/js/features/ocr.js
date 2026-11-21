@@ -7,7 +7,7 @@ import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
 import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
-import { registerPageExportHook, contentOps } from '../exporter.js';
+import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
 import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm } from '../ocrpage.js';
 
@@ -67,7 +67,10 @@ async function realBoxes(page, visible) {
     const out = [];
     for (const b of boxes) {
       if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
-      const g = glyphRects(b);
+      // (each glyph's own painted box: the exporter's glyphBoxes 'painted', from
+      // textOpBoxes' own list, spaces and spacing painting nothing)
+      const v = b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null;
+      const g = v?.geo ? glyphBoxes(v, 'painted').filter(Boolean).map((r) => ({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 })) : null;
       if (g) out.push(...g);
       else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
     }
@@ -93,30 +96,6 @@ async function paintedWords(page, visible) {
 const opened = new Set(); // pdf.js documents whose second reader recognition opened
 function dropReaders(pdfs = [...opened]) {
   for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
-}
-// Each painted glyph's box of text op `b` (its own width, from the font's descent to its
-// ascent, through the op's text space; a TJ array's numbers, space glyphs and character
-// or word spacing move the pen and paint nothing), or null when pdf.js gave no per-glyph
-// advances. Widths and spaces from textOpBoxes' gl, which comes from the same list as
-// the bounds (with repeated image tiles a second operator list's indices differ).
-function glyphRects(b) {
-  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph, widths = b.gl?.widths;
-  if (!parts || !glyph || !b.geo) return null;
-  const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
-  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
-  const out = [];
-  let pen = 0;
-  parts.forEach((p, k) => {
-    const u0 = x + (pen / 1000) * fs * th;
-    pen -= p;
-    if (!glyph[k]) return;
-    if ((widths && widths[k] == null) || (b.uni?.[k] != null && !b.uni[k].trim()) || b.gl?.chars?.[k] === ' ') return; // (a space paints nothing)
-    const u1 = widths ? u0 + (widths[k] / 1000) * fs * th : x + (pen / 1000) * fs * th;
-    const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
-    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-    out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
-  });
-  return out;
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images

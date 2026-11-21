@@ -345,7 +345,7 @@ function textOpBoxesOf(p2) {
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
         const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * (f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1) : null)), font: f } : null;
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, allUni: all ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
       }
     }
     boxes.shows = shows;
