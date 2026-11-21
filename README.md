@@ -56,13 +56,11 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 ### Open review findings, by feature
 
 Recognize Text
-- A scanned word printed in the gap between real (vector) letters can be left out of the text layer, mostly on pages that repeat the same image several times. A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
-- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments, or drop a separate word beside them. Export Flattened drops the accents from words carried over from an old layer.
+- A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
+- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments. Export Flattened drops the accents from words carried over from an old layer.
 - On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
-- Closing a tab at the instant recognition starts can leave one file reader open until the app quits.
-- On a page that keeps its old text layer after Redo, words of that layer can be joined or split, so a word can appear twice or in pieces; and until the file is saved and reopened, Find can miss a phrase that spans an old word and a newly recognized one.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers
