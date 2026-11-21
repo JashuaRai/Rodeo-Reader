@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH } from './pdfengine.js';
 import { makeCanvas } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -660,7 +660,7 @@ async function rewriteContent(out, pg, page, st) {
       const hidden = await hiddenByLayers(page, b);
       if (!hidden) continue;
       const v = hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) };
-      if (b.ord < 0) { lost += glyphsOf(v, b); continue; } // (forms nested deeper than two levels)
+      if (b.ord < 0) { lost += glyphsOf(v, b); continue; } // (forms nested deeper than FORM_DEPTH)
       if (!remove.has(b.form)) remove.set(b.form, new Map());
       // all of it: one pen advance; some glyphs: which to keep, and each one's advance
       remove.get(b.form).set(b.ord, v);
@@ -739,9 +739,9 @@ async function rewriteContent(out, pg, page, st) {
 }
 
 // The form XObjects content `s` paints (with Do, operators `ops`), and those
-// the depth-1 ones paint, depth first, as pdf.js paints and numbers them:
-// { k, parent, depth, name, op (the Do), res (where the name lives), stream,
-//   content, ops } (content and ops of depth-1 forms; null if unreadable).
+// they paint, down to FORM_DEPTH, depth first, as pdf.js paints and numbers
+// them: { k, parent, depth, name, op (the Do), res (where the name lives),
+// stream, content, ops } (content and ops null if unreadable).
 function formTree(ctx, s, ops, res, depth, parent, out) {
   const xo = res?.lookupMaybe(N('XObject'), PDFDict);
   for (const o of ops) {
@@ -755,7 +755,7 @@ function formTree(ctx, s, ops, res, depth, parent, out) {
       e.content = latin1(decodePDFRawStream(stream).decode());
       e.ops = contentOps(e.content);
     } catch {}
-    if (depth === 1 && e.ops) formTree(ctx, e.content, e.ops, stream.dict.lookupMaybe(N('Resources'), PDFDict) || res, 2, e.k, out);
+    if (depth < FORM_DEPTH && e.ops) formTree(ctx, e.content, e.ops, stream.dict.lookupMaybe(N('Resources'), PDFDict) || res, depth + 1, e.k, out);
   }
 }
 

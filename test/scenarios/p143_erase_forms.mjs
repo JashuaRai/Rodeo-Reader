@@ -1,7 +1,8 @@
 // Erasing text that lives in form XObjects: one use of a form painted twice
 // on a page (the other use, and another page using the same form, keep their
-// text untouched), a form nested one level inside another, and three levels
-// deep, where Save can't rewrite and must say so (a warning with the count).
+// text untouched), a form nested one level inside another, three levels deep,
+// and five levels deep, past what Save rewrites (four), where it must say so
+// (a warning with the count).
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -30,6 +31,8 @@ export default async ({ launch, OUT }) => {
   page('q 1 0 0 1 0 300 cm /G Do Q', { G: wrap(H, 'H') }); // 3: G paints H
   const M = inkForm('DeepWord');
   page('q /K Do Q', { K: wrap(wrap(M, 'M'), 'L') }); // 4: K paints L paints M
+  const E = inkForm('FarWord');
+  page('q /A Do Q', { A: wrap(wrap(wrap(wrap(E, 'E'), 'D'), 'C'), 'B') }); // 5: A > B > C > D > E
   const src = TMP + 'p143_forms.pdf';
   writeFileSync(src, await d.save());
 
@@ -38,17 +41,19 @@ export default async ({ launch, OUT }) => {
   await addPatches(t, 0, [bar(400)]);
   await addPatches(t, 2, [bar(300)]);
   await addPatches(t, 3, [bar(0)]);
+  await addPatches(t, 4, [bar(0)]);
   const out = OUT + 'p143_forms.pdf';
   const warnings = await t.eval((p) => window.__ls.writeDoc(p), out);
   console.log('warnings', JSON.stringify(warnings));
   qpdfCheck(out);
-  const t1 = pageText(out, 1), t2 = pageText(out, 2), t3 = pageText(out, 3), t4 = pageText(out, 4);
-  console.log(JSON.stringify([t1, t2, t3, t4]));
+  const t1 = pageText(out, 1), t2 = pageText(out, 2), t3 = pageText(out, 3), t4 = pageText(out, 4), t5 = pageText(out, 5);
+  console.log(JSON.stringify([t1, t2, t3, t4, t5]));
   assert(count(t1, 'FormWord') === 1, 'page 1: the erased use of the form still has its text, or the other lost it: ' + JSON.stringify(t1));
   assert(count(t2, 'FormWord') === 1, 'page 2 (same form, not edited) lost its text');
   assert(!t3.includes('NestedWord'), 'page 3: text in the nested form survived the erase');
-  // three levels deep: not rewritten, but said, with the count
-  assert(warnings.some((w) => /8 erased characters/.test(w)), 'no warning for the deeply nested erased text: ' + JSON.stringify(warnings));
+  assert(!t4.includes('DeepWord'), 'page 4: text three forms deep survived the erase');
+  // five levels deep: not rewritten, but said, with the count
+  assert(warnings.some((w) => /7 erased characters/.test(w)), 'no warning for the deeply nested erased text: ' + JSON.stringify(warnings));
   // page 2 still paints the original form object, untouched
   const same = py(`import sys,json,pikepdf
 p=pikepdf.open(sys.argv[1])

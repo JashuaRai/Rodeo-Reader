@@ -149,6 +149,7 @@ function blankGlyphs(pdfPage, glyphs, st) {
 // content paints (-1 deeper down and in annotations). `boxes.shows[form + 1]`
 // counts those operators and `boxes.forms` the forms, so the exporter can check
 // it reads the same streams.
+export const FORM_DEPTH = 4; // (how deep in nested forms Save can take text out)
 export async function textOpBoxes(page) {
   const { p2, release } = await acquireEdit(page);
   try {
@@ -203,9 +204,10 @@ function textOpBoxesOf(p2) {
         else if (fn === OPS.paintFormXObjectBegin) {
           stack.push({ ...st });
           st = { ...st, depth: st.depth + 1 };
-          // forms painted by the page (depth 1) and by those (depth 2) are
-          // numbered in painting order, so Save can rewrite private copies
-          if (st.depth <= 2 && !annots) shows.push(0), (st.form = shows.length - 2);
+          // forms painted by the page, and those they paint, up to
+          // FORM_DEPTH deep, are numbered in painting order, so Save can
+          // rewrite private copies
+          if (st.depth <= FORM_DEPTH && !annots) shows.push(0), (st.form = shows.length - 2);
           if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
@@ -229,7 +231,7 @@ function textOpBoxesOf(p2) {
           else if (k === 'ML') st = { ...st, ml: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
-        const ord = !annots && st.depth <= 2 ? shows[st.form + 1]++ : -1;
+        const ord = !annots && st.depth <= FORM_DEPTH ? shows[st.form + 1]++ : -1;
         const f = fontObject(p2, ts.font);
         const fs = ts.fs * ts.dir;
         // text space -> page units at the start of this op, and the pen advance
