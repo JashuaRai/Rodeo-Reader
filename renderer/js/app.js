@@ -88,13 +88,21 @@ app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
 let editsQueued = 0, busySeq = 0; // edits not finished yet (a provisional drag or a tab switch waits for 0)
+// main is told the window is busy while edits or tab requests are pending: a close or quit
+// waits for both (main.js); each report has a number, so main can tell an old one
+let busyNow = false;
+function reportBusy() {
+  const b = editsQueued > 0 || tabsPending > 0;
+  if (b !== busyNow) host.setState({ busy: (busyNow = b), busySeq: ++busySeq });
+}
 // The edit queue is the only place the document, its pages or the active tab change. Each
 // edit belongs to the tab (and page) the user acted in, captured when it is queued
 // (`here(page)`; null for the queue's own tab bookkeeping). When its turn comes and that
 // tab is closed or that page is no longer in its document, it is skipped: no checkpoint.
 const here = (page) => ({ tab: activeTab, doc: app.doc, page });
 function mutate(fn, owner = here()) {
-  if (editsQueued++ === 0) host.setState({ busy: true, busySeq: ++busySeq }); // a close or quit waits for it (main.js)
+  editsQueued++;
+  reportBusy();
   const run = queue.then(() => {
     const gone = owner && ownerGone(owner);
     if (!gone) return fn();
@@ -104,7 +112,7 @@ function mutate(fn, owner = here()) {
   queue = run.catch(() => {});
   queue.then(() => {
     if (--editsQueued) return;
-    host.setState({ busy: false, busySeq: ++busySeq });
+    reportBusy();
     wake();
   });
   return run;
@@ -830,10 +838,12 @@ async function activate(t, ok = () => true) {
 let tabChain = Promise.resolve(), tabsPending = 0;
 function tabRequest(fn) {
   tabsPending++;
+  reportBusy();
   const run = tabChain.then(fn);
   tabChain = run.catch(() => {});
   tabChain.then(() => {
     tabsPending--;
+    reportBusy();
     wake();
   });
   return run;
