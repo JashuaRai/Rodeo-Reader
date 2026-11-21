@@ -47,11 +47,14 @@ function makeHelpers(app, win, logs, proc) {
       await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000 });
       await win.waitForTimeout(ms);
     },
-    // page views outside the render window have no layers: bring the page there first
+    // a page point off screen (its view may still be in the render window, 600 px around
+    // the viewport): bring the page into view first, painted
     pt: (page, x, y) => win.evaluate(async ([p, x, y]) => {
-      const a = window.__ls, pg = a.doc.pages[p], v = a.views.get(pg);
-      if (v && !v.visible) {
+      const a = window.__ls, pg = a.doc.pages[p], v = a.views.get(pg), vp = document.getElementById('viewport');
+      const onScreen = (c) => { const r = vp.getBoundingClientRect(); return c.x >= r.left && c.x < r.left + vp.clientWidth && c.y >= r.top && c.y < r.top + vp.clientHeight; };
+      if (v && (!v.visible || !onScreen(a.toClient(p, x, y)))) {
         a.scrollToPage(pg, false);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         for (let i = 0; i < 500 && !(v.visible && v.paintedAt); i++) await new Promise((r) => setTimeout(r, 10));
       }
       return a.toClient(p, x, y);

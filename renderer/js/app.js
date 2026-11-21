@@ -739,74 +739,137 @@ function windowChunks() {
 // so positions, hit tests and anchors all come from here, never from a box.
 function layoutOf(u) {
   if (u.geo) return u.geo;
-  const pages = app.doc.pages, tops = new Float64Array(pages.length), hs = new Float64Array(pages.length), index = new Map();
+  const pages = app.doc.pages, tops = new Float64Array(pages.length), hs = new Float64Array(pages.length), ws = new Float64Array(pages.length), index = new Map();
   let y = PAGES_PAD, maxW = 0;
   pages.forEach((p, i) => {
     const v = u.views.get(p);
     index.set(p, i);
     tops[i] = y;
     hs[i] = v.bh;
+    ws[i] = v.bw;
     y += v.bh + PAGE_GAP;
     maxW = Math.max(maxW, v.bw);
   });
-  return (u.geo = { pages, tops, hs, index, maxW });
+  return (u.geo = { pages, tops, hs, ws, index, maxW });
 }
 // ---------- layout changes ----------
-// Any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a window or
-// sidebar resize) keeps the viewport on a page that was visible before it, at the same
-// relative offset within it (the current page if it was visible, else the top visible
-// page; one that is gone gives way to the next page left, else the one before), then the
-// current page is worked out from what is visible: a jump's page stays current only while
-// it is still in the viewport. page-current is announced once, with the final answer.
-function viewAnchor() {
-  const u = app.doc && uiOf(app.doc), g = u?.geo; // (the geometry as it was laid out before the change)
-  if (!g?.pages.length) return null;
-  const st = viewport.scrollTop, h = viewport.clientHeight;
-  const vis = (i) => i != null && i >= 0 && g.tops[i] < st + h && g.tops[i] + g.hs[i] > st;
-  let i = g.index.get(app.current);
-  if (!vis(i)) {
-    i = Math.max(0, pageIndexIn(g, st));
-    if (!vis(i) && vis(i + 1)) i++;
-  }
-  return { g, i, frac: (st - g.tops[i]) / (g.hs[i] || 1) };
+// Every layout change (zoom by any means, Fit, rotate, reorder, delete, insert, undo/redo
+// of those, a window or sidebar resize, coming back to a tab) goes through one rule:
+// ANCHOR, before it, from the geometry as laid out: the anchor page A is the current page
+// if any part of it is in the viewport, else the first page with any part in it (for a
+// pointer zoom: the page under the pointer, so the point under it stays put; the page
+// gaps don't scale). Its reference point: vertically the pointer, else the viewport's top
+// edge if A's top is above it, else A's top edge (ay, from the viewport's top); across,
+// the pointer, else the viewport's centre if A spans it, else the middle of A's visible
+// part (ax, as a fraction of the viewport's width), and where that point falls in A
+// (fx, fy). RESTORE, after the new layout (every group's height set): A's point (fx, fy)
+// goes back to (ax, ay), clamped to the scroll range; a deleted A gives way to the nearest
+// page left after its old place (else before), its top (fy = 0) at ay. Then, and only
+// then, the current page is worked out from what is visible (the old one if still
+// visible, else the page that took its place, else the page a third of the way down),
+// a jump's page staying current only while it is visible; page-current is announced
+// once. Nothing else sets the scroll position after a layout change.
+function viewportRect() {
+  const r = viewport.getBoundingClientRect();
+  const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
+  return { left, top, width: viewport.clientWidth, height: viewport.clientHeight, right: left + viewport.clientWidth, bottom: top + viewport.clientHeight };
 }
-function restoreAnchor(a) {
-  if (!a || !app.doc) return;
+// page i of geometry g in client coordinates (#pages' box: the column's centre and top)
+function geoRect(g, i, pr = pagesEl.getBoundingClientRect()) {
+  const left = pr.left + (pr.width - g.ws[i]) / 2, top = pr.top + g.tops[i];
+  return { left, top, width: g.ws[i], height: g.hs[i], right: left + g.ws[i], bottom: top + g.hs[i] };
+}
+const meets = (b, vr) => b.bottom > vr.top && b.top < vr.bottom && b.right > vr.left && b.left < vr.right;
+function captureAnchor(pointer) {
+  const u = app.doc && uiOf(app.doc);
+  if (!u?.chunks || !app.doc.pages.length) return null;
+  const g = layoutOf(u), pr = pagesEl.getBoundingClientRect(), vr = viewportRect();
+  let i = null;
+  if (pointer) {
+    const k = pageIndexIn(g, pointer.y - pr.top);
+    if (k >= 0) {
+      const b = geoRect(g, k, pr);
+      if (pointer.y < b.bottom && pointer.x >= b.left && pointer.x < b.right) i = k;
+    }
+  }
+  if (i == null) {
+    const c = g.index.get(app.current);
+    if (c != null && meets(geoRect(g, c, pr), vr)) i = c;
+  }
+  if (i == null) {
+    let firstV = null;
+    for (let k = Math.max(0, pageIndexIn(g, vr.top - pr.top)); k < g.pages.length && pr.top + g.tops[k] < vr.bottom; k++) {
+      const b = geoRect(g, k, pr);
+      if (b.bottom <= vr.top) continue;
+      firstV ??= k; // (in the viewport's rows, maybe not across)
+      if (meets(b, vr)) { i = k; break; }
+    }
+    i ??= firstV ?? Math.max(0, pageIndexIn(g, vr.top - pr.top));
+  }
+  const b = geoRect(g, i, pr);
+  const ay = pointer ? pointer.y : Math.max(vr.top, b.top);
+  let ax = pointer ? pointer.x : vr.left + vr.width / 2;
+  if (!pointer && (ax < b.left || ax >= b.right)) ax = (Math.max(b.left, vr.left) + Math.min(b.right, vr.right)) / 2;
+  return { g, i, page: g.pages[i], fy: (ay - b.top) / (b.height || 1), fx: (ax - b.left) / (b.width || 1), ay: ay - vr.top, ax: (ax - vr.left) / (vr.width || 1) };
+}
+// returns the page that now holds the anchor (A, or the page that took its place)
+function applyAnchor(a) {
+  if (!a || !app.doc) return null;
   const live = new Set(app.doc.pages);
-  let k = a.i;
-  while (k < a.g.pages.length && !live.has(a.g.pages[k])) k++;
-  if (k >= a.g.pages.length) for (k = a.i; k >= 0 && !live.has(a.g.pages[k]); k--);
-  if (k < 0) return;
-  const g = layoutOf(uiOf(app.doc)), i = g.index.get(a.g.pages[k]);
-  // a page that took a gone page's place starts where that page started
-  const top = g.tops[i] + (k === a.i ? a.frac * g.hs[i] : Math.min(0, a.frac * g.hs[i]));
-  if (Math.abs(viewport.scrollTop - top) >= 1) {
-    viewport.scrollTop = top;
-    scrollKeeps = true; // (its scroll event keeps the answer below)
+  let page = a.page, fy = a.fy;
+  if (!live.has(page)) {
+    let k = a.i + 1;
+    while (k < a.g.pages.length && !live.has(a.g.pages[k])) k++;
+    if (k >= a.g.pages.length) for (k = a.i - 1; k >= 0 && !live.has(a.g.pages[k]); k--);
+    if (k < 0) return null;
+    page = a.g.pages[k];
+    fy = 0;
   }
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page), vr = viewportRect();
+  if (i == null) return null;
+  const b = geoRect(g, i);
+  const ay = vr.top + clamp(a.ay, 0, Math.max(0, vr.height - 1)), ax = vr.left + a.ax * vr.width;
+  const dy = b.top + fy * b.height - ay, dx = b.left + a.fx * b.width - ax;
+  const t0 = viewport.scrollTop, l0 = viewport.scrollLeft;
+  if (Math.abs(dy) >= 0.5) viewport.scrollTop = t0 + dy;
+  if (Math.abs(dx) >= 0.5) viewport.scrollLeft = l0 + dx;
   windowChunks();
+  return page;
 }
-function settleCurrent() {
+// is any of the page in the viewport (layout model, both axes)?
+function inViewport(v) {
+  if (!v || !app.doc) return false;
+  const u = uiOf(app.doc), i = u.views === app.views ? layoutOf(u).index.get(v.page) : null;
+  return i != null && meets(geoRect(u.geo, i), viewportRect());
+}
+const visiblePage = (p) => !!p && !!app.doc?.pages.includes(p) && inViewport(app.views.get(p));
+// the current page from what is visible (see above); announced by the caller (held)
+function settleCurrent(cur0 = app.current, took = null) {
   if (!app.doc) return;
-  if (jumpPage && !(app.doc.pages.includes(jumpPage) && inViewport(app.views.get(jumpPage)))) jumpPage = null;
-  updateCurrentPage(false, true);
+  if (jumpPage && !visiblePage(jumpPage)) jumpPage = null;
+  const gone = cur0 && !app.doc.pages.includes(cur0);
+  const c = jumpPage || (visiblePage(cur0) ? cur0 : null) || (gone && visiblePage(took) ? took : null);
+  if (c) app.current = c;
+  else {
+    const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
+    if (p) app.current = p;
+  }
 }
-function relayout(fn) {
-  const a = viewAnchor();
+let lastAnchor = null; // where the view was after the last scroll or layout change (a resize restores it)
+const noteAnchor = () => (lastAnchor = captureAnchor());
+// the change `fn` (it lays the pages out again), then the anchor, then the current page, once
+function relayout(fn, pointer, a = captureAnchor(pointer)) {
+  const cur0 = app.current;
   holdCurrent++;
   try {
     fn();
-    restoreAnchor(a);
+    settleCurrent(cur0, applyAnchor(a));
   } finally {
     holdCurrent--;
   }
-  settleCurrent();
-}
-// does any of the page show in the viewport (by the layout model)?
-function inViewport(v) {
-  if (!v) return false;
-  const b = modelRect(v), r = viewport.getBoundingClientRect();
-  return b.bottom > r.top && b.top < r.bottom;
+  if (!holdCurrent) noteCurrent();
+  noteAnchor();
+  settledAt = { t: viewport.scrollTop, l: viewport.scrollLeft };
 }
 // A page view's box in client coordinates. A view on screen (shown, mounted,
 // its group in the DOM and laid out) answers from its own box, to the layout
@@ -1045,7 +1108,8 @@ const mainEl = $('#main'), sideGrip = $('#side-grip');
 const SIDE_MIN = 100, SIDE_MAX = 520;
 function setSideWidth(w, remember = false) {
   w = Math.round(clamp(w, SIDE_MIN, SIDE_MAX));
-  mainEl.style.setProperty('--side-w', w + 'px');
+  if (app.doc) relayout(() => mainEl.style.setProperty('--side-w', w + 'px')); // (the anchor rule)
+  else mainEl.style.setProperty('--side-w', w + 'px');
   if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
   return w;
 }
@@ -1162,38 +1226,23 @@ function closeMenu(e) {
 // `now`: a zoom command (button, menu, key) repaints at once; wheel and pinch
 // zooming waits until it settles.
 let shownZoom = 0;
-function setZoom(z, anchor, now = false) {
+function setZoom(z, anchor, now = false, fresh = false) {
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
   if (waitingDrag) cancelDrag(); // a provisional drag waiting for the queue: dropped
-  let pin = null;
-  if (anchor) {
-    const v = viewFromPoint(anchor.x, anchor.y) || app.views.get(app.current);
-    if (v) pin = { v, u: v.toUnits(anchor.x, anchor.y), ax: anchor.x, ay: anchor.y };
-  } else {
-    const r = viewport.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    const v = viewFromPoint(cx, cy) || app.views.get(app.current);
-    if (v) pin = { v, u: v.toUnits(cx, cy), ax: cx, ay: cy };
-  }
   // the zoom on screen before (a tab switch has already loaded the tab's own
   // into app.zoom): listeners hear only a change of what is shown
   const changed = z !== shownZoom;
   shownZoom = z;
-  app.zoom = z;
-  for (const v of app.views.values()) v.layout();
-  sizeChunks();
-  editor.updateZoom();
-  if (pin) {
-    // keep the same page point under the anchor (the layout model: the anchor's
-    // box may be out of the DOM until the groups follow the new scroll)
-    const p = unitsToClient(pin.v, pin.u.x, pin.u.y, modelRect(pin.v)); // (boxes not laid out at the new zoom yet)
-    viewport.scrollLeft += p.x - pin.ax;
-    viewport.scrollTop += p.y - pin.ay;
-  }
-  windowChunks();
-  if (pin) scrollKeeps = true;
-  if (!holdCurrent) settleCurrent(); // (a tab switch works its current page out once its scroll is back)
+  const apply = () => {
+    app.zoom = z;
+    for (const v of app.views.values()) v.layout();
+    sizeChunks();
+    editor.updateZoom();
+  };
+  // (a tab switch lays a fresh view out: it puts its own anchor back afterwards)
+  if (fresh) apply();
+  else relayout(apply, anchor);
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1222,10 +1271,18 @@ function fitZoom() {
   const w = swap ? page.height : page.width, h = swap ? page.width : page.height;
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
+// Fit: a zoom like any other (the anchor rule); only a fitted page that was not on screen
+// (a page command's target) is then brought in. page-current once, at the end.
 function zoomFit() {
-  const page = app.current; // (the page fitted: the zoom works the current page out again)
-  setZoom(fitZoom(), null, true);
-  if (page && app.doc.pages.includes(page)) scrollToPage(page, false);
+  const page = app.current;
+  holdCurrent++;
+  try {
+    setZoom(fitZoom(), null, true);
+    if (page && !visiblePage(page) && app.doc.pages.includes(page)) scrollToPage(page, false);
+  } finally {
+    holdCurrent--;
+  }
+  noteCurrent();
 }
 // The page view under a client point (inside the viewport's client area), by
 // the layout model: right after a jump the page there may not be shown yet,
@@ -1307,26 +1364,28 @@ function updateCurrentPage(force, keepOnScreen = false) {
     if (jumpPage && app.doc.pages.includes(jumpPage)) app.current = jumpPage;
     else {
       jumpPage = null;
-      const r = viewport.getBoundingClientRect();
-      const cv = keepOnScreen && app.doc.pages.includes(app.current) && app.views.get(app.current);
-      const b = cv && pageRect(cv);
-      if (!(b && b.bottom > r.top && b.top < r.bottom)) {
-        const p = pageNearY(r.top + r.height / 3);
+      if (!(keepOnScreen && visiblePage(app.current))) {
+        const r = viewportRect(), p = pageNearY(r.top + r.height / 3);
         if (p) app.current = p;
       }
     }
   }
   if (!holdCurrent) noteCurrent(); // (a holder announces once, when done)
 }
-let scrollKeeps = false; // the next scroll event is a layout change's own: it keeps a current page still in view
+// where a layout change left the view: a scroll event reporting just that (its own scroll,
+// or the browser clamping a shorter document) keeps the answer it settled on
+let settledAt = null;
 viewport.addEventListener('scroll', () => {
   windowSoon();
   refreshPins();
-  updateCurrentPage(false, scrollKeeps);
-  scrollKeeps = false;
+  const own = settledAt && viewport.scrollTop === settledAt.t && viewport.scrollLeft === settledAt.l;
+  settledAt = null;
+  updateCurrentPage(false, own);
+  noteAnchor();
 });
-// a window or sidebar resize: the current page from what is visible now
-new ResizeObserver(() => app.doc && settleCurrent()).observe(viewport);
+// a window resize (or anything else that resizes the viewport): the view as it was after
+// the last scroll or layout change, put back by the anchor rule
+new ResizeObserver(() => app.doc && lastAnchor && relayout(() => {}, null, lastAnchor)).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -1501,6 +1560,7 @@ function stashTab() {
   if (!activeTab) return;
   for (const k of TAB_STATE) activeTab[k] = app[k];
   activeTab.scroll = { l: viewport.scrollLeft, t: viewport.scrollTop };
+  if (activeTab.doc) activeTab.anchor = captureAnchor(); // (coming back: the anchor rule, the layout may have changed)
 }
 function showTab(t) {
   newGesture();
@@ -1525,8 +1585,9 @@ function showTab(t) {
     } else {
       if (app.selObj && !getObj()) app.selObj = null;
       attachDoc();
-      setZoom(t.zoom || fitZoom(), null, true); // (lays out every box whatever the zoom)
-      if (t.scroll) {
+      setZoom(t.zoom || fitZoom(), null, true, true); // (lays out every box whatever the zoom)
+      if (t.anchor) applyAnchor(t.anchor);
+      else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
       }
@@ -1540,6 +1601,8 @@ function showTab(t) {
     holdCurrent--;
   }
   noteCurrent();
+  noteAnchor();
+  if (t?.doc) settledAt = { t: viewport.scrollTop, l: viewport.scrollLeft }; // (its scroll event keeps the tab's current page)
   emit('tab-switch', activeTab);
 }
 // Work bound to the current file (saving, OCR, importing, pasting) holds the
@@ -3291,25 +3354,17 @@ const rotatePages = pagesOp((pages, deg) => {
   });
 });
 const rotatePage = (page, deg) => rotatePages([page], deg);
-// A deleted current page gives way to the first page left after it (else the last before
-// it), which takes its place on screen (refreshAll: layout changes keep the viewport on
-// the page that was visible); page-current is announced once.
+// A deleted anchor page gives way to the first page left after it (else the last before
+// it), which takes its place on screen and, if the current page went, becomes current
+// (refreshAll: the anchor rule); page-current is announced once.
 const deletePages = pagesOp((pages) => {
   if (pages.length >= app.doc.pages.length) return toast(pages.length > 1 ? "Can't delete every page." : "Can't delete the only page.");
   app.history.push();
-  const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
-  const keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
-  holdCurrent++;
-  try {
-    app.doc.pages = old.filter((p) => !gone.has(p));
-    if (gone.has(app.sel?.page)) app.sel = null;
-    if (gone.has(app.selObj?.page)) app.selObj = null;
-    refreshAll(); // (anchored on the old current page: `keep` takes its place)
-    if (gone.has(old[ci])) app.current = keep;
-  } finally {
-    holdCurrent--;
-  }
-  noteCurrent();
+  const gone = new Set(pages);
+  app.doc.pages = app.doc.pages.filter((p) => !gone.has(p));
+  if (gone.has(app.sel?.page)) app.sel = null;
+  if (gone.has(app.selObj?.page)) app.selObj = null;
+  refreshAll();
 });
 const deletePage = (page) => deletePages([page]);
 const movePage = pageOp((page, dir) => {
@@ -3337,14 +3392,17 @@ const movePagesTo = (pages, before) =>
     refreshAll();
   }, here());
 app.movePagesTo = movePagesTo;
+// After a page in view, the blank page is shown and current (the command's own navigation,
+// like Go to Page); after a page elsewhere the view doesn't move (the anchor rule).
 const insertBlank = pageOp((ref) => {
+  const go = visiblePage(ref);
   app.history.push();
   const p = new Page({ source: { type: 'blank' }, width: ref.source.type === 'image' ? 612 : ref.width, height: ref.source.type === 'image' ? 792 : ref.height });
   const pages = app.doc.pages.slice();
   pages.splice(pages.indexOf(ref) + 1, 0, p);
   app.doc.pages = pages;
   refreshAll();
-  scrollToPage(p);
+  if (go) scrollToPage(p);
 });
 // A copy of a page for another document: same source, same edits, its own id.
 function copyPage(p) {
@@ -3408,12 +3466,16 @@ async function extractPages(pages) {
 // slot is taken when the file picker returns and the files load inside it.
 async function addPagesFromFileNow(after = app.current) {
   if (!app.doc) return;
+  // the target and its neighbours as they are at the command (the picker can stay open
+  // while queued edits change the pages)
+  const doc = app.doc, order = doc.pages.slice();
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
+  app.testPicked?.(); // tests: the picker's answer is in
   // read into a staging list: the document gets the pages and their sources
   // together, or (a file failed, the edit was skipped) neither, and the staged
   // readers are destroyed
-  const doc = app.doc, order = doc.pages.slice(), added = [], staged = [];
+  const added = [], staged = [];
   const drop = () => staged.forEach((src) => src.pdf?.loadingTask?.destroy?.());
   const done = await pageSlot(async () => {
     try {
@@ -3428,22 +3490,34 @@ async function addPagesFromFileNow(after = app.current) {
       throw err;
     }
     finishEdit();
-    // after the anchor; if an edit ahead of this one removed it, after the nearest page
-    // before it that is left (else at the start)
-    const all = doc.pages.slice();
-    let k = order.indexOf(after);
-    while (k >= 0 && !all.includes(order[k])) k--;
-    const at = k >= 0 ? all.indexOf(order[k]) + 1 : 0;
+    // after the target; if it is gone by now, after the nearest of its earlier neighbours
+    // (at the command) that is left, else before the nearest later one, else at the end
+    const all = doc.pages.slice(), t = order.indexOf(after);
+    let at = all.length, how = 'after';
+    if (all.includes(after)) at = all.indexOf(after) + 1;
+    else {
+      let k = t - 1;
+      while (k >= 0 && !all.includes(order[k])) k--;
+      if (k >= 0) at = all.indexOf(order[k]) + 1;
+      else {
+        for (k = t + 1; k < order.length && !all.includes(order[k]); k++);
+        if (k < order.length) (at = all.indexOf(order[k])), (how = 'before');
+      }
+    }
+    const moved = !all.includes(after) && { how, ref: at === all.length && how === 'after' ? all.length : how === 'after' ? at : at + 1 };
     app.history.push();
     doc.sources.push(...staged);
     all.splice(at, 0, ...added);
     doc.pages = all;
     refreshAll();
-    return { at, moved: order.includes(after) && order[k] !== after };
+    return { at, moved };
   }, here());
   if (!done) return drop();
   const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
-  toast(done.moved ? `Added ${n} at page ${done.at + 1}: the page they were to follow was removed first.` : `Added ${n}.`, done.moved ? 4200 : undefined);
+  // where they went, numbered as before the insert; and why, if not where asked
+  const m = done.moved;
+  const where = m && (m.how === 'after' ? (m.ref ? `after page ${m.ref}` : 'at the start') : `before page ${m.ref}`);
+  toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
 }
 
 // ---------- saving ----------
@@ -3863,17 +3937,9 @@ function external(fn) {
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
-  // undo/redo can take the current page away (an inserted page); page commands
-  // act on it. Its replacement is the page on screen, announced once.
-  const gone = !app.doc.pages.includes(app.current);
-  if (gone) holdCurrent++;
-  try {
-    if (gone) app.current = app.doc.pages[0];
-    refreshAll();
-    if (gone) updateCurrentPage();
-  } finally {
-    if (gone) holdCurrent--, noteCurrent();
-  }
+  // undo/redo can take the current page away (an inserted page): the anchor rule picks
+  // its replacement from what is visible, announced once (refreshAll)
+  refreshAll();
   renderPanel();
 }
 // A close or quit asked (main.js, question `ask`) while edits or tab requests run: answer
