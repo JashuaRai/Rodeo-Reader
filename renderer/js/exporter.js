@@ -1429,6 +1429,12 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
 // what the patches hide); false for flattened, raster-fallback and image pages.
 const pageExportHooks = [];
 export const registerPageExportHook = (fn) => pageExportHooks.push(fn);
+// fn({ out, src, page }) runs before a source PDF page is copied (src: sourceFor's
+// record, with its copier); it may return fn(pg), run on the copied output page
+// before anything is added to it. Layers with `exportedBy` set are written by such a
+// feature, not drawn as overlays (and don't count as patches over the source).
+const pageCopyHooks = [];
+export const registerPageCopyHook = (fn) => pageCopyHooks.push(fn);
 
 export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
@@ -1464,6 +1470,8 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         await flatPage(out, page, 300);
         continue;
       }
+      const afterCopy = [];
+      for (const fn of pageCopyHooks) afterCopy.push(await fn({ out, src, page }));
       const node = src.copier.copy(src.pages[page.index].node);
       const repeat = src.copied.has(page.index);
       const ref = repeat ? out.context.nextRef() : src.out.get(page.index);
@@ -1477,6 +1485,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
       hookInfo[i] = { toPdf, sourceTextKept: true };
+      for (const f of afterCopy) await f?.(pg);
     } else {
       k = page.ptPerUnit;
       pg = out.addPage([page.width * k, page.height * k]);
@@ -1500,7 +1509,9 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
         pg.drawImage(img, { x: 0, y: 0, width: page.width * k, height: page.height * k });
       }
     }
-    if (!page.layers.length && !page.objects.length) {
+    const own = page.layers.filter((l) => !l.exportedBy);
+    const pv = own.length === page.layers.length ? page : Object.assign(Object.create(Object.getPrototypeOf(page)), page, { layers: own });
+    if (!own.length && !page.objects.length) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
@@ -1508,11 +1519,11 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     }
     await rasterInfo(page);
     const overlays = [
-      ...page.layers.map((l) => ({ rect: l, canvas: l.canvas })),
+      ...own.map((l) => ({ rect: l, canvas: l.canvas })),
       ...page.objects.map((o) => objectRaster(o, page)),
     ];
     if (src) {
-      await rewriteContent(out, pg, page);
+      await rewriteContent(out, pg, pv);
       addContent(out, pg, baked);
       const hits = overlays.map(({ rect: r }) => {
         const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => toPdf(x, y));

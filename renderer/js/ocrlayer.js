@@ -269,7 +269,7 @@ function stripInvisible(s) {
   return parts.join('');
 }
 
-function ownContent(out, pg, strip) {
+export function ownContent(out, pg, strip) {
   const ctx = out.context;
   const refs = pg.node.get(PDFName.of('Contents'));
   const list = refs instanceof PDFArray ? refs.asArray() : ctx.lookup(refs) instanceof PDFArray ? ctx.lookup(refs).asArray() : refs ? [refs] : [];

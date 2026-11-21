@@ -1,7 +1,7 @@
 """Synthetic scans with known text for the OCR scenarios (p150-p169).
 
   make_ocr_scans.py suite OUT_DIR       -> ocr_suite.pdf + ocr_suite_truth.json (committed, 200 dpi)
-  make_ocr_scans.py bench OUT_PDF N     -> N dense letter pages at 300 dpi (speed runs, not committed)
+  make_ocr_scans.py bench OUT_PDF N [SKEW] -> N dense letter pages at 300 dpi, turned SKEW degrees (speed runs, not committed)
 
 Truth words are in app page units, the frame of page.ocr: PDF points of the page
 as displayed with its own /Rotate (pdf.js viewport at scale 1), top-left origin.
@@ -214,11 +214,11 @@ def suite(out):
     print(path, len(pages), "pages")
 
 
-def bench(path, n):
+def bench(path, n, skew=0.0):
     c = canvas.Canvas(path, pagesize=(W_PT, H_PT))
     for i in range(n):
         s = letter(300, sents=16, size=10)
-        c.drawImage(jpeg(scanify(s.img), 60), 0, 0, W_PT, H_PT)
+        c.drawImage(jpeg(scanify(s.img, skew=skew), 60), 0, 0, W_PT, H_PT)
         c.showPage()
     c.save()
     print(path, n, "pages")
@@ -228,4 +228,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "suite":
         suite(sys.argv[2])
     else:
-        bench(sys.argv[2], int(sys.argv[3]))
+        bench(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]) if len(sys.argv) > 4 else 0.0)
