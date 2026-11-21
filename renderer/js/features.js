@@ -1,7 +1,7 @@
 // Feature registry: features plug in from their own files (renderer/js/features/<id>.js)
 // instead of editing app.js. See docs/ARCHITECTURE.md for the API.
 import { ICONS } from './icons.js';
-import { parseAccel, comboOf } from './accel.js';
+import { parseAccel, comboOf } from './accel.mjs';
 
 const features = [];
 const listeners = new Map(); // event -> Set(fn)
@@ -24,6 +24,24 @@ export function emit(event, ...args) {
   for (const fn of listeners.get(event) || []) {
     try {
       fn(...args);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+}
+
+// page-edited per listener: a listener is skipped when it already saw this page with these
+// arrays (it read the page live during an earlier flush), so none sees one state twice
+const seenBy = new WeakMap(); // listener -> WeakMap(page -> [layers, objects])
+export function emitPageEdited(page, doc) {
+  for (const fn of listeners.get('page-edited') || []) {
+    let seen = seenBy.get(fn);
+    if (!seen) seenBy.set(fn, (seen = new WeakMap()));
+    const s = seen.get(page);
+    if (s && s[0] === page.layers && s[1] === page.objects) continue;
+    seen.set(page, [page.layers, page.objects]);
+    try {
+      fn(page, doc);
     } catch (e) {
       console.error(e);
     }
@@ -153,39 +171,71 @@ function showSidebarTab(id) {
 }
 
 // ---------- dialogs ----------
-// One dialog at a time in #modal-root (askText in app.js and modal below use this).
-// Every dialog goes through it: askText, modal, note (app.js), the signature dialog.
-// Opening one settles the one before it as cancelled (null). Focus moves into the dialog
-// and goes back where it was on close. Escape cancels; Enter in an input resolves
-// onEnter(). Keys that end an IME composition do neither.
-let openDialog = null; // close function of the dialog on screen
+// One dialog at a time in #modal-root. Every dialog goes through showDialog: askText, note
+// (app.js), modal (below), the signature dialog. Opening one settles the one before it as
+// cancelled (null). Focus moves into the dialog and goes back where it was on close.
+let openDialog = null; // { bg, close, onEnter } of the dialog on screen
+export const dialogOpen = () => !!openDialog;
+// the dialog's controls that can take focus, in order
+const tabbable = (bg) => [...bg.querySelectorAll('input, select, textarea, button, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
+// While a dialog is open it owns the keyboard, wherever focus is (drawing on the signature
+// pad leaves it on body): Escape cancels, Enter in its input resolves onEnter(), and no key
+// reaches the app's shortcuts. Keys that end an IME composition never close it.
+window.addEventListener('keydown', (e) => {
+  const d = openDialog;
+  if (!d) return;
+  const inside = d.bg.contains(e.target);
+  // Tab and ⇧Tab cycle inside the dialog
+  if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    const list = tabbable(d.bg);
+    if (!list.length) return d.bg.focus({ preventScroll: true });
+    const i = list.indexOf(document.activeElement);
+    const next = i < 0 ? (e.shiftKey ? list.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + list.length) % list.length;
+    return list[next].focus({ preventScroll: true });
+  }
+  if (!e.isComposing && e.keyCode !== 229) {
+    if (e.key === 'Escape' || (e.key === 'Enter' && inside && d.onEnter && e.target.tagName === 'INPUT')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return d.close(e.key === 'Escape' ? null : d.onEnter());
+    }
+  }
+  if (!inside) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 export function showDialog(bg, settle, { onEnter } = {}) {
-  openDialog?.(null);
+  openDialog?.close(null);
   const root = document.getElementById('modal-root');
   const back = document.activeElement;
+  // the app behind the dialog is inert: no focus, clicks or keys reach it
+  const behind = [...document.body.children].filter((x) => x !== root && !x.inert);
   const close = (v) => {
-    if (openDialog !== close) return;
+    if (openDialog?.close !== close) return;
     openDialog = null;
     if (bg.parentNode === root) root.replaceChildren();
+    for (const x of behind) x.inert = false;
     if (back?.isConnected) back.focus({ preventScroll: true });
     settle(v);
   };
-  openDialog = close;
-  bg.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation(); // not the app's Escape too
-      close(null);
-    } else if (e.key === 'Enter' && onEnter && e.target.tagName === 'INPUT') {
-      e.preventDefault();
-      close(onEnter());
-    }
-  });
+  openDialog = { bg, close, onEnter };
+  for (const x of behind) x.inert = true;
+  // keys typed inside the dialog stop here, before the app's window handler
+  bg.addEventListener('keydown', (e) => e.stopPropagation());
   root.replaceChildren(bg);
-  // first field, else the primary button, else any button; never a hidden or disabled one
-  const usable = (sel) => [...bg.querySelectorAll(sel)].find((x) => !x.disabled && x.checkVisibility({ visibilityProperty: true }));
-  (usable('input, select, textarea') || usable('.btn.primary') || usable('button'))?.focus({ preventScroll: true });
+  // first field, else the primary button, else any button: the first one that really takes
+  // focus (hidden, disabled or in a disabled fieldset don't); else the dialog itself
+  const usable = (sel) => [...bg.querySelectorAll(sel)].filter((x) => !x.matches(':disabled') && x.checkVisibility({ visibilityProperty: true }));
+  for (const x of [...usable('input, select, textarea'), ...usable('.btn.primary'), ...usable('button')]) {
+    x.focus({ preventScroll: true });
+    if (document.activeElement === x) break;
+  }
+  bg.tabIndex = -1; // a click on a plain part of the dialog keeps focus in it
+  bg.style.outline = 'none';
+  if (!bg.contains(document.activeElement)) bg.focus({ preventScroll: true });
   return close;
 }
 

@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey, showDialog } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -58,12 +58,8 @@ app.editor = editor;
 
 // ---------- small UI helpers ----------
 let busyCount = 0;
-// operations in flight (guard, mutate, busy, withTabLock): page-edited waits for none
-let opsRunning = 0;
-const opDone = () => --opsRunning || flushEditsSoon();
 async function busy(text, fn) {
   busyCount++;
-  opsRunning++;
   const timer = setTimeout(() => {
     $('#busy-text').textContent = text;
     $('#busy').hidden = false;
@@ -73,7 +69,6 @@ async function busy(text, fn) {
   } finally {
     clearTimeout(timer);
     if (--busyCount === 0) $('#busy').hidden = true;
-    opDone();
   }
 }
 let toastTimer;
@@ -93,23 +88,17 @@ app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
 function mutate(fn) {
-  opsRunning++;
   const run = queue.then(fn);
   queue = run.catch(() => {});
-  queue.then(opDone);
   return run;
 }
 app.mutate = mutate;
 const guard = (fn) => (...a) => {
   app.pending++;
-  opsRunning++;
   return Promise.resolve()
     .then(() => fn(...a))
     .catch(fail)
-    .finally(() => {
-      app.pending--;
-      opDone();
-    });
+    .finally(() => app.pending--);
 };
 
 // ---------- page views ----------
@@ -764,12 +753,10 @@ function showTab(t) {
 let tabLock = 0;
 async function withTabLock(fn) {
   tabLock++;
-  opsRunning++;
   try {
     return await fn();
   } finally {
     tabLock--;
-    opDone();
   }
 }
 async function whenTabFree() {
@@ -1032,6 +1019,7 @@ function pagePoint(e) {
 }
 
 async function onPointerDown(e) {
+  dragFrom = null;
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
   closeMenu();
@@ -1055,6 +1043,7 @@ async function onPointerDown(e) {
   }
   app.current = hit.page;
   viewport.focus({ preventScroll: true });
+  dragFrom = dragStartState(hit.page); // what a drag started here goes back to when cancelled
   const handle = e.target.dataset?.h;
   if (handle && app.selObj) return startHandleDrag(e, hit, handle);
   switch (app.tool) {
@@ -1087,12 +1076,20 @@ function onPointerMove(e) {
     trackTabHover(e);
     moveCarryGhost(e);
   }
-  if (app.drag) app.drag.move?.(e, hit);
+  if (app.drag) {
+    // the button came up where we never heard of it (another app took the release): cancelled
+    if (!e.buttons) return cancelDrag(true);
+    // captured: a release outside the window still ends the drag here
+    if (!viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
+    app.drag.move?.(e, hit);
+  }
 }
 
 async function onPointerUp(e) {
   const d = app.drag;
   if (!d) return;
+  const st = d.start;
+  if (st && (!tabs.includes(st.tab) || (st.page && !st.doc?.pages.includes(st.page)))) return cancelDrag(true);
   app.drag = null;
   const overTab = d.carry && document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab')?._tab?.doc ? document.elementFromPoint(e.clientX, e.clientY).closest('.tab')._tab : null;
   removeCarryGhost();
@@ -1938,7 +1935,6 @@ function commitText() {
   }
   refresh(page);
   renderPanel();
-  flushEditsSoon(); // page-edited waits for the editor to close
 }
 app.commitText = commitText;
 function cancelText() {
@@ -1947,7 +1943,6 @@ function cancelText() {
   app.history.revertLast();
   refresh(res.page);
   renderPanel();
-  flushEditsSoon();
 }
 
 // ---------- signatures ----------
@@ -2218,11 +2213,13 @@ document.addEventListener('copy', (e) => {
 document.addEventListener('cut', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (app.drag || dialogOpen()) return;
   guard(copySelection)(true);
 });
 document.addEventListener('paste', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (app.drag || dialogOpen()) return;
   const items = [...(e.clipboardData?.items || [])];
   const img = items.find((i) => i.type.startsWith('image/'));
   const text = e.clipboardData?.getData('text/plain');
@@ -2542,9 +2539,66 @@ const commands = {
   tutorial: () => host.openTutorial(),
 };
 app.commands = commands;
-// Drop an in-progress drag (e.g. undo pressed with the mouse still down).
-function cancelDrag() {
-  if (!app.drag) return;
+// ---------- drags ----------
+// While a drag is live (app.drag set) nothing else changes the document: commands are
+// refused (runCommand), keys too (keydown), a feature's mutate cancels the drag first.
+// Every drag records where it started (dragStartState, taken at pointer-down) and
+// cancelDrag(true) puts exactly that back.
+let dragNow = null, dragFrom = null;
+Object.defineProperty(app, 'drag', {
+  get: () => dragNow,
+  set(d) {
+    if (d && !d.start) d.start = dragFrom || dragStartState(app.current);
+    dragFrom = null;
+    dragNow = d;
+  },
+});
+function dragStartState(page) {
+  const h = app.history;
+  return {
+    tab: activeTab, doc: app.doc, page, history: h,
+    snap: h?.snap(), undo: h?.undoStack.slice(), redo: h?.redoStack, topRedo: h?.undoStack.at(-1)?.redo, stateId: h?.stateId,
+    sel: app.sel, selObj: app.selObj && { ...app.selObj },
+  };
+}
+// back to the start state: content, undo/redo stacks and state id (so saved/dirty too),
+// the source tab's selection. Runs after anything the drag still has in the edit queue.
+function restoreDragStart(s) {
+  // queued now (not a microtask later, as guard would), so it runs before anything that
+  // cancelled the drag queues next; counted as pending like a command
+  app.pending++;
+  return mutate(() => {
+    if (!tabs.includes(s.tab) || !s.history) return;
+    const h = s.history;
+    const same = h.matches(s.snap) && h.stateId === s.stateId && h.redoStack === s.redo && h.undoStack.length === s.undo.length && h.undoStack.every((x, i) => x === s.undo[i]);
+    if (!same) {
+      h.restore(s.snap);
+      h.undoStack = s.undo.slice();
+      h.redoStack = s.redo;
+      if (h.undoStack.length) h.undoStack.at(-1).redo = s.topRedo;
+      h.stateId = s.stateId;
+    }
+    if (s.tab !== activeTab) {
+      s.tab.sel = s.sel;
+      s.tab.selObj = s.selObj;
+      return renderTabs();
+    }
+    if (!same) {
+      refreshAll();
+      h.onChange?.();
+    }
+    clearSelection();
+    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask);
+    const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
+    selectObject(o ? s.selObj.page : null, o || null);
+  }).catch(fail).finally(() => app.pending--);
+}
+// Drop an in-progress drag. Undo/redo pressed with the mouse still down only drop it (the
+// undo does the rest); restore (Escape, pointercancel, lost capture, a release we never
+// saw, its page or tab gone) also puts everything back as it was when the drag started.
+function cancelDrag(restore = false) {
+  const d = app.drag;
+  if (!d) return;
   app.drag = null;
   removeCarryGhost();
   for (const v of app.views.values()) {
@@ -2553,8 +2607,14 @@ function cancelDrag() {
     v._dirtyOverlay = true;
     v.drawOverlay();
   }
+  if (app.selObj) app.views.get(app.selObj.page)?.drawHandles(); // a resize preview
   viewport.classList.remove('panning');
+  if (restore && d.start) return restoreDragStart(d.start);
 }
+// (no window blur: menus, dialogs, DevTools and IME panels can blur without ending the drag;
+// a release we missed shows up as a pointer-move with no button down, see onPointerMove)
+window.addEventListener('pointercancel', () => cancelDrag(true));
+viewport.addEventListener('lostpointercapture', () => cancelDrag(true)); // pointerup clears app.drag first
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
@@ -2572,6 +2632,21 @@ function runCommand(cmd, arg) {
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
   lastCmd = { cmd, at: now };
+  // a dialog is open: edit commands act on its field, nothing reaches the document
+  if (dialogOpen() && cmd !== 'save-and-close') {
+    if (['undo', 'redo', 'selectAll'].includes(cmd) && isTyping(document.activeElement)) document.execCommand(cmd);
+    return;
+  }
+  // a drag is live: only what ends it (undo/redo drop it first, then act; Escape cancels)
+  if (app.drag && cmd !== 'undo' && cmd !== 'redo') {
+    if (cmd === 'save-and-close') cancelDrag(true);
+    else return;
+  }
+  // typing in a field (the find bar, a panel field): undo/redo are the field's, never the document's
+  if ((cmd === 'undo' || cmd === 'redo') && isTyping(document.activeElement) && !document.activeElement.closest('.text-editor') && document.activeElement !== typeAhead?.ta) {
+    document.execCommand(cmd);
+    return;
+  }
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
     // ⌘A while text loads (the menu takes the key): select all once it opens
     if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
@@ -2599,6 +2674,14 @@ document.addEventListener('click', (e) => {
 const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
 window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
+  if (app.drag) {
+    // during a drag: Escape cancels it, ⌘Z / ⇧⌘Z undo as always, every other key waits
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      return cancelDrag(true);
+    }
+    if (!((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) return e.preventDefault();
+  }
   if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault();
     return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
@@ -3000,7 +3083,8 @@ setTool('move');
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 const featureCtx = {
-  app, host, runCommand, setTool, mutate, guard, busy, toast, fail, withTabLock,
+  app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
+  mutate: (fn) => (cancelDrag(true), mutate(fn)), // a feature edit ends a live drag first (put back)
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, editTextObject, commitText, addImageObject,
   history: () => app.history,
@@ -3010,37 +3094,44 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
-// page-edited (page, doc): pages whose objects/layers changed (model.js setters) are
-// reported once the operation that changed them is over: no guard/mutate/busy/withTabLock
-// running, no drag, no text editor open; a microtask later for a change outside those.
-// Each flush reports a page at most once, in its state at that moment, and only if that
-// state differs from the last one reported (or the one before its first change).
+// page-edited (page, doc): a microtask after a page's objects/layers changed (model.js
+// setters), once per page per flush, for pages in an open tab. A page is skipped when its
+// arrays are the ones last reported for it (or the ones before its first change). Nothing
+// can hold a flush back; edits made by listeners during a flush get the next one.
 let editedPages = new Set();
 const reported = new WeakMap(); // page -> [layers, objects] last reported
-let flushQueued = false;
 pageEdits.beforeChange = (p) => {
   if (!reported.has(p)) reported.set(p, [p.layers, p.objects]);
+  if (!editedPages.size) queueMicrotask(flushEdits);
   editedPages.add(p);
-  flushEditsSoon();
 };
-function flushEditsSoon() {
-  if (flushQueued || !editedPages.size) return;
-  flushQueued = true;
-  queueMicrotask(() => {
-    flushQueued = false;
-    // still busy: the operation's end (opDone, drag end, editor close) calls again
-    if (opsRunning || app.drag || editor.isOpen) return;
-    const batch = editedPages;
-    editedPages = new Set(); // listeners' edits: the next batch
-    for (const t of tabs) {
-      for (const p of t.doc?.pages || []) {
-        if (!batch.has(p)) continue;
-        const r = reported.get(p);
-        if (r[0] === p.layers && r[1] === p.objects) continue;
-        reported.set(p, [p.layers, p.objects]);
-        emit('page-edited', p, t.doc);
-      }
+// What to report is decided (and recorded) before any listener runs; their writes are the
+// next flush's. emitPageEdited also skips a listener that already saw a page's arrays.
+function flushEdits() {
+  const batch = editedPages;
+  editedPages = new Set();
+  const out = [];
+  for (const t of tabs) {
+    for (const p of t.doc?.pages || []) {
+      if (!batch.has(p)) continue;
+      const r = reported.get(p);
+      if (r[0] === p.layers && r[1] === p.objects) continue;
+      reported.set(p, [p.layers, p.objects]);
+      out.push([p, t.doc]);
     }
-  });
+  }
+  for (const [p, d] of out) emitPageEdited(p, d);
 }
 startFeatures(featureCtx);
+featureCtx.on('pages-changed', (doc) => {
+  // a page back in the document (undo of a delete) may hold arrays it got while it was
+  // out: check every page we have reported (or seen change) against what was reported
+  for (const p of doc.pages) {
+    if (!reported.has(p)) continue;
+    if (!editedPages.size) queueMicrotask(flushEdits);
+    editedPages.add(p);
+  }
+  // a drag whose page left its document is over
+  const st = app.drag?.start;
+  if (st?.page && st.doc === doc && !doc.pages.includes(st.page)) cancelDrag(true);
+});

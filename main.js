@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
-const { parseAccel } = require('./renderer/js/accel.js'); // the renderer uses the same parser
+const { parseAccel } = require('./renderer/js/accel.mjs'); // the renderer uses the same parser
 
 const RENDERER = path.join(__dirname, 'renderer');
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
@@ -300,7 +300,7 @@ function buildMenu(list = featureMenu) {
     m.submenu.splice(at, 0, ...add);
     if (m.featureAt != null) m.featureAt += add.length;
   }
-  // Bare keys (no ⌘/Ctrl, renderer/js/accel.js) are typing in a text box, so the renderer
+  // Bare keys (no ⌘/Ctrl, renderer/js/accel.mjs) are typing in a text box, so the renderer
   // handles them and the menu only shows them. registerAccelerator: false works on Windows
   // and Linux only; on macOS any accelerator is a native key equivalent, so there the key
   // goes in the label.
@@ -458,9 +458,9 @@ ipcMain.on('open-tutorial', openTutorial);
 // every window sends the same list at startup; rebuilding is idempotent. The list is
 // kept only once a menu built from it is in place.
 ipcMain.on('feature-menu', (_e, items) => {
-  const list = validFeatureMenu(items);
-  if (!list || JSON.stringify(list) === JSON.stringify(featureMenu)) return;
   try {
+    const list = validFeatureMenu(items);
+    if (!list || JSON.stringify(list) === JSON.stringify(featureMenu)) return;
     if (ready) buildMenu(list);
     featureMenu = list;
   } catch (err) {
