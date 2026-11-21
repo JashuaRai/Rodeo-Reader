@@ -1642,36 +1642,61 @@ function balanceContent(out, pg, before = contentRefs(pg)) {
 // that closes it, the tails to try (with and without the end for a viewer
 // still reading image data), and the page's own streams.
 const unreadableTails = new WeakMap();
-// Such a page must look in pdf.js as the app shows it: the first tail with
-// which it does is kept (true); with neither, false.
-async function settleUnreadable(out, pg, page) {
+// Such a page must look in pdf.js as the app shows it (outside `ignore`'s
+// tiles): the first tail with which it does is kept (true); with neither,
+// false.
+async function settleUnreadable(out, pg, page, ignore = null) {
   const u = unreadableTails.get(pg.node);
   if (!u) return true;
   for (const text of u.tails) {
     out.context.assign(u.ref, out.context.stream(text));
-    if (await looksAsShown(out, pg, page)) return true;
+    if (await looksAsShown(out, pg, page, ignore)) return true;
   }
   return false;
 }
-// pg, as pdf.js renders it alone, against the app's own picture of page (at
-// 1 px per unit; a rotated or scaled page isn't compared: false)
-async function looksAsShown(out, pg, page) {
-  if (page.userRotation || page.ptPerUnit !== 1) return false;
+// pg alone (its page copied into a one-page file) as pdf.js renders it at
+// 1 px per unit, optionally with only content streams `only`
+const TILE = 32;
+async function pdfjsPicture(out, pg, only = null) {
   const mini = await PDFDocument.create();
   const [cp] = await mini.copyPages(out, [out.getPages().indexOf(pg)]);
+  if (only) {
+    const c = mini.context;
+    const bytes = (st) => (!(st instanceof PDFStream) ? new Uint8Array() : st instanceof PDFRawStream ? decodePDFRawStream(st).decode() : st.getUnencodedContents());
+    cp.node.set(N('Contents'), c.obj(only.map((r) => c.register(c.stream(bytes(out.context.lookup(r)))))));
+  }
   mini.addPage(cp);
   const pdf = await openPdf(await mini.save());
   try {
-    const a = await renderRegion(await pdf.getPage(1), { scale: 1 });
-    const b = await renderComposite(page, 1);
-    if (a.width !== b.width || a.height !== b.height) return false;
-    const A = pixelsOf(a, a.width, a.height), B = pixelsOf(b, b.width, b.height);
-    let n = 0;
-    for (let i = 0; i < A.length; i += 4) if (maxDiff(A, B, i) > 64) n++;
-    return n <= 0.002 * (A.length / 4);
+    return await renderRegion(await pdf.getPage(1), { scale: 1 });
   } finally {
-    pdf.destroy?.();
+    // (its worker goes with it)
+    await (pdf.loadingTask?.destroy?.() ?? pdf.destroy?.());
   }
+}
+// The tiles (TILE px squares at 1 px per unit) where content streams `refs`
+// of pg paint, drawn alone: a hook's own output, left out of the comparison
+async function inkTiles(out, pg, refs) {
+  const c = await pdfjsPicture(out, pg, refs);
+  const d = pixelsOf(c, c.width, c.height), tw = Math.ceil(c.width / TILE);
+  const t = new Uint8Array(tw * Math.ceil(c.height / TILE));
+  for (let p = 0; p < c.width * c.height; p++) if (d[p * 4] < 250 || d[p * 4 + 1] < 250 || d[p * 4 + 2] < 250) t[Math.floor(p / c.width / TILE) * tw + Math.floor((p % c.width) / TILE)] = 1;
+  return t;
+}
+// pg, as pdf.js renders it alone, against the app's own picture of page,
+// tile by tile (a tile with more than 1% of its pixels clearly off fails),
+// leaving out the tiles marked in `ignore` (a rotated or scaled page isn't
+// compared: false)
+async function looksAsShown(out, pg, page, ignore = null) {
+  if (page.userRotation || page.ptPerUnit !== 1) return false;
+  const a = await pdfjsPicture(out, pg);
+  const b = await renderComposite(page, 1);
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const A = pixelsOf(a, a.width, a.height), B = pixelsOf(b, b.width, b.height);
+  const W = a.width, H = a.height, tw = Math.ceil(W / TILE);
+  const off = new Uint32Array(tw * Math.ceil(H / TILE));
+  for (let p = 0; p < W * H; p++) if (maxDiff(A, B, p * 4) > 64) off[Math.floor(p / W / TILE) * tw + Math.floor((p % W) / TILE)]++;
+  return off.every((n, k) => ignore?.[k] || n <= 0.01 * TILE * TILE);
 }
 // (a page's wrapping is worked out once per set of source streams, kept by
 // the first one's bytes, which saves share: a second save decodes nothing)
@@ -2911,7 +2936,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
         // (image data that can't be read: if with the hooks' output it no
         // longer looks the same in pdf.js, that output is left out: the page
         // is as before the hooks, its own content if they were all it had)
-        if (unreadableTails.has(pg.node) && !(await settleUnreadable(out, pg, page))) {
+        if (unreadableTails.has(pg.node) && !(await settleUnreadable(out, pg, page, await inkTiles(out, pg, after.filter((r) => !before.includes(r)))))) {
           const u = unreadableTails.get(pg.node);
           const own = before.every((r) => u.original.includes(r));
           pg.node.set(N('Contents'), out.context.obj(own ? u.original : before));
