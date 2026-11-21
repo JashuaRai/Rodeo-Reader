@@ -724,6 +724,7 @@ function ensureChunk(page) {
   if (v?.el.parentNode?._spacer) setAttached(v.el.parentNode, true);
   if (th?.el.parentNode?._spacer) setAttached(th.el.parentNode, true);
 }
+app.thumbsHeld = () => app.doc.pages.reduce((n, p) => n + ((thumbState.get(p)?.canvas.width || 0) > 1), 0); // tests: thumbnails holding pixels
 app.thumbEl = (i) => { const p = app.doc.pages[i]; ensureChunk(p); return thumbOf(p).el; }; // tests
 let windowQueued = false;
 const windowSoon = () => windowQueued || ((windowQueued = true), requestAnimationFrame(() => ((windowQueued = false), windowChunks())));

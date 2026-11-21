@@ -115,12 +115,15 @@ export async function thumbPass(t, steps = 40) {
   return t.win.evaluate(async (steps) => {
     const el = document.getElementById('thumbs');
     const lt0 = window.__lt.length;
+    // thumbnails holding pixels, over every page's thumbnail (in the DOM or not): the peak during the pass
+    let peak = 0;
     for (let k = 0; k <= steps; k++) {
       el.scrollTop = ((el.scrollHeight - el.clientHeight) * k) / steps;
       await new Promise((r) => setTimeout(r, 150));
+      peak = Math.max(peak, window.__ls.thumbsHeld());
     }
     await new Promise((r) => setTimeout(r, 800));
-    const kept = [...el.querySelectorAll('.thumb canvas')].filter((c) => c.width > 1).length;
+    const kept = Math.max(peak, window.__ls.thumbsHeld());
     const painted = [...el.querySelectorAll('.thumb')].filter((x) => x.getBoundingClientRect().bottom > 0 && x.getBoundingClientRect().top < innerHeight && x.querySelector('canvas')?.width > 1).length;
     return { longMs: Math.round(Math.max(0, ...window.__lt.slice(lt0).map((e) => e.ms))), kept, painted, total: el.querySelectorAll('.thumb').length };
   }, steps);
@@ -240,19 +243,20 @@ export async function editCosts(t, pageIdx, reps = 9) {
     res[cmd] = xs;
   }
 
-  // typing into a new text box, one key at a time; the text must grow
+  // typing into a new text box, in batches of 50 keys (one key is too cheap to
+  // time against a ratio); the text must grow by 50
   await win.evaluate(() => window.__ls.setTool('text'));
   const tp = await pt(200, 60);
   await win.mouse.click(tp.x, tp.y);
   await win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });
   await finish();
   const typing = [];
-  for (let r = 0; r < reps * 2; r++) {
+  for (let r = 0; r < reps; r++) {
     const n0 = await win.evaluate(() => document.querySelector('.text-editor').innerText.split('x').length);
     await begin();
-    await win.keyboard.press('x');
+    for (let k = 0; k < 50; k++) await win.keyboard.press('x');
     typing.push(await finish());
-    await check('typing', ([, n0]) => document.querySelector('.text-editor').innerText.split('x').length === n0 + 1, n0);
+    await check('typing', ([, n0]) => document.querySelector('.text-editor').innerText.split('x').length === n0 + 50, n0);
   }
   res.typing = typing;
   await win.evaluate(() => { window.__ls.features.commitText(); window.__ls.setTool('move'); });
@@ -266,6 +270,33 @@ export async function editCosts(t, pageIdx, reps = 9) {
     });
   });
   return res; // raw samples (ms) per action; callers take medians
+}
+
+// Main-thread ms per pointer move over page `pageIdx` (move tool, nothing under
+// the pointer): the median of 5 runs of 40 moves.
+export async function pointerCost(t, pageIdx) {
+  const win = t.win;
+  await win.evaluate(async (i) => {
+    const a = window.__ls;
+    a.setTool('move');
+    a.goToPage(i + 1);
+    for (let k = 0; k < 200 && !(a.views.get(a.doc.pages[i])?.paintedAt && a.quiet()); k++) await new Promise((r) => setTimeout(r, 20));
+    if (!window.__moveBusyOn) {
+      window.__moveBusyOn = true;
+      const ch = new MessageChannel(), starts = [];
+      ch.port1.onmessage = () => (window.__moveBusy += performance.now() - starts.shift());
+      window.addEventListener('pointermove', () => (starts.push(performance.now()), ch.port2.postMessage(0)), true);
+    }
+  }, pageIdx);
+  const p = await win.evaluate((i) => window.__ls.toClient(i, 100, 100), pageIdx);
+  const runs = [];
+  for (let r = 0; r < 5; r++) {
+    await win.evaluate(() => (window.__moveBusy = 0));
+    for (let k = 0; k < 40; k++) await win.mouse.move(p.x + (k % 20) * 10, p.y + (k % 7) * 10);
+    await win.waitForTimeout(60);
+    runs.push(await win.evaluate(() => window.__moveBusy / 40));
+  }
+  return Math.round(median(runs) * 1000) / 1000;
 }
 
 // switch between tab i and tab j `reps` times; ms until the target's first visible page has painted

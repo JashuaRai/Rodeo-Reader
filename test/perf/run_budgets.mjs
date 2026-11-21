@@ -1,7 +1,7 @@
 // Runs every W1-A budget against one file and returns { numbers, misses }.
 // A miss is re-measured once before it counts (the machine is shared).
 import { statSync, writeFileSync } from 'node:fs';
-import { BUDGET as B, fileHoldMB, memory, gcMemory, openTimed, scrollPass, thumbPass, editCosts, tabSwitch, zoomCost, median } from './bigdoc.mjs';
+import { BUDGET as B, fileHoldMB, memory, gcMemory, openTimed, scrollPass, thumbPass, editCosts, pointerCost, tabSwitch, zoomCost, median } from './bigdoc.mjs';
 
 export async function runBudgets(launch, file, { small, label = file.split('/').pop(), editPage = 399, log = console.log } = {}) {
   const size = statSync(file).size;
@@ -115,7 +115,13 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
     a.current = a.doc.pages.at(on ? 4 : at);
     a.features.refreshAll();
   }, [at, on]);
+  // pointer moves cost the same before and after the session's first text edit
+  // (the warm-up below includes one)
+  const moveBefore = await pointerCost(t, at);
   await editCosts(t, at, 2);
+  const moveAfter = await pointerCost(t, at);
+  num.pointerMove = { before: moveBefore, after: moveAfter };
+  if (moveAfter > moveBefore * B.editRatio + 0.2) miss(`pointer move ms after a text edit (before ${moveBefore})`, moveAfter, Math.round((moveBefore * B.editRatio + 0.2) * 1000) / 1000);
   for (let round = 0; round < 4; round++) {
     for (const side of round % 2 ? ['big', 'small'] : ['small', 'big']) {
       await useSmall(side === 'small');
