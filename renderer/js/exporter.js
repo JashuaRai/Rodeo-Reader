@@ -13,6 +13,7 @@ import { paintBounds } from './render.js';
 import { textWriter, progress as textProgress } from './textpdf.js';
 import { cssFont } from './fonts.js';
 import { loadShared } from './pdfsource.js';
+import { decryptPdf } from './decrypt.js';
 import { glyphlessFont, finishGlyphless, visualOrder } from './glyphless.js';
 import inflateRaw from '../vendor/tiny-inflate.mjs';
 
@@ -2172,9 +2173,17 @@ function shareStreams(on) {
 async function sourceFor(st, doc, key) {
   if (!st.srcs.has(key)) {
     const s = doc.sources.find((x) => x.key === key);
-    const pdf = await loadShared(s.bytes)
-      .then((d) => (d.isEncrypted ? null : d))
-      .catch(() => null);
+    let pdf = await loadShared(s.bytes).catch(() => null);
+    // a protected source the user unlocked: built from decrypt.js's unlocked copy, like any
+    // other source (its vector content, text, links and fields kept); the file is saved
+    // without its password. Failing that, its pages are flattened as before. (Only for an
+    // encrypted source: nothing else changes.)
+    if (pdf?.isEncrypted) {
+      const name = s.path?.split('/').pop() || 'the protected file';
+      const open = await decryptPdf(s.bytes, s.pdf?._lsPassword ?? '').then((b) => loadShared(b)).catch(() => null);
+      pdf = open && !open.isEncrypted ? open : null;
+      st.warnings.push(pdf ? `Saved without the file's password (${name}).` : `${name} is password protected and couldn't be unlocked for saving: its pages were saved as pictures.`);
+    }
     let src = null;
     if (pdf) {
       const copier = PDFObjectCopier.for(pdf.context, st.out.context);
