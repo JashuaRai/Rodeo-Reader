@@ -164,6 +164,35 @@ print(json.dumps(content(sys.argv[1],1) in content(sys.argv[2],1)))`, f4, out4);
   });
   console.log('stop during the Redo check:', JSON.stringify(st));
   if (st.ocr || st.ocred || st.side) throw new Error('a stopped job still added results');
+  await t.close();
+
+  // 7. a replaced layer may have covered more than the images (text drawn as outlines):
+  //    the new result keeps every line read on such a page
+  const opentype = (await import('opentype.js')).default;
+  const ttf = (await import('node:fs')).readFileSync('/System/Library/Fonts/Supplemental/Arial.ttf');
+  const font = opentype.parse(ttf.buffer.slice(ttf.byteOffset, ttf.byteOffset + ttf.byteLength));
+  const outline = (txt, x, y, size) => font.getPath(txt, x, 792 - y, size).commands.map((c) => {
+    const Y = (v) => (792 - v).toFixed(2), X = (v) => v.toFixed(2);
+    if (c.type === 'M') return `${X(c.x)} ${Y(c.y)} m`;
+    if (c.type === 'L') return `${X(c.x)} ${Y(c.y)} l`;
+    if (c.type === 'C') return `${X(c.x1)} ${Y(c.y1)} ${X(c.x2)} ${Y(c.y2)} ${X(c.x)} ${Y(c.y)} c`;
+    if (c.type === 'Q') return `${X(c.x1)} ${Y(c.y1)} ${X(c.x)} ${Y(c.y)} ${X(c.x)} ${Y(c.y)} c`;
+    return 'h';
+  }).join(' ') + ' f';
+  const paths = ['OUTLINED PARAGRAPH SAYS', 'SEARCH FOR THESE WORDS'].map((w, k) => outline(w, 60, 200 - k * 40, 22)).join('\n');
+  const f7 = build('p162_outlines', `
+s0c=C0
+p=page(b'')
+# the scan shrunk into the top half; outlined text in the bottom half; an old layer for both
+p.Contents=out.make_stream(b'q 0.5 0 0 0.5 0 396 cm '+s0c+b' Q\\n0 g ${paths.replace(/\n/g, '\\n')}\\nBT 3 Tr /F1 10 Tf 1 0 0 1 60 700 Tm (OLDA) Tj 1 0 0 1 120 700 Tm (OLDB) Tj ET BT 3 Tr /F1 22 Tf 1 0 0 1 60 200 Tm (OUTLINED PARAGRAPH SAYS) Tj ET')`);
+  t = await launch(f7);
+  const j7 = await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true }); await j.promise; return { kept: j.kept, text: window.__ls.doc.pages[0].ocr.lines.map((l) => l.text).join(' | ') }; });
+  const out7 = `${TMP}p162_outlines_saved.pdf`;
+  await t.save(out7);
+  const txt7 = execFileSync('pdftotext', [out7, '-']).toString();
+  const has7 = (re) => re.test(txt7.replace(/\s+/g, ' '));
+  console.log('outlined text page: kept', JSON.stringify(j7.kept), '| saved: both outlined lines', has7(/OUTLINED PARAGRAPH SAYS/) && has7(/SEARCH FOR THESE WORDS/), '| old words', /OLDA/.test(txt7));
+  if (/OLDA/.test(txt7) || !has7(/OUTLINED PARAGRAPH SAYS/) || !has7(/SEARCH FOR THESE WORDS/)) throw new Error('the replaced layer lost the text outside the images');
   // (pdf.js warns about the fake operators it reads in the inline image data: expected here)
   const errs = t.errors().filter((e) => !/Warning: (Unknown command|Skipping command)/.test(e));
   if (errs.length) throw new Error(errs.join('\n'));

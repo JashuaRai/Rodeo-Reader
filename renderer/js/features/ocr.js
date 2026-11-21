@@ -201,7 +201,10 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
     throw new Error('the page kept changing while it was read');
   }
   if (redo && p.hadLayer && !rep.ok) j.kept[rep.why] = (j.kept[rep.why] || 0) + 1;
-  addResult(page, { lines: toUnits(page, res, p.raster, p.visible), source: 'vision', scale: s }, layers, { redo, replaces: rep.ok, shows: rep.shows, drop: rep.drop, reachable: reachableLayers(ctx, j.doc, page) });
+  // (a page whose old layer is replaced has no painted text at all, and that layer may
+  // have covered more than the images, text drawn as outlines say: keep every line read)
+  const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible);
+  addResult(page, { lines, source: 'vision', scale: s }, layers, { redo, replaces: rep.ok, shows: rep.shows, drop: rep.drop, reachable: reachableLayers(ctx, j.doc, page) });
   ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
   await publish(page);
