@@ -5,62 +5,49 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { uid } from '../model.js';
-import { rasterInfo, drawLayers, renderComposite } from '../render.js';
-import { renderRegion, textContent, baseViewport } from '../pdfengine.js';
+import { drawLayers, renderComposite } from '../render.js';
+import { renderRegion } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook } from '../exporter.js';
 import { writeOcrLayer } from '../ocrlayer.js';
-import { addResult, current, exactView, inkHidden, sourceLines, onScreen, release } from '../ocrpage.js';
+import { addResult, current, exactView, inkHidden, sourceLines, onScreen, release, makeup, releaseMakeup, imageStream } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
-// skip: 'blank' | 'done' (has results) | 'vector' (raster covers < 15%) | 'text' (has an invisible text layer)
-// else { raster(x, y), hadLayer: the page has invisible text of its own }
+// skip: 'blank' | 'done' (has results for these pixels) | 'vector' (images cover
+// under 15%) | 'text' (an invisible text layer covers it already)
+// else { raster(x, y), visible: [painted text boxes], native (px/unit), hadLayer }
+// From the page's makeup (ocrscan-worker.js): no image decoded, nothing rendered.
 async function plan(page, redo) {
   if (page.source.type === 'blank') return { skip: 'blank' };
   // results read from exactly these pixels (read again after edits, or after an
   // undo took away pixels the results were read from)
   const R = current(page);
   if (R && !redo && page.layers.every((l) => R.base.has(l))) return { skip: 'done' };
-  if (page.source.type === 'image') return { raster: null, hadLayer: false };
-  await rasterInfo(page);
-  const ims = (page.images || []).map((im) => im.vis || im);
+  if (page.source.type === 'image') return { raster: null, visible: [], native: 1, hadLayer: false };
+  const mk = await makeup(page);
+  const ims = mk.images.filter((im) => !im.mask || im.w * im.h > 0);
   const inRaster = (x, y) => ims.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
   let hit = 0;
   for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) if (inRaster(((i + 0.5) / 20) * page.width, ((j + 0.5) / 20) * page.height)) hit++;
   if (hit < 0.15 * 400) return { skip: 'vector' };
-  // an existing OCR layer: text over the raster area that isn't painted (visible
-  // vector text, like a letterhead over a scan, stays and isn't OCR'd again: toUnits)
-  const tc = await textContent(page.pdfPage);
-  const vp = baseViewport(page.pdfPage);
-  const shown = page.vectorText || [];
-  const existing = [];
-  let chars = 0, area = 0;
-  for (const it of tc.items) {
-    if (!it.str?.trim()) continue;
-    const [a, b, c, d, e, f] = it.transform;
-    const [x, y] = vp.convertToViewportPoint(e, f);
-    if (!inRaster(x, y) || shown.some((r) => x >= r.x - 1 && x <= r.x + r.w + 1 && y >= r.y - 1 && y <= r.y + r.h + 1)) continue;
-    const la = Math.hypot(a, b) || 1, lc = Math.hypot(c, d) || 1, hgt = it.height || lc;
-    const q = [[e, f], [e + (a / la) * it.width, f + (b / la) * it.width], [e + (c / lc) * hgt, f + (d / lc) * hgt]].map(([u, v]) => vp.convertToViewportPoint(u, v));
-    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
-    const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs) + Math.abs(xs[2] - xs[0]), h: Math.max(...ys) - Math.min(...ys) };
-    existing.push(box);
-    chars += it.str.replace(/\s+/g, '').length;
-    area += box.w * box.h;
-  }
-  // a layer worth keeping covers 2% of the raster area (three or so lines); a fax
+  // an existing OCR layer: invisible text over the images (painted text, like a
+  // letterhead over a scan, stays and isn't OCR'd again: toUnits)
+  const inv = mk.inv.boxes.filter((b) => inRaster(b.x + b.w / 2, b.y + b.h / 2));
+  const area = inv.reduce((a, b) => a + b.w * b.h, 0);
+  const chars = inv.length ? mk.inv.chars * (inv.length / mk.inv.boxes.length) : 0;
+  // a layer worth keeping covers 2% of the image area (three or so lines); a fax
   // header or stamp alone doesn't make a page "done"
   const full = chars >= 20 && area >= 0.02 * (hit / 400) * page.width * page.height;
   const lost = page.layers.some((l) => l.scanFix); // (a full-page patch drops it on save)
   if (full && !lost && !redo) return { skip: 'text' };
-  return { raster: inRaster, hadLayer: chars > 0 && !lost };
+  const big = ims.filter((im) => im.w * im.h >= 0.05 * page.width * page.height && im.scale > 0);
+  return { raster: inRaster, visible: mk.visible, native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 && !lost };
 }
 
 // px per unit to read a page at: the scan's own resolution, between 150 and 300 dpi
-function ocrScale(page) {
+function ocrScale(page, native) {
   const dpi = (d) => (d / 72) * (page.ptPerUnit || 1);
-  const native = page.scanScale || Math.max(0, ...(page.images || []).map((i) => i.scale || 0)) || dpi(300);
-  return Math.min(Math.max(Math.min(native, dpi(300)), dpi(150)), 4200 / Math.max(page.width, page.height));
+  return Math.min(Math.max(Math.min(native || dpi(300), dpi(300)), dpi(150)), 4200 / Math.max(page.width, page.height));
 }
 
 // The page's pixels (pristine render + the given layers, no objects) as 8-bit gray.
@@ -88,9 +75,8 @@ async function grayPixels(page, s, layers) {
 
 // helper result (normalized, top-left) -> page units, kept to the raster area and
 // off visible vector text (a mixed page's letterhead is real text already)
-function toUnits(page, res, raster) {
+function toUnits(page, res, raster, vt = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
-  const vt = page.vectorText || [];
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -158,7 +144,7 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
   const p = await plan(page, redo);
   if (p.skip) return skip(p.skip);
   if (j.cancelled) return;
-  const s = ocrScale(page);
+  const s = ocrScale(page, p.native);
   const layers = page.layers;
   const px = await oneRender(async () => {
     if (j.cancelled) return null;
@@ -189,7 +175,7 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
     if (attempt < 2) return onePage(ctx, j, page, redo, attempt + 1);
     throw new Error('the page kept changing while it was read');
   }
-  addResult(page, { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, layers, { replaces: redo && p.hadLayer });
+  addResult(page, { lines: toUnits(page, res, p.raster, p.visible), source: 'vision', scale: s }, layers, { replaces: redo && p.hadLayer });
   ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
   await publish(page);
@@ -211,6 +197,7 @@ async function publish(page) {
 
 function finish(ctx, j) {
   if (job === j) job = null;
+  if (!job) releaseMakeup();
   j.ms = Math.round(performance.now() - j.t0);
   showStatus(ctx);
   const sk = Object.values(j.skipped).reduce((a, b) => a + b, 0);

@@ -14,6 +14,9 @@ export default async ({ launch }) => {
     // raster pages that carry a text layer, spread over the file
     const order = [...pages.keys()].sort((a, b) => ((a * 0.618034) % 1) - ((b * 0.618034) % 1));
     const pick = [], kinds = {};
+    const long = [];
+    const obs = new PerformanceObserver((l) => l.getEntries().forEach((e) => long.push(e.duration)));
+    obs.observe({ entryTypes: ['longtask'] });
     const t0 = performance.now();
     for (const i of order) {
       if (pick.length >= sample && !planAll) break;
@@ -23,6 +26,9 @@ export default async ({ launch }) => {
       if (pl.skip === 'text' && pick.length < sample) pick.push(i);
     }
     const planMs = performance.now() - t0;
+    await new Promise((r) => setTimeout(r, 100));
+    obs.disconnect();
+    const longest = Math.max(0, ...long), longN = long.length;
     pick.sort((a, b) => a - b);
     const out = [];
     const { textContent, baseViewport } = await import('./js/pdfengine.js');
@@ -30,6 +36,7 @@ export default async ({ launch }) => {
       const p = pages[i];
       // reference words from the existing layer: each item split at spaces, widths by characters
       const vp = baseViewport(p.pdfPage);
+      const mk = await (await import('./js/ocrpage.js')).makeup(p);
       const ref = [];
       for (const it of (await textContent(p.pdfPage)).items) {
         if (!it.str.trim()) continue;
@@ -37,7 +44,7 @@ export default async ({ launch }) => {
         const [x0, y0] = vp.convertToViewportPoint(e, f), [x1, y1] = vp.convertToViewportPoint(e + (a / Math.hypot(a, b)) * it.width, f + (b / Math.hypot(a, b)) * it.width);
         const [x2, y2] = vp.convertToViewportPoint(e + c, f + d);
         if (Math.abs(y1 - y0) > 1) continue; // upright items only (reference boxes are rough)
-        if (!p.images.some((r) => x0 >= r.x && x0 <= r.x + r.w && y0 >= r.y && y0 <= r.y + r.h)) continue; // OCR reads the images only
+        if (!mk.images.some((r) => x0 >= r.x && x0 <= r.x + r.w && y0 >= r.y && y0 <= r.y + r.h)) continue; // OCR reads the images only
         const h = Math.abs(y2 - y0) || it.height, n = it.str.length;
         let k = 0;
         for (const m of it.str.matchAll(/\S+/g)) {
@@ -49,9 +56,9 @@ export default async ({ launch }) => {
       await j.promise;
       out.push({ page: i + 1, ref, lines: p.ocr?.lines || [], failed: j.failed.length });
     }
-    return { out, kinds, planMs };
+    return { out, kinds, planMs, longest, longN };
   }, [SAMPLE, !!process.env.LP_OCR_PLANALL]);
-  console.log(`page kinds (${Object.values(r.kinds).reduce((a, b) => a + b, 0)} pages looked at, ${(r.planMs / 1000).toFixed(1)} s): ${JSON.stringify(r.kinds)}`);
+  console.log(`page kinds (${Object.values(r.kinds).reduce((a, b) => a + b, 0)} pages looked at, ${(r.planMs / 1000).toFixed(1)} s, main-thread tasks over 50 ms: ${r.longN}, longest ${r.longest.toFixed(0)} ms): ${JSON.stringify(r.kinds)}`);
   let chars = 0, agree = 0, empty = 0;
   for (const p of r.out) {
     if (!p.ref.length) { empty++; continue; }

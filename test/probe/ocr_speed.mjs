@@ -11,7 +11,7 @@ export default async ({ launch }) => {
     const o = window.__lsOcr, ms = [];
     for (const p of window.__ls.doc.pages.slice(0, 5)) {
       const t0 = performance.now();
-      const px = await o.grayPixels(p, o.ocrScale(p), p.layers);
+      const px = await o.grayPixels(p, o.ocrScale(p, (await o.plan(p, true)).native), p.layers);
       ms.push(Math.round(performance.now() - t0));
       px.size = `${px.w}x${px.h}`;
       ms.size = px.size;

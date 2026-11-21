@@ -257,3 +257,103 @@ export const onScreen = new Set();
 export function release(page) {
   if (page.source.type === 'pdf' && !onScreen.has(page)) page.pdfPage?.cleanup?.();
 }
+
+// ---------- what a page is made of (ocrscan-worker.js) ----------
+// page._makeup = { images: [{ x, y, w, h, scale (px per unit), px: [w, h], bpc, mask,
+//   filters, cs, n, smask, decode, name, form, axis (placed upright, unflipped) }],
+//   visible: [boxes of painted text], inv: { chars, boxes }, vector }  (page units)
+let worker = null, seq = 0;
+const calls = new Map(), opened = new Map();
+function call(msg, transfer = []) {
+  if (!worker) {
+    worker = new Worker(new URL('./ocrscan-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const c = calls.get(e.data.id);
+      calls.delete(e.data.id);
+      if (e.data.error) c?.reject(new Error(e.data.error));
+      else c?.resolve(e.data);
+    };
+  }
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    calls.set(id, { resolve, reject });
+    worker.postMessage({ ...msg, id }, transfer);
+  });
+}
+// the worker gets its own copy of the source's bytes, made in slices so the page
+// never stalls for long (a 120 MB file in 8 MB steps)
+async function openSource(page) {
+  const key = page.source.key;
+  if (!opened.has(key)) {
+    opened.set(key, (async () => {
+      const src = page.source.bytes, copy = new Uint8Array(src.length);
+      for (let i = 0; i < src.length; i += 8 << 20) {
+        copy.set(src.subarray(i, i + (8 << 20)), i);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      return call({ type: 'open', key, bytes: copy }, [copy.buffer]);
+    })());
+  }
+  return opened.get(key);
+}
+// let the worker and the documents it parsed go (a run ended)
+export function releaseMakeup() {
+  worker?.terminate();
+  worker = null;
+  for (const c of calls.values()) c.reject(new Error('cancelled'));
+  calls.clear();
+  opened.clear();
+}
+
+export async function makeup(page) {
+  if (page._makeup) return page._makeup;
+  if (page.source.type !== 'pdf') return null;
+  if ((await openSource(page).catch(() => ({ encrypted: true }))).encrypted) return (page._makeup = await renderedMakeup(page));
+  const { page: m } = await call({ type: 'page', key: page.source.key, index: page.index });
+  const vp = baseViewport(page.pdfPage);
+  const box = (q) => {
+    const pts = [0, 2, 4, 6].map((i) => vp.convertToViewportPoint(q[i], q[i + 1]));
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), pts };
+  };
+  const images = m.images.map((im) => {
+    const b = box(im.q);
+    // upright and unflipped on screen: corner 0 (the image's bottom-left) at bottom-left
+    const [p0, p1, , p3] = b.pts;
+    const axis = Math.abs(p0[1] - p1[1]) < 0.01 && Math.abs(p0[0] - p3[0]) < 0.01 && p1[0] > p0[0] && p3[1] < p0[1];
+    return { ...im, x: b.x, y: b.y, w: b.w, h: b.h, scale: b.w > 0 && im.w ? (axis ? im.w / b.w : Math.hypot(im.w, im.h) / Math.hypot(b.w, b.h)) : 0, px: [im.w, im.h], axis };
+  });
+  const visible = [], inv = { chars: 0, boxes: [] };
+  for (const t of m.texts) {
+    const b = box(t.q);
+    if (t.vis) visible.push(b);
+    else (inv.chars += t.chars), inv.boxes.push(b);
+  }
+  return (page._makeup = { images, visible, inv, vector: m.vector });
+}
+// The same from pdf.js (decrypts, but decodes the page's images): for files the
+// worker can't read. No image encodings, so scan clean-up skips such pages.
+async function renderedMakeup(page) {
+  const { rasterInfo } = await import('./render.js');
+  await rasterInfo(page);
+  const vp = baseViewport(page.pdfPage);
+  const visible = page.vectorText || [], inv = { chars: 0, boxes: [] };
+  for (const it of (await textContent(page.pdfPage)).items) {
+    if (!it.str?.trim()) continue;
+    const [a, b, c, d, e, f] = it.transform;
+    const [x, y] = vp.convertToViewportPoint(e, f);
+    if (visible.some((r) => x >= r.x - 1 && x <= r.x + r.w + 1 && y >= r.y - 1 && y <= r.y + r.h + 1)) continue;
+    const la = Math.hypot(a, b) || 1, lc = Math.hypot(c, d) || 1, hgt = it.height || lc;
+    const q = [[e, f], [e + (a / la) * it.width, f + (b / la) * it.width], [e + (c / lc) * hgt, f + (d / lc) * hgt]].map(([u, v]) => vp.convertToViewportPoint(u, v));
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    inv.boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs) + Math.abs(xs[2] - xs[0]), h: Math.max(...ys) - Math.min(...ys) });
+    inv.chars += it.str.replace(/\s+/g, '').length;
+  }
+  const images = (page.images || []).map((im) => ({ ...(im.vis || im), scale: im.scale, px: null, filters: [], axis: false }));
+  release(page);
+  return { images, visible, inv, vector: (page.vectorInk?.share || 0) > 0, rendered: true };
+}
+export async function imageStream(page, im) {
+  await openSource(page);
+  return call({ type: 'image', key: page.source.key, index: page.index, name: im.name, form: im.form });
+}
