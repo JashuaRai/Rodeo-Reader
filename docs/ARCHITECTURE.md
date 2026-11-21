@@ -683,9 +683,9 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   already have an OCR layer ('text') and are skipped unless "Redo pages that already have
   text" is ticked; recognized words over painted text are dropped (a letterhead over a
   scan), word by word, when at least half the word's box lies under painted text (the
-  union of the boxes, each counted once; its
-  real extent: pdf.js's text item starting where the show starts), a line that loses some
-  cut down to the rest (text, box, quad).
+  union of the boxes, each counted once; their real extent: what each painted text
+  operator draws, as pdf.js records it, `textOpBoxes`), a line that loses some cut down
+  to the rest (text, box, quad).
   pdf.js page caches are released as each page off screen completes.
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers

@@ -5,7 +5,7 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
@@ -46,22 +46,19 @@ async function plan(page, redo) {
   return { raster: inRaster, visible: await realBoxes(page, mk.visible), native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
 }
 
-// The makeup's painted-text boxes start where each text-show starts, but their length is
-// guessed (half the font size a character): pdf.js's text item that starts at the same
-// place gives the real one (its font's widths). A box with no such item keeps its guess.
+// The makeup's painted-text boxes are guesses (half the font size a character, and each
+// show after the first in a text object placed by the guessed widths before it). On a
+// page that has painted text, the real ones: what each text operator paints, as pdf.js
+// records it (textOpBoxes, its render mode with it: invisible text and annotations left
+// out). If that can't be read, the guesses.
 async function realBoxes(page, visible) {
   if (!visible.length || page.source.type !== 'pdf') return visible;
-  let items;
   try {
-    items = await sourceLines(page);
+    const ops = await textOpBoxes(page);
+    return ops.filter((b) => ![3, 7].includes(b.tr) && !b.annot && b.x1 > b.x0 && b.y1 > b.y0).map((b) => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 }));
   } catch {
     return visible;
   }
-  return visible.map((b) => {
-    const p = b.pts?.[0]; // (the show's start, on its descent line, as the item's bottom-left)
-    const it = p && items.find((l) => Math.hypot(l.quad[6] - p[0], l.quad[7] - p[1]) < 1.5);
-    return it ? { x: it.x, y: it.y, w: it.w, h: it.h } : b;
-  });
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images
