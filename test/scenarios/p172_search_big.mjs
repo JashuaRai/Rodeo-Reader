@@ -1,13 +1,15 @@
 // Search on a 600-page document: nearby results fast, full index time,
-// typing stays smooth while it builds, index memory, and a results list with
-// 10,000+ matches that renders only what's visible.
+// typing stays smooth while it builds, index memory, a results list with
+// 10,000+ matches that renders only what's visible, a jump to a match on a
+// page nothing has rendered yet, typing one more letter with 50,000 matches,
+// and painting a page with 2,400 matches.
 import { TMP } from '../tmp.mjs';
 import { makeBig } from '../gen/make_search_big.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50 };
+const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50, refineMs: 50, paintMs: 4 };
 
 export default async ({ launch }) => {
-  const file = await makeBig(TMP + 'search_big_600.pdf');
+  const file = await makeBig(TMP + 'search_big_600_v2.pdf');
   const t = await launch(file, { timeout: 120000 });
   const state = () => t.eval(() => window.__ls.search.state());
 
@@ -83,6 +85,74 @@ export default async ({ launch }) => {
   assert(list.h > total * 20, 'list not full height');
   assert(list.page > 200 && list.page < 400 && list.cur === list.page && list.current === list.page, 'row click did not go to its page');
   assert(/lorem/i.test(list.text) && /matches on/.test(list.head) && list.width >= 260, 'row/heading/width');
+
+  // a match on a page far from anything rendered so far: the step goes there and paints it
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
+  await t.idle(300);
+  await t.win.fill('#find-q', 'needle');
+  await t.win.waitForFunction(() => window.__ls.search.state().query === 'needle' && window.__ls.search.state().total === 3);
+  await t.idle(200);
+  const far = await t.eval(() => window.__ls.views.get(window.__ls.doc.pages[599])?.renderedScale || 0);
+  // step back (wrapping past page 1) until the match on page 600: a jump from a page hundreds away
+  let from = -1;
+  for (let i = 0; i < 3 && (await state()).cur?.page !== 599; i++) {
+    from = (await state()).cur?.page ?? -1;
+    await t.eval(() => window.__ls.search.step(-1));
+    await t.idle(100);
+  }
+  await t.idle(800);
+  const jump = await t.eval(() => {
+    const ls = window.__ls, p = ls.doc.pages[599], v = ls.views.get(p), q = ls.search.quads(599)[0][0];
+    const k = v.overlay.width / p.width, c = document.createElement('canvas');
+    c.width = c.height = 1;
+    c.getContext('2d').drawImage(v.overlay, -Math.round(((q[0] + q[4]) / 2) * k), -Math.round(((q[1] + q[5]) / 2) * k));
+    return { current: ls.doc.pages.indexOf(ls.current), cur: ls.search.state().cur?.page, px: [...c.getContext('2d').getImageData(0, 0, 1, 1).data] };
+  });
+  console.log('far jump', JSON.stringify({ from, renderedBefore: far, ...jump }));
+  assert(from >= 0 && from < 400 && !far, 'not a far jump: from page ' + (from + 1));
+  assert(jump.current === 599 && jump.cur === 599, 'did not jump to page 600');
+  assert(jump.px[3] > 60 && jump.px[0] > 200, 'current match on page 600 not painted: ' + jump.px);
+
+  // 50,000 matches: one more letter re-searches and re-renders in under 50 ms of main thread
+  await t.win.fill('#find-q', 'q');
+  await t.win.waitForFunction(() => window.__ls.search.state().query === 'q' && window.__ls.search.state().last.done, null, { timeout: 20000 });
+  await t.idle(300);
+  const refine = async () => {
+    await t.eval(() => { const i = document.getElementById('find-q'); i.value = 'qa'; i.dispatchEvent(new Event('input')); });
+    await t.win.waitForFunction(() => window.__ls.search.state().query === 'qa' && window.__ls.search.state().last.done, null, { timeout: 20000 });
+    await t.idle(100);
+    const s = await state();
+    await t.eval(() => { const i = document.getElementById('find-q'); i.value = 'q'; i.dispatchEvent(new Event('input')); });
+    await t.win.waitForFunction(() => window.__ls.search.state().query === 'q' && window.__ls.search.state().last.done, null, { timeout: 20000 });
+    await t.idle(100);
+    return s;
+  };
+  let rs = await refine();
+  console.log('typing qa:', rs.total, 'matches', rs.last.ms.toFixed(1), 'ms, list rows', rs.listRows);
+  if (rs.last.ms > BUDGET.refineMs) (rs = await refine()), console.log('again:', rs.last.ms.toFixed(1), 'ms');
+  assert(rs.total >= 50000, 'want 50,000+ matches, got ' + rs.total);
+  assert(rs.last.ms < BUDGET.refineMs, `one more letter took ${rs.last.ms.toFixed(1)} ms (budget ${BUDGET.refineMs})`);
+
+  // a page with 2,400 matches paints in under 4 ms (its path is cached; the first paint builds it)
+  await t.win.fill('#find-q', 'x');
+  await t.win.waitForFunction(() => window.__ls.search.state().query === 'x' && window.__ls.search.state().last.done, null, { timeout: 20000 });
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
+  await t.idle(800);
+  const paints = await t.eval(() => {
+    const ls = window.__ls, p = ls.doc.pages[1], v = ls.views.get(p);
+    const first = ls.search.paintMs(1, true);
+    const out = [];
+    for (let i = 0; i < 10; i++) out.push(ls.search.paintMs(1));
+    // it really paints: a pixel inside a match that isn't the current one
+    const q = ls.search.quads(1)[100][0], k = v.overlay.width / p.width, c = document.createElement('canvas');
+    c.width = c.height = 1;
+    c.getContext('2d').drawImage(v.overlay, -Math.round(((q[0] + q[4]) / 2) * k), -Math.round(((q[1] + q[5]) / 2) * k));
+    return { n: ls.search.state().pages.find(([i]) => i === 1)?.[1], first, ms: out.sort((a, b) => a - b), px: [...c.getContext('2d').getImageData(0, 0, 1, 1).data] };
+  });
+  console.log('paint', paints.n, 'matches: first (builds the path)', paints.first.toFixed(2), 'ms, then median', paints.ms[5].toFixed(3), 'max', paints.ms[9].toFixed(3), 'pixel', paints.px);
+  assert(paints.px[3] > 40, 'the dense page is not painted');
+  assert(paints.n === 2400, 'dense page count ' + paints.n);
+  assert(paints.ms[5] < BUDGET.paintMs, 'painting 2,400 matches took ' + paints.ms[5]);
 
   const errs = t.errors();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

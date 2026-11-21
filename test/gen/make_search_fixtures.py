@@ -8,6 +8,7 @@ search_text.pdf, letter pages:
   3  Carlito with fi ligature glyphs (U+FB01); Caladea with its ToUnicode map removed
   4  text inside a form XObject; invisible (Tr 3) text like an OCR layer
   5  'audit' in several forms, for counts (case, whole words)
+  6  a line with 0.8 pt character spacing (Tc; at 3 pt pdf.js splits the words into letters)
 search_text.json: where some words are (top-left origin, page units, unrotated page)
 """
 import json, os
@@ -94,6 +95,14 @@ lines = [
 ]
 for i, s in enumerate(lines):
     c.drawString(72, 700 - 16 * i, s)
+c.showPage()
+
+# page 6: character spacing (Tc), so glyph widths alone don't place the letters
+t = c.beginText(72, 700)
+t.setFont('Helvetica', 12)
+t.setCharSpace(0.8)
+t.textLine('Spaced letters Ibis here')
+c.drawText(t)
 c.showPage()
 c.save()
 

@@ -801,9 +801,10 @@ registerFeature({
         for (let j = 0; j < m.length; j += 2) out.push({ ...matchGeometry(e, m[j], m[j + 1], maps, p.pdfPage), whole: wholeSpans(e, m[j], m[j + 1]) });
         return out;
       },
-      // time one paint of page i's highlights on its overlay (ms)
-      paintMs: (i) => {
+      // time one paint of page i's highlights on its overlay (ms); fresh: rebuild its path first
+      paintMs: (i, fresh = false) => {
         const p = ctx.app.doc.pages[i], v = ctx.app.views.get(p);
+        if (fresh) S.paths.delete(p);
         const g = v.overlay.getContext('2d');
         g.save();
         g.setTransform(v.overlay.width / p.width, 0, 0, v.overlay.width / p.width, 0, 0);
