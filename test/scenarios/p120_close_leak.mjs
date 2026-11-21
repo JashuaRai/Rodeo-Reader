@@ -4,7 +4,9 @@
 // or source bytes (WeakRefs), and the tab process within 100 MB of where it was
 // before the file was opened: its phys_footprint (macOS's own accounting, what
 // Activity Monitor shows). The working set is printed too; it also counts
-// pages the allocator freed that macOS hasn't taken back yet.
+// pages the allocator freed that macOS hasn't taken back yet. Before that, three
+// Insert Pages from File attempts with a PDF that fails to parse leave no worker.
+import { writeFileSync } from 'node:fs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 import { gcMemory } from '../perf/bigdoc.mjs';
@@ -22,6 +24,19 @@ export default async ({ launch }) => {
     await t.eval((n) => window.__ls.goToPage(n), n);
     await t.idle(400);
   }
+  // a PDF that fails to parse, inserted three times: its loading task (worker) is destroyed each time
+  const broken = TMP + 'broken.pdf';
+  writeFileSync(broken, '%PDF-1.7\nthis is not a PDF body\n');
+  await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), broken);
+  const wb0 = t.win.workers().length;
+  for (let k = 0; k < 3; k++) {
+    await t.eval(() => window.__ls.run('addPages'));
+    await t.win.waitForFunction(() => /went wrong/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
+    await t.eval(() => { document.getElementById('toast').textContent = ''; return window.__ls.mutate(() => {}); });
+  }
+  await t.win.waitForTimeout(800);
+  const wb1 = t.win.workers().length;
+  assert(wb1 <= wb0 && (await t.eval(() => window.__ls.doc.pages.length)) === 600, `workers after three failed inserts: ${wb0} -> ${wb1}`);
   // an object and a text edit on page 2
   await t.eval(async () => {
     const a = window.__ls, c = document.createElement('canvas');
