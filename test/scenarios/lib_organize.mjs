@@ -66,3 +66,26 @@ export async function dragTo(t, i, g, { atEnd = false } = {}) {
   await t.win.mouse.up();
   await t.idle(200);
 }
+// files "dropped from Finder" at a client point: real disk-backed File objects (set on a
+// hidden file input by Playwright), dispatched as dragover + drop on the element there
+export async function dropFiles(t, paths, at) {
+  await t.eval(() => {
+    if (document.getElementById('__drop')) return;
+    const i = document.createElement('input');
+    i.type = 'file';
+    i.multiple = true;
+    i.id = '__drop';
+    i.style.display = 'none';
+    document.body.appendChild(i);
+  });
+  await t.win.setInputFiles('#__drop', paths);
+  await t.eval((at) => {
+    const dt = new DataTransfer();
+    for (const f of document.getElementById('__drop').files) dt.items.add(f);
+    const target = document.elementFromPoint(at.x, at.y);
+    const o = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: at.x, clientY: at.y };
+    target.dispatchEvent(new DragEvent('dragover', o));
+    target.dispatchEvent(new DragEvent('drop', o));
+  }, at);
+  await t.idle(500);
+}
