@@ -1878,12 +1878,14 @@ async function analyzedFor(page) {
 // page, tool, no newer gesture); dropped otherwise. Nothing recorded, nothing replayed.
 function whenAnalyzed(page, fn) {
   if (page._infoDone) return fn();
-  const ctx = { gen: gestureGen, tab: activeTab, doc: app.doc, tool: app.tool };
+  const ctx = gestureNow();
   rasterInfo(page).then(wake, wake);
-  when(() => page._infoDone || ctx.gen !== gestureGen, () => {
-    if (ctx.gen === gestureGen && activeTab === ctx.tab && app.doc === ctx.doc && app.tool === ctx.tool && app.doc?.pages.includes(page)) guard(fn)();
-  });
+  when(() => page._infoDone || ctx.gen !== gestureGen, () => gestureLive(ctx, page) && guard(fn)());
 }
+// the gesture a click belongs to, and whether it is still the latest one, on the same
+// tab, document and tool, its page still there
+const gestureNow = () => ({ gen: gestureGen, tab: activeTab, doc: app.doc, tool: app.tool });
+const gestureLive = (ctx, page) => ctx.gen === gestureGen && activeTab === ctx.tab && app.doc === ctx.doc && app.tool === ctx.tool && !!app.doc?.pages.includes(page);
 // what a pointer-down is on: an object's handle `handle` (handles can stick out
 // of the page: they belong to its page), else the page under the pointer
 function downHit(e, handle) {
@@ -2391,12 +2393,12 @@ function applySelection(page, m, mode) {
 app.applySelection = applySelection;
 
 async function wandClick(page, u, mode) {
-  const ws = page.workScale;
+  const ws = page.workScale, ctx = gestureNow(), { wandTol, wandContig } = app.opts;
   const { W, H } = pageWork(page);
   const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { objects: true });
-  if (!app.doc?.pages.includes(page)) return; // the page left (or the tab changed) meanwhile
+  if (!gestureLive(ctx, page)) return; // a newer gesture, another tab or tool, or the page left meanwhile
   const img = ctxOf(comp).getImageData(0, 0, W, H);
-  const m = wandMask(img, u.x * ws, u.y * ws, app.opts.wandTol, app.opts.wandContig);
+  const m = wandMask(img, u.x * ws, u.y * ws, wandTol, wandContig);
   applySelection(page, m, mode);
 }
 
