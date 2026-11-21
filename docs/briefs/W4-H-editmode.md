@@ -25,10 +25,17 @@ without hovering (Acrobat's edit mode).
   hover's box. Typed text objects get `objectBounds`. Recognized paragraphs come with the
   model on pages with `page.ocr`. Other placed objects (images, signatures, pieces) get a
   lighter box; the Text tool still treats a click on them as today.
-- A line `editableRun` refuses (erased or covered, `erasedPart`) gets a faint dashed box.
-  Boxes never take the pointer, so its explanation ("Part of this line was erased. Click
-  to start a new text box.") is the page's tooltip while the pointer is over it.
-  Lines an edit took (`isConsumed`) get no box: their replacement object has one.
+- A line `editableRun` refuses (erased or covered, `erasedPart`) gets no box and no
+  marker of any kind (changed during the task, the owner's words: "like the edit mode of
+  Acrobat, where it just stays off"); a click there still starts a new text box. Lines an
+  edit took (`isConsumed`) get no box: their replacement object has one. Whatever the user
+  takes out (an emptied paragraph, a deleted object, an erase or lasso) leaves nothing.
+- A press within 3 CSS px of a text block's outline, where a caret click would not land in
+  text (no `hitLine`, no text object), picks the block (the hover's stronger style, no
+  editor). Delete or Backspace removes it in one Undo step, as open / select all / delete /
+  commit does (PDF lines: the edit's patches from `buildTextEdit`, no object; a text
+  object: removed). Escape, a click elsewhere, a tool change or an edit of the page lets
+  it go. The hook is one line at the top of `textToolDown` (`app.textOutlinePress`).
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is
@@ -54,7 +61,7 @@ drop everything held for a closed document. The edit copy is not opened for boxe
 (the earlier decision on warming stays: at open only with the Text tool already chosen;
 choosing it later warms the current page as before).
 
-Budgets (p295): time to boxes for a visible page under 300 ms after its model is asked
+Budgets (p294): time to boxes for a visible page under 300 ms after its model is asked
 for; scroll landings and the worst long task with the Text tool on, on the 600- and
 1,200-page synthetic files, within the Select tool's p110 budgets (land 400 / 800 ms,
 long task 100 ms) and no more than 1.25x + 20 ms of the Select tool's numbers in the
@@ -77,6 +84,7 @@ same run; nothing held after the tab closes.
 
 ## Scenarios
 
-p290 boxes = clicks on eight fixtures; p291 refused lines; p292 boxes after edits, undo,
-redo, erase, zoom, rotate, reorder; p293 tab switch, tool change, grid, toggle, Option;
-p294 nothing kept after close; p295 performance; p296 the page control.
+p290 boxes = clicks on nine fixtures and a recognized scan, and with Option; p291 edits,
+Undo, Redo, an erase, zoom, rotate, reorder; p292 tabs, tool change, grid, the toggle,
+nothing kept after close; p293 the page control; p294 performance; p295 what is taken
+out leaves nothing, and the outline pick.

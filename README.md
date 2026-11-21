@@ -74,6 +74,7 @@ Page numbers
 
 Text editing
 - A line does not open for editing once any part of it has been erased, even a speck inside its letters; clicking it starts a new text box. Erase the whole line and retype it instead.
+- Show Editable Boxes outlines only what a click opens: such a line gets no outline at all. On a scan without recognized text nothing is outlined (a click there still runs OCR); run Recognize Text to see its paragraphs. Boxes are axis-aligned, so turned text gets the box around it, as the hover outline does.
 - Raised and lowered marks: a subscript or superscript preceded by a space can open as its own piece; when a mark lies between two lines that could both claim it, it can go to the wrong one; editing a line can clip a few edge pixels of the line directly below at very tight leading.
 - In a document set in a Type 3 font whose letters are drawn outside the box the font declares, erasing only the overhanging part of a letter and then editing that line keeps the letter.
 
@@ -82,7 +83,7 @@ Find
 - A phrase that spans a typed box sitting a few points below a printed line and another typed word on that line can be missed after reopening a flattened export.
 
 Organize Pages and Combine Files
-- Combine holds about twice the size of the files in memory while it works. While the grid is open the page box and Home/End do not act on it.
+- Combine holds about twice the size of the files in memory while it works. While the grid is open Home/End do not act on it (the page boxes do: a jump closes the grid and shows the page).
 
 Save
 - An edited password-protected file cannot be saved over its own path; save it under a new name. Export Flattened of a protected file writes an unprotected file without saying so.
