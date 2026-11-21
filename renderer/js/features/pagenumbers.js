@@ -38,8 +38,8 @@ const allAnnots = async (doc) => new Map(await Promise.all(doc.pages.map(async (
 async function applySet(ctx, doc, s, set, annots) {
   const t0 = performance.now();
   const res = { ms: 0, misfit: [], blocked: [] };
+  // one queued edit owned by `doc`, captured when the user pressed the button
   await ctx.mutate(() => {
-    if (ctx.app.doc !== doc) return;
     const built = s ? buildSet(doc, s, set, null, annots) : new Map();
     res.misfit = built.misfit || [];
     res.blocked = built.blocked || [];
@@ -53,7 +53,7 @@ async function applySet(ctx, doc, s, set, annots) {
     }
     if (s) settingsOf(doc).set(set, structuredClone(s));
     res.ms = performance.now() - t0;
-  });
+  }, { doc });
   return res;
 }
 

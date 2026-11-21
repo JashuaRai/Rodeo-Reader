@@ -6,7 +6,8 @@
 // or that Save can't carry out, is refused or reported.
 // Scans: only ink connected to the number's own strokes inside its box is
 // filled; a number whose strokes run into other marks is refused.
-import { renderWithout } from '../pdfengine.js';
+import { renderWithout, textOpBoxes } from '../pdfengine.js';
+import { hiddenGlyphs } from '../exporter.js';
 import { areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
@@ -22,7 +23,7 @@ const within = (b, r, tol) => b.x0 >= r.x - tol && b.x1 <= r.x + r.w + tol && b.
 const areaIn = (b, r) => Math.max(0, Math.min(b.x1, r.x + r.w) - Math.max(b.x0, r.x)) * Math.max(0, Math.min(b.y1, r.y + r.h) - Math.max(b.y0, r.y));
 
 // Plan for visible PDF text. `all`: every glyph of the page (pageGlyphs).
-// { kind: 'vector', u, s, skip: Map(op -> Set(element)), textStays } or { why }.
+// { kind: 'vector', u, s, skip: Map(op -> Set(element)) } or { why }.
 export function vectorPlan(page, c, all) {
   const mine = new Set(c.glyphs);
   const x0 = Math.min(...c.glyphs.map((g) => g.ink.x0)), y0 = Math.min(...c.glyphs.map((g) => g.ink.y0));
@@ -43,13 +44,11 @@ export function vectorPlan(page, c, all) {
   }
   const skip = new Map();
   for (const g of c.glyphs) (skip.get(g.op) || skip.set(g.op, new Set()).get(g.op)).add(g.k);
-  // the patch must hold all the number could paint, or Save keeps it
-  const clipped = box.x - pad < 0 || box.y - pad < 0 || box.x + box.w + pad > page.width || box.y + box.h + pad > page.height;
-  return { kind: 'vector', u, s, skip, textStays: clipped || c.glyphs.some((g) => !g.saveable) };
+  return { kind: 'vector', u, s, skip };
 }
 
 // Plan for scanned ink (OCR lines, or invisible OCR text over a scan):
-// { kind: 'raster', u, px, s, fill (mask, w*h), preview (canvas), textStays }
+// { kind: 'raster', u, px, s, fill (mask, w*h), preview (canvas) }
 // or { why }.
 export async function rasterPlan(page, c) {
   await rasterInfo(page);
@@ -130,25 +129,7 @@ export async function rasterPlan(page, c) {
   const pi = ctxOf(preview).createImageData(w, h);
   for (let i = 0; i < w * h; i++) if (fill[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
   ctxOf(preview).putImageData(pi, 0, 0);
-  // Hidden text under it (an OCR layer) goes on Save only where its own ink is
-  // gone (exporter, hiddenGlyphs: at most 15% of a glyph's ink left showing,
-  // or a glyph without ink 90% under the patch); anything else stays as text
-  const kept = (c.glyphs || []).some((g) => {
-    if (/^\s*$/.test(g.ch)) return false; // a space left behind is no number
-    if (!g.saveable) return true;
-    const x0 = clamp(Math.floor(g.core.x0 * s - px.x), 0, w), x1 = clamp(Math.ceil(g.core.x1 * s - px.x), 0, w);
-    const y0 = clamp(Math.floor(g.core.y0 * s - px.y), 0, h), y1 = clamp(Math.ceil(g.core.y1 * s - px.y), 0, h);
-    if (x1 <= x0 || y1 <= y0) return true; // outside what this patch can cover
-    let all = 0, under = 0, inkN = 0, shown = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const i = y * w + x, cov = fill[i] > 4;
-      all++;
-      if (cov) under++;
-      if (ink[i]) (inkN++), cov || shown++;
-    }
-    return inkN < Math.max(4, 0.01 * all) ? under < 0.9 * all : shown >= Math.max(3, 0.15 * inkN);
-  });
-  return { kind: 'raster', u, px, s, fill, preview, textStays: kept };
+  return { kind: 'raster', u, px, s, fill, preview };
 }
 
 function differs(a, b) {
@@ -182,17 +163,20 @@ export async function patchFor(page, plan) {
   return atSourceScale(page, { kind: 'patch', id: uid(), ...plan.u, canvas: c });
 }
 
-// Erase the chosen candidates in one undo step. Each one is bound to its page
-// object and the page's [layers, objects] when it was found: a page that has
-// gone or changed since is left alone. Result counts: removed (gone from the
-// page and from the saved file), textStays (covered, but Save keeps their
-// text hidden under the patch), changed, refused.
+// Erase the chosen candidates in one undo step, as one queued edit of `doc`.
+// Each one is bound to its page object and the page's [layers, objects] when
+// it was found: a page that has gone or changed since is left alone. Whether
+// a number's text leaves the file is Save's own answer (exporter,
+// hiddenGlyphs) with the page's new patches in place: removed (all its
+// glyphs, and any copy of it, go), textStays (erased on the page, still in
+// the text). If Save would take any other glyph of the page with them, that
+// page's patches are taken back (refused). Also counted: changed, refused.
 export async function removeCandidates(ctx, doc, cands, { onProgress } = {}) {
   const byPage = new Map();
   for (const c of cands) (byPage.get(c.pg) || byPage.set(c.pg, []).get(c.pg)).push(c);
   const r = { removed: 0, textStays: 0, changed: 0, refused: 0, pages: 0 };
   await ctx.mutate(async () => {
-    if (ctx.app.doc !== doc) return void (r.changed = cands.length);
+    // (owned by `doc`: it runs against that document even behind another tab)
     ctx.history().push();
     try {
       let k = 0;
@@ -203,29 +187,68 @@ export async function removeCandidates(ctx, doc, cands, { onProgress } = {}) {
           r.changed += list.length;
           continue;
         }
-        const added = [];
+        const before = page.layers, done = [];
         for (const c of list) {
-          const plan = c.plan;
-          const p = plan?.kind ? await patchFor(page, plan) : null;
+          const p = c.plan?.kind ? await patchFor(page, c.plan) : null;
           if (!p) {
             r.refused++;
             continue;
           }
           page.layers = [...page.layers, p]; // the next patch on this page is drawn over this one
-          added.push(p);
-          if (plan.textStays) r.textStays++;
-          else r.removed++;
+          done.push(c);
         }
-        if (added.length) {
-          r.pages++;
-          if (ctx.app.views.has(page)) ctx.refresh(page);
+        if (!done.length) continue;
+        // Save's answer, glyph by glyph
+        const answer = page.source.type === 'pdf' ? await saveDrops(page) : () => true;
+        const mine = new Set(done.flatMap((c) => [...(c.glyphs || []), ...(c.copies || [])]).map((g) => `${g.op}:${g.j}`));
+        if (answer.others(mine)) {
+          page.layers = before;
+          r.refused += done.length;
+          continue;
         }
+        for (const c of done) {
+          const text = [...(c.glyphs || []), ...(c.copies || [])].filter((g) => g.ch && !/^\s+$/.test(g.ch));
+          if (text.every((g) => answer(g))) r.removed++;
+          else r.textStays++;
+        }
+        r.pages++;
+        if (ctx.app.views.has(page)) ctx.refresh(page);
       }
     } catch (err) {
       ctx.history().revertLast();
       throw err;
     }
     if (!r.removed && !r.textStays) ctx.history().revertLast();
-  });
+  }, { doc });
   return r;
+}
+
+// Which glyphs of `page` Save drops with its layers as they are now:
+// answer(glyph) -> true when Save drops it; answer.others(keys) -> true when
+// Save would drop any glyph whose `${op}:${j}` isn't in `keys`.
+async function saveDrops(page) {
+  const boxes = await textOpBoxes(page);
+  const hidden = await hiddenGlyphs(page, boxes);
+  const byOp = new Map(boxes.map((b) => [b.op, b]));
+  const answer = (g) => {
+    const v = hidden.get(byOp.get(g.op));
+    return v === true || (!!v?.keep && v.keep[g.j] === false);
+  };
+  answer.others = (keys) => {
+    for (const [b, v] of hidden) {
+      const n = (b.glyph || []).filter(Boolean).length;
+      for (let j = 0; j < n; j++) {
+        if (!(v === true || v.keep?.[j] === false) || keys.has(`${b.op}:${j}`)) continue;
+        const u = b.uni?.[glyphElement(b, j)];
+        if (!(u && /^\s+$/.test(u))) return true; // (a space going is no loss)
+      }
+    }
+    return false;
+  };
+  return answer;
+}
+// the TJ element of an op's j-th glyph
+function glyphElement(b, j) {
+  for (let k = 0, n = -1; k < b.glyph.length; k++) if (b.glyph[k] && ++n === j) return k;
+  return -1;
 }

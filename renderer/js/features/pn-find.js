@@ -300,21 +300,14 @@ export function opGlyphBoxes(b, ink = false) {
   return out;
 }
 
-// Every glyph of a PDF page, from one textOpBoxes pass: { ch, op, k, core,
-// ink, tr, size, horizontal, saveable }. `saveable`: Save can drop it. The
-// exporter rewrites only the page content and first-level forms painted
-// once, so glyphs deeper down, in annotations, or in a form painted twice
-// (its text twice over: the same signature) aren't.
+// Every glyph of a PDF page, from one textOpBoxes pass: { ch, op, k, j, core,
+// ink, tr, size, horizontal } (k: its element in the op's TJ array, j: its
+// place among the op's glyphs, as the exporter's glyphBoxes counts them).
 export async function pageGlyphs(page) {
   if (page.source.type !== 'pdf') return Object.assign([], { boxes: [] });
   const p2 = await editPage(page);
   const cached = !!p2._lsTextOps;
   const boxes = await textOpBoxes(page);
-  const sigs = new Map();
-  for (const b of boxes) if (b.form >= 0) sigs.set(b.form, (sigs.get(b.form) || '') + '#' + (b.uni || []).join('') + '|' + (b.parts || []).join(','));
-  const count = new Map();
-  for (const sig of sigs.values()) count.set(sig, (count.get(sig) || 0) + 1);
-  const twice = new Set([...sigs].filter(([, sig]) => count.get(sig) > 1).map(([f]) => f));
   const out = [];
   for (const b of boxes) {
     if (!b.parts || !b.geo || !b.uni) {
@@ -325,11 +318,10 @@ export async function pageGlyphs(page) {
     const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3]);
     const horizontal = Math.abs(m[1]) < 0.02 * sx && Math.abs(m[2]) < 0.02 * sy && m[0] > 0 && m[3] < 0;
     const core = opGlyphBoxes(b), ink = opGlyphBoxes(b, true);
-    const saveable = b.ord >= 0 && b.adv != null && !twice.has(b.form);
     let j = 0;
     b.glyph.forEach((isG, k) => {
       if (!isG) return;
-      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal, saveable, twice: twice.has(b.form) });
+      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, j, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal });
       j++;
     });
   }
@@ -534,7 +526,10 @@ export async function annotRects(page) {
   if (!page._pnAnnots) {
     const vp = baseViewport(page.pdfPage);
     const list = await page.pdfPage.getAnnotations().catch(() => []);
-    page._pnAnnots = list.filter((a) => a.rect).map((a) => {
+    // what Save would bake if an edit touched it (exporter, flattenAnnots): not
+    // a popup, nor a link that paints nothing (without an appearance; a link
+    // with one counts, even if it paints nothing: pdf.js can't say)
+    page._pnAnnots = list.filter((a) => a.rect && a.subtype !== 'Popup' && !(a.subtype === 'Link' && !a.hasAppearance)).map((a) => {
       const [x0, y0] = vp.convertToViewportPoint(a.rect[0], a.rect[1]), [x1, y1] = vp.convertToViewportPoint(a.rect[2], a.rect[3]);
       return { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
     });
@@ -570,18 +565,19 @@ function glyphsUnder(c, glyphs) {
   const touching = glyphs.filter((g) => g.core && g.core.x1 > c.x && g.core.x0 < c.x + c.w && g.core.y1 > c.y && g.core.y0 < c.y + c.h);
   if (!touching.length) return null;
   const mine = glyphs.filter((g) => g.core && !g.unknown && inBox(g)).sort((p, q) => p.op - q.op || p.k - q.k);
-  if (touching.some((g) => g.unknown || !mine.includes(g))) return { overlaps: true };
-  if (squash(mine.map((g) => g.ch).join('')) !== squash(fixOcr(c.text))) return { overlaps: true };
+  if (touching.some((g) => g.unknown || !mine.includes(g))) return { overlaps: true, touching };
+  if (squash(mine.map((g) => g.ch).join('')) !== squash(fixOcr(c.text))) return { overlaps: true, touching };
   const vis = mine.map((g) => g.tr % 4 !== 3);
-  if (vis.some((v) => v !== vis[0])) return { overlaps: true };
+  if (vis.some((v) => v !== vis[0])) return { overlaps: true, touching };
   return { glyphs: mine, visible: vis[0] };
 }
 
 // The same number in the page's hidden text (an OCR layer) elsewhere in the
 // same margin strip, not among the glyphs this candidate takes: erasing the
-// print leaves it in the file's text.
-function hiddenCopyElsewhere(page, glyphs, c) {
-  const want = squash(fixOcr(c.text)), mine = new Set(c.glyphs || []);
+// print may leave it in the file's text (Save decides; see removeCandidates).
+// Returns those glyphs.
+function hiddenCopiesElsewhere(page, glyphs, c) {
+  const want = squash(fixOcr(c.text)), mine = new Set(c.glyphs || []), out = [];
   const top = c.y + c.h / 2 < page.height / 2;
   for (const seg of glyphSegments(page, glyphs)) {
     if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
@@ -590,21 +586,21 @@ function hiddenCopyElsewhere(page, glyphs, c) {
     for (let i = 0; i < seg.text.length; i++) if (!/\s/.test(seg.text[i])) (flat += seg.text[i]), at.push(seg.chars[i]);
     for (let k = flat.indexOf(want); k >= 0; k = flat.indexOf(want, k + 1)) {
       const gs = at.slice(k, k + want.length);
-      if (gs.every((g) => g && g.tr % 4 === 3) && gs.some((g) => !mine.has(g))) return true;
+      if (gs.every((g) => g && g.tr % 4 === 3) && gs.some((g) => !mine.has(g))) out.push(...gs.filter((g) => !mine.has(g)));
     }
   }
-  return false;
+  return out;
 }
 
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
-// `glyphsOf(page)` gives (and caches) a page's glyphs. Every plan says
-// whether Save keeps the number's text (textStays): then it is reported as
-// covered but still present, never as removed.
+// `glyphsOf(page)` gives (and caches) a page's glyphs. c.glyphs are the
+// number's own glyphs in the page's text, c.copies other glyphs of it (text
+// over a pixel find that couldn't be matched, a hidden copy elsewhere in the
+// strip): whether Save drops them is asked of Save when removing.
 export async function checkCandidate(ctx, c, glyphsOf, signal) {
   const page = c.pg;
   if (c.snap.layers !== page.layers || c.snap.objects !== page.objects) return void (c.why = 'the page changed');
   const refuse = (why) => ((c.exact = false), (c.plan = null), (c.why = why));
-  let forceStays = false;
   if (c.src === 'quick') {
     const m = findGlyphs(page, await glyphsOf(page), c);
     if (signal?.aborted) return;
@@ -621,7 +617,7 @@ export async function checkCandidate(ctx, c, glyphsOf, signal) {
         const x0 = Math.min(...c.glyphs.map((g) => g.core.x0)), y0 = Math.min(...c.glyphs.map((g) => g.core.y0));
         Object.assign(c, { src: 'text', x: x0, y: y0, w: Math.max(...c.glyphs.map((g) => g.core.x1)) - x0, h: Math.max(...c.glyphs.map((g) => g.core.y1)) - y0 });
       }
-    } else if (under?.overlaps) forceStays = true;
+    } else if (under?.overlaps) c.copies = under.touching;
   }
   if (c.src === 'hidden' || c.src === 'model') {
     const at = await printedAt(ctx, page, c);
@@ -636,7 +632,7 @@ export async function checkCandidate(ctx, c, glyphsOf, signal) {
   if (plan.reach) c.reach = plan.reach;
   if (plan.why) return refuse(plan.why);
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
-  if (forceStays || (plan.kind === 'raster' && page.source.type === 'pdf' && hiddenCopyElsewhere(page, await glyphsOf(page), c))) plan.textStays = true;
+  if (plan.kind === 'raster' && page.source.type === 'pdf') c.copies = [...(c.copies || []), ...hiddenCopiesElsewhere(page, await glyphsOf(page), c)];
   c.exact = true;
   c.plan = plan;
   c.why = null;
