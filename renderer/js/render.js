@@ -1,6 +1,6 @@
 // Compositing: base page + patches + objects. Display, export and pixel tools
 // all go through these functions so what you see is what you save.
-import { renderRegion, baseViewport, OPS, Util } from './pdfengine.js';
+import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { cssFont, measure, fontMetrics } from './fonts.js';
 
@@ -102,7 +102,7 @@ export const testGates = { info: null };
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (testGates.info) await testGates.info;
-    if (page.source.type === 'pdf' && !page.images) Object.assign(page, await pdfRaster(page.pdfPage));
+    if (page.source.type === 'pdf' && !page.images) Object.assign(page, await withPage(page.pdfPage, () => pdfRaster(page.pdfPage)));
     const pts = samples({ x: 0, y: 0, w: page.width, h: page.height }, 24);
     const byScale = new Map();
     let covered = 0;
@@ -957,7 +957,7 @@ export function drawObjects(ctx, page, scale, { except } = {}) {
 // `cache: false` renders without touching the pristine cache (thumbnails, so
 // they never push the views' bitmaps out of it).
 export async function renderComposite(page, scale, { objects = true, cache = true } = {}) {
-  const base = cache ? await renderPristine(page, scale) : await renderFresh(page, scale);
+  const base = cache ? await renderPristine(page, scale) : await withPage(page.pdfPage, () => renderFresh(page, scale));
   const c = makeCanvas(base.width, base.height);
   const ctx = ctxOf(c);
   ctx.drawImage(base, 0, 0);

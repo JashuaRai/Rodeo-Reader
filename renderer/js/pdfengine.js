@@ -24,6 +24,55 @@ export async function openPdf(bytes) {
   }).promise;
 }
 
+// ---------- page holds ----------
+// pdf.js keeps a page's decoded images and operator lists until cleanup(). Every
+// user of a PDFPageProxy that needs them to stay (an on-screen view in any tab,
+// raster analysis, a thumbnail render; save/export, OCR, text extraction and the
+// text model when they wait on decoded objects) holds the proxy while it works:
+//   const release = holdPage(pp); try { ... } finally { release(); }
+// or withPage(pp, () => ...). Two tabs can share a proxy (extracted pages).
+// When the last hold is released the page is cleaned up, but only once pdf.js
+// has nothing in flight for it (a cleanup it has to defer would fire later,
+// under a newer holder); until then it is retried.
+const holds = new Map(); // pp -> count
+const cleanLater = new Set();
+let cleanTimer = 0;
+export function holdPage(pp) {
+  if (!pp) return () => {};
+  holds.set(pp, (holds.get(pp) || 0) + 1);
+  cleanLater.delete(pp);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = holds.get(pp) - 1;
+    if (n > 0) return void holds.set(pp, n);
+    holds.delete(pp);
+    tryClean(pp);
+  };
+}
+export async function withPage(pp, fn) {
+  const release = holdPage(pp);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+export const pageHeld = (pp) => holds.has(pp);
+function tryClean(pp) {
+  if (holds.has(pp) || pp.destroyed) return void cleanLater.delete(pp);
+  const busy = [...(pp._intentStates?.values() || [])].some((st) => st.renderTasks?.size || (st.operatorList && !st.operatorList.lastChunk));
+  if (!busy) {
+    cleanLater.delete(pp);
+    pp.cleanup();
+    return;
+  }
+  cleanLater.add(pp);
+  clearTimeout(cleanTimer);
+  cleanTimer = setTimeout(() => [...cleanLater].forEach(tryClean), 500);
+}
+
 // Viewport at 1 unit = 1 PDF point, honoring the page's own /Rotate.
 export function baseViewport(pdfPage) {
   return pdfPage.getViewport({ scale: 1 });

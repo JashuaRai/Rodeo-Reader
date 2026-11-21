@@ -1,5 +1,5 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf } from './pdfengine.js';
+import { openPdf, holdPage } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -418,6 +418,7 @@ function setVisible(v, on) {
   v.visible = on;
   if (on) {
     shown.add(v);
+    v.unhold = holdPage(v.page.pdfPage); // (pdfengine.js page holds)
     v.mount();
     wantRender(v);
     emit('view-visible', v.page, v);
@@ -425,7 +426,8 @@ function setVisible(v, on) {
     shown.delete(v);
     renderWant.delete(v);
     v.unmount();
-    released(v.page);
+    v.unhold?.();
+    v.unhold = null;
     emit('view-hidden', v.page, v);
   }
 }
@@ -508,7 +510,6 @@ async function pumpIdle() {
         infoWant.delete(page);
         await rasterInfo(page).catch(() => {});
         page._infoDone = true;
-        if (cleanWant.size) cleanPages();
         continue;
       }
       const th = nextThumb();
@@ -521,28 +522,9 @@ async function pumpIdle() {
   }
 }
 
-// pdf.js keeps a page's decoded images (GPU-backed bitmaps, 50+ MB for some
-// scans) and operator lists until told to clean up. Our bitmaps are the cache,
-// so a page that leaves the render window, or got only a thumbnail, is cleaned
-// up at once; one whose raster analysis is still waiting on pdf.js objects is
-// cleaned once that settles (clearing them earlier would leave it hanging).
-const cleanWant = new Set();
-function released(page) {
-  if (page.source.type !== 'pdf' || !page.pdfPage) return;
-  cleanWant.add(page);
-  cleanPages();
-}
-function cleanPages() {
-  for (const p of cleanWant) {
-    if ([...shown].some((v) => v.page === p)) {
-      cleanWant.delete(p);
-      continue;
-    }
-    if (p._raster && !p._infoDone) continue;
-    cleanWant.delete(p);
-    p.pdfPage.cleanup();
-  }
-}
+// pdf.js page objects (decoded images: GPU-backed bitmaps, 50+ MB for some
+// scans) are freed when nobody holds the page any more: see holdPage in
+// pdfengine.js. A shown view holds its page; so do analysis and thumbnail renders.
 
 // Views exist for every page; this makes them match doc.pages (new pages get a
 // view and a thumbnail, removed ones lose theirs, the order follows the array).
@@ -766,8 +748,7 @@ async function renderThumb(t) {
     ctx.drawImage(v.base, 0, 0, c.width, c.height);
     drawObjects(ctx, page, s);
   } else {
-    c = await renderComposite(page, s, { cache: false }).catch(() => null);
-    released(page); // drawn for a thumbnail only: free what pdf.js decoded for it
+    c = await renderComposite(page, s, { cache: false }).catch(() => null); // (holds the page while it renders)
   }
   // scrolled away or edited meanwhile: drop it (it's queued again if needed)
   if (!c || !t.visible || !same([page.layers, page.objects, page.userRotation])) return;

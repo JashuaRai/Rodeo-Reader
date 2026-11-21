@@ -236,6 +236,29 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   it paints, and on demand: tools await it on pointer down.
 - Thumbnails exist for every page, but only those near the visible part of the
   sidebar hold pixels.
+- A page with work in progress is pinned: its view keeps its layers and bitmaps
+  outside the render window while a text edit is open or loading on it, it holds
+  the pixel selection, a drag uses it, or a click on it waits for its analysis.
+
+### pdf.js page holds (`pdfengine.js`)
+
+pdf.js keeps a page's decoded images and operator lists until `cleanup()`, and a
+`PDFPageProxy` can be shared by two tabs (Extract). Code that needs a page's
+decoded objects to stay while it works holds the proxy:
+
+```js
+import { holdPage, withPage } from './pdfengine.js';
+const release = holdPage(page.pdfPage); try { /* ... */ } finally { release(); }
+await withPage(page.pdfPage, () => readSomething(page)); // the same
+```
+
+The page is cleaned up when the last hold is released, once pdf.js has no render
+or operator list in flight for it (otherwise it retries). Shown views, `rasterInfo`
+and thumbnail renders hold. Save/export, OCR, search text extraction and the text
+model should hold a page while they wait on its objects, and must not call
+`pdfPage.cleanup()` themselves: release the hold instead, so pages read in bulk
+(OCR of a page range) are freed as soon as each is done. `pageHeld(pp)` tells
+whether anyone holds it.
 
 ## Sidebar tabs
 
