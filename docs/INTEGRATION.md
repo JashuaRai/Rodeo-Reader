@@ -1,0 +1,61 @@
+# Integration branch (`integ`)
+
+`integ` is the line the shipped app is built from. The feature branches
+(`w1/a-perf`, `w1/b-realtext`, `w1/c-ocr`, `w1/d-search`, `w1/e-pagenumbers`,
+`w2/f-textedit`) are merged into it with `git merge --no-ff`, in that order.
+`rerere` is on for the repository, so a conflict resolved once is resolved
+again by itself; check what it did (`git diff HEAD`) before committing.
+
+## Re-merging newer heads
+
+1. `git merge --no-ff <branch> -m "Merge <branch> (newer head) into integ"`,
+   one branch at a time, in the order above.
+2. After `w1/c-ocr`: `python3 scripts/integ_ocr_holds.py`, then commit (see
+   below). It is idempotent and says when something is left to do by hand.
+3. `npm install` (new dependencies), `test/.venv/bin/pip install -r test/requirements.txt`.
+4. Tests: 4 shards in the background, then the corpus budget probe alone:
+   ```
+   for i in 1 2 3 4; do env -u ELECTRON_RUN_AS_NODE node test/run.mjs --shard $i/4 '!p111' > test/out/logs/s$i.log 2>&1 & done
+   env -u ELECTRON_RUN_AS_NODE node test/driver.mjs test/scenarios/p111_perf_corpus.mjs
+   ```
+   (`--shard i/n` gives each shard its own temp folder and profile through
+   `LP_TMP_SUFFIX`; `!name` leaves scenarios out; plain names select.) p111
+   wedges when it runs beside other shards on a loaded machine; a timing budget
+   that fails once is re-run alone before it counts.
+5. `f-textedit` once committed `test/.venv` as a symlink into another checkout:
+   if a merge brings it back, `git rm --cached test/.venv` (it is ignored).
+
+## The c-ocr page-hold seam (re-applied after every c-ocr merge)
+
+There is one pdf.js page-holder mechanism, `holdPage`/`withPage` in
+`pdfengine.js`: a page is cleaned up when its last holder lets go, whoever else
+(a view in another tab, a thumbnail) still uses it. c-ocr keeps its own set of
+on-screen pages and calls `page.pdfPage.cleanup()` itself, which can free a page
+another holder is using. Until c-ocr adopts holds, `scripts/integ_ocr_holds.py`
+makes these edits:
+
+- `renderer/js/ocrpage.js`: delete `onScreen` and `release(page)` and every
+  `release(page);` call; a `pp.getOperatorList()` read goes through
+  `withPage(pp, ...)`.
+- `renderer/js/features/ocr.js`: import `withPage`; drop `onScreen` and
+  `release` from the ocrpage.js import; in `run()`,
+  `onePage(ctx, j, page, redo).finally(() => release(page))` becomes
+  `withPage(page.pdfPage, () => onePage(ctx, j, page, redo))`; `replaceable`'s
+  `page.pdfPage.getOperatorList()` goes through `withPage`; delete the other
+  `release(page);` calls, the `view-visible` / `view-hidden` / `tab-switch` /
+  `doc-close` listeners that maintain `onScreen`, and `onScreen` in
+  `window.__lsOcr`.
+
+`test/scenarios/p159_ocr_memory.mjs` checks the result (no page left held beyond
+the mounted views; none after the tab closes) instead of counting `onScreen`;
+keep integ's version of it if a merge conflicts there.
+
+## Decisions taken at integration
+
+- Text objects are laid out, drawn and saved with kerning and optional
+  ligatures off (see "Text objects" in ARCHITECTURE.md).
+- A flattened page whose old OCR layer Recognize Text kept (Redo could not
+  replace it) carries all of that layer: the OCR export hook writes the words
+  b-realtext's exporter left out (it carries invisible text only over ink).
+- The text edit copy (a second pdf.js parse of the file) is warmed at open only
+  when the Text tool is already chosen; choosing the Text tool warms it.

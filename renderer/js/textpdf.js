@@ -1,7 +1,8 @@
 // Text objects written as real PDF text: the glyphs the screen draws, from the
-// same font files, shaped the way the browser shapes them (HarfBuzz: the
-// shaper Chromium uses, so ligatures, kerning and contextual forms come out
-// the same), at the positions layoutText gives each run, in embedded subset
+// same font files, shaped the way the screen draws text objects (HarfBuzz,
+// the shaper Chromium uses, with kerning and optional ligatures off, as
+// drawObject draws: fontKerning 'none', textRendering 'optimizeSpeed'), at
+// the positions layoutText gives each run, in embedded subset
 // fonts (Type0, Identity-H, CFF in OpenType) with a ToUnicode map, so the
 // saved page is crisp, small, and copy/search return what was typed.
 //

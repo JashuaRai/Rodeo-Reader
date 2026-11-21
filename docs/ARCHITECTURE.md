@@ -395,6 +395,18 @@ whether anyone holds it.
 - Extract to New Tab has no Undo step, by design: the original is unchanged and the new
   tab is the result; closing that tab takes it back.
 
+## Text objects
+
+Text objects are laid out, drawn and saved with kerning and optional ligatures
+off: `layoutText` measures with `render.js` `textWidth` (canvas `fontKerning
+'none'`, `textRendering 'optimizeSpeed'`), `drawObject` draws the same way, the
+editor uses CSS `font-kerning: none; font-variant-ligatures: none`, and the
+real-text writer (`textpdf.js`) shapes with HarfBuzz's `kern`, `liga`, `clig`,
+`dlig`, `hlig` and `calt` off. Letter spacing goes after every character, word
+spacing on spaces; a soft-wrapped line's last run ends with its break space;
+a raised or lowered run carries `style.rise` (drawn and saved at
+`baseline - rise`).
+
 ## Pages
 
 `page.layers` and `page.objects` are own enumerable properties of every `Page` (accessors
