@@ -2018,7 +2018,7 @@ async function writePdf(doc, opts) {
     if (saveTick === tick) saveTick = textProgress.tick = null;
   }
 }
-async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress } = {}) {
+async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null } = {}) {
   const out = await PDFDocument.create();
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [], breath: performance.now() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
@@ -2171,34 +2171,123 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress } = {})
   st.srcs.clear();
   st.pageSrc.clear();
   st.deferred.length = 0;
-  // the file, plus what the user should know about it (bytes.warnings)
+  // the file (streamed into opts.sink, or as bytes), plus what the user
+  // should know about it (warnings)
+  if (sink) {
+    await writeOut(out, sink);
+    return { warnings: st.warnings };
+  }
   const bytes = await out.save();
   bytes.warnings = st.warnings;
   return bytes;
 }
 
-// Write `bytes` to `path` atomically: a big file through main/savefile.js,
-// 8 MB at a time (each piece its own copy: IPC would carry a view's whole
-// buffer), so it isn't copied whole through IPC; a small one in one call.
+// The bytes out.save() makes (same preparation, same object-stream writer,
+// byte for byte), handed to `sink` a piece at a time instead of as one buffer
+// the size of the file: sink.begin(size), sink.put(bytes) per piece of up to
+// PIECE (one object's worth when an object is bigger), sink.end(); on a
+// failure sink.abort().
+export async function writeOut(out, sink) {
+  if (out.getPageCount() === 0) out.addPage();
+  out.formCache.getValue()?.updateFieldAppearances();
+  await out.flush();
+  const w = PDFStreamWriter.forContext(out.context, 50);
+  const { size, header, indirectObjects, xref, trailerDict, trailer } = await w.computeBufferSize();
+  let begun = false;
+  try {
+    await sink.begin(size);
+    begun = true;
+    let buf = new Uint8Array(Math.min(size, PIECE)), at = 0, total = 0;
+    const flush = async () => {
+      if (!at) return;
+      await sink.put(buf.subarray(0, at));
+      total += at;
+      buf = new Uint8Array(Math.min(size - total, PIECE));
+      at = 0;
+    };
+    // room for n more bytes at buf[at]
+    const room = async (n) => {
+      if (at + n <= buf.length) return;
+      await flush();
+      if (n > buf.length) buf = new Uint8Array(n);
+    };
+    const text = (t) => {
+      for (let i = 0; i < t.length; i++) buf[at++] = t.charCodeAt(i);
+    };
+    await room(header.sizeInBytes() + 2);
+    at += header.copyBytesInto(buf, at);
+    text('\n\n');
+    for (const [ref, obj] of indirectObjects) {
+      await room(w.computeIndirectObjectSize([ref, obj]));
+      text(`${ref.objectNumber} ${ref.generationNumber} obj\n`);
+      at += obj.copyBytesInto(buf, at);
+      text('\nendobj\n\n');
+      if (w.shouldWaitForTick(obj.getObjectsCount ? obj.getObjectsCount() : 1)) await new Promise((r) => setTimeout(r, 0));
+    }
+    if (xref) {
+      await room(xref.sizeInBytes() + 1);
+      at += xref.copyBytesInto(buf, at);
+      text('\n');
+    }
+    if (trailerDict) {
+      await room(trailerDict.sizeInBytes() + 2);
+      at += trailerDict.copyBytesInto(buf, at);
+      text('\n\n');
+    }
+    await room(trailer.sizeInBytes());
+    at += trailer.copyBytesInto(buf, at);
+    await flush();
+    if (total !== size) throw new Error(`wrote ${total} of ${size} bytes`);
+    await sink.end();
+  } catch (e) {
+    if (begun) await sink.abort();
+    throw e;
+  }
+}
+
+// Writing to `path` atomically: a big file through main/savefile.js, 8 MB
+// at a time, so it isn't copied whole through IPC (IPC carries a view's whole
+// buffer: each piece has its own); a small one in one call. `job`:
+// { cancelled, tick() } from the save's watchdog (app.js): a cancelled save
+// writes nothing more and doesn't replace the file.
 const PIECE = 8 * 1024 * 1024;
-// `job`: { cancelled, tick() } from the save's watchdog (app.js): a cancelled
-// save writes nothing more and doesn't replace the file.
-export async function writeFileInPieces(path, bytes, job = null) {
+export function fileSink(path, job = null) {
   const go = () => {
     if (job?.cancelled) throw new Error('cancelled');
     job?.tick();
   };
-  go();
-  if (bytes.length <= 2 * PIECE) return window.host.writeFile(path, bytes);
-  const token = await window.host.feat('save-open', path);
+  let token = null, small = null, at = 0;
+  return {
+    async begin(size) {
+      go();
+      if (size <= 2 * PIECE) small = new Uint8Array(size);
+      else token = await window.host.feat('save-open', path);
+    },
+    async put(piece) {
+      go();
+      if (small) small.set(piece, at), (at += piece.length);
+      else await window.host.feat('save-chunk', token, piece.byteOffset || piece.length !== piece.buffer.byteLength ? piece.slice() : piece);
+    },
+    async end() {
+      go();
+      if (small) await window.host.writeFile(path, small);
+      else await window.host.feat('save-close', token, true);
+    },
+    async abort() {
+      if (token) await window.host.feat('save-close', token, false).catch(() => {});
+    },
+  };
+}
+export async function writeFileInPieces(path, bytes, job = null) {
+  const sink = fileSink(path, job);
+  await sink.begin(bytes.length);
   try {
-    for (let i = 0; i < bytes.length; i += PIECE) go(), await window.host.feat('save-chunk', token, bytes.slice(i, i + PIECE));
-    go();
+    for (let i = 0; i < bytes.length; i += PIECE) await sink.put(bytes.subarray(i, i + PIECE));
   } catch (e) {
-    await window.host.feat('save-close', token, false).catch(() => {});
+    await sink.abort();
     throw e;
   }
-  await window.host.feat('save-close', token, true);
+  await sink.end();
 }
 
 // One page as PNG/JPEG: image pages and scans at their native resolution,

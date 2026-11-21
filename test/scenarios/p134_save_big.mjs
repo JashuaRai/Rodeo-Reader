@@ -1,11 +1,12 @@
 // Saving a big document: 481 pages, ~120 MB of incompressible image streams
 // (generated here, under the test TMP), with text added on 3 pages.
-// Budgets: under 25 s; the UI thread never blocked for more than 200 ms;
-// output within 5% of the input plus what was added; untouched pages carried
-// over byte for byte; renderer memory: the peak a save adds over the tab's
-// memory just before it at most the file size + 300 MB, and after the save
-// settles (with a GC) at most 50 MB over the level before it, without growing
-// over five saves in a row.
+// Budgets: one save that is both under 25 s and never blocks the UI thread
+// for more than 200 ms; output within 5% of the input plus what was added;
+// untouched pages carried over byte for byte; renderer memory: the tab's peak
+// during every save under 2 x the file size + 600 MB, the peak a save adds
+// over the tab's memory just before it at most the file size + 300 MB, and
+// after the save settles (with a GC) at most 50 MB over the level before it,
+// without growing over five saves in a row.
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { writeFileSync, statSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -86,7 +87,7 @@ export default async ({ launch, OUT }) => {
     if (life1 > life0) peak = Math.max(peak, life1);
     const blocked = Math.round(await t.eval(async () => (await new Promise((r) => setTimeout(r, 200)), window.__blocked)));
     const after = await settle();
-    runs.push({ wall, blocked, before, peakAdded: peak - before, retained: after - before, after });
+    runs.push({ wall, blocked, before, peak, peakAdded: peak - before, retained: after - before, after });
   }
   console.log(JSON.stringify({ inMB: +(size / MB).toFixed(1), runs }));
   const added = await t.eval(async (idx) => {
@@ -99,11 +100,11 @@ export default async ({ launch, OUT }) => {
   console.log(JSON.stringify({ outMB: +(outSize / MB).toFixed(1), addedKB: Math.round(added / 1024) }));
   qpdfCheck(out);
   assert(outSize <= 1.05 * size + added, `output ${outSize} > 1.05 x ${size} + ${added}`);
-  // (a noisy machine: the best run meets the time and blocking budgets)
-  assert(Math.min(...runs.map((r) => r.wall)) < 25, 'save took ' + Math.min(...runs.map((r) => r.wall)) + ' s');
-  assert(Math.min(...runs.map((r) => r.blocked)) <= 200, 'UI blocked for ' + Math.min(...runs.map((r) => r.blocked)) + ' ms');
+  // (a noisy machine: one of the runs meets the time and blocking budgets together)
+  assert(runs.some((r) => r.wall < 25 && r.blocked <= 200), 'no save was both under 25 s and blocked the UI 200 ms or less: ' + JSON.stringify(runs.map((r) => [r.wall, r.blocked])));
   const fileMB = size / MB;
   for (const [k, r] of runs.entries()) {
+    assert(r.peak < 2 * fileMB + 600, `save ${k + 1}: the tab reached ${r.peak} MB (ceiling ${Math.round(2 * fileMB + 600)})`);
     assert(r.peakAdded <= fileMB + 300, `save ${k + 1} added ${r.peakAdded} MB at its peak (budget ${Math.round(fileMB + 300)})`);
     assert(r.retained <= 50, `save ${k + 1} kept ${r.retained} MB after it settled`);
   }
@@ -120,5 +121,26 @@ for i in (0,1,100,239,241,480):
   if ra!=rb or ia!=ib: bad.append(i)
 print(json.dumps(bad))`, src, out);
   assert(!same.length, 'untouched pages were re-encoded: ' + same);
+  // the file streamed out in pieces is byte for byte what pdf-lib's save makes
+  const same2 = await t.eval(async () => {
+    const { PDFDocument, StandardFonts } = await import('./vendor/pdf-lib.mjs');
+    const { writeOut } = await import('./js/exporter.js');
+    const make = async () => {
+      const d = await PDFDocument.create();
+      d.setCreationDate(new Date(0));
+      d.setModificationDate(new Date(0));
+      const f = await d.embedFont(StandardFonts.Helvetica);
+      for (let i = 0; i < 40; i++) d.addPage().drawText('page ' + i, { x: 50, y: 700, size: 20, font: f });
+      return d;
+    };
+    const a = await (await make()).save();
+    const parts = [];
+    await writeOut(await make(), { begin() {}, put: (b) => parts.push(b.slice()), end() {}, abort() {} });
+    const b = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) b.set(p, o), (o += p.length);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  });
+  assert(same2, 'the streamed file differs from what pdf-lib saves');
   assert(!t.errors().length, t.errors().join('\n'));
 };

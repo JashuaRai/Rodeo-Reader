@@ -10,7 +10,7 @@ import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejust
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
-import { exportPdf, exportImage, canvasBytes, writeFileInPieces } from './exporter.js';
+import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen } from './features.js';
@@ -2456,13 +2456,12 @@ async function writeDocNow(path, { flatten = false, doc, page } = {}) {
     }, Math.min(1000, app.writeStall / 4));
   });
   const work = async () => {
-    const bytes = await exportOrImage();
-    await writeFileInPieces(path, bytes, job);
-    return bytes.warnings || [];
-  };
-  const exportOrImage = () => {
-    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg');
-    return exportPdf(doc, { flatten, onProgress: job.tick });
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') {
+      await writeFileInPieces(path, await exportImage(page, ext === 'png' ? 'image/png' : 'image/jpeg'), job);
+      return [];
+    }
+    // (streamed to the file as it is made: never the whole file in memory)
+    return (await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job) })).warnings;
   };
   try {
     return await busy('Saving…', () => {
