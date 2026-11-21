@@ -1385,6 +1385,12 @@ const lineText = (ln) => ln.runs.map((r) => r.text).join('');
 export function paragraphize(obj) {
   let L = obj.lines;
   if (L.length < 2) return obj;
+  // every line after the first starting with a capital or a digit (and the
+  // text isn't all capitals): an address, a list, a form: lines stay lines
+  const all = L.map(lineText).join(' ');
+  const caps = (all.match(/[a-z]/g) || []).length < 0.1 * (all.match(/[A-Za-z]/g) || []).length;
+  const conts = L.slice(1).map(lineText).filter((t) => t.trim());
+  if (!caps && conts.length && conts.every((t) => !/^\s*[a-z]/.test(t))) return obj;
   const just = obj.align === 'justify', left = just || obj.align === 'left';
   if (just) {
     // our font next to the PDF's, from the unstretched last line: as letter

@@ -1,0 +1,53 @@
+// Reflow on documents made by real producers: a LibreOffice letter (embedded
+// Carlito) and a reportlab page (justified Times, tight and loose leading).
+// Each paragraph opens whole with soft wraps, closes without a change leaving
+// the page as it was, lays out after typing exactly as the editor showed it,
+// and reopens with the same lines. An address block stays fixed lines.
+import { assert, shown, select, commitSame, objLines } from './lib_reflow.mjs';
+
+export default async ({ launch }) => {
+  const cases = [
+    ['test/fixtures/word_letter.pdf', 0, 498, 792 - 386, '$42.00', 'word letter body'],
+    ['test/fixtures/clean_mixed.pdf', 1, 120, 792 - 639, 'statewide', 'justified Times'],
+    ['test/fixtures/clean_mixed.pdf', 1, 380, 792 - 609, 'Albuquerque', 'justified, mid-line'],
+    ['test/fixtures/clean_mixed.pdf', 1, 120, 792 - 531, 'collections', 'tight leading'],
+    ['test/fixtures/clean_mixed.pdf', 1, 150, 792 - 447, 'January', 'loose leading'],
+  ];
+  let t = null, file = null;
+  for (const [f, page, x, y, word, what] of cases) {
+    if (f !== file) {
+      if (t) await t.close();
+      t = await launch((file = f));
+      await t.tool('text');
+    }
+    const state = () => t.eval((p) => ({ o: window.__ls.doc.pages[p].objects.length, l: window.__ls.doc.pages[p].layers.length }), page);
+    await t.eval(([p, y]) => { const c = window.__ls.toClient(p, 0, y); document.getElementById('viewport').scrollBy(0, c.y - 400); }, [page, y]);
+    const before = await state();
+    await t.click(page, x, y);
+    let s = await shown(t);
+    assert(s && s.wrap && s.lines.some((l) => l.soft), `${what}: opens as a paragraph: ` + JSON.stringify(s));
+    console.log(`${what}: ${s.lines.length} lines, ${s.lines.filter((l) => l.soft).length} wraps, ${s.align}`);
+    await t.key('Escape');
+    assert(JSON.stringify(await state()) === JSON.stringify(before), `${what}: no change, page as it was`);
+    await t.click(page, x, y);
+    assert(await select(t, word, 0), `${what}: caret`);
+    await t.type('plus some added words ');
+    const { id } = await commitSame(t, page, what);
+    const o = await objLines(t, page, id);
+    await t.click(page, x, y);
+    s = await shown(t);
+    assert(JSON.stringify(s.lines.map((l) => l.text)) === JSON.stringify(o.lines.map((l) => l.text)), `${what}: reopened with the same lines`);
+    await t.key('Escape');
+  }
+  await t.close();
+
+  // the letter's recipient block: fixed lines
+  t = await launch('test/fixtures/word_letter.pdf');
+  await t.tool('text');
+  await t.click(0, 130, 792 - 607);
+  const s = await shown(t);
+  assert(s && !s.wrap && s.lines.length >= 4 && s.lines.every((l) => !l.soft), 'address block stays lines: ' + JSON.stringify(s));
+  await t.key('Escape');
+  console.log(t.errors().join('\n'));
+  await t.close();
+};

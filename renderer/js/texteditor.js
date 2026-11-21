@@ -40,6 +40,9 @@ function readStyle(el) {
 }
 
 const sameStyle = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// the same text whatever line ends a clipboard gives it
+const clipKey = (s) => s.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
 
 // Rotated text turns about its box center, and the box grows as you type; what
 // stays put is its anchor (first baseline at ax), wherever the center goes.
@@ -233,12 +236,23 @@ export class TextEditor {
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
     this.active.baseline = JSON.stringify(this.parse());
+    // copying from a paragraph remembers its runs, so pasting that text in
+    // the app keeps them (the clipboard itself gets the native copy)
+    const remember = () => {
+      const runs = this.selectionRuns();
+      this.app.textClip = runs && { key: clipKey(getSelection().toString()), runs };
+    };
+    el.addEventListener('copy', remember);
+    el.addEventListener('cut', remember);
     el.addEventListener('paste', (e) => {
-      // plain text only: pasted HTML would bring foreign fonts and layout
+      // plain text takes the style at the caret (pasted HTML would bring
+      // foreign fonts and layout); text copied from a paragraph here keeps its runs
       e.preventDefault();
       e.stopPropagation();
       const text = this.app.hiddenMode ? this.app.testClip.text : e.clipboardData.getData('text/plain'); // tests never read the real clipboard
-      document.execCommand('insertText', false, text || '');
+      const clip = this.app.textClip;
+      if (text && clip?.key === clipKey(text)) this.insertRuns(clip.runs);
+      else document.execCommand('insertText', false, text || '');
     });
     this.updateZoom();
     view.hideObject(obj.id, true);
@@ -265,6 +279,34 @@ export class TextEditor {
     const a = this.active;
     renderPristine(page, page.workScale).then((c) => this.active === a && ((a.pristine = c), this.checkOverlapSoon())).catch(() => {});
     this.app.renderPanel();
+  }
+
+  // The selected text as runs (a paragraph break between blocks is '\n').
+  selectionRuns() {
+    const a = this.active, sel = getSelection();
+    if (!a || !sel.rangeCount || sel.isCollapsed || !a.el.contains(sel.anchorNode)) return null;
+    const range = sel.getRangeAt(0), runs = [];
+    const w = document.createTreeWalker(a.el, NodeFilter.SHOW_TEXT);
+    let n, block = null;
+    while ((n = w.nextNode())) {
+      if (!range.intersectsNode(n)) continue;
+      const text = n.data.slice(n === range.startContainer ? range.startOffset : 0, n === range.endContainer ? range.endOffset : n.data.length);
+      if (!text) continue;
+      let b = n.parentElement;
+      while (b.parentElement && b.parentElement !== a.el) b = b.parentElement;
+      if (block && b !== block) runs.push({ text: '\n' });
+      block = b;
+      runs.push({ text, style: readStyle(n.parentElement) });
+    }
+    return runs.length ? runs : null;
+  }
+
+  insertRuns(runs) {
+    const just = this.active.obj.align === 'justify' && this.active.obj.wrap;
+    for (const r of runs) {
+      if (r.text === '\n') document.execCommand('insertParagraph');
+      else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(r.text)}</span>`);
+    }
   }
 
   // The lines as the editor shows them now.
@@ -557,9 +599,9 @@ export class TextEditor {
   close(commit = true) {
     const a = this.active;
     if (!a) return null;
-    let obj = a.obj;
+    let obj = a.obj, parsed = null;
     if (commit) {
-      let lines = this.parse();
+      let lines = (parsed = this.parse());
       // a justified paragraph's wrapped lines are stretched to the box
       if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
       obj = withBox({ ...a.obj, lines });
@@ -570,7 +612,7 @@ export class TextEditor {
     this.active = null;
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
-    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(obj.lines) !== a.baseline);
+    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
     return { obj, changed: commit && (changed || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor };
   }
 }
