@@ -701,9 +701,12 @@ async function hiddenGlyphs(page, boxes) {
     if (r[1] > 0 && r[0] < W && r[3] > 0 && r[2] < H) quads.push(u);
     return u;
   }));
+  // (boxes by grid cell: a pixel is checked against the boxes of its cell only)
+  const qgrid = new Map();
+  for (const u of quads) for (let cy = Math.floor(u.r[2] / CELL); cy <= Math.floor((u.r[3] - 1) / CELL); cy++) for (let cx = Math.floor(u.r[0] / CELL); cx <= Math.floor((u.r[1] - 1) / CELL); cx++) (qgrid.get(cy * 1e5 + cx) || qgrid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(u);
   const nearestIs = (me) => (x, y) => {
     const d = Math.hypot(x + 0.5 - me.c[0], y + 0.5 - me.c[1]);
-    return !quads.some((o) => o !== me && x >= o.r[0] && x < o.r[1] && y >= o.r[2] && y < o.r[3] && inQuad(o.q, x + 0.5, y + 0.5) && Math.hypot(x + 0.5 - o.c[0], y + 0.5 - o.c[1]) < d);
+    return !(qgrid.get(Math.floor(y / CELL) * 1e5 + Math.floor(x / CELL)) || []).some((o) => o !== me && x >= o.r[0] && x < o.r[1] && y >= o.r[2] && y < o.r[3] && Math.hypot(x + 0.5 - o.c[0], y + 0.5 - o.c[1]) < d && inQuad(o.q, x + 0.5, y + 0.5));
   };
   for (const o of ops) {
     const gone = o.core.map((g, j) => {
