@@ -5,9 +5,9 @@ import {
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
-import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo } from './render.js';
+import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH } from './pdfengine.js';
-import { makeCanvas } from './raster.js';
+import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 import { textWriter, progress as textProgress } from './textpdf.js';
@@ -159,14 +159,86 @@ function rotateCanvas(src, deg) {
 }
 
 // A flattened page's text objects stay searchable: their invisible layer
-// over the picture, where the page shows them (glyphless font). Returns pg.
-function flatTextLayer(out, st, pg, page) {
+// over the picture, where the page shows them (glyphless font), with only the
+// characters still showing in it (objects placed over them hide them: see
+// showingChars). Returns pg.
+async function flatTextLayer(out, st, pg, page) {
   const texts = page.objects.filter((o) => o.kind === 'text');
   if (!texts.length) return pg;
   const font = glyphlessFont(out, st.fontCache);
   const name = String(pg.node.newFontDictionary('LsText', font.ref));
-  addContent(out, pg, 'q\n' + texts.map((o) => textLayer(page, o, flatToPdf(page), font, name)).join('') + 'Q\n');
+  let ops = '';
+  for (const o of texts) {
+    await st.breathe();
+    ops += textLayer(page, o, flatToPdf(page), font, name, await showingChars(page, o));
+  }
+  addContent(out, pg, 'q\n' + ops + 'Q\n');
   return pg;
+}
+
+// Which characters of text object `o` still show on the finished page (the
+// layers, then the objects in order), by stillShowing: its ink is what it
+// paints over what is under it, judged on the page with everything over it.
+// Map `${line}|${run}` -> keep flag per character, or null when nothing can
+// cover it. A right-to-left run is judged whole.
+async function showingChars(page, o) {
+  const i = page.objects.indexOf(o);
+  const B = paintBounds(o);
+  const R = { x: Math.max(0, B.x), y: Math.max(0, B.y) };
+  R.w = Math.min(page.width, B.x + B.w) - R.x;
+  R.h = Math.min(page.height, B.y + B.h) - R.y;
+  const over = page.objects.slice(i + 1).filter((q) => {
+    const b = paintBounds(q);
+    return b.x < R.x + R.w && R.x < b.x + b.w && b.y < R.y + R.h && R.y < b.y + b.h;
+  });
+  if (!over.length || R.w <= 0 || R.h <= 0) return null;
+  const s = Math.max(2, page.workScale);
+  const c = await areaRegion(page, R, s);
+  const W = c.width, H = c.height;
+  const g = ctxOf(c);
+  const draw = (list) => {
+    g.save();
+    g.translate(-R.x * s, -R.y * s);
+    g.scale(s, s);
+    for (const q of list) drawObject(g, q, s);
+    g.restore();
+    return g.getImageData(0, 0, W, H).data;
+  };
+  const without = draw(page.objects.slice(0, i));
+  const base = draw([o]);
+  const now = draw(over);
+  // the characters' boxes, through the object's rotation, in pixels
+  const lay = layoutText(o);
+  const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const P = (x, y) => [(cx + (x - cx) * cos - (y - cy) * sin - R.x) * s, (cy + (x - cx) * sin + (y - cy) * cos - R.y) * s];
+  const glyphs = [], at = [];
+  lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
+    if (!r.text?.trim()) return;
+    const chars = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text) ? [r.text] : [...r.text];
+    const size = r.style.size;
+    let x = ln.x + r.x, pre = '';
+    chars.forEach((ch, k) => {
+      pre += ch;
+      const x1 = ln.x + r.x + (k === chars.length - 1 ? r.w : runWidth({ ...r, text: pre }));
+      const quad = [P(x, ln.baseline - 0.8 * size), P(x1, ln.baseline - 0.8 * size), P(x1, ln.baseline + 0.25 * size), P(x, ln.baseline + 0.25 * size)];
+      const xs = quad.map((q) => q[0]), ys = quad.map((q) => q[1]);
+      const core = [Math.floor(Math.min(...xs)), Math.ceil(Math.max(...xs)), Math.floor(Math.min(...ys)), Math.ceil(Math.max(...ys))];
+      const e = Math.ceil(0.3 * size * s);
+      glyphs.push({ core, ink: [core[0] - e, core[1] + e, core[2] - e, core[3] + e], quad });
+      at.push([`${li}|${ri}`, k, chars.length, ch.length]);
+      x = x1;
+    });
+  }));
+  const gone = stillShowing(base, without, now, null, W, H, glyphs);
+  if (!gone) return null;
+  const keep = new Map();
+  gone.forEach((v, j) => {
+    const [key, k, n, len] = at[j];
+    if (!keep.has(key)) keep.set(key, []);
+    for (let u = 0; u < len; u++) keep.get(key).push(!v);
+  });
+  return keep;
 }
 // page units -> PDF space of a page flatPage made (its own size, origin bottom left)
 const flatToPdf = (page) => (x, y) => [x * page.ptPerUnit, (page.height - y) * page.ptPerUnit];
@@ -1077,27 +1149,38 @@ function ocName(out, pg, ref) {
 // Invisible (Tr 3) text over each text object saved as a picture, in the
 // glyphless font (glyphless.js: any Unicode text), so Find, copy and
 // pdftotext see what the page shows.
-function textLayer(page, o, toPdf, font, fontName) {
+// `keep` (showingChars): only these characters, each stretch where the page
+// shows it.
+function textLayer(page, o, toPdf, font, fontName, keep = null) {
   if (o.kind !== 'text') return '';
   const lay = layoutText(o);
   const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
   let ops = '';
-  for (const ln of lay.lines) {
-    for (const r of ln.runs) {
-      if (!r.text?.trim()) continue;
-      // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
-      const { hex, n } = font.encode(visualOrder(r.text.replace(/[\t\n\f\r]/g, ' ')));
-      const size = r.style.size;
-      if (!n || !size) continue;
-      const x = ln.x + r.x, y = ln.baseline;
-      const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
-      const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
-      // (glyphs in the order the page shows them: right-to-left runs reversed)
-      ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * r.w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+  const write = (text, x, w, y, size) => {
+    // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
+    const { hex, n } = font.encode(visualOrder(text.replace(/[\t\n\f\r]/g, ' ')));
+    if (!n || !size || !text.trim()) return;
+    const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
+    const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
+    // (glyphs in the order the page shows them: right-to-left runs reversed)
+    ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+  };
+  lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
+    if (!r.text?.trim()) return;
+    const k = keep?.get(`${li}|${ri}`);
+    if (!k) return write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
+    // stretches of kept characters (code units of r.text)
+    for (let i = 0; i < r.text.length;) {
+      if (!k[i]) { i++; continue; }
+      let j = i;
+      while (j < r.text.length && k[j]) j++;
+      const x0 = i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0, x1 = j < r.text.length ? runWidth({ ...r, text: r.text.slice(0, j) }) : r.w;
+      write(r.text.slice(i, j), ln.x + r.x + x0, x1 - x0, ln.baseline, r.style.size);
+      i = j;
     }
-  }
+  }));
   return ops;
 }
 
@@ -1962,7 +2045,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress } = {})
     await st.breathe();
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, dpi), page), page, kept: false, toPdf: flatToPdf(page) });
+      st.outPages.push({ pg: await flatTextLayer(out, st, await flatPage(out, page, dpi), page), page, kept: false, toPdf: flatToPdf(page) });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
