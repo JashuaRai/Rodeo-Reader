@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, onScreen, release, makeup, releaseMakeup, redoInfo, shrink, lineDir } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, onScreen, release, makeup, releaseMakeup, redoInfo, shrink } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -115,8 +115,19 @@ async function grayPixels(page, s, layers) {
 function toUnits(page, res, raster, vt = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
   const overlap = (b, w) => Math.max(0, Math.min(b.x + b.w, w.x + w.w) - Math.max(b.x, w.x)) * Math.max(0, Math.min(b.y + b.h, w.y + w.h) - Math.max(b.y, w.y));
-  // (a word goes when at least half its box lies under painted text: touching it isn't enough)
-  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && vt.reduce((a, b) => a + overlap(b, w), 0) < 0.5 * (w.w * w.h || 1);
+  // (a word goes when at least half its box lies under painted text, overlapping boxes
+  // counted once: sampled on a 24 x 8 grid over the word; touching it isn't enough)
+  const under = (w) => {
+    const near = vt.filter((b) => overlap(b, w) > 0);
+    if (!near.length) return 0;
+    let n = 0;
+    for (let i = 0; i < 24; i++) for (let j = 0; j < 8; j++) {
+      const x = w.x + ((i + 0.5) / 24) * w.w, y = w.y + ((j + 0.5) / 8) * w.h;
+      if (near.some((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)) n++;
+    }
+    return n / 192;
+  };
+  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && under(w) < 0.5;
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -313,31 +324,33 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
   if (!lines.length || page.source.type !== 'pdf' || replaced) return lines;
-  // the page's own words, as { key, c: centre, has(x, y) } in one space: PDF space for a
+  // the page's own words, as { key, c: centre } in one space: PDF space for a
   // flattened page (the exporter's sourceText), page units otherwise
   let own, at;
   if (flat) {
-    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], has: (x, y) => inQuad(w.quad, x, y) }));
+    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2] }));
     at = (x, y) => toPdf(x, y);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
     const srcLines = await sourceLines(page), src = srcLines.flatMap((l) => l.words);
-    const gone = page.layers.length ? await stillShows(page, src, [], page.layers, { dirs: srcLines.flatMap((l) => l.words.map(() => lineDir(l))) }) : [];
-    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2], has: (x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h }));
+    const gone = page.layers.length ? await stillShows(page, src, [], page.layers, { quads: srcLines.flatMap((l) => l.words.map(() => l.quad)) }) : [];
+    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2] }));
     at = (x, y) => [x, y];
     release(page);
   }
-  // A recognized word is the page's own word when it lies inside it, or has its text (case
-  // and punctuation aside) within two text heights (an old layer out of register with the
-  // print). Matched one to one, closest first: an own word stands for one recognized
-  // word only, so the same word printed again beside it is still added.
+  // A recognized word is the page's own word when that has its letters (case and
+  // punctuation aside) within two text heights (in place, or an old layer out of register
+  // with the print); nothing else pairs them, not position alone (a stale word in the
+  // old layer doesn't hide a different one read there). Matched one to one, closest
+  // first: an own word stands for one recognized word only, so the same word printed
+  // again beside it is still added.
   const pairs = [];
   for (const l of lines) for (const w of l.words) {
     const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
     const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
-    for (const o of own) {
+    if (k) for (const o of own) {
       const d = Math.hypot(o.c[0] - cx, o.c[1] - cy);
-      if (o.has(cx, cy) || (k && o.key === k && d <= reach)) pairs.push({ w, o, d });
+      if (o.key === k && d <= reach) pairs.push({ w, o, d });
     }
   }
   pairs.sort((a, b) => a.d - b.d);
@@ -346,17 +359,6 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   return lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }));
 }
 const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-// inside a convex quad (corners in order)
-function inQuad(q, x, y) {
-  let sign = 0;
-  for (let i = 0; i < q.length; i++) {
-    const [ax, ay] = q[i], [bx, by] = q[(i + 1) % q.length];
-    const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
-    if (c && sign && Math.sign(c) !== sign) return false;
-    if (c) sign = Math.sign(c);
-  }
-  return true;
-}
 
 // page numbers as ranges: [3, 4, 5, 9] -> '3–5, 9'
 function pageRanges(ns) {

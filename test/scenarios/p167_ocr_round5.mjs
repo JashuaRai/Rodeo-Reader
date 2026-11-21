@@ -13,6 +13,8 @@
 // Round 6: 6.1 kept and recognized words matched one to one; 6.2 vector text by its real
 // extent (a scanned word right after it stays); 6.3 the half-length rule along a sideways
 // word's own baseline
+// Round 7: 7.1 pairs only between the same letters; 7.2 short words erased whole on a
+// skewed scan, measured inside their turned boxes; 7.3 overlapping painted boxes once
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -98,6 +100,39 @@ im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); im.paste(rot, 
 SW=strip.width
 g['p11']={'L': [100 + t/k, 200 + (SW - r)/k, (b - t)/k, (r - l)/k]}
 page(im)
+# round 7
+# 12: BILL, and DUE 15 pt below; the kept layer has only BILL, 10 pt low (near DUE)
+im, d, b12 = scan([('BILL', 72, 170, 18, (0,0,0)), ('DUE', 72, 185, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + inv('BILL', 72, 180, 18))
+# 13: APPROVED printed; the kept layer holds a stale REJECTED at that place
+im, d, b13 = scan([('APPROVED', 72, 200, 18, (0,0,0))])
+page(im, vec('KEPTHEAD', 72, 60) + inv('REJECTED', 72, 200, 18))
+# 14: a scan skewed 15 degrees: SIZE I ONLY over ONE OK TWO; I and OK each erased whole (a patch over
+#     their turned boxes)
+import math
+strip=Image.new('RGB', (round(400*k), round(80*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+f14=ImageFont.truetype(BOLD, round(24*k))
+sd.text((10*k, 30*k), 'SIZE I ONLY', font=f14, fill=(0,0,0), anchor='ls')
+sd.text((10*k, 70*k), 'ONE OK TWO', font=f14, fill=(0,0,0), anchor='ls')
+pre=lambda txt: sd.textlength(txt, font=f14)
+def quad_of(word, before, base=30):
+    x0=10*k + pre(before); x1=x0 + pre(word); top=base*k - 0.75*24*k; bot=base*k + 0.06*24*k
+    return [(x0, top), (x1, top), (x1, bot), (x0, bot)]  # (the letters' advance along the line, cap height to just under the baseline)
+a=math.radians(15)
+rot=strip.rotate(15, expand=True, fillcolor=(250,250,250), resample=Image.BICUBIC)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); ox, oy = 100*k, 250*k; im.paste(rot, (round(ox), round(oy)))
+cw, ch = strip.width/2, strip.height/2; rw, rh = rot.width/2, rot.height/2
+def turn(p):  # PIL rotates counter-clockwise on screen about the centre (expand)
+    x, y = p[0]-cw, p[1]-ch
+    return ((ox + rw + x*math.cos(a) + y*math.sin(a))/k, (oy + rh - x*math.sin(a) + y*math.cos(a))/k)
+g['p14']={'I': [turn(p) for p in quad_of('I', 'SIZE ')], 'OK': [turn(p) for p in quad_of('OK', 'ONE ', 70)]}
+page(im)
+# 15: two pale passes of a vector title (0.25 pt apart) over 41% of a scanned AMOUNT
+#     (its letters stay readable under the pale print)
+im, d, b15 = scan([('AMOUNT', 177.8, 300, 24, (0,0,0))])
+g['p15']=b15
+pale=lambda x: b'q 0.95 g BT /F1 40 Tf 1 0 0 1 %.2f %.2f Tm (CREDIT) Tj ET Q\\n' % (x, 792-300)
+page(im, pale(72) + pale(72.25))
 out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const t = await launch(f);
   const ws = (i) => t.eval((i) => (window.__ls.doc.pages[i].ocr?.lines || []).flatMap((l) => l.words.map((w) => w.text)), i);
@@ -204,6 +239,46 @@ out.save(sys.argv[1]); print(json.dumps(g))`, f);
     console.log(`6.3 sideways L, 40% of its length erased: in page.ocr ${k11.includes('L')}, saved ${JSON.stringify(t11.trim())}`);
     if (!k11.includes('L') || !/\bL\b/.test(t11)) fails.push('6.3: a sideways word with 40% of its length erased was dropped');
   }
+
+  // round 7.1: pairs only by the same letters (pages 12, 13)
+  await t.eval(async () => (await window.__lsOcr.start(window.__ls.doc.pages.slice(11, 13), { redo: true })).promise);
+  // round 7.2: whole short words erased on a 15 degree scan (page 14); 7.3: overlapping painted boxes once (page 15)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[13], window.__ls.doc.pages[14]])).promise);
+  const w14 = await ws(13);
+  if (!w14.includes('I') || !w14.includes('OK')) fails.push('7.2: OCR did not read I and OK on the skewed page (test setup): ' + JSON.stringify(w14));
+  await t.eval((qs) => {
+    const p = window.__ls.doc.pages[13], s = 4;
+    for (const q of qs) {
+      const xs = q.map((v) => v[0]), ys = q.map((v) => v[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+      const c = document.createElement('canvas');
+      c.width = Math.ceil(w * s);
+      c.height = Math.ceil(h * s);
+      const g = c.getContext('2d');
+      g.fillStyle = 'rgb(250,250,250)';
+      g.beginPath();
+      q.forEach(([u, v], i) => (i ? g.lineTo : g.moveTo).call(g, (u - x) * s, (v - y) * s));
+      g.closePath();
+      g.fill();
+      p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x, y, w, h, canvas: c }];
+    }
+  }, [geo.p14.I, geo.p14.OK]);
+  await t.idle(800);
+  const s7 = `${TMP}p167_7.pdf`, f7 = `${TMP}p167_7_flat.pdf`;
+  await t.save(s7);
+  await t.save(f7, true);
+  for (const [file, name] of [[s7, 'saved'], [f7, 'flattened']]) {
+    const t12 = txt(file, 12), t13 = txt(file, 13);
+    console.log(`7.1 ${name}: page 12 BILL x${count(t12, 'BILL')}, DUE x${count(t12, 'DUE')} | page 13 APPROVED x${count(t13, 'APPROVED')}, REJECTED x${count(t13, 'REJECTED')}`);
+    if (count(t12, 'BILL') !== 1 || count(t12, 'DUE') !== 1) fails.push(`7.1: ${name}: the kept BILL paired with DUE by position`);
+    if (count(t13, 'APPROVED') !== 1) fails.push(`7.1: ${name}: a stale kept REJECTED hid the recognized APPROVED`);
+  }
+  const k14 = await ws(13), t14 = txt(s7, 14, ['-raw']), t14f = txt(f7, 14, ['-raw']);
+  console.log(`7.2 skewed page, I and OK erased whole: page.ocr ${JSON.stringify(k14)} | saved ${JSON.stringify(t14.trim())} | flattened ${JSON.stringify(t14f.trim())}`);
+  for (const w of ['I', 'OK']) if (k14.includes(w) || new RegExp(`\\b${w}\\b`).test(t14) || new RegExp(`\\b${w}\\b`).test(t14f)) fails.push(`7.2: the erased ${w} stays in the text`);
+  for (const w of ['SIZE', 'ONLY', 'ONE', 'TWO']) if (!k14.includes(w)) fails.push(`7.2: ${w} next to the erases went too`);
+  const w15 = await ws(14), t15 = txt(s7, 15), t15f = txt(f7, 15);
+  console.log(`7.3 AMOUNT 41% under two passes of a pale title: page.ocr ${JSON.stringify(w15)}, saved ${t15.includes('AMOUNT')}, flattened ${t15f.includes('AMOUNT')}`);
+  if (!w15.includes('AMOUNT') || !t15.includes('AMOUNT') || !t15f.includes('AMOUNT')) fails.push('7.3: overlapping painted boxes counted twice dropped AMOUNT');
 
   if (t.errors().length) fails.push(...t.errors());
   if (fails.length) throw new Error(fails.join('\n'));
