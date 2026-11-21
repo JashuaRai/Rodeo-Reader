@@ -3,3 +3,4 @@ import './gotopage.js';
 import './ocr.js';
 import './search.js';
 import './pagenumbers.js';
+import './spelling.js';

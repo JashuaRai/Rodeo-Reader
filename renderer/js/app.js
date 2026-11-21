@@ -1,14 +1,14 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
+import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook } from './textmodel.js';
+import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
+import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, linesBox, erasedPart, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor, keepAnchor } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -321,7 +321,7 @@ class PageView {
     const z = app.zoom;
     const box = el('div', 'sel-box');
     Object.assign(box.style, { left: o.x * z + 'px', top: o.y * z + 'px', width: o.w * z + 'px', height: o.h * z + 'px', transform: o.rot ? `rotate(${o.rot}deg)` : '' });
-    for (const h of ['nw', 'ne', 'sw', 'se', 'rot']) {
+    for (const h of ['nw', 'ne', 'sw', 'se', 'rot', ...(o.kind === 'text' ? ['w', 'e'] : [])]) {
       const d = el('div', 'h ' + h);
       d.dataset.h = h;
       box.appendChild(d);
@@ -1422,6 +1422,7 @@ async function loadDocument(f) {
     }
   });
   emit('doc-open', doc);
+  warmEditCopy(doc);
   if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
 
@@ -1543,16 +1544,53 @@ function save(as) {
 }
 let textPending = null; // the page a text click is loading (pinned, see isPinned)
 let textLoad = null; // that click's promise: page actions wait for it (textSettled)
+// Text clicks form one first-in, first-out line. Only the click at the head
+// is ever being opened, and its paragraph (which lines open) is worked out
+// when its turn comes, from the point captured at the click: every earlier
+// click has committed by then. While any click waits, keys go to the buffer of
+// the latest click (the type-ahead field keeps the focus). An editor opened
+// for an earlier click takes only its own buffer and commits at once; only
+// the latest click's editor keeps the focus. A click with no keys is
+// cancelled by a newer click or a tool change; one with keys always opens,
+// takes its keys and commits.
+const pendingText = new Set(); // { ops, doc, cancelled, urgent, prev, done }
+function newTextRequest() {
+  for (const r of pendingText) if (!r.ops.length) r.cancelled = true;
+  const prev = [...pendingText].filter((r) => !r.cancelled).at(-1) || null;
+  const r = { ops: [], doc: app.doc, cancelled: false, urgent: false, prev };
+  r.done = new Promise((res) => (r.resolve = res));
+  pendingText.add(r);
+  return r;
+}
+// Every pending text click of `doc` settled: the ones with keys opened, their
+// keys applied (committed by the next checkpoint, i.e. the caller's own edit),
+// the others cancelled. Structural and history edits, save and tab close call
+// this before they take their snapshot, outside the edit queue. Nothing
+// pending: null, so the caller queues its edit at once, in order.
+function settlePendingText(doc) {
+  const mine = [...pendingText].filter((r) => r.doc === doc);
+  if (!mine.length) return null;
+  for (const r of mine) if (!r.ops.length) r.cancelled = true;
+  else r.urgent = true; // no longer waits for a dialog
+  wake();
+  return Promise.all(mine.map((r) => r.done));
+}
+app.settlePendingText = settlePendingText;
 async function textToolDown(e, hit, opts) {
-  startTypeAhead();
+  const req = newTextRequest();
+  const press = trackPress(e, hit);
+  startTypeAhead(req.ops);
   textPending = hit.page;
-  const run = withTabLock(() => textToolDownNow(e, hit, opts));
+  const run = withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
   textLoad = run;
   try {
     return await run;
   } finally {
     if (textLoad === run) textLoad = null;
     if (textPending === hit.page) textPending = null;
+    press.stop();
+    pendingText.delete(req);
+    req.resolve();
     endTypeAhead();
     refreshPins();
   }
@@ -1619,6 +1657,7 @@ function closeTab(t = activeTab) {
 async function closeTabNow(t) {
   const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
   await activate(t);
+  if (t.doc) await settlePendingText(t.doc);
   // hold the lock through the prompt and save so no other tab can come forward
   const outcome = await withTabLock(async () => {
     if (t !== activeTab) return null;
@@ -1787,6 +1826,7 @@ function setTool(t) {
   if (t !== app.tool) newGesture();
   if (editor.isOpen && t !== 'text') commitText();
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
+  textToolChosen(t);
   app.tool = t;
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
@@ -1919,10 +1959,11 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
+    if (app.tool === 'text' && !app.drag) textHover(hit, e.altKey);
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
-  }
+  } else if (app.tool === 'text') textHoverOff(); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -2110,14 +2151,15 @@ function placeAt(o, k, x, y) {
   return withBox(o.kind === 'text' ? scaleText({ ...o }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
 }
 function scaleText(o, k, x, y) {
-  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
-  const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k };
+  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
+  const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k, ...(o.wrap ? { wrap: o.wrap * k } : {}) };
   const lay = layoutText({ ...out, y: 0, ax: 0 });
   const ax = o.align === 'right' ? x + lay.w : o.align === 'center' ? x + lay.w / 2 : x;
   return { ...out, ax, y };
 }
 
 function startHandleDrag(e, hit, handle) {
+  if ((handle === 'e' || handle === 'w') && getObj()?.kind === 'text') return startWrapDrag(e, hit, handle);
   const page = app.selObj.page;
   const o = getObj();
   if (!o) return;
@@ -2606,57 +2648,340 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit, { existingOnly = false } = {}) {
+async function textToolDownNow(e, hit, { existingOnly = false, press = null, req = newTextRequest() } = {}) {
   const { page, u } = hit;
   // (type-ahead is already taking keys: textToolDown starts it before anything waits)
   if (!page._infoDone && !(await analyzedFor(page))) return;
-  const o = hitObject(page, u, (x) => x.kind === 'text');
-  if (o) return editTextObject(page, o);
-  if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
-  let model = await busy('Reading text…', () => getTextModel(app, page, { ocr: page.source.type !== 'pdf' }));
-  let ln = hitLine(page, model, u.x, u.y);
-  if (!ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
-    model = await busy('Reading text with OCR…', () => getTextModel(app, page, { ocr: true }));
-    ln = hitLine(page, model, u.x, u.y);
-  }
-  if (textGone(page)) return;
-  if (ln) {
-    const lines = e.altKey || !ln.block ? [ln] : ln.block.lines.filter((l) => l === ln || !isConsumed(page, l));
-    await mutate(async () => {
-    if (textGone(page)) return;
-    app.history.push();
-    try {
-      const { patches, obj } = await busy('Matching the font…', () => buildTextEdit(page, lines));
-      page.layers = [...page.layers, ...patches];
-      page.objects = [...page.objects, obj];
-      refresh(page);
-      editor.open(page, editView(page), obj);
-      flushTypeAhead();
-    } catch (err) {
-      app.history.revertLast();
-      throw err;
+  const owner = here(page); // the tab and page the click was in, whatever happens while it loads
+  const live = () => !req.cancelled;
+  const textAt = () => hitObject(page, u, (x) => x.kind === 'text');
+  // opening happens in the edit queue, after the click before it finished, and
+  // not under a dialog (its keys wait for it) unless something must settle it
+  const blocked = () => dialogOpen() && !req.urgent;
+  const openNow = async (fn) => {
+    for (;;) {
+      await req.prev?.done;
+      await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : fn()), owner);
+      if (r === 'wait') continue;
+      if (!editor.isOpen || !live() || r === 'none') return r;
+      // a newer click is waiting (or the Text tool was left): this one has its
+      // keys, it commits now and the focus goes back to the latest click's keys
+      const latest = [...pendingText].at(-1) === req;
+      if (!latest || app.tool !== 'text') {
+        commitText();
+        if (!latest) typeAhead?.ta.focus({ preventScroll: true });
+      } else if (!inView(page)) toast(`Text added on page ${app.doc.pages.indexOf(page) + 1}.`);
+      return r;
     }
-    }, here(page));
-    return;
-  }
-  if (existingOnly) return;
-  const { obj, style } = await newTextLike(page, u.x, u.y, app.lastTextStyle || defaultTextStyle(page));
-  if (textGone(page)) return;
-  await mutate(() => {
-    if (textGone(page)) return;
+  };
+  // the click's own keys at a point that holds no editable text any more (an
+  // earlier click's edit moved its text away, or the line there is erased):
+  // a new text box there, as on empty paper; keys are never dropped
+  const newBoxHere = async () => {
+    const base = app.lastTextStyle || defaultTextStyle(page);
+    const { obj } = await newTextLike(page, u.x, u.y, base);
     app.history.push();
     page.objects = [...page.objects, obj];
     refresh(page);
     editor.open(page, editView(page), obj, { fresh: true });
-    flushTypeAhead();
-  }, here(page));
+    flushTypeAhead(req.ops);
+  };
+  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops, u));
+  if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
+  let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
+  let ln = live() && hitLine(page, model, u.x, u.y);
+  if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
+    model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
+    ln = live() && hitLine(page, model, u.x, u.y);
+  }
+  if (!live() || textGone(page, req.ops)) return;
+  // after each wait: the page is still here and nobody took these lines
+  // meanwhile (a second click on the same paragraph)
+  const holds = (lines) => app.doc?.pages.includes(page) && app.views.get(page) && !lines.some((l) => isConsumed(page, l));
+  if (ln) {
+    // its turn: what is under the click point now (an earlier click may have
+    // made it an object), and the untouched lines around it: a line taken by
+    // an earlier edit, erased or covered is a boundary (none of its words come
+    // back, and the paragraph never reaches past it)
+    let refused = false;
+    await openNow(async () => {
+      if (textAt()) return openTextObject(page, textAt(), req.ops, u);
+      const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
+      if (!lines && req.ops.length) return newBoxHere();
+      if (!lines) return (refused = !!at || isConsumed(page, ln) || erasedPart(page, ln)), 'none';
+      if (!holds(lines)) return 'none';
+      app.history.push();
+      try {
+        const { patches, obj } = await busy('Matching the font…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, lines))); // (tests: a slow match)
+        if (!live() || !holds(lines)) return app.history.revertLast();
+        // a dialog opened while the font was matched: wait for it, then again
+        if (blocked()) return app.history.revertLast(), 'wait';
+        page.layers = [...page.layers, ...patches];
+        page.objects = [...page.objects, obj];
+        refresh(page);
+        editor.open(page, editView(page), obj);
+        flushTypeAhead(req.ops);
+      } catch (err) {
+        app.history.revertLast();
+        throw err;
+      }
+    });
+    if (refused && !textAt()) toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
+    return;
+  }
+  if (existingOnly) return;
+  // on empty paper a click makes a box that grows as you type; a drag, a box
+  // of that width that wraps (decided once the button is up)
+  const box = press ? await press.box() : null;
+  const base = app.lastTextStyle || defaultTextStyle(page);
+  const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
+  if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
+  await openNow(() => {
+    if (!app.views.get(page)) return;
+    app.history.push();
+    page.objects = [...page.objects, obj];
+    refresh(page);
+    editor.open(page, editView(page), obj, { fresh: true });
+    flushTypeAhead(req.ops);
+  });
+}
+
+// A Text tool press: follows its pointer until it comes up, showing the box
+// being dragged out. box() resolves when the button is up: null for a click,
+// else the dragged rectangle (page units, at least 6 CSS px wide).
+function trackPress(e, hit) {
+  const { v, u } = hit, id = e.pointerId;
+  // (the frame only shows once the press is known to make a new box, not
+  // while it may still turn out to be a click on text)
+  let last = u, done = false, frame = null, resolve, showing = false;
+  const up = new Promise((r) => (resolve = r));
+  const rect = () => ({ x: Math.min(u.x, last.x), y: Math.min(u.y, last.y), w: Math.abs(last.x - u.x), h: Math.abs(last.y - u.y) });
+  const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
+  const move = (ev) => {
+    if (ev.pointerId !== id || done) return;
+    if (ev.clientX != null) last = v.toUnits(ev.clientX, ev.clientY);
+    if (!showing || !dragged() || !v.inner.isConnected) return;
+    frame ||= v.inner.appendChild(Object.assign(document.createElement('div'), { className: 'text-drag-box' }));
+    const r = rect();
+    Object.assign(frame.style, { left: r.x * app.zoom + 'px', top: r.y * app.zoom + 'px', width: r.w * app.zoom + 'px', height: Math.max(r.h, 1) * app.zoom + 'px' });
+  };
+  const end = (ev) => {
+    if (ev && ev.pointerId !== id) return;
+    if (ev?.type === 'pointerup') move(ev);
+    if (ev?.type === 'pointercancel') last = u; // a cancelled press is a click
+    stop();
+  };
+  const stop = () => {
+    if (done) return;
+    done = true;
+    frame?.remove();
+    window.removeEventListener('pointermove', move, true);
+    window.removeEventListener('pointerup', end, true);
+    window.removeEventListener('pointercancel', end, true);
+    resolve();
+  };
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', end, true);
+  window.addEventListener('pointercancel', end, true);
+  // (a press whose button is no longer down when we look is over)
+  if (!(e.buttons & 1)) stop();
+  return {
+    stop,
+    box: async () => {
+      showing = true;
+      if (!done) move({ pointerId: id });
+      await up;
+      return dragged() ? rect() : null;
+    },
+  };
+}
+
+// The Text tool resting over a page warms its text (see warmText), and the
+// paragraph or text object under the pointer gets its box outlined before
+// the click, from the page's text model (only pages the tool rested on have
+// one: nothing is computed for pages off screen).
+let textHoverTimer = 0, hoverBox = null, lastHover = null;
+let hoverAlt = false;
+function textHover(hit, alt = hoverAlt) {
+  clearTimeout(textHoverTimer);
+  const page = hit.page;
+  lastHover = hit;
+  hoverAlt = alt;
+  showTextHover(hit);
+  textHoverTimer = setTimeout(() => {
+    if (lastHover !== hit || app.tool !== 'text' || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
+    warmText(app, page)?.then(() => lastHover === hit && showTextHover(hit));
+  }, 120);
+}
+function showTextHover(hit) {
+  const { page, u, v } = hit;
+  let r = null;
+  if (app.tool === 'text' && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
+    const ed = editor.active;
+    const o = hitObject(page, u, (x) => x.kind === 'text');
+    if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
+    else if (page._textModel) {
+      // exactly what a click here would open (nothing, if it would open nothing)
+      const ln = hitLine(page, page._textModel, u.x, u.y), run = ln && editableRun(page, ln, hoverAlt);
+      if (run) r = linesBox(run);
+    }
+  }
+  if (!r) return hideTextHover();
+  hoverBox ||= el('div', 'text-hover');
+  if (hoverBox.parentNode !== v.inner) v.inner.appendChild(hoverBox);
+  const z = app.zoom, pad = 2 / z;
+  Object.assign(hoverBox.style, { left: (r.x - pad) * z + 'px', top: (r.y - pad) * z + 'px', width: (r.w + 2 * pad) * z + 'px', height: (r.h + 2 * pad) * z + 'px' });
+  hoverBox.hidden = false;
+}
+function hideTextHover() {
+  if (hoverBox) hoverBox.hidden = true;
+}
+function textHoverOff() {
+  clearTimeout(textHoverTimer);
+  lastHover = null;
+  hideTextHover();
+}
+viewport.addEventListener('pointerleave', textHoverOff);
+// ⌥ changes what a click opens (one line): the outline follows the key
+for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
+  if (e.key !== 'Alt' || !lastHover || app.tool !== 'text') return;
+  hoverAlt = type === 'keydown';
+  showTextHover(lastHover);
+}, true);
+viewport.addEventListener('scroll', () => { clearTimeout(textHoverTimer); lastHover = null; hideTextHover(); }, { passive: true });
+
+// spelling is checked in the text editor only (it sets its own spellcheck)
+document.documentElement.spellcheck = false;
+
+// Text boxes that run past their page's edge (the file keeps the text, but a
+// reader shows only what is on the page): a line for the save message.
+function offPageText(doc) {
+  const out = doc.pages.map((p, i) => p.objects.some((o) => o.kind === 'text' && textOffPage(p, o)) && i + 1).filter(Boolean);
+  return out.length ? [`Text runs past the edge of page${out.length > 1 ? 's' : ''} ${out.join(', ')}: make the box or the type smaller to show all of it.`] : [];
+}
+function textOffPage(p, o) {
+  const b = objectBounds(o);
+  return b.x < -0.5 || b.y < -0.5 || b.x + b.w > p.width + 0.5 || b.y + b.h > p.height + 0.5;
+}
+app.textOffPage = textOffPage;
+
+// The first text click should already be warm: the PDF's edit copy opens in
+// idle time after a document opens (nothing else is kept for a document whose
+// text is never edited), and choosing the Text tool reads the current page.
+function warmEditCopy(doc) {
+  const page = doc?.pages.find((p) => p.source.type === 'pdf');
+  if (page) requestIdleCallback(() => app.doc === doc && editPage(page).catch(() => {}), { timeout: 3000 });
+}
+function textToolChosen(t) {
+  if (t === app.tool) return;
+  if (t !== 'text') {
+    for (const r of pendingText) if (!r.ops.length) r.cancelled = true; // ones with keys still open
+    clearTimeout(textHoverTimer);
+    return hideTextHover();
+  }
+  const page = app.current;
+  if (page) requestIdleCallback(() => app.tool === 'text' && app.doc?.pages.includes(page) && warmText(app, page), { timeout: 1000 });
+}
+
+// Move tool: a text object's side handles set its wrap width. A paragraph
+// re-wraps; a box of fixed lines turns a line end into a wrap where the next
+// line's first word now fits. A provisional drag: the new layout is shown
+// over the page while the button is down (the document is unchanged) and
+// committed on release, one undo step; a cancel just drops the preview.
+function startWrapDrag(e, hit, side) {
+  const page = app.selObj.page, o = getObj(), v = app.views.get(page);
+  if (!o || !v) return;
+  const W0 = o.wrap || layoutText(o).w;
+  const L0 = o.align === 'right' ? o.ax - W0 : o.align === 'center' ? o.ax - W0 / 2 : o.ax, R0 = L0 + W0;
+  const minW = 2 * (primaryStyle(o).size || 10);
+  const grab = objLocal(o, hit.u).x - (side === 'e' ? R0 : L0);
+  const at0 = anchorOf(o), rec = v.objEls.get(o.id);
+  let result = null, frame = 0, last = null, preview = null;
+  const show = () => {
+    frame = 0;
+    const x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
+    const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
+    result = rewrapped(o, L, R, at0);
+    if (rec) rec.el.style.visibility = 'hidden';
+    preview?.remove();
+    const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
+    preview = canvas;
+    canvas.className = 'wrap-preview';
+    Object.assign(canvas.style, { position: 'absolute', left: rect.x * z + 'px', top: rect.y * z + 'px', width: rect.w * z + 'px', height: rect.h * z + 'px', pointerEvents: 'none' });
+    v.objs.appendChild(canvas);
+    if (v.selBox) Object.assign(v.selBox.style, { left: result.x * z + 'px', top: result.y * z + 'px', width: result.w * z + 'px', height: result.h * z + 'px' });
+  };
+  const clear = () => {
+    cancelAnimationFrame(frame);
+    preview?.remove();
+    if (rec) rec.el.style.visibility = '';
+  };
+  app.drag = {
+    move: (ev) => {
+      last = { clientX: ev.clientX, clientY: ev.clientY };
+      frame ||= requestAnimationFrame(show);
+    },
+    up: () => {
+      if (frame) show(); // the last move, not yet shown
+      clear();
+      if (!result || !page.objects.some((x) => x.id === o.id)) return;
+      app.history.push();
+      replaceObj(page, result);
+      refresh(page);
+      selectObject(page, result);
+    },
+    cancel: clear,
+  };
+}
+// `o` re-wrapped between L and R (its own frame); its first baseline only
+// moves along itself (a turned box turns about its new centre)
+function rewrapped(o, L, R, at0) {
+  const ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
+  const n = { ...o, ax, wrap: R - L };
+  if (!o.wrap) n.lines = softenLines(o, R - L);
+  n.lines = reflowLines(n);
+  const d = ax - o.ax, a = ((o.rot || 0) * Math.PI) / 180;
+  return keepAnchor(withBox(n), { x: at0.x + d * Math.cos(a), y: at0.y + d * Math.sin(a) });
+}
+// A box of fixed lines at width W: each line end where the next line's first
+// word would fit after the paragraph so far becomes a wrap.
+function softenLines(o, W) {
+  const text = (l) => l.runs.map((r) => r.text).join('');
+  const left = o.align === 'left' || o.align === 'justify';
+  const out = [];
+  let first = null; // the current paragraph's first line
+  for (const ln of o.lines) {
+    const prev = out.at(-1);
+    if (prev && text(prev).trim() && text(ln).trim()) {
+      const runs = out.slice(out.indexOf(first)).flatMap((l) => l.runs);
+      const vis = greedyWrap([{ dx: first.dx || 0, rest: first.dx || 0, runs }], W).at(-1);
+      const used = (left ? vis.dx || 0 : 0) + vis.runs.reduce((w, r) => w + runWidth(r), 0);
+      let fw = 0;
+      for (const r of ln.runs) {
+        const m = r.text.match(/^\S*/)[0];
+        fw += runWidth({ ...r, text: m });
+        if (m.length < r.text.length) break;
+      }
+      const glue = /[-\s]$/.test(text(prev)) ? '' : ' ';
+      if (used + (glue ? runWidth({ ...prev.runs.at(-1), text: ' ' }) : 0) + fw <= W - (left ? first.dx || 0 : 0)) {
+        const r = prev.runs.at(-1);
+        out[out.length - 1] = { ...prev, soft: true, runs: [...prev.runs.slice(0, -1), { ...r, text: r.text + glue }] };
+        if (prev === first) first = out.at(-1);
+        out.push({ ...ln, dx: first.dx || 0 });
+        continue;
+      }
+    }
+    out.push((first = { ...ln, rest: ln.dx || 0 }));
+  }
+  return out;
 }
 
 // The page of a text click left the document while its text loaded (deleted,
 // undone): nothing opens and what was typed meanwhile is dropped, with a message.
-function textGone(page) {
+function textGone(page, ops = typeAhead?.ops) {
   if (app.doc?.pages.includes(page)) return false;
-  const typed = typeAhead?.ops.splice(0).length;
+  const typed = ops?.splice(0).length;
   toast(`That page was removed while its text loaded${typed ? '; what you typed was not applied' : ''}.`, 4200);
   return true;
 }
@@ -2674,13 +2999,14 @@ function editView(page) {
 // list of edits (it stays empty itself) and they're replayed on the text once
 // the editor opens, so they act on the existing text just like after loading.
 let typeAhead = null;
-function startTypeAhead() {
+function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
     ta.className = 'type-ahead';
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
-    const ops = [];
+    // the keys go to the buffer of the latest click (typeAhead.buf)
+    const ops = { push: (op) => typeAhead.buf.push(op) };
     ta.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       const op = typeAheadOp(e);
@@ -2708,13 +3034,15 @@ function startTypeAhead() {
       if (e.data) ops.push({ text: e.data });
       ta.value = '';
     });
-    typeAhead = { ta, depth: 0, ops };
+    typeAhead = { ta, depth: 0, buf };
   }
+  typeAhead.buf = buf;
   typeAhead.depth++;
   const ta = typeAhead.ta;
   ta.focus({ preventScroll: true });
   // again once the click that started it has moved focus to the page
   setTimeout(() => typeAhead?.ta === ta && !editor.isOpen && ta.focus({ preventScroll: true }));
+  return buf;
 }
 // What a key does to a contentEditable (Chromium on macOS, measured): caret
 // moves and selections for Selection.modify, deletes, select all. Keys with
@@ -2757,11 +3085,27 @@ function typeAheadOp(e) {
   if (e.metaKey && e.altKey) return SWALLOW;
   return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
 }
-function flushTypeAhead() {
-  if (!typeAhead || !editor.isOpen) return;
-  const { ta, ops } = typeAhead;
-  if (ta.value) ops.push({ text: ta.value }); // a composition the editor's focus ended
-  ta.value = '';
+// The keys typed for one click, replayed in the editor that just opened for it
+// (focused, the selection in it). The view stays where the user is: an
+// editor on a page scrolled away doesn't bring it back.
+function flushTypeAhead(ops) {
+  if (!editor.isOpen || !ops) return;
+  const ta = typeAhead?.ta;
+  if (ta?.value && typeAhead.buf === ops) ops.push({ text: ta.value }); // a composition the editor's focus ended
+  if (ta && typeAhead.buf === ops) ta.value = '';
+  const scroll = [viewport.scrollLeft, viewport.scrollTop];
+  try {
+    replayKeys(ops);
+  } finally {
+    [viewport.scrollLeft, viewport.scrollTop] = scroll;
+  }
+}
+const inView = (page) => {
+  const r = app.views.get(page)?.el.getBoundingClientRect(), v = viewport.getBoundingClientRect();
+  return !!r && r.bottom > v.top && r.top < v.bottom;
+};
+function replayKeys(ops) {
+  editor.refocus();
   const sel = getSelection();
   for (const op of ops.splice(0)) {
     if (op.text) {
@@ -2821,15 +3165,29 @@ function defaultTextStyle(page) {
 
 // Its checkpoint is an edit: it waits for earlier edits (the keys typed meanwhile wait in
 // the type-ahead), so Cancel Text only ever rolls back the text edit itself.
+// (in the queue) the editor on a text object as it is now
+function openTextObject(page, o, ops, at = null) {
+  const cur = o && page.objects.find((x) => x.id === o.id);
+  if (!cur || !app.views.get(page)) return;
+  app.history.push();
+  selectObject(null);
+  editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
+  // the caret where the click was (its keys go there)
+  if (at) {
+    const c = unitsToClient(app.views.get(page), at.x, at.y), r = document.caretRangeFromPoint?.(c.x, c.y);
+    if (r && editor.active.el.contains(r.startContainer)) getSelection().collapse(r.startContainer, r.startOffset);
+  }
+  flushTypeAhead(ops);
+}
 function editTextObject(page, o) {
-  startTypeAhead();
+  const ops = startTypeAhead([]);
   return mutate(() => {
     const cur = page.objects.find((x) => x.id === o.id);
     if (!cur) return;
     app.history.push();
     selectObject(null);
     editor.open(page, editView(page), { ...cur, original: JSON.stringify(cur.lines) });
-    flushTypeAhead();
+    flushTypeAhead(ops);
   }, here(page)).finally(endTypeAhead);
 }
 
@@ -3194,7 +3552,10 @@ async function insertImageFileNow() {
 // what they copy or move is the edited page (its own undo step, before the
 // action's). The pages are rechecked after the wait.
 const finishEdit = () => editor.isOpen && commitText();
+// (f-textedit's pending clicks first: those with keys open and take them, the
+// others are dropped; see settlePendingText)
 const textSettled = async () => {
+  await settlePendingText(app.doc);
   while (textLoad) await textLoad.catch(() => {});
 };
 // The owner (tab, document) is the one the user acted in, taken before the wait.
@@ -3399,6 +3760,7 @@ function dirOf(p) {
 // image, an encrypted PDF), ask where to save.
 async function saveNow(as = false) {
   if (!app.doc) return;
+  await settlePendingText(app.doc);
   if (editor.isOpen) commitText();
   const d = app.doc;
   let path = !as && d.savePath, asked = false;
@@ -3512,7 +3874,7 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
       return [];
     }
     // (streamed to the file as it is made: never the whole file in memory)
-    return (await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job), warnings: job.warnings })).warnings;
+    return [...(await exportPdf(doc, { flatten, onProgress: job.tick, sink: fileSink(path, job), warnings: job.warnings })).warnings, ...offPageText(doc)];
   };
   try {
     return await busy('Saving…', () => {
@@ -3608,12 +3970,16 @@ const commands = {
   prevTab: () => cycleTab(-1),
   exportImage: exportPageImage,
   exportFlat,
-  undo: () => {
+  undo: async () => {
+    const pending = settlePendingText(app.doc);
+    if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
     return mutate(() => app.history?.undo() && afterHistory());
   },
-  redo: () => {
+  redo: async () => {
+    const pending = settlePendingText(app.doc);
+    if (pending) await pending;
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
     return mutate(() => app.history?.redo() && afterHistory());
   },
@@ -3812,6 +4178,7 @@ function cancelDrag(restore = false, d = app.drag) {
   }
   if (!d) return;
   if (app.drag === d) app.drag = null;
+  d.cancel?.(); // a drag's own preview (text width handles)
   removeCarryGhost();
   for (const v of shown) {
     for (const rec of v.objEls.values()) rec.el.style.transform = '';
@@ -3916,7 +4283,7 @@ function runCommand(cmd, arg) {
   }
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
     // ⌘A while text loads (the menu takes the key): select all once it opens
-    if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
+    if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.buf.push({ selectAll: true });
     else if (cmd === 'selectAll') document.execCommand('selectAll');
     return;
   }
@@ -4301,6 +4668,8 @@ function textPanel() {
   const families = [...FONT_CHOICES];
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
+  // with the caret in the text, what the next character gets (the browser's typing style)
+  const on = (cmd, fallback) => (document.activeElement === a.el ? document.queryCommandState(cmd) : fallback);
   panel.innerHTML = `<h3>Text</h3>
     <div class="row"><select data-t="family">
       ${!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : ''}
@@ -4308,11 +4677,12 @@ function textPanel() {
     </select></div>
     <div class="row"><label>Size</label><input type="number" min="1" step="0.5" value="${Math.round(st.size * 10) / 10}" data-t="size"><input type="color" value="${st.color}" data-t="color"></div>
     <div class="row"><div class="seg" style="flex:1">
-      <button class="btn ${st.weight >= 600 ? 'on' : ''}" data-t="bold"><b>B</b></button>
-      <button class="btn ${st.italic ? 'on' : ''}" data-t="italic"><i>I</i></button>
-      <button class="btn ${st.underline ? 'on' : ''}" data-t="underline"><u>U</u></button>
+      <button class="btn ${on('bold', st.weight >= 600) ? 'on' : ''}" data-t="bold" title="Bold (⌘B)"><b>B</b></button>
+      <button class="btn ${on('italic', st.italic) ? 'on' : ''}" data-t="italic" title="Italic (⌘I)"><i>I</i></button>
+      <button class="btn ${on('underline', st.underline) ? 'on' : ''}" data-t="underline" title="Underline (⌘U)"><u>U</u></button>
     </div></div>
-    <div class="row"><div class="seg" style="flex:1">${['left', 'center', 'right'].map((al) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}">${al[0].toUpperCase() + al.slice(1)}</button>`).join('')}</div></div>
+    <div class="row"><div class="seg" style="flex:1">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, t]) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}" title="${t}">${t}</button>`).join('')}</div></div>
+    <div class="row"><label>Indent</label><div class="seg" style="flex:1"><button class="btn" data-indent="-1" title="Decrease indent">⇤</button><button class="btn" data-indent="1" title="Increase indent">⇥</button></div></div>
     <div class="row"><label>Line gap</label><input type="number" min="1" step="0.5" value="${Math.round(a.obj.lineHeight * 10) / 10}" data-t="lh"></div>
     <div class="row"><label>Spacing</label><input type="range" min="-0.1" max="0.4" step="0.005" value="${(st.spacing || 0) / st.size}" data-t="spacing"></div>
     <div class="row"><label>Scan blur</label><input type="range" min="0" max="1.5" step="0.05" value="${a.obj.softness || 0}" data-t="soft"></div>
@@ -4320,19 +4690,29 @@ function textPanel() {
       <button class="btn" data-pcmd="textCancel">Cancel</button>
       <button class="btn primary" data-pcmd="textDone">Done</button>
     </div>
+    ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
     <div class="note">${a.obj.matched ? `Matched: <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${a.page.source.type === 'image' ? 'px' : 'pt'}. ` : ''}Select some text first to style just that part. <kbd>Esc</kbd> or click outside to finish.</div>`;
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
   panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  // each applies to the selection, or with none to what is typed next, in the
+  // paragraph this panel was drawn for (a field's change can arrive after the
+  // editor moved on to another paragraph: then it does nothing)
+  for (const f of panel.querySelectorAll('[data-t], [data-align], [data-indent]')) {
+    for (const k of ['onchange', 'oninput', 'onclick']) {
+      Object.defineProperty(f, k, { configurable: true, set(fn) { f.addEventListener(k.slice(2), (ev) => editor.active === a && fn(ev)); } });
+    }
+  }
   q('[data-t=family]').onchange = (e) => editor.applyStyle({ family: e.target.value });
   q('[data-t=size]').onchange = (e) => +e.target.value > 0 && editor.applyStyle({ size: +e.target.value });
   q('[data-t=color]').oninput = (e) => editor.applyStyle({ color: e.target.value });
-  q('[data-t=bold]').onclick = () => editor.applyStyle(editor.hasSelection() ? { weight: 1 } : { toggle: (s) => ({ weight: s.weight >= 600 ? 400 : 700 }) });
-  q('[data-t=italic]').onclick = () => editor.applyStyle(editor.hasSelection() ? { italic: 1 } : { toggle: (s) => ({ italic: !s.italic }) });
-  q('[data-t=underline]').onclick = () => editor.applyStyle(editor.hasSelection() ? { underline: 1 } : { toggle: (s) => ({ underline: !s.underline }) });
+  q('[data-t=bold]').onclick = () => (editor.applyStyle({ bold: 1 }), renderPanel());
+  q('[data-t=italic]').onclick = () => (editor.applyStyle({ italic: 1 }), renderPanel());
+  q('[data-t=underline]').onclick = () => (editor.applyStyle({ underline: 1 }), renderPanel());
   panel.querySelectorAll('[data-align]').forEach((b) => (b.onclick = () => { editor.setObjProps({ align: b.dataset.align }); renderPanel(); }));
+  panel.querySelectorAll('[data-indent]').forEach((b) => (b.onclick = () => editor.indent(+b.dataset.indent * a.page.width * 0.03)));
   q('[data-t=lh]').onchange = (e) => +e.target.value > 0 && editor.setObjProps({ lineHeight: +e.target.value });
-  q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ toggle: (s) => ({ spacing: +e.target.value * s.size }) });
+  q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ all: true, toggle: (s) => ({ spacing: +e.target.value * s.size }) });
   q('[data-t=soft]').oninput = (e) => editor.setObjProps({ softness: +e.target.value });
   bindPanel();
 }

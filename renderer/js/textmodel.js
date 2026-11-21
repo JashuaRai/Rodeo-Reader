@@ -2,7 +2,7 @@
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
-import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle } from './render.js';
+import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
 import { keepAnchor } from './texteditor.js';
@@ -93,6 +93,60 @@ async function linesFrom(page, items, angle) {
     if (b && Math.abs(it.base - b.base) < 0.3 * Math.min(it.size, b.size)) b.items.push(it);
     else bands.push({ base: it.base, size: it.size, items: [it] });
   }
+  // Raised and lowered marks (footnote numbers, ordinals, units, subscripts)
+  // belong to the line they sit on, as runs with their baseline offset (rise,
+  // up is positive). A run of marks is one when: (a) its size is at most 0.85
+  // of the line's; (b) its baseline is off the line's by 0.15 to 0.6 of the
+  // line's size; (c) it overlaps the line's height; (d) it is attached: its
+  // left edge within 0.15 em of the right edge of the line's glyphs or of a
+  // mark already attached (marks in a row chain), or, at the start of a line,
+  // its right edge within 0.6 em before the line's first glyph (a leading
+  // footnote number and a space). Anything else stays its own line.
+  for (const b of bands) {
+    // a shallow mark can share its line's band: its own offset is kept
+    const big = Math.max(...b.items.map((it) => it.size));
+    const hb = median(b.items.filter((it) => it.size > 0.85 * big).map((it) => it.base));
+    for (const it of b.items) {
+      const off = hb - it.base;
+      if (it.size <= 0.85 * big && Math.abs(off) >= 0.15 * big) Object.assign(it, { rise: off, base: hb });
+    }
+    b.base = hb;
+    b.size = big;
+  }
+  // (each item on its own: the 0.15 em limit holds at every link of a chain,
+  // so one gap over it ends the chain; a mark slightly overlapping the glyph
+  // before it is attached too)
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const b of bands) {
+      for (const it of b.items.filter((x) => x.str.trim())) {
+        const base = it.base, size = it.size;
+        const hosts = bands.filter((h) => {
+          if (h === b || !h.items.length || size > 0.85 * h.size) return false;
+          const off = Math.abs(h.base - base);
+          if (off < 0.15 * h.size || off > 0.6 * h.size) return false;
+          if (!(base - 0.85 * size < h.base + 0.25 * h.size && base + 0.25 * size > h.base - 0.85 * h.size)) return false;
+          // (glyphs only: pdf.js puts a whitespace item in a gap, it is no edge)
+          const em = h.size, ink = h.items.filter((o) => o.str.trim());
+          const after = ink.some((o) => Math.abs(it.x - (o.x + o.w)) <= 0.15 * em);
+          // at the start of a line segment (nothing of the line ends within
+          // 1.6 em before it): the next glyph of the line within 0.6 em
+          const leading = !ink.some((o) => o.x + o.w <= it.x + 0.15 * em && o.x + o.w > it.x - 1.6 * em)
+            && ink.some((o) => o.x >= it.x + it.w - 0.15 * em && o.x - (it.x + it.w) <= 0.6 * em);
+          return after || leading;
+        });
+        // two lines qualify: a raised mark belongs to the line below it (a
+        // footnote number sits at the top of its own line), a lowered one to
+        // the line above
+        const host = hosts.sort((p, q) => (base < p.base ? 0 : 1) - (base < q.base ? 0 : 1))[0];
+        if (!host) continue;
+        b.items.splice(b.items.indexOf(it), 1);
+        host.items.push(Object.assign(it, { rise: host.base - it.base, base: host.base }));
+        changed = true;
+      }
+    }
+  }
+  for (let i = bands.length - 1; i >= 0; i--) if (!bands[i].items.length) bands.splice(i, 1);
   for (const band of bands) band.items.sort((a, b) => a.x - b.x);
   const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
@@ -121,11 +175,11 @@ async function linesFrom(page, items, angle) {
         let str = it.str;
         const r = runs[runs.length - 1];
         if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) str = ' ' + str;
-        if (r && r.font === it.font && Math.abs(r.size - it.size) < 0.01) {
+        if (r && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
-          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w });
+          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
         }
         prevEnd = it.x + it.w;
       }
@@ -153,8 +207,9 @@ async function linesFrom(page, items, angle) {
         size: seg.size,
         asc,
         desc,
-        top: base - seg.size * asc,
-        bottom: base + seg.size * desc,
+        // (a raised or lowered mark reaches past the line's own type)
+        top: Math.min(base - seg.size * asc, ...seg.items.map((i) => base - (i.rise || 0) - i.size * i.asc)),
+        bottom: Math.max(base + seg.size * desc, ...seg.items.map((i) => base - (i.rise || 0) + i.size * i.desc)),
         angle,
       };
     })
@@ -347,7 +402,8 @@ function compatible(a, b) {
   // columns of amounts are edited cell by cell
   if (NUMERIC.test(a.text) || NUMERIC.test(b.text)) return false;
   const size = Math.max(a.size, b.size);
-  if (Math.abs(a.size - b.size) > 0.15 * size) return false;
+  // (OCR sizes come from box heights, which vary with ascenders and descenders)
+  if (Math.abs(a.size - b.size) > (a.source === 'ocr' ? 0.25 : 0.15) * size) return false;
   const gap = b.baseline - a.baseline;
   if (gap < 0.8 * size || gap > 2.3 * size) return false;
   const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
@@ -358,7 +414,26 @@ function compatible(a, b) {
   return leftOk || rightOk || centerOk;
 }
 
+// A list item's own marker ("2.", "a)", "•") split off by the column finder
+// sits just left of the item's first line: the item starts a new block, or
+// editing the item above would move this one away from its marker.
+const LIST_START = /^\s*(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])\s/;
+const MARKER = /^(?:[•●○◦▪■□►▸‣⁃*·–—-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)])$/;
+function markedLines(lines) {
+  const out = new Set(lines.filter((l) => LIST_START.test(l.text)));
+  for (const m of lines) {
+    if (!MARKER.test(m.text.trim())) continue;
+    for (const b of lines) {
+      if (b === m || b.angle !== m.angle || Math.abs(b.baseline - m.baseline) > 0.3 * b.size) continue;
+      const gap = b.x - (m.x + m.w);
+      if (gap > -0.1 * b.size && gap < 3 * b.size) out.add(b);
+    }
+  }
+  return out;
+}
+
 function groupBlocks(lines) {
+  const marked = markedLines(lines);
   const sorted = [...lines].sort((a, b) => a.baseline - b.baseline || a.x - b.x);
   const next = new Map(), prev = new Map();
   for (let i = 0; i < sorted.length; i++) {
@@ -386,7 +461,7 @@ function groupBlocks(lines) {
     const minGap = Math.min(...gaps);
     let cur = [chain[0]];
     for (let i = 1; i < chain.length; i++) {
-      if (gaps[i - 1] > minGap * 1.3) {
+      if (gaps[i - 1] > minGap * 1.3 || marked.has(chain[i])) {
         blocks.push({ lines: cur });
         cur = [];
       }
@@ -457,7 +532,156 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
   return m;
 }
 
+// Text model requests for a page, one after another: a second request waits
+// for the first and finds its result, so every click and warm-up on a page
+// sees the same lines (the same identities) while it loads.
+export function textModelFor(app, page, opts = {}) {
+  page._tmBusy = (page._tmBusy || 0) + 1;
+  const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(async () => {
+    const m = await getTextModel(app, page, opts);
+    await readInk(page, m.lines); // (each line's glyph ink, for wordErased)
+    return m;
+  }).finally(() => page._tmBusy--);
+  page._tmChain = run;
+  return run;
+}
+
+// The Text tool resting on a page: read its text before the click (the
+// model, and on first use the PDF's edit copy), so the click is warm.
+// A click meanwhile waits for this rather than reading the page twice.
+// One warm-up at a time, and only the last few pages keep a warmed model: a
+// page whose text was never edited drops it again (it's read again on a click).
+const WARM_KEEP = 6;
+const warmed = [];
+let warming = null;
+export function warmText(app, page) {
+  if (!page._textWarmed && !page._textWarm && !warming && page.source.type === 'pdf') {
+    warming = page._textWarm = (async () => {
+      const m = await textModelFor(app, page);
+      await textOpBoxes(page); // opens the edit copy on first use
+      // the page's fonts, matched and loaded (the editor and patches use them)
+      const fonts = new Set(m.lines.flatMap((l) => (l.runs || []).map((r) => r.font)).filter(Boolean));
+      for (const f of fonts) await pdfFontStyle(page, f);
+      page._textWarmed = true;
+      warmed.push(page);
+      while (warmed.length > WARM_KEEP) {
+        const old = warmed.shift();
+        // (lines that an edit took are known by their ids: an edited page keeps its model)
+        // (and the page in front, the one being edited, and one still being read keep theirs)
+        if (old.layers.some((l) => l.srcLines) || old === app.current || app.editor?.active?.page === old || old._tmBusy) continue;
+        old._textModel = null;
+        old._textWarmed = false;
+      }
+    })().catch(() => {}).finally(() => (page._textWarm = warming = null));
+  }
+  return page._textWarm || null;
+}
+
+// The lines a click on `ln` opens: the run of untouched lines around it in its
+// block (a line an earlier edit took, or one with erased or covered words, is
+// a boundary the paragraph never reaches past), or just `ln` (⌥-click, or a
+// line on its own). null when `ln` itself can't be retyped.
+export function editableRun(page, ln, single = false) {
+  const ok = (l) => !isConsumed(page, l) && !erasedPart(page, l);
+  if (!ok(ln)) return null;
+  if (single || !ln.block) return [ln];
+  const L = ln.block.lines;
+  let a = L.indexOf(ln), b = a;
+  while (a > 0 && ok(L[a - 1])) a--;
+  while (b < L.length - 1 && ok(L[b + 1])) b++;
+  return L.slice(a, b + 1);
+}
+
+// Page-space box around some lines (a paragraph's outline).
+export function linesBox(lines) {
+  const bs = lines.map(pageBox);
+  const x = Math.min(...bs.map((b) => b.x)), y = Math.min(...bs.map((b) => b.y));
+  return { x, y, w: Math.max(...bs.map((b) => b.x + b.w)) - x, h: Math.max(...bs.map((b) => b.y + b.h)) - y };
+}
+
+// Has the user erased or covered a word of this line (a pixel edit's patch,
+// by its own pixels, or a placed image over it)? Retyping the line would
+// bring that word back. Words are placed evenly along each run (close enough
+// to tell which words a patch took).
+export function erasedPart(page, ln) {
+  if (!ln._ink) return false; // (read with the model: textModelFor)
+  return ln._ink.some((g) => wordErased(page, g.box, g.ink));
+}
+
+// The one rule for "the user erased this text" (the export branch removes
+// text from the saved file by the same rule: point this at its function when
+// the two are joined). `box` is a word's or glyph's box (page units), `ink`
+// the dark pixels of the original render inside it, as page-unit x, y pairs
+// on a half-unit grid. It is erased when at least 60% of that ink lies under
+// the user's pixel edits (their patches, and placed images) where their
+// combined alpha is at least 0.5, or within one pixel of such a spot.
+export function wordErased(page, box, ink) {
+  if (!ink.length) return false;
+  const covers = [...page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas), ...page.objects.filter((o) => o.kind === 'image')]
+    .filter((c) => c.x < box.x + box.w + 1 && box.x - 1 < c.x + c.w && c.y < box.y + box.h + 1 && box.y - 1 < c.y + c.h);
+  if (!covers.length) return false;
+  // combined alpha of the edits at a page point: 1 - prod(1 - a)
+  const alpha = (px, py) => {
+    let keep = 1;
+    for (const c of covers) {
+      if (px < c.x || px >= c.x + c.w || py < c.y || py >= c.y + c.h) continue;
+      if (c.kind !== 'patch') return 1;
+      let d = patchPixels.get(c.canvas);
+      if (!d) patchPixels.set(c.canvas, (d = ctxOf(c.canvas).getImageData(0, 0, c.canvas.width, c.canvas.height).data));
+      const X = Math.min(c.canvas.width - 1, Math.floor(((px - c.x) / c.w) * c.canvas.width)), Y = Math.min(c.canvas.height - 1, Math.floor(((py - c.y) / c.h) * c.canvas.height));
+      keep *= 1 - d[(Y * c.canvas.width + X) * 4 + 3] / 255;
+    }
+    return 1 - keep;
+  };
+  const px = 0.5; // the ink grid
+  let gone = 0;
+  for (let i = 0; i < ink.length; i += 2) {
+    const x = ink[i], y = ink[i + 1];
+    let under = alpha(x, y) >= 0.5;
+    for (let dy = -px; !under && dy <= px; dy += px) for (let dx = -px; !under && dx <= px; dx += px) under = alpha(x + dx, y + dy) >= 0.5;
+    if (under) gone++;
+  }
+  return gone / (ink.length / 2) >= 0.6;
+}
+
+// Each glyph's box and original ink (the page as the PDF draws it, at 2 px a
+// unit), kept on its line for wordErased. Horizontal lines; a turned line
+// keeps none (it is judged by isConsumed alone).
+async function readInk(page, lines) {
+  const todo = lines.filter((l) => !l._ink && !l.angle);
+  if (!todo.length) return;
+  const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height;
+  const g = ctxOf(c);
+  for (const ln of todo) {
+    const out = [];
+    const runs = ln.runs || [{ text: ln.text, x: ln.x, w: ln.w, size: ln.size }];
+    for (const r of runs) {
+      const ch = [...r.text], n = ch.length || 1;
+      const y0 = ln.baseline - (r.rise || 0) - (r.size || ln.size) * 0.95, y1 = ln.baseline - (r.rise || 0) + (r.size || ln.size) * 0.3;
+      const X0 = Math.max(0, Math.floor(r.x * s)), X1 = Math.min(W, Math.ceil((r.x + r.w) * s)), Y0 = Math.max(0, Math.floor(y0 * s)), Y1 = Math.min(H, Math.ceil(y1 * s));
+      if (X1 <= X0 || Y1 <= Y0) continue;
+      const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0;
+      // ink: darker than the run's paper (its lightest tenth) by 60 or more
+      const lum = [];
+      for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      const paper = [...lum].sort((p, q) => q - p)[Math.floor(lum.length * 0.1)] ?? 255;
+      ch.forEach((cc, k) => {
+        if (!cc.trim()) return;
+        // glyphs placed evenly along the run (close enough to tell which glyphs an edit took)
+        const gx0 = r.x + (r.w * k) / n, gx1 = r.x + (r.w * (k + 1)) / n;
+        const ink = [];
+        for (let y = Y0; y < Y1; y++) for (let x = Math.max(X0, Math.floor(gx0 * s)); x < Math.min(X1, Math.ceil(gx1 * s)); x++) {
+          if (lum[(y - Y0) * rw + (x - X0)] <= paper - 60) ink.push((x + 0.5) / s, (y + 0.5) / s);
+        }
+        out.push({ box: { x: gx0, y: y0, w: gx1 - gx0, h: y1 - y0 }, ink });
+      });
+    }
+    ln._ink = out;
+  }
+}
+
 // Lines erased by a previous edit (or largely covered by patches) can't be hit again.
+const patchPixels = new WeakMap(); // a patch canvas's pixels, read once
 export function isConsumed(page, ln) {
   const b = pageBox(ln);
   const area = b.w * b.h;
@@ -466,9 +690,25 @@ export function isConsumed(page, ln) {
     if (l.srcLines?.includes(ln.id)) return true;
     const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
     const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);
-    if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5 && !l.srcLines) return true;
+    // (a pixel edit's patch covers what it paints, not its rectangle's transparent margins)
+    if (ix > 0 && iy > 0 && (ix * iy) / area > 0.5 && !l.srcLines && paintedShare(l, b) > 0.5) return true;
   }
   return false;
+}
+// The share of a page rect that patch `l` paints (its own pixels, sampled).
+function paintedShare(l, b) {
+  if (!l.canvas) return 1;
+  let d = patchPixels.get(l.canvas);
+  if (!d) patchPixels.set(l.canvas, (d = ctxOf(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height).data));
+  let hit = 0, n = 0;
+  for (let i = 0; i < 12; i++) for (let j = 0; j < 4; j++) {
+    const px = b.x + ((i + 0.5) / 12) * b.w, py = b.y + ((j + 0.5) / 4) * b.h;
+    n++;
+    if (px < l.x || px > l.x + l.w || py < l.y || py > l.y + l.h) continue;
+    const X = Math.min(l.canvas.width - 1, Math.floor(((px - l.x) / l.w) * l.canvas.width)), Y = Math.min(l.canvas.height - 1, Math.floor(((py - l.y) / l.h) * l.canvas.height));
+    if (d[(Y * l.canvas.width + X) * 4 + 3] > 128) hit++;
+  }
+  return hit / n;
 }
 
 export function hitLine(page, model, px, py) {
@@ -498,7 +738,7 @@ function snapRect(x, y, w, h, ws, W, H) {
 }
 
 function spacingFor(text, style, targetW, justified = false) {
-  const measured = measure(text, style);
+  const measured = textWidth(text, style); // as runWidth lays it out
   const extra = targetW - measured;
   const n = [...text].length;
   const spaces = (text.match(/ /g) || []).length;
@@ -598,21 +838,29 @@ async function vectorEdit(page, lines, allLines, justified) {
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const ops = await textOpBoxes(page);
   const skipAll = opsForLines(ops, lines, allLines);
-  const pristine = await renderPristine(page, ws);
+  const geo = lines.map((ln) => {
+    const pad = 0.2 * ln.size;
+    const top = Math.min(ln.top, ln.baseline - ln.size * Math.max(ln.asc, 0.95));
+    const bottom = Math.max(ln.bottom, ln.baseline + ln.size * Math.max(ln.desc, 0.3));
+    const pr = pageRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ln.angle);
+    return { top, bottom, r: snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H) };
+  });
+  // the page with and without the edited lines' glyphs (all of them, or
+  // overlapping patches would paint the other edited lines back in), one
+  // render each for the whole paragraph
+  const U = { x: Math.min(...geo.map((g) => g.r.x)), y: Math.min(...geo.map((g) => g.r.y)) };
+  U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
+  U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
+  const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
+  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: skipAll }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
   const patches = [];
   const outLines = [];
-  for (const ln of lines) {
-    const pad = 0.2 * ln.size;
-    const top = ln.baseline - ln.size * Math.max(ln.asc, 0.95);
-    const bottom = ln.baseline + ln.size * Math.max(ln.desc, 0.3);
-    const pr = pageRect(ln.x - pad, top, ln.w + 2 * pad, bottom - top, ln.angle);
-    const r = snapRect(pr.x, pr.y, pr.w, pr.h, ws, W, H);
-    // skip the glyphs of every line being edited, or overlapping patches
-    // would paint the other edited lines back in
-    const skip = skipAll;
-    const clean = await renderWithout(page, { scale: ws, rect: { x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws }, skip });
+  for (const [li, ln] of lines.entries()) {
+    const { top, bottom, r } = geo[li];
+    const clean = makeCanvas(r.w, r.h);
     const cctx = ctxOf(clean);
-    const pd = ctxOf(pristine).getImageData(r.x, r.y, r.w, r.h).data;
+    cctx.drawImage(cleanAll, r.x - U.x, r.y - U.y, r.w, r.h, 0, 0, r.w, r.h);
+    const pd = ctxOf(pristine).getImageData(r.x - U.x, r.y - U.y, r.w, r.h).data;
     const cd = cctx.getImageData(0, 0, r.w, r.h).data;
     // patch pixels in the line's own frame (x along the baseline)
     const fx = new Float32Array(r.w * r.h), inLine = new Uint8Array(r.w * r.h);
@@ -654,7 +902,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       const pieces = bounds.slice(0, -1).map((c, i) => ({ text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), x: c.x, w: bounds[i + 1].x - c.x, color: c.color })).filter((pc) => pc.text);
       off = end;
       for (const pc of pieces) {
-        const style = { ...base, size: run.size, color: pc.color || '#000000' };
+        const style = { ...base, size: run.size, color: pc.color || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
         // same glyph outline as the original (fill+stroke text looks heavier)
         const runOps = ops.filter((b) => {
           if (!skipAll.has(b.op)) return false;
@@ -1256,14 +1504,16 @@ export async function buildTextEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
   const R = lines.map((l) => l.x + l.w), Lf = lines.map((l) => l.x);
-  let looksJustified = lines.length > 2 && R.slice(0, -1).every((r) => Math.abs(r - R[0]) < 1) && Lf.slice(1).every((l) => Math.abs(l - Lf[1]) < 1);
+  // three lines or more: equal right edges; two: a shorter last line (either way
+  // the wrapped lines' spaces must turn out stretched, below)
+  let looksJustified = lines.length > 2 ? R.slice(0, -1).every((r) => Math.abs(r - R[0]) < 1) && Lf.slice(1).every((l) => Math.abs(l - Lf[1]) < 1) : lines.length === 2 && R[1] < R[0] - lines[0].size;
   // equal right edges can be a coincidence; justified text has stretched spaces
   if (vector && looksJustified) {
     const ratios = [];
     for (const ln of lines.slice(0, -1)) {
       let nat = 0, sp = 0;
       for (const r of ln.runs) {
-        nat += measure(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
+        nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
         sp += (r.text.match(/ /g) || []).length;
       }
       if (sp) ratios.push((ln.w - nat) / sp / ln.size);
@@ -1290,7 +1540,7 @@ export async function buildTextEdit(page, lines) {
     id: uid(),
     ax,
     y: 0,
-    align,
+    align: justified ? 'justify' : align,
     lineHeight: L,
     lines: outLines.map((o, i) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs, ...(justified && i < outLines.length - 1 ? { jw: o.ln.w } : {}) })),
     style: outLines[0].runs[0].style,
@@ -1302,6 +1552,8 @@ export async function buildTextEdit(page, lines) {
     opacity: 1,
     matched: true,
   };
+  // (a justified paragraph's wrapped lines stretched as the editor will show them)
+  obj = rejustify(paragraphize(obj));
   const lay = layoutText(obj);
   obj.y = baselines[0] - lay.baseOff;
   // laid out in the text's frame: turn it back and pin its anchor in place
@@ -1329,17 +1581,124 @@ export function newTextObject(ux, uy, style) {
   return withBox(obj);
 }
 
-// Re-solve word spacing so edited justified lines keep their original width.
+// Width of runs without their trailing spaces (which hang at a wrap).
+function trimmedWidth(runs) {
+  let w = 0, end = 0;
+  for (const r of runs) {
+    const t = r.text.replace(/ +$/, '');
+    if (t) end = w + runWidth({ ...r, text: t });
+    w += runWidth(r);
+  }
+  return end;
+}
+
+// Re-solve word spacing so edited justified lines keep their original width
+// (a paragraph's wrapped lines: its wrap width, the way CSS justifies them in
+// the editor, trailing spaces left out).
 export function rejustify(obj) {
   const lines = obj.lines.map((ln) => {
     if (!ln.jw) return ln;
     const runs = ln.runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: 0 } }));
-    const natural = runs.reduce((w, r) => w + measure(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length, 0);
-    const spaces = runs.reduce((n, r) => n + (r.text.match(/ /g) || []).length, 0);
+    const natural = trimmedWidth(runs);
+    const spaces = (runs.map((r) => r.text).join('').replace(/ +$/, '').match(/ /g) || []).length;
     const size = runs[0]?.style.size || 10;
     const ws = spaces ? (ln.jw - natural) / spaces : 0;
-    if (!spaces || ws < -0.12 * size || ws > 1.2 * size) return { ...ln, runs };
+    if (!spaces || ws < -0.12 * size || (!obj.wrap && ws > 1.2 * size)) return { ...ln, runs };
     return { ...ln, runs: runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: ws } })) };
   });
   return { ...obj, lines };
+}
+
+// ---------- paragraphs ----------
+// Which line ends of a block are wraps (soft) and which are real ends (hard):
+// a break is a wrap only if the next line's first word would not have fit at
+// the end of this line within the column, the next line is no list item,
+// keeps the paragraph's left edge, and this line doesn't end a sentence well
+// short of the edge. Wrapped lines keep their break space (it hangs, as in
+// CSS pre-wrap) and the object gets the column as its wrap width. A block
+// with no wraps stays a set of fixed lines (an address, a cell).
+const lineText = (ln) => ln.runs.map((r) => r.text).join('');
+export function paragraphize(obj) {
+  let L = obj.lines;
+  if (L.length < 2) return obj;
+  // every line after the first starting with a capital or a digit (and the
+  // text isn't all capitals): an address, a list, a form: lines stay lines
+  const all = L.map(lineText).join(' ');
+  const caps = (all.match(/[a-z]/g) || []).length < 0.1 * (all.match(/[A-Za-z]/g) || []).length;
+  const conts = L.slice(1).map(lineText).filter((t) => t.trim());
+  if (!caps && conts.length && conts.every((t) => !/^\s*[a-z]/.test(t))) return obj;
+  const just = obj.align === 'justify', left = just || obj.align === 'left';
+  if (just) {
+    // our font next to the PDF's, from the unstretched last line: as letter
+    // spacing on every line, so words wrap where they did (the rest of each
+    // line's width is the justification)
+    const last = L.at(-1), chars = lineText(last).trim().length;
+    const bare = last.runs.map((r) => ({ ...r, style: { ...r.style, spacing: 0, wordSpacing: 0 } }));
+    const size0 = last.runs[0]?.style.size || 10;
+    let sp = chars >= 15 ? (trimmedWidth(last.runs) - trimmedWidth(bare)) / chars : 0;
+    if (Math.abs(sp) > 0.08 * size0) sp = 0;
+    L = L.map((ln) => ({ ...ln, runs: ln.runs.map((r) => ({ ...r, style: { ...r.style, spacing: sp, wordSpacing: 0 } })) }));
+  }
+  const plain = (r) => (just ? { ...r, style: { ...r.style, wordSpacing: 0 } } : r);
+  const nat = L.map((ln) => trimmedWidth(ln.runs.map(plain)));
+  const dx = L.map((ln) => (left ? ln.dx || 0 : 0));
+  const size = Math.max(...L.flatMap((ln) => ln.runs.map((r) => r.style.size || 0)));
+  // the column: its widest line as drawn (justified lines are stretched to it)
+  const W = Math.max(...obj.lines.map((ln, i) => dx[i] + trimmedWidth(ln.runs))) + 0.1;
+  // Nothing fits after the widest line, so its "didn't fit" says nothing. A
+  // line clearly narrower than the widest of the others (the last line left
+  // out: a wrapped paragraph's last line is short) that didn't take the next
+  // word says the block is wrapped text (or it's justified); without that,
+  // only a continuing sentence (the next line starts lowercase, or this one
+  // ends with a comma or hyphen) is a wrap after a full line: an address
+  // block's or a list's lines stay lines.
+  const Wc = Math.max(...L.slice(0, -1).map((ln, i) => dx[i] + nat[i]));
+  const full = (i) => dx[i] + nat[i] > 0.97 * Wc;
+  const fits = (i) => {
+    const t0 = lineText(L[i]), last = L[i].runs.at(-1);
+    let fw = 0; // the next line's first word, across runs
+    for (const r of L[i + 1].runs) {
+      const m = r.text.match(/^\S*/)[0];
+      fw += runWidth(plain({ ...r, text: m }));
+      if (m.length < r.text.length) break;
+    }
+    const sp = /[-\s]$/.test(t0) ? 0 : runWidth(plain({ ...last, text: ' ' }));
+    return dx[i] + nat[i] + sp + fw <= W;
+  };
+  let evidence = just;
+  for (let i = 0; i + 1 < L.length && !evidence; i++) if (!full(i) && !fits(i) && lineText(L[i]).trim() && lineText(L[i + 1]).trim()) evidence = true;
+  const soft = [];
+  let start = 0; // first line of the current paragraph
+  for (let i = 0; i + 1 < L.length; i++) {
+    const t0 = lineText(L[i]), t1 = lineText(L[i + 1]);
+    let ok = !!t0.trim() && !!t1.trim() && !LIST_START.test(t1);
+    // the paragraph's other lines share one left edge (the first may differ)
+    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[i]) > 0.5 * size) ok = false;
+    if (ok) {
+      if (fits(i)) ok = false; // it would have fit: a real line end
+      else if (/[.!?:;]["'”’)\]]?$/.test(t0) && dx[i] + nat[i] < 0.8 * W) ok = false;
+      else if (!evidence && full(i) && !(/^[a-z]/.test(t1) || /[,-]$/.test(t0.trim()))) ok = false;
+    }
+    soft.push(ok);
+    if (!ok) start = i + 1;
+  }
+  if (!soft.some(Boolean)) return obj;
+  // each paragraph's wrapped lines start at `rest` (hanging or first-line indents)
+  const firsts = [];
+  for (let i = 0; i < L.length; i++) if (!i || !soft[i - 1]) firsts.push(i);
+  const pairs = firsts.filter((s) => soft[s]).map((s) => [dx[s], dx[s + 1]]);
+  const lines = L.map((ln, i) => {
+    const out = { ...ln };
+    if (soft[i]) {
+      out.soft = true;
+      const runs = [...ln.runs], r = runs.at(-1);
+      if (!/[-\s]$/.test(lineText(ln))) runs[runs.length - 1] = { ...r, text: r.text + ' ' };
+      out.runs = runs;
+    }
+    delete out.jw;
+    if (just && soft[i]) out.jw = W - dx[i];
+    if (left && firsts.includes(i)) out.rest = soft[i] ? dx[i + 1] : (pairs.find((p) => Math.abs(p[0] - dx[i]) < 0.5 * size)?.[1] ?? dx[i]);
+    return out;
+  });
+  return { ...obj, lines, wrap: W };
 }

@@ -2,7 +2,7 @@
 // all go through these functions so what you see is what you save.
 import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
-import { cssFont, measure, fontMetrics } from './fonts.js';
+import { cssFont } from './fonts.js';
 
 // ---------- source resolution ----------
 // Edits on raster content (scans, photos) come out at the source's own
@@ -726,9 +726,45 @@ export function atSourceScale(page, l) {
 }
 
 // ---------- text layout ----------
+// Text objects are laid out and drawn without kerning, and so is the editor
+// (CSS font-kerning: none): the editor's DOM kerns across spaces while canvas
+// text is shaped word by word, so with kerning the two never agree. A PDF's
+// own Tj text isn't kerned either.
+const kctx = makeCanvas(4, 4).getContext('2d');
+kctx.fontKerning = 'none';
+// and without optional ligatures (fi, fl): CSS drops them as soon as a run
+// has letter spacing, canvas wouldn't; a PDF's Tj draws one glyph per code
+kctx.textRendering = 'optimizeSpeed';
+export function textWidth(text, style, size = style.size) {
+  kctx.font = cssFont(style, size * 10);
+  return kctx.measureText(text).width / 10;
+}
+// Where an inline box of a font reaches above and below its baseline in a
+// line of height L, exactly as the browser lays it out (the editor is a
+// contenteditable: it rounds ascent, descent and the half-leading at some
+// sizes, and its font tables aren't always the canvas's), so layoutText puts
+// baselines where the editor does. Read once per font, size and line height
+// from a hidden probe; a font still loading isn't cached.
+const extentCache = new Map();
+function lineExtent(style, L) {
+  const font = cssFont(style, style.size), key = font + '|' + L;
+  let e = extentCache.get(key);
+  if (e) return e;
+  const d = document.createElement('div'), s = document.createElement('span'), b = document.createElement('span');
+  d.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;font:${font};line-height:${L}px;font-kerning:none`;
+  s.textContent = 'Hg';
+  b.style.cssText = 'display:inline-block;width:0;height:0';
+  d.append(s, b);
+  document.body.append(d);
+  const base = b.getBoundingClientRect().bottom - d.getBoundingClientRect().top;
+  d.remove();
+  e = [-base, L - base];
+  if (document.fonts.check(font)) extentCache.set(key, e);
+  return e;
+}
 const countSpaces = (s) => (s.match(/ /g) || []).length;
 export function runWidth(r) {
-  return measure(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
+  return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
 }
 
 export function primaryStyle(o) {
@@ -741,35 +777,45 @@ export function primaryStyle(o) {
 // box spans all of them, starting with the strut of the editor's root style.
 export function layoutText(o) {
   const L = o.lineHeight;
-  const strut = fontMetrics(primaryStyle(o));
-  const extent = (m) => [-(L + m.ascent - m.descent) / 2, (L - m.ascent + m.descent) / 2];
+  // the strut is the paragraph's default style (the editor's root), not
+  // whatever the first run was restyled to
+  const strutExt = lineExtent(o.style || primaryStyle(o), L);
   let y = o.y;
   let firstOff = null;
   const lines = o.lines.map((ln) => {
     let w = 0;
-    let [top, bottom] = extent(strut);
+    let [top, bottom] = strutExt;
     const runs = ln.runs.map((r) => {
       const rw = runWidth(r);
       const out = { ...r, x: w, w: rw };
       w += rw;
       if (r.text) {
-        const [t, b] = extent(fontMetrics(r.style));
-        top = Math.min(top, t);
-        bottom = Math.max(bottom, b);
+        // a raised run (rise, CSS vertical-align in the editor) moves its box up
+        const [t, b] = lineExtent(r.style, L), rise = r.style.rise || 0;
+        top = Math.min(top, t - rise);
+        bottom = Math.max(bottom, b - rise);
       }
       return out;
     });
-    const line = { dx: ln.dx || 0, width: w, runs, baseline: y - top };
+    // a wrapped line's trailing spaces hang past the edge (CSS pre-wrap): they
+    // don't count for alignment
+    if (ln.soft) for (let i = runs.length - 1; i >= 0; i--) {
+      const r = runs[i], t = r.text.replace(/ +$/, '');
+      if (t.length < r.text.length) w = r.x + runWidth({ ...r, text: t });
+      if (t) break;
+    }
+    const line = { dx: ln.dx || 0, width: w, runs, baseline: y - top, ...(ln.soft ? { soft: true } : {}) };
     if (firstOff === null) firstOff = -top;
     y += bottom - top;
     return line;
   });
-  const contentW = Math.max(2, ...lines.map((l) => l.dx + l.width));
+  // a paragraph box (o.wrap) is as wide as its wrap width
+  const contentW = Math.max(2, o.wrap || 0, ...lines.map((l) => l.dx + l.width));
   const x = o.align === 'right' ? o.ax - contentW : o.align === 'center' ? o.ax - contentW / 2 : o.ax;
   for (const l of lines) {
     l.x = o.align === 'right' ? x + contentW - l.width : o.align === 'center' ? x + (contentW - l.width) / 2 : x + l.dx;
   }
-  return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? (L + strut.ascent - strut.descent) / 2 };
+  return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? -strutExt[0] };
 }
 
 // Keep x/y/w/h on text objects in sync with their layout (for hit tests & handles).
@@ -809,19 +855,22 @@ export function drawObject(ctx, o, scale, raw = false) {
       for (const r of ln.runs) {
         if (!r.text) continue;
         ctx.font = cssFont(r.style, r.style.size);
+        ctx.fontKerning = 'none';
+        ctx.textRendering = 'optimizeSpeed'; // no ligatures (see textWidth)
         ctx.letterSpacing = `${r.style.spacing || 0}px`;
         ctx.wordSpacing = `${r.style.wordSpacing || 0}px`;
         ctx.fillStyle = r.style.color || '#000';
         ctx.textBaseline = 'alphabetic';
-        ctx.fillText(r.text, ln.x + r.x, ln.baseline);
+        const base = ln.baseline - (r.style.rise || 0);
+        ctx.fillText(r.text, ln.x + r.x, base);
         if (r.style.stroke > 0) {
           ctx.lineWidth = r.style.stroke;
           ctx.strokeStyle = r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
-          ctx.strokeText(r.text, ln.x + r.x, ln.baseline);
+          ctx.strokeText(r.text, ln.x + r.x, base);
         }
-        if (r.style.underline) ctx.fillRect(ln.x + r.x, ln.baseline + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
+        if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
       }
     }
   }
