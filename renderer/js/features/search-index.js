@@ -16,7 +16,7 @@ export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRange
 // Kept per page for the life of the index: what pdf.js says is drawn, in page
 // units (the page's /Rotate applied, top-left origin). geo per item: the
 // text-space-to-page matrix (6), advance (width; height for vertical text),
-// ascent, descent. flags: 1 vertical, 2 right-to-left.
+// ascent, descent. flags: 1 vertical, 2 right-to-left, 4 pdf.js ends a line after it.
 const G = 9;
 export async function pdfText(page) {
   if (page.source.type !== 'pdf') return null;
@@ -31,7 +31,7 @@ export async function pdfText(page) {
     const m = Util.transform(vp.transform, it.transform);
     const st = tc.styles[it.fontName] || {};
     str[i] = it.str;
-    flags[i] = (st.vertical ? 1 : 0) | (it.dir === 'rtl' ? 2 : 0);
+    flags[i] = (st.vertical ? 1 : 0) | (it.dir === 'rtl' ? 2 : 0) | (it.hasEOL ? 4 : 0);
     let f = fonts.indexOf(it.fontName);
     if (f < 0) f = fonts.push(it.fontName) - 1;
     font[i] = f;
@@ -65,7 +65,7 @@ function itemQuad(raw, i, fa = 0, fb = 1) {
 // spacing, TJ kerning: the item is more than 0.5% wider or narrower than its
 // glyphs). ponytail: such items highlight whole; positioned glyphs from the
 // operator list would make them exact.
-function itemAdvances(raw, i, maps, pdfPage) {
+export function itemAdvances(raw, i, maps, pdfPage) {
   if (raw.flags[i] & 3) return null;
   if (raw._advMaps !== maps) (raw._adv = new Map()), (raw._advMaps = maps);
   if (raw._adv.has(i)) return raw._adv.get(i);
@@ -234,12 +234,17 @@ export function buildEntry(page, raw) {
   const test = consumedTest(page);
   const itemBoxes = [];
   // 1. the page's own text, minus what edits consumed
-  let blk = null;
+  let blk = null, eolBefore = false;
   for (let i = 0; i < nItems; i++) {
     const s = raw.str[i];
-    if (!s) continue;
+    const eolHere = !!(raw.flags[i] & 4);
+    if (!s) {
+      eolBefore ||= eolHere;
+      continue;
+    }
     const g = raw.geo, o = i * G;
     if (!s.trim()) {
+      eolBefore ||= eolHere;
       if (blk) b.add(s, i);
       continue;
     }
@@ -252,7 +257,7 @@ export function buildEntry(page, raw) {
       const big = Math.max(size, blk.size);
       if (Math.abs(dc) < 0.4 * big) {
         const gap = a - blk.end;
-        rel = gap > 1.6 * big || gap < -0.5 * big ? 'break' : gap > 0.3 * size ? 'space' : 'same';
+        rel = gap > 1.6 * big || gap < -0.5 * big ? 'break' : gap > 0.3 * size || eolBefore ? 'space' : 'same';
       } else if (dc > 0.7 * blk.size && dc < 2.5 * blk.size && Math.abs(size - blk.size) < 0.3 * blk.size && a > blk.lineMin - 2 * blk.size && a < blk.lineMax) rel = 'wrap';
     }
     if (rel === 'break') {
@@ -273,6 +278,7 @@ export function buildEntry(page, raw) {
       return false;
     });
     b.add(s, i, skip);
+    eolBefore = eolHere; // pdf.js ended the line here: at least a word break before what follows
     if (vertical) b.bound();
     if (page.ocr && !ranges) itemBoxes.push(bboxOf(itemQuad(raw, i)));
   }
