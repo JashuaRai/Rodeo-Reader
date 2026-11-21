@@ -1705,7 +1705,9 @@ export default async ({ launch, OUT }) => {
   });
   const appMenu = await waitMenu('Lasso Pro', 'Test App Item');
   for (const role of ['about', 'services', 'hide', 'hideothers', 'unhide', 'quit']) assert(appMenu.some((i) => i.role === role), `app menu lost ${role}: ${JSON.stringify(appMenu)}`);
-  assert((await t.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((m) => m.label))).join() === 'Lasso Pro,File,Edit,Tools,Page,View,Extras,Window,Help', 'top-level menus');
+  // (menus other features add, like Document, may sit anywhere before Window)
+  const known = 'Lasso Pro,File,Edit,Tools,Page,View,Extras,Window,Help'.split(',');
+  assert((await t.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((m) => m.label))).filter((l) => known.includes(l)).join() === known.join(), 'top-level menus');
   same(await mainErrors(), [], 'main-process errors');
   // one bare-key rule: no ⌘/Ctrl means the renderer handles the key; macOS ignores
   // registerAccelerator, so there the key is only shown in the label

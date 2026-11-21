@@ -287,15 +287,10 @@ async function visibleOnly(page, lines) {
 
 // ---------- OCR ----------
 async function ocrLines(app, page) {
-  const ws = page.workScale;
-  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
-  const k = Math.min(1, 3600 / Math.max(W, H));
-  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
-  const c = makeCanvas(W * k, H * k);
-  c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
-  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-  const res = await window.host.ocr(new Uint8Array(await blob.arrayBuffer()));
-  const U = (v, total) => v * total; // normalized -> units
+  // Recognize Text results (features/ocr.js) are already in page units
+  const known = page.ocr;
+  const res = known || (await window.host.ocr(await ocrPng(page)));
+  const U = known ? (v) => v : (v, total) => v * total; // normalized -> units
   const lines = res.lines
     .filter((l) => l.text.trim())
     .map((l) => {
@@ -310,6 +305,7 @@ async function ocrLines(app, page) {
         angle: Math.atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x),
         words: l.words,
         domFont: 'ocr',
+        after: known && new Set(known.baseLayers), // layers already there when it was read
       };
     });
   clusterAngles(lines);
@@ -329,6 +325,17 @@ async function ocrLines(app, page) {
     delete ln.corners;
   }
   return lines;
+}
+
+async function ocrPng(page) {
+  const ws = page.workScale;
+  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
+  const k = Math.min(1, 3600 / Math.max(W, H));
+  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
+  const c = makeCanvas(W * k, H * k);
+  c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 // ---------- grouping ----------
@@ -424,17 +431,28 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     page._textModel = { lines, blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
-  if (ocr && !m.ocrDone) {
+  // Recognize Text results replace earlier OCR lines whenever page.ocr changes
+  const known = page.ocr;
+  if (!known && m.ocrOf) {
+    // the results it used no longer apply (an undo took their pixels away)
+    m.lines = m.lines.filter((l) => l.source !== 'ocr');
+    m.blocks = groupBlocks(m.lines);
+    m.ocrDone = false;
+    m.ocrOf = null;
+  }
+  if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
+    const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
-      return !m.lines.some((vl) => {
+      return !vec.some((vl) => {
         const b = pageBox(vl);
         return b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h;
       });
     });
-    m.lines = [...m.lines, ...o];
+    m.lines = [...vec, ...o];
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
+    m.ocrOf = known;
   }
   return m;
 }
@@ -444,6 +462,7 @@ export function isConsumed(page, ln) {
   const b = pageBox(ln);
   const area = b.w * b.h;
   for (const l of page.layers) {
+    if (ln.after?.has(l)) continue; // (OCR read those pixels with it)
     if (l.srcLines?.includes(ln.id)) return true;
     const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
     const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);

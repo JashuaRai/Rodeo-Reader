@@ -1,0 +1,54 @@
+// Memory over a long Recognize Text run, at its peak and after: deciding what 100
+// unique 300 dpi scan pages need costs about one copy of the file's bytes at most;
+// the run's peak and the memory after it don't grow with the number of pages (pdf.js
+// decoded images are released as each page completes); a closed tab leaves nothing
+// in the feature's bookkeeping.
+import { statSync } from 'node:fs';
+import { benchPdf } from '../ocrbench.mjs';
+const MB = 2 ** 20;
+export default async ({ launch }) => {
+  const file = benchPdf(100), size = statSync(file).size;
+  const t = await launch(file, { timeout: 120000 });
+  const pid = await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getOSProcessId());
+  const now = () => t.app.evaluate(({ app }, pid) => app.getAppMetrics().find((m) => m.pid === pid).memory.workingSetSize * 1024, pid);
+  // the peak while `fn` runs, sampled every 50 ms
+  const peakOf = async (fn) => {
+    let peak = 0, on = true;
+    const sample = (async () => { while (on) { peak = Math.max(peak, await now()); await new Promise((r) => setTimeout(r, 50)); } })();
+    const r = await fn();
+    on = false;
+    await sample;
+    return { r, peak };
+  };
+  await t.win.waitForTimeout(5000); // (the views settle first)
+  const m0 = await now();
+  // (sampled while the classifier still holds what it parsed, then let go)
+  const cls = await peakOf(async () => {
+    const ms = await t.eval(async () => { const t0 = performance.now(); for (const p of window.__ls.doc.pages) await window.__lsOcr.plan(p, true); return performance.now() - t0; });
+    await t.win.waitForTimeout(1500);
+    await t.eval(() => window.__lsOcr.releaseMakeup());
+    return ms;
+  });
+  console.log(`deciding 100 pages (${(size / MB).toFixed(0)} MB file): ${(cls.r / 1000).toFixed(1)} s, peak +${((cls.peak - m0) / MB).toFixed(0)} MB over ${(m0 / MB).toFixed(0)} MB`);
+  if (cls.peak - m0 > 1.3 * size + 64 * MB) throw new Error('deciding what to read cost more than one copy of the file');
+  const run = (a, b) => peakOf(() => t.eval(async ([a, b]) => { const j = window.__lsOcr.start(window.__ls.doc.pages.slice(a, b), { redo: true }); await j.promise; return { ocred: j.ocred, failed: j.failed.length }; }, [a, b]));
+  const r1 = await run(0, 20);
+  await t.win.waitForTimeout(1500);
+  const m20 = await now();
+  const r2 = await run(20, 100);
+  await t.win.waitForTimeout(1500);
+  const m100 = await now();
+  console.log(`run: peak over the first 20 pages +${((r1.peak - m0) / MB).toFixed(0)} MB, over the next 80 +${((r2.peak - m0) / MB).toFixed(0)} MB; after 20 ${(m20 / MB).toFixed(0)} MB, after 100 ${(m100 / MB).toFixed(0)} MB (${r1.r.ocred + r2.r.ocred} read, ${r1.r.failed + r2.r.failed} failed)`);
+  if (r1.r.ocred + r2.r.ocred !== 100) throw new Error('not all pages read');
+  // a decoded 300 dpi letter page is ~33 MB: keeping them would add gigabytes
+  if (m100 - m20 > 200 * MB) throw new Error(`memory after grew ${((m100 - m20) / MB).toFixed(0)} MB over 80 more pages`);
+  if (r2.peak - r1.peak > 300 * MB) throw new Error(`the run's peak grew ${((r2.peak - r1.peak) / MB).toFixed(0)} MB from 20 to 100 pages`);
+  // closing the tab leaves no page of it in the feature's bookkeeping
+  const before = await t.eval(() => window.__lsOcr.onScreen.size);
+  // (the results make the tab Edited: count them saved, so closing doesn't ask)
+  await t.eval(() => { const d = window.__ls.doc; d.sideSaved = d.sideChanges; window.__ls.run('closeTab'); });
+  await t.idle();
+  const after = await t.eval(() => window.__lsOcr.onScreen.size);
+  console.log('pages counted on screen: open', before, '-> tab closed', after);
+  if (!before || after) throw new Error('a closed tab still holds pages');
+};

@@ -1534,7 +1534,7 @@ function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)
 const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
-const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)));
+const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)) || (s.doc?.sideChanges ?? 0) !== (s.doc?.sideSaved ?? 0));
 const tabsEl = $('#tabs');
 function renderTabs() {
   tabsEl.innerHTML = '';
@@ -3384,7 +3384,7 @@ async function saveNow(as = false) {
     // clean: edits that land while it's written make the tab dirty again
     await queue;
     if (editor.isOpen) commitText(); // its object is edited in place while open
-    const top = historyTop(), snap = app.history.snap();
+    const top = historyTop(), snap = app.history.snap(), side = d.sideChanges ?? 0;
     const frozen = frozenDoc(d, snap);
     // checked against that state, not the one before the dialog (pages can be
     // imported while it's open): if the target can't hold it, ask (again)
@@ -3411,6 +3411,7 @@ async function saveNow(as = false) {
       d.path = path;
       d.name = path.split('/').pop();
     }
+    d.sideSaved = side; // (work kept outside the history, like OCR results, saved up to here)
     markClean(top, snap);
     emit('saved', d, path);
     toast('Saved ' + d.name);
@@ -4342,6 +4343,13 @@ const featureCtx = {
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
+  // unsaved work outside the undo history (OCR results): the tab is Edited until saved
+  sideChange(doc) {
+    doc.sideChanges = (doc.sideChanges ?? 0) + 1;
+    if (app.doc) updateTitle();
+    else renderTabs();
+    host.setState({ dirty: tabs.some(tabDirty) }); // the window's flag, which closing reads, for any tab
+  },
   redrawOverlays(page) {
     for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
   },
