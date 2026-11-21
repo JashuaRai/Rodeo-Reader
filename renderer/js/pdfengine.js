@@ -13,8 +13,9 @@ export const Util = pdfjsLib.Util;
 // page render; ~0.6 GB per pass over a 500-page scan packet), so the document on
 // screen uses pdf.js's decoder, and render.js renders the pixels that end up in
 // edits and exports from a separate accurate document (renderAccurate).
-export async function openPdf(bytes, { accurate = false } = {}) {
+export async function openPdf(bytes, { accurate = false, password } = {}) {
   return pdfjsLib.getDocument({
+    ...(password != null ? { password } : {}),
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
     cMapPacked: true,
@@ -115,7 +116,7 @@ const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 export async function editPage(page) {
   const pdf = page.source.pdf;
   // accurate: its renders (renderWithout) are combined with renderPristine pixels
-  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { accurate: true }));
+  if (!editDocs.has(pdf)) editDocs.set(pdf, openPdf(page.source.bytes, { accurate: true, password: pdf._lsPassword }));
   const doc2 = await editDocs.get(pdf);
   return doc2.getPage(page.index + 1);
 }

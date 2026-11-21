@@ -159,10 +159,12 @@ export async function editCosts(t, pageIdx, reps = 9) {
   });
   const finish = () => win.evaluate(async () => {
     const a = window.__ls, t0 = performance.now();
-    for (let i = 0; i < 400; i++) {
+    // (yields without setTimeout's clamp: a sub-millisecond action isn't timed as a timer tick)
+    const ch = new MessageChannel(), tick = () => new Promise((r) => ((ch.port1.onmessage = r), ch.port2.postMessage(0)));
+    for (let i = 0; i < 4000; i++) {
       await a.mutate(() => {});
       if (!a.pending && document.getElementById('busy').hidden) break;
-      await new Promise((r) => setTimeout(r, 1));
+      await tick();
     }
     return window.__busy + (performance.now() - t0);
   });

@@ -1208,7 +1208,8 @@ async function pdfPagesFrom(bytes, key) {
     if (e?.name === 'PasswordException') {
       const pw = await askText('This PDF is password protected. Enter the password:', '', true);
       if (pw == null) throw new Error('No password given.');
-      pdf = await (await import('../vendor/pdf.mjs')).getDocument({ data: bytes.slice(), password: pw, fontExtraProperties: true, isEvalSupported: false, isImageDecoderSupported: false }).promise; // (see openPdf)
+      pdf = await openPdf(bytes, { password: pw });
+      pdf._lsPassword = pw; // the accurate and edit documents (render.js, pdfengine.js) open the same bytes
     } else throw e;
   }
   // all page requests at once: the worker answers them back to back instead of

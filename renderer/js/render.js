@@ -926,7 +926,7 @@ export async function renderAccurate(page, opts) {
   a.users++;
   clearTimeout(a.timer);
   try {
-    a.doc ||= openPdf(page.source.bytes, { accurate: true });
+    a.doc ||= openPdf(page.source.bytes, { accurate: true, password: key._lsPassword });
     const p2 = await (await a.doc).getPage(page.index + 1);
     if (testGates.render) await testGates.render(page);
     try {

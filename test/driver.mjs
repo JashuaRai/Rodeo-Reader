@@ -32,7 +32,8 @@ export async function launch(file, { userData = TMP + 'profile', timeout = 30000
   // hidden windows report a pixel ratio of 1 whatever the screen; emulate one
   if (dpr) await (await win.context().newCDPSession(win)).send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: dpr, mobile: false });
   // painted, and the raster analysis that tools rely on (work scale) has run
-  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10 && (window.__ls.current?._infoDone || window.__ls.current?.source.type !== 'pdf'), null, { timeout });
+  // (polled on a timer: animation frames come seldom in a hidden window, ~4 s apart at times)
+  if (file) await win.waitForFunction(() => window.__ls?.doc && document.querySelector('.page canvas.base')?.width > 10 && (window.__ls.current?._infoDone || window.__ls.current?.source.type !== 'pdf'), null, { timeout, polling: 50 });
   await win.waitForTimeout(800);
   const t = makeHelpers(app, win, logs, proc);
   return t;
