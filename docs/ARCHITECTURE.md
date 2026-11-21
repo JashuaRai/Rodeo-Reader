@@ -127,9 +127,9 @@ function or object, by reference.
 | --- | --- |
 | `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView), `tabs`, `history`, `tool`, `sel`, `selObj` |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
-| `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command |
+| `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command. Refused while a dialog is open or a drag is live (see Dialogs and Drags) |
 | `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
-| `mutate(fn)` | run a document edit in the one-at-a-time edit queue |
+| `mutate(fn)` | run a document edit in the one-at-a-time edit queue; a live drag is cancelled (put back) first |
 | `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
 | `toast(msg, ms)` / `fail(err)` | messages |
@@ -155,10 +155,23 @@ one resolves the one on screen as cancelled (null), so the command that was wait
 finishes. Focus moves into the dialog (its first visible, enabled field, else the primary
 button) and goes back to where it was when the dialog closes. Escape cancels. Enter and
 Escape that end an IME composition don't close it.
-While a dialog is open it owns the keyboard: Escape closes it wherever focus is (drawing
-on the signature pad leaves focus on the page), and no key reaches the app's shortcuts.
-When nothing in the dialog can take focus, the dialog itself does. A feature dialog built
-by hand should use `ctx.modal`, never write into `#modal-root` itself.
+While a dialog is open:
+
+- It owns the keyboard. Escape closes it wherever focus is (drawing on the signature pad
+  leaves focus on the page), Tab and ⇧Tab cycle through its controls, and no key reaches
+  the app's shortcuts. When nothing in the dialog can take focus, the dialog itself does.
+- The app behind it (`#titlebar`, `#main`) is `inert`: no focus, clicks or keys.
+- Commands are refused (`runCommand`), including the ones the native menu sends. Undo,
+  Redo and Select All act on the focused field instead (`document.execCommand`); Cut, Copy
+  and Paste are native roles and act on the field anyway; paste and cut never reach the
+  document. `save-and-close` (the answer to a close prompt) still runs.
+
+Typing in a field outside the page (a find bar, a panel field) works the same way for
+Undo and Redo: they act on the field, never on the document. The text editor and its
+type-ahead keep their own undo.
+
+A feature dialog built by hand should use `ctx.modal`, never write into `#modal-root`
+itself.
 
 An edit looks like this:
 
@@ -215,11 +228,15 @@ What `page-edited` promises:
   it back.
 - Listeners must be idempotent (the same page can come several times during one user
   action) and should debounce expensive work (search re-indexing, OCR) themselves.
-- A listener that edits pages during a flush: those changes are reported in the next
-  flush, a microtask later. A page whose turn in the current flush comes after the change
-  is reported once, already changed, and not again with the same state. Nothing is lost.
-- Pages that left the document before the flush are skipped. A page that comes back (undo
-  of a delete) arrives with `pages-changed`.
+- Each flush decides which pages to report, and records their arrays, before any listener
+  runs. Writes made by listeners during the dispatch belong to the next flush, for every
+  listener. A listener is also skipped for a page whose arrays it already saw (it read the
+  page live while another listener had just changed it), so no listener ever gets the same
+  state twice in a row. Nothing is lost.
+- Pages that left the document before the flush are skipped. When pages come back
+  (`pages-changed`, e.g. undo of a delete), each one we have seen change is compared with
+  what was last reported for it, and reported if its arrays differ. A page edited and then
+  deleted before the flush gets its event when undo brings it back.
 - The bookkeeping is a WeakMap keyed by page, so it never keeps a page or document alive.
 
 Text, under this contract:
@@ -292,12 +309,34 @@ before. Replace the arrays, never push into them.
 
 ## Drags
 
-A drag in progress is `app.drag` (pointer down to pointer up); the viewport captures the
-pointer while it lasts. Escape, `pointercancel`, window blur, a lost pointer capture and
-the dragged page leaving its document all end it through `cancelDrag(true)`, which also
-puts the document back as it was before the drag (a lifted selection is rolled back if
-nothing was checkpointed after the lift). Undo and redo during a drag only drop it; the
-undo does the rest.
+A drag in progress is `app.drag`, from pointer down to pointer up. Every kind uses the same
+rules: object move and ⌥-copy, resize and rotate handles, selection move and ⌥-copy, a
+remove-brush stroke, lasso/marquee drawing, a piece carried to another page or tab, and
+panning. Signature placement is a click, not a drag.
+
+- **Nothing else changes the document while a drag is live.** `runCommand` refuses every
+  command (menu, key, button) except Undo and Redo, which drop the drag first and then act
+  as always. Keys other than Escape and ⌘Z / ⇧⌘Z are swallowed, and paste and cut are
+  ignored. A feature's `ctx.mutate` cancels the drag first (putting it back), then runs.
+- **One snapshot per drag**, taken at pointer-down before the tool acts (an ⌥-drag copies
+  the object first). It holds the tab and document, the owning page, `history.snap()`, the
+  undo and redo stacks, the state id (so saved/dirty), and the selection.
+- **`cancelDrag(true)` restores exactly that, generically**: page content, undo/redo stacks
+  and state id, and the source tab's selection, even when the drag had moved on to another
+  tab (the source tab's stashed selection is restored). It also removes the ghost and the
+  previews. The restore is queued in the edit queue right away, after anything the drag
+  still has in flight (a lift), and before anything queued after the cancel.
+- What cancels: Escape, `pointercancel`, a lost pointer capture (the viewport captures the
+  pointer while a drag lasts), a pointer move with no button down (the release happened
+  where we never heard of it), and the owning page leaving its document (`pages-changed`).
+  A mouse-up after a cancel does nothing. A drag whose page or tab is gone by the time it
+  would commit is cancelled instead of committed.
+- Window blur does not cancel. A native menu, a file dialog sheet, an IME candidate panel
+  or DevTools can take focus without the drag ending. Releasing outside the window still
+  delivers the pointer-up (capture), and a release we never saw shows up as a pointer
+  move with no button down.
+- An ordinary drag commits exactly one undo step (a marquee or lasso drawing commits
+  none).
 
 ## Main-process modules
 
