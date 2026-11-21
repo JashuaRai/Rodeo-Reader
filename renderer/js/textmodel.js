@@ -462,7 +462,9 @@ export function isConsumed(page, ln) {
   const b = pageBox(ln);
   const area = b.w * b.h;
   for (const l of page.layers) {
-    if (ln.after?.has(l)) continue; // (OCR read those pixels with it)
+    // lines from page.ocr: what later layers hide is already left out of it (its ink
+    // rule), so only a text edit of this very line consumes it
+    if (ln.after && !l.srcLines?.includes(ln.id)) continue;
     if (l.srcLines?.includes(ln.id)) return true;
     const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
     const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);

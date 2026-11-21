@@ -22,9 +22,8 @@ export default async ({ launch }) => {
   // 6. Straighten, then undo: page.ocr is the skewed read again; redo: the level one
   const a0 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
   await t.eval(async () => {
-    await window.__ls.commands['scan.straighten']({ from: 4, to: 4 });
-    for (let k = 0; k < 100 && !window.__lsOcr.job; k++) await new Promise((r) => setTimeout(r, 20));
-    await window.__lsOcr.job?.promise;
+    await (await window.__ls.commands['scan.straighten']({ from: 4, to: 4 })).promise;
+    await window.__lsOcr.job?.promise; // the page is read again after it's turned
   });
   await t.idle();
   const a1 = await t.eval(() => window.__ls.doc.pages[3].ocr).then(angle);
@@ -80,7 +79,8 @@ export default async ({ launch }) => {
   await t.close();
 
   // 10. the text tool: a model built by per-click OCR gives way to Recognize Text,
-  // and after a re-read under a full-page layer (Whiten) its lines are hit, not "consumed"
+  // and under a full-page layer added after the read (Whiten, which keeps the words)
+  // its lines are hit, not "consumed"
   t = await launch('test/fixtures/scanned.pdf');
   const tm = await t.eval(async () => {
     const ctx = window.__ls.features, p = window.__ls.doc.pages[0];
@@ -89,8 +89,7 @@ export default async ({ launch }) => {
     await window.__lsOcr.start([p], { redo: true }).promise;
     const m1 = await ctx.getTextModel(window.__ls, p);
     const follows = m1.ocrOf === p.ocr && m1.lines.filter((l) => l.source === 'ocr').length === p.ocr.lines.length;
-    await ctx.runCommand('scan.whiten', { from: 1, to: 1 });
-    for (let k = 0; k < 100 && !window.__lsOcr.job; k++) await new Promise((r) => setTimeout(r, 20));
+    await (await window.__ls.commands['scan.whiten']({ from: 1, to: 1 })).promise;
     await window.__lsOcr.job?.promise;
     const { hitLine, isConsumed } = await import('./js/textmodel.js');
     const m2 = await ctx.getTextModel(window.__ls, p);
@@ -100,7 +99,7 @@ export default async ({ launch }) => {
   });
   console.log('text tool:', JSON.stringify(tm));
   if (!tm.legacy || !tm.follows) throw new Error('the per-click OCR model survived Recognize Text');
-  if (!tm.whitened || tm.hit !== tm.want || tm.consumed) throw new Error('after Whiten + re-read the text tool misses the line');
+  if (!tm.whitened || tm.hit !== tm.want || tm.consumed) throw new Error('after Whiten the text tool misses the line');
   await t.close();
 
   // 7b. results arriving during a Save leave the tab Edited

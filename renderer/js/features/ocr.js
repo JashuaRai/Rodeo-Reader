@@ -483,6 +483,8 @@ function scanFix(ctx, pages, kind) {
         ctx.refresh(m.page);
       }
     });
+    // (the exact page.ocr for the new pixels, before anyone asks: Whiten keeps the words)
+    for (const m of ok) if (m.page._ocr) await publish(m.page).catch(console.error);
     j.changed = ok.length;
     j.why = why;
     lastFix = j;
