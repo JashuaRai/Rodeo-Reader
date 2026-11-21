@@ -1,5 +1,6 @@
 // Saving a big document: 481 pages, ~120 MB of incompressible image streams
-// (generated here, under the test TMP), with text added on 3 pages.
+// (generated here, under the test TMP), with text added on 3 pages and a
+// page hook registered (there always is one in the app).
 // Budgets: one save that is both under 25 s and never blocks the UI thread
 // for more than 200 ms; output within 5% of the input plus what was added;
 // untouched pages carried over byte for byte; renderer memory: the tab's peak
@@ -63,6 +64,11 @@ export default async ({ launch, OUT }) => {
     }
   }, edited);
   await t.idle();
+  // (the shipped app always has a page hook registered: measured with one)
+  await t.eval(async () => {
+    const { registerPageExportHook } = await import('./js/exporter.js');
+    window.__unhook = registerPageExportHook(() => {});
+  });
   await t.eval(() => {
     window.__blocked = 0;
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__blocked = Math.max(window.__blocked, e.duration); }).observe({ entryTypes: ['longtask'] });

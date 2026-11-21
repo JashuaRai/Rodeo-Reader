@@ -1287,10 +1287,36 @@ function balanceContent(out, pg, before = contentRefs(pg)) {
   let head = 'q\n', tail = '\nQ\n', list = before;
   try {
     list = before.filter((r) => ctx.lookup(r) instanceof PDFStream);
-    ({ head, tail } = wrapping(list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('')));
+    const bytes = list.map((r) => ctx.lookup(r).contents);
+    const hit = bytes[0] && wrappings.get(bytes[0]);
+    if (hit && hit.bytes.length === bytes.length && hit.bytes.every((b, i) => b === bytes[i])) ({ head, tail } = hit);
+    else {
+      ({ head, tail } = wrapping(list.map((r) => contentText(ctx.lookup(r))).join('')));
+      if (bytes[0]) wrappings.set(bytes[0], { bytes, head, tail });
+    }
   } catch {} // unreadable: the q ... Q wrap alone
-  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.flateStream(head)), ...list, ctx.register(ctx.flateStream(tail)), ...added]));
+  // (a few bytes each: not compressed, which would cost a deflate state per page)
+  pg.node.set(N('Contents'), ctx.obj([ctx.register(ctx.stream(head)), ...list, ctx.register(ctx.stream(tail)), ...added]));
   balancedPages.add(pg.node);
+}
+// (a page's wrapping is worked out once per set of source streams, kept by
+// the first one's bytes, which saves share: a second save decodes nothing)
+const wrappings = new WeakMap();
+// A content stream's text, a Flate one inflated into one reused buffer (so
+// reading hundreds of pages doesn't leave the allocator holding their
+// buffers), others through pdf-lib.
+let inflated = new Uint8Array(1 << 20);
+function contentText(st) {
+  const f = st.dict.get(N('Filter')), b = st.contents;
+  const flate = f === N('FlateDecode') || (f instanceof PDFArray && f.size() === 1 && f.get(0) === N('FlateDecode'));
+  if (flate && !st.dict.get(N('DecodeParms')) && b?.length > 2 && (b[0] & 15) === 8) {
+    for (;;) {
+      const r = inflateRaw(b.subarray(2), inflated);
+      if (r.length < inflated.length) return latin1(r);
+      inflated = new Uint8Array(inflated.length * 4); // (it may not have fit)
+    }
+  }
+  return latin1(decodePDFRawStream(st).decode());
 }
 
 // A copied page's /Contents array and /Resources (and the resource
@@ -2330,7 +2356,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
+        st.outPages.push({ pg: await flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
