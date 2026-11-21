@@ -381,6 +381,8 @@ export class TextEditor {
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
     el.style.minHeight = lay.h + 'px';
+    // width handles on paragraphs (a box of fixed lines grows as you type)
+    box.classList.toggle('wraps', !!obj.wrap);
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
@@ -388,27 +390,27 @@ export class TextEditor {
     e.preventDefault();
     e.stopPropagation();
     const a = this.active;
-    if (!a || e.button !== 0) return;
+    if (!a || e.button !== 0 || !a.obj.wrap) return;
     const h = e.currentTarget;
     h.setPointerCapture(e.pointerId);
-    const o0 = a.obj, W0 = o0.wrap || a.el.offsetWidth;
+    const o0 = a.obj, W0 = o0.wrap;
     const L0 = o0.align === 'right' ? o0.ax - W0 : o0.align === 'center' ? o0.ax - W0 / 2 : o0.ax, R0 = L0 + W0;
     const r = ((o0.rot || 0) * Math.PI) / 180, anchor0 = a.anchor;
     const size = primaryStyle(o0).size || 10, minW = 2 * size;
     // the pointer along the text's baseline, in the units of ax
     const frameX = (u) => (anchor0 ? o0.ax + (u.x - anchor0.x) * Math.cos(r) + (u.y - anchor0.y) * Math.sin(r) : u.x);
+    // where on the handle it was grabbed: the edge keeps that distance
+    const grab = frameX(a.view.toUnits(e.clientX, e.clientY)) - (side === 'e' ? R0 : L0);
     const move = (ev) => {
       if (ev.pointerId !== e.pointerId) return;
       if (this.active !== a) return end();
-      const x = frameX(a.view.toUnits(ev.clientX, ev.clientY));
+      const x = frameX(a.view.toUnits(ev.clientX, ev.clientY)) - grab;
       const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
       const ax = o0.align === 'right' ? R : o0.align === 'center' ? (L + R) / 2 : L;
       if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
-      const fresh = !a.obj.wrap;
       a.obj = { ...a.obj, ax, wrap: R - L };
       a.dirtyProps = true;
-      if (fresh) this.render({ ...a.obj, lines: this.parse() });
-      else this.reposition();
+      this.reposition();
       this.checkOverlapSoon();
     };
     const end = () => {

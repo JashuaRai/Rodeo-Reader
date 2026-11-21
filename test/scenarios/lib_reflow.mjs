@@ -64,14 +64,31 @@ export const editorGlyphs = (t) => t.eval(() => {
 });
 export const objectGlyphs = (t, page, id) => t.eval(async ([page, id]) => {
   const { layoutText, textWidth: measure } = await import('./js/render.js');
-  const { fontMetrics } = await import('./js/fonts.js');
+  const { cssFont } = await import('./js/fonts.js');
+  // where the browser puts a glyph box's middle relative to its baseline
+  const mids = new Map();
+  const mid = (st) => {
+    const k = cssFont(st, st.size);
+    if (!mids.has(k)) {
+      const d = document.createElement('div'), sp = document.createElement('span'), m = document.createElement('span');
+      d.style.cssText = `position:absolute;left:-9999px;top:0;font:${k};white-space:pre`;
+      sp.textContent = 'Hg';
+      m.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+      d.append(sp, m);
+      document.body.append(d);
+      const r = sp.getBoundingClientRect();
+      mids.set(k, (r.top + r.bottom) / 2 - m.getBoundingClientRect().bottom);
+      d.remove();
+    }
+    return mids.get(k);
+  };
   const o = window.__ls.doc.pages[page].objects.find((x) => x.id === id);
   if (!o) return null;
   const lay = layoutText(o), out = [];
   const a = ((o.rot || 0) * Math.PI) / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const turn = (x, y) => ({ x: cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), y: cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) });
   for (const ln of lay.lines) for (const r of ln.runs) {
-    const st = r.style, m = fontMetrics(st), ch = [...r.text];
+    const st = r.style, ch = [...r.text];
     // pen positions as the shaper places them (a kerning pair narrows its first glyph's box)
     let extra = 0;
     const pen = ch.map((c, k) => {
@@ -81,7 +98,7 @@ export const objectGlyphs = (t, page, id) => t.eval(async ([page, id]) => {
     });
     pen.push(measure(r.text, st) + extra);
     ch.forEach((c, k) => {
-      if (c.trim()) out.push({ ch: c, ...turn(ln.x + r.x + (pen[k] + pen[k + 1]) / 2, ln.baseline + (m.descent - m.ascent) / 2) });
+      if (c.trim()) out.push({ ch: c, ...turn(ln.x + r.x + (pen[k] + pen[k + 1]) / 2, ln.baseline + mid(st)) });
     });
   }
   return out;
@@ -90,11 +107,7 @@ export const objectGlyphs = (t, page, id) => t.eval(async ([page, id]) => {
 // Same characters in the same places (within tol page units).
 export function sameGlyphs(a, b, tol, what) {
   assert(a && b && a.length === b.length, `${what}: ${a?.length} glyphs in the editor, ${b?.length} committed`);
-  // the browser's inline box and the canvas font box can differ by a constant
-  // (ascent tables): positions are compared after that one offset
-  const med = (v) => [...v].sort((p, q) => p - q)[v.length >> 1];
-  const ox = med(a.map((g, i) => g.x - b[i].x)), oy = med(a.map((g, i) => g.y - b[i].y));
-  assert(Math.hypot(ox, oy) < 1, `${what}: everything moved by ${ox.toFixed(2)}, ${oy.toFixed(2)}`);
+  const ox = 0, oy = 0;
   let worst = 0, at = -1;
   a.forEach((g, i) => {
     assert(g.ch === b[i].ch, `${what}: glyph ${i} is ${JSON.stringify(g.ch)} in the editor, ${JSON.stringify(b[i].ch)} committed`);

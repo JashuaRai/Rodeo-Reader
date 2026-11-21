@@ -340,7 +340,8 @@ function compatible(a, b) {
   // columns of amounts are edited cell by cell
   if (NUMERIC.test(a.text) || NUMERIC.test(b.text)) return false;
   const size = Math.max(a.size, b.size);
-  if (Math.abs(a.size - b.size) > 0.15 * size) return false;
+  // (OCR sizes come from box heights, which vary with ascenders and descenders)
+  if (Math.abs(a.size - b.size) > (a.source === 'ocr' ? 0.25 : 0.15) * size) return false;
   const gap = b.baseline - a.baseline;
   if (gap < 0.8 * size || gap > 2.3 * size) return false;
   const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
@@ -1385,11 +1386,14 @@ export function paragraphize(obj) {
   // the column: its widest line as drawn (justified lines are stretched to it)
   const W = Math.max(...obj.lines.map((ln, i) => dx[i] + trimmedWidth(ln.runs))) + 0.1;
   // Nothing fits after the widest line, so its "didn't fit" says nothing. A
-  // narrower line that didn't take the next word says the block is wrapped
-  // text (or it's justified); without that, only a continuing sentence (the
-  // next line starts lowercase, or this one ends with a comma or hyphen) is
-  // a wrap after a wide line: an address block's lines stay lines.
-  const full = (i) => dx[i] + nat[i] > 0.97 * W;
+  // line clearly narrower than the widest of the others (the last line left
+  // out: a wrapped paragraph's last line is short) that didn't take the next
+  // word says the block is wrapped text (or it's justified); without that,
+  // only a continuing sentence (the next line starts lowercase, or this one
+  // ends with a comma or hyphen) is a wrap after a full line: an address
+  // block's or a list's lines stay lines.
+  const Wc = Math.max(...L.slice(0, -1).map((ln, i) => dx[i] + nat[i]));
+  const full = (i) => dx[i] + nat[i] > 0.97 * Wc;
   const fits = (i) => {
     const t0 = lineText(L[i]), last = L[i].runs.at(-1);
     let fw = 0; // the next line's first word, across runs

@@ -118,6 +118,7 @@ input, select, textarea { font: inherit; }
 }
 /* the text runs into other page content it didn't cover when it opened */
 .text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
+.text-box:not(.wraps) .ed-h { display: none; }
 .text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: #fff; border: calc(1px * var(--k)) solid var(--accent); border-radius: calc(2px * var(--k)); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
 .text-box .ed-h.w { left: calc(-9px * var(--k)); }
 .text-box .ed-h.e { right: calc(-9px * var(--k)); }

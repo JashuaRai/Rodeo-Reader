@@ -2,7 +2,7 @@
 // all go through these functions so what you see is what you save.
 import { renderRegion, baseViewport, OPS, Util } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
-import { cssFont, measure, fontMetrics } from './fonts.js';
+import { cssFont } from './fonts.js';
 
 // ---------- source resolution ----------
 // Edits on raster content (scans, photos) come out at the source's own
@@ -681,6 +681,29 @@ export function textWidth(text, style, size = style.size) {
   kctx.font = cssFont(style, size * 10);
   return kctx.measureText(text).width / 10;
 }
+// Where an inline box of a font reaches above and below its baseline in a
+// line of height L, exactly as the browser lays it out (the editor is a
+// contenteditable: it rounds ascent, descent and the half-leading at some
+// sizes, and its font tables aren't always the canvas's), so layoutText puts
+// baselines where the editor does. Read once per font, size and line height
+// from a hidden probe; a font still loading isn't cached.
+const extentCache = new Map();
+function lineExtent(style, L) {
+  const font = cssFont(style, style.size), key = font + '|' + L;
+  let e = extentCache.get(key);
+  if (e) return e;
+  const d = document.createElement('div'), s = document.createElement('span'), b = document.createElement('span');
+  d.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;font:${font};line-height:${L}px;font-kerning:none`;
+  s.textContent = 'Hg';
+  b.style.cssText = 'display:inline-block;width:0;height:0';
+  d.append(s, b);
+  document.body.append(d);
+  const base = b.getBoundingClientRect().bottom - d.getBoundingClientRect().top;
+  d.remove();
+  e = [-base, L - base];
+  if (document.fonts.check(font)) extentCache.set(key, e);
+  return e;
+}
 const countSpaces = (s) => (s.match(/ /g) || []).length;
 export function runWidth(r) {
   return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
@@ -696,19 +719,18 @@ export function primaryStyle(o) {
 // box spans all of them, starting with the strut of the editor's root style.
 export function layoutText(o) {
   const L = o.lineHeight;
-  const strut = fontMetrics(primaryStyle(o));
-  const extent = (m) => [-(L + m.ascent - m.descent) / 2, (L - m.ascent + m.descent) / 2];
+  const strutExt = lineExtent(primaryStyle(o), L);
   let y = o.y;
   let firstOff = null;
   const lines = o.lines.map((ln) => {
     let w = 0;
-    let [top, bottom] = extent(strut);
+    let [top, bottom] = strutExt;
     const runs = ln.runs.map((r) => {
       const rw = runWidth(r);
       const out = { ...r, x: w, w: rw };
       w += rw;
       if (r.text) {
-        const [t, b] = extent(fontMetrics(r.style));
+        const [t, b] = lineExtent(r.style, L);
         top = Math.min(top, t);
         bottom = Math.max(bottom, b);
       }
@@ -732,7 +754,7 @@ export function layoutText(o) {
   for (const l of lines) {
     l.x = o.align === 'right' ? x + contentW - l.width : o.align === 'center' ? x + (contentW - l.width) / 2 : x + l.dx;
   }
-  return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? (L + strut.ascent - strut.descent) / 2 };
+  return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? -strutExt[0] };
 }
 
 // Keep x/y/w/h on text objects in sync with their layout (for hit tests & handles).
