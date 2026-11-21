@@ -169,6 +169,9 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
     if (a.rule) bg += `0 g ${SX - 4} ${a.y - 2} 174 3 re f\n`;
     // (a table cell: thin rules 1.5 pt above the capitals and below the baseline)
     if (a.cell) bg += `0 g ${SX - 4} ${a.y + sz * 0.72 + 1.5} 174 0.5 re f ${SX - 4} ${a.y - 2} 174 0.5 re f\n`;
+    // (a rule the mark touches: along the baseline, or upright right after the word)
+    if (a.hrule) bg += `0 g ${SX - 4} ${a.y - 1.2} 174 1.2 re f\n`;
+    if (a.vrule) bg += `0 g ${SX + adv(a.text)} ${a.y - 30} 1.2 ${sz + 60} re f\n`;
     // (diagonal stripes at 45°, every a.diag pt; dots in rows offset by half a pitch)
     if (a.pattern === 'diag') bg += `q ${SX - 4} ${a.y - 6} 174 ${sz + 12} re W n 0.55 G 1.5 w ${Array.from({ length: Math.ceil((174 + sz + 12) / a.diag) + 1 }, (_, k) => `${SX - 4 - sz - 12 + k * a.diag} ${a.y - 6} m ${SX - 4 + k * a.diag} ${a.y + sz + 6} l S`).join(' ')} Q\n`;
     if (a.pattern === 'dots2') for (let yy = a.y - 6, r = 0; yy < a.y + sz + 6; yy += 3, r++) for (let xx = SX - 4 + (r % 2) * 1.5; xx < SX + 170; xx += 3) bg += `0.5 g ${xx} ${yy} 1 1 re f\n`;
@@ -251,13 +254,13 @@ async function specimens({ launch, OUT }, rows, LIST = SPECIMENS, tag = 'specime
       } else if (a.patch === 'inkexact') {
         // (the reviewer's patch: opaque exactly where the page is darker than
         // the blank stripes further along the row, in their colours, at 4 px/pt)
-        const P = a.stripeP || 4, off = P * Math.ceil((a.width + 8) / P);
+        const P = a.stripeP || 4, off = a.refY ? [0, -a.refY] : [P * Math.ceil((a.width + 8) / P), 0];
         await t.eval(async ([i, R, off]) => {
           const { renderRegion } = await import('./js/pdfengine.js');
           const p = window.__ls.doc.pages[i], s = 4;
           const c = await renderRegion(p.pdfPage, { scale: s, rect: R });
           const g = c.getContext('2d'), old = g.getImageData(0, 0, c.width, c.height);
-          const blank = (await renderRegion(p.pdfPage, { scale: s, rect: { ...R, x: R.x + off } })).getContext('2d').getImageData(0, 0, c.width, c.height);
+          const blank = (await renderRegion(p.pdfPage, { scale: s, rect: { ...R, x: R.x + off[0], y: R.y + off[1] } })).getContext('2d').getImageData(0, 0, c.width, c.height);
           const edit = g.createImageData(c.width, c.height);
           for (let k = 0; k < edit.data.length; k += 4) {
             edit.data.set(blank.data.subarray(k, k + 4), k);
@@ -417,6 +420,16 @@ const SPECIMENS4 = [
   { key: 'diagonal stripes every 6 pt, nothing erased', text: 'KEEPDIAG', y: 210, pattern: 'diag', diag: 6, patch: 'none', keep: 'KEEPDIAG', flat: true },
 ];
 const specimens4 = (ctx, rows) => specimens(ctx, rows, SPECIMENS4, 'specimens4');
+// punctuation touching a rule, erased with its word (only what differs from
+// the rule there) or left alone (round 8)
+const MARKROWS = [['.', 'period'], [',', 'comma'], ['-', 'hyphen'], ["'", 'apostrophe']];
+const SPECIMENS5 = MARKROWS.flatMap(([m, name], k) => [
+  { key: `${name} on a rule along the baseline, erased with its word`, text: `No${m}`, size: 14, hrule: true, y: 690 - k * 168, patch: 'inkexact', keep: '', flat: true },
+  { key: `${name} on a rule along the baseline, left alone`, text: `No${m}`, size: 14, hrule: true, y: 648 - k * 168, patch: 'none', keep: `No${m}`, flat: true },
+  { key: `${name} against an upright rule, erased with its word`, text: `No${m}`, size: 14, vrule: true, refY: 21, y: 606 - k * 168, patch: 'inkexact', keep: '', flat: true },
+  { key: `${name} against an upright rule, left alone`, text: `No${m}`, size: 14, vrule: true, y: 564 - k * 168, patch: 'none', keep: `No${m}`, flat: true },
+]);
+const specimens5 = (ctx, rows) => specimens(ctx, rows, SPECIMENS5, 'specimens5');
 
 // A scanned word at five ink levels with an OCR copy, a black patch just
 // above it: the word stays whole (the patch's pixels never touch its ink).
@@ -503,7 +516,7 @@ async function typed({ launch, OUT }, rows) {
 
 export default async (ctx) => {
   const rows = [];
-  for (const section of [basic, specimens, specimens2, specimens3, specimens4, neighbor, accent, typed]) await section(ctx, rows);
+  for (const section of [basic, specimens, specimens2, specimens3, specimens4, specimens5, neighbor, accent, typed]) await section(ctx, rows);
   console.log(rows.join('\n'));
   assert(rows.every((r) => r.startsWith('ok')), rows.filter((r) => !r.startsWith('ok')).length + ' case(s) wrong');
 };
