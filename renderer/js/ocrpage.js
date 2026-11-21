@@ -192,17 +192,40 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
   const view = Object.create(page, { layers: { value: fresh }, objects: { value: page.objects } });
   const area = await editedArea(view, R, s, { base: baseImg, objects });
   const px = (w) => [Math.floor((w.x - R.x) * s), Math.ceil((w.x + w.w - R.x) * s), Math.floor((w.y - R.y) * s), Math.ceil((w.y + w.h - R.y) * s)];
-  // (every word's box, by 64 px grid cell: a pixel is checked against its cell's only)
+  // Vision's box can take in a tinted row around the word (a shaded table cell): the
+  // paper read above and below it is then the page's, and every stripe in the box ink.
+  // The box is cut down to the rows holding clearly dark ink (80 levels under the box's
+  // median), when there are any (a faint word keeps its box)
+  // ponytail: rows by a median threshold; a per-word ink model if words on dark fills need it
+  const lum = (p) => area.base[p * 4] * 0.299 + area.base[p * 4 + 1] * 0.587 + area.base[p * 4 + 2] * 0.114;
+  const inkRows = (r) => {
+    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
+    const ls = [];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x += 2) ls.push(lum(y * W + x));
+    if (!ls.length) return r;
+    ls.sort((a, b) => a - b);
+    const cut = ls[ls.length >> 1] - 80;
+    let a = -1, b = -1;
+    for (let y = y0; y < y1; y++) {
+      let n = 0;
+      for (let x = x0; x < x1; x++) if (lum(y * W + x) < cut) n++;
+      if (n >= 2) (a < 0 && (a = y)), (b = y + 1);
+    }
+    return a < 0 || b - a < 3 ? r : [r[0], r[1], a, b];
+  };
+  // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
+  // cell's only; none of it is paper)
   const grid = new Map();
-  for (const r of text.map(px)) {
+  for (const r of text.map((w) => inkRows(px(w)))) {
     if (r[1] <= 0 || r[0] >= W || r[3] <= 0 || r[2] >= H) continue;
     for (let cy = Math.max(0, r[2]) >> 6; cy <= (Math.min(H, r[3]) - 1) >> 6; cy++) for (let cx = Math.max(0, r[0]) >> 6; cx <= (Math.min(W, r[1]) - 1) >> 6; cx++) (grid.get(cy * 1e5 + cx) || grid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(r);
   }
   const isText = (x, y) => (grid.get((y >> 6) * 1e5 + (x >> 6)) || []).some((r) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3]);
   return words.map((w) => {
-    const r = px(w);
-    const p0 = paperInk(area, r, isText), p = p0.d >= 0.01 ? p0 : { paper: null, d: 0, pattern: null };
-    return inkGone(area, scanInk(area, r, null, undefined, p.paper), GONE_OCR, null, p);
+    const r = inkRows(px(w));
+    // (the word's real ink: what differs from the paper expected there, striped or plain)
+    const ex = paperInk(area, r, isText).expected || null;
+    return inkGone(area, scanInk(area, r, null, undefined, ex), GONE_OCR, null, { expected: ex });
   });
 }
 

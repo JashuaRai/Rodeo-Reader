@@ -3,7 +3,8 @@
 // erasing a speck inside a faint word (28 levels off the paper: scanInk sees ink from 25) leaves the word; a Text-tool replacement doesn't
 // come back in the flattened text; text the file itself hides isn't carried; a half
 // erased word of the file's own layer keeps its surviving glyphs; a 40% highlight over a
-// word leaves it in page.ocr and in both saved files.
+// word leaves it in page.ocr and in both saved files; thin letters on 2 pt stripes every
+// 4 pt erased ink only (the stripes painted back) are gone.
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py, addPatches } from '../pdfcheck.mjs';
@@ -31,6 +32,15 @@ im, d, boxes = scan([('BLACKWORD', 60, 80, (0,0,0), None), ('GRAYWORD', 60, 200,
 fx=boxes['FAINTWORD']
 d.ellipse([(fx[0]+0.585*fx[2])*k, (fx[1]+0.42*fx[3])*k, (fx[0]+0.605*fx[2])*k, (fx[1]+0.58*fx[3])*k], fill=(0,0,0))
 im3, d3, boxes3 = scan([('TARGETWORD', 60, 80, (0,0,0), None)])
+# page 4: a gray row with lighter 2 pt stripes every 4 pt, thin black letters on it
+im4=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); d4=ImageDraw.Draw(im4)
+# (as p153_glyph_rule's row: 20 pt letters, the row from 3 pt above their size to 4 pt
+# below the baseline, so the paper bands around the line reach past it)
+d4.rectangle([56*k, 77*k, 230*k, 104*k], fill=(179,179,179))
+for x in range(56, 230, 4): d4.rectangle([x*k, 77*k, (x+2)*k - 1, 104*k], fill=(232,232,232))
+f4=ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf', round(20*k))
+d4.text((60*k, 100*k), 'ILLICIT', font=f4, fill=(0,0,0), anchor='ls')
+l,t4,r,b=d4.textbbox((60*k, 100*k), 'ILLICIT', font=f4, anchor='ls'); boxes4={'ILLICIT': [l/k, t4/k, (r-l)/k, (b-t4)/k]}
 out=pikepdf.new()
 F=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica)
 def page(img, extra=b''):
@@ -47,8 +57,9 @@ page(None, b'BT /F1 24 Tf 1 0 0 1 72 700 Tm (HIDDENCAPTION) Tj ET q 1 1 1 rg 60 
 t=boxes3['TARGETWORD']
 # the old layer: one show, its glyphs spread over the scan word's width
 page(im3, b'BT 3 Tr /F1 30 Tf %.2f Tz 1 0 0 1 %.2f %.2f Tm (TARGETWORD) Tj ET' % (100*t[2]/ (30*0.001*sum([722,611,722,778,667,611,944,778,722,722])), t[0], 792-t[1]-t[3]*0.82))
+page(im4)
 out.save(sys.argv[1])
-print(json.dumps({'p1': boxes, 'p3': boxes3}))`, f);
+print(json.dumps({'p1': boxes, 'p3': boxes3, 'p4': boxes4}))`, f);
   let t = await launch(f);
   await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[0]])).promise);
   const read = await t.eval(() => window.__ls.doc.pages[0].ocr.lines.map((l) => l.text));
@@ -125,6 +136,49 @@ print(json.dumps({'p1': boxes, 'p3': boxes3}))`, f);
   await t.save(f3, true);
   console.log('half-erased old-layer word: normal Save', JSON.stringify(text(s3, 3).trim()), '| flattened', JSON.stringify(text(f3, 3).trim()));
   if (text(f3, 3).includes('TARGETWORD') || !/WORD/.test(text(f3, 3))) throw new Error('flattened: the surviving glyphs are not what was carried');
+
+  // page 4: thin letters on striped paper, erased ink only (each dark pixel, and the
+  // pixels touching it, painted with the stripe colour of its own column, read above the
+  // word): the word is gone, from page.ocr and both saved files
+  const ib = geo.p4.ILLICIT;
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[3], false));
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[3]])).promise);
+  const has4 = () => t.eval(() => !!window.__ls.doc.pages[3].ocr?.lines.some((l) => l.words.some((x) => x.text === 'ILLICIT')));
+  if (!(await has4())) await t.eval((b) => {
+    const p = window.__ls.doc.pages[3], ocr = p.ocr;
+    const w = { text: 'ILLICIT', x: b[0], y: b[1], w: b[2], h: b[3] };
+    p.ocr = { lines: [...(ocr?.lines || []), { text: 'ILLICIT', x: b[0], y: b[1], w: b[2], h: b[3], quad: [b[0], b[1], b[0] + b[2], b[1], b[0] + b[2], b[1] + b[3], b[0], b[1] + b[3]], words: [w] }], source: 'vision', scale: ocr?.scale || 1 };
+  }, ib);
+  console.log('page 4 recognized:', JSON.stringify(await t.eval(() => window.__ls.doc.pages[3].ocr?.lines.flatMap((l) => l.words.map((w) => [w.text, +w.x.toFixed(1), +w.y.toFixed(1), +w.w.toFixed(1), +w.h.toFixed(1)])))), '| letters', JSON.stringify(ib.map((v) => +v.toFixed(1))), '| striped row y 77-104');
+  await t.eval(async (r) => {
+    const { workRegion } = await import('./js/render.js');
+    const p = window.__ls.doc.pages[3], s = p.workScale;
+    const box = { x: Math.round((r[0] - 3) * s), y: Math.round((r[1] - 3) * s), w: Math.round((r[2] + 6) * s), h: Math.round((r[3] + 6) * s) };
+    const above = Math.round((r[1] - 2) * s) - box.y; // a row of stripes just above the letters (inside the gray row)
+    const src = (await workRegion(p, { ...box, y: box.y + above, h: box.h - above })).getContext('2d').getImageData(0, 0, box.w, box.h - above).data;
+    const all = (await workRegion(p, box)).getContext('2d').getImageData(0, 0, box.w, box.h).data;
+    const c = document.createElement('canvas');
+    c.width = box.w;
+    c.height = box.h;
+    const g = c.getContext('2d'), im = g.createImageData(box.w, box.h);
+    const dark = (X, Y) => X >= 0 && X < box.w && Y >= 0 && Y < box.h && all[(Y * box.w + X) * 4] < 120;
+    for (let Y = 0; Y < box.h; Y++) for (let X = 0; X < box.w; X++) {
+      let on = false;
+      for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1; dx++) if (dark(X + dx, Y + dy)) on = true;
+      if (!on) continue;
+      const k = X * 4; // (row 0 of src: the stripes above, same column)
+      im.data.set([src[k], src[k + 1], src[k + 2], 255], (Y * box.w + X) * 4);
+    }
+    g.putImageData(im, 0, 0);
+    p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x: box.x / s, y: box.y / s, w: box.w / s, h: box.h / s, canvas: c }];
+  }, ib);
+  await t.idle(500);
+  const s4 = `${TMP}p164_stripes.pdf`, f4s = `${TMP}p164_stripes_flat.pdf`;
+  await t.save(s4);
+  await t.save(f4s, true);
+  console.log('ILLICIT erased ink-only on stripes: in page.ocr', await has4(), '| normal Save', text(s4, 4).includes('ILLICIT'), '| flattened', text(f4s, 4).includes('ILLICIT'));
+  if (await has4()) throw new Error('an ink-only erase on striped paper left the word in page.ocr');
+  if (text(s4, 4).includes('ILLICIT') || text(f4s, 4).includes('ILLICIT')) throw new Error('an ink-only erase on striped paper left the word in a saved file');
   if (t.errors().length) throw new Error(t.errors().join('\n'));
   await t.close();
 
