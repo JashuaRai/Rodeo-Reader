@@ -723,9 +723,12 @@ of the rest clearly shows), 60% for recognized and invisible text.
   removed from a normal Save's copy, and carried into a flattened page's text where it
   still shows (half of `TARGETWORD` erased leaves `TWORD` in both).
 - A recognized word has no glyph boxes, so it is judged as one unit: M is the scan's ink
-  in the word's box (ocrpage.js stillShows, the wrapper around the rule; a speck erased
-  inside a letter leaves the word). For a flattened file the objects' cover joins K, so
-  an object can hide a word but never bring a removed one back.
+  in the word's box (ocrpage.js stillShows, the wrapper around the rule). It's gone only
+  when, as well, the edited pixels in its box reach across at least half its length: a
+  speck erased inside a letter of a faint word (its strokes too pale to count as ink)
+  leaves the word, and so does a thin strike-through (little of its ink). For a flattened
+  file the objects' cover joins K, so an object can hide a word but never bring a removed
+  one back.
 
 ## Document OCR (`page.ocr`, `ocr-page`)
 
@@ -740,6 +743,7 @@ page.ocr = {
     text,              // the recognized line, words separated by single spaces
     x, y, w, h,        // line box (axis-aligned)
     quad,              // [tlx, tly, trx, try, brx, bry, blx, bly], the line's rotated box
+                       // (assigning page.ocr without it: the box's corners)
     words: [{ text, x, y, w, h }],  // axis-aligned word boxes
   }],
   source: 'vision',    // who made it
@@ -780,7 +784,8 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   or more) are skipped ('vector'); pages whose invisible text
   covers 2% of the image area and, as pdf.js extracts it, holds 20 letters or digits there
   already have an OCR layer ('text') and are skipped unless "Redo pages that already have
-  text" is ticked; OCR lines over painted text are dropped (a letterhead over a scan).
+  text" is ticked; recognized words over painted text are dropped (a letterhead over a
+  scan), word by word: a line that loses some is cut down to the rest (text, box, quad).
   pdf.js page caches are released as each page off screen completes.
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
@@ -789,10 +794,15 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   sourceText }`, run once the file is otherwise complete, from a clean graphics state
   whatever the page's content leaves behind): an invisible (Tr 3) text layer of the
   recognized words for each page with results, word by word in the glyphless Type0 font
-  (glyphless.js). Recognized words go only where the page's own text isn't: a copied
-  page's words less those pixel edits removed, or, on a flattened or raster-fallback page,
-  the words the exporter carried (`sourceText`). After Redo the page's old invisible layer
-  is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text).
+  (glyphless.js); a space character ends each word but the last of a line, and words
+  whose boxes all but touch end a little short (at most 15% of a word) so a gap of 0.24 em
+  separates them (Poppler breaks words by gaps alone). Recognized words go only where the
+  page's own text isn't: a copied page's words less those pixel edits removed, or, on a
+  flattened or raster-fallback page, the words the exporter carried (`sourceText`); and
+  not where that text has the same word (case and punctuation aside) within two text
+  heights (an old layer out of register with the print). After Redo the page's old invisible layer
+  is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text; a
+  value assigned to it is the page's own).
 - Redo replaces the file's old layer only on pages where every text-show is invisible
   (render mode 3, as pdf.js reads the page), each in the page's own content or in a form
   the content draws directly that holds invisible text only, no painting, is drawn once on
@@ -800,9 +810,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   referred to once in the whole file: no shared dictionary, annotation appearance or
   pattern) (the usual OCRmyPDF layer); every inline image on the page is read to its exact
   end (`contentOps`: no `exact: false`, no `unreadable`); and the tokenizers count the
-  same shows and `Do`s, when checked and again at Save. Then those shows and that form's one `Do` go, whole; everything else
-  stays byte for byte. Other pages keep their layer (new words only where it has none);
-  the end-of-run message says how many and why.
+  same shows and `Do`s, when checked and again at Save (forms the resources name but the
+  content never draws don't count). Then those shows and that form's one `Do` go, whole;
+  everything else stays byte for byte. Other pages keep their layer (new words only where
+  it has none); the end-of-run message names them, by reason.
 - Commands: `ocr.recognize` (dialog, or `{ from, to, redo }`), `ocr.page`, `ocr.stop`.
   Main: `feat:ocr-recognize`, `feat:ocr-cancel`, `feat:ocr-info`, `feat:ocr-warm`
   (main/ocr.js: a pool of `lsocr --serve 1` helpers, one page each; work belongs to the

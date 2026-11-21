@@ -9,7 +9,7 @@ import { renderRegion, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -92,9 +92,12 @@ async function grayPixels(page, s, layers) {
 }
 
 // helper result (normalized, top-left) -> page units, kept to the raster area and
-// off visible vector text (a mixed page's letterhead is real text already)
+// off visible vector text (a mixed page's letterhead is real text already), word by
+// word: a line that loses some words is cut down to the rest (text, box and quad)
 function toUnits(page, res, raster, vt = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
+  const overlap = (b, w) => Math.max(0, Math.min(b.x + b.w, w.x + w.w) - Math.max(b.x, w.x)) * Math.max(0, Math.min(b.y + b.h, w.y + w.h) - Math.max(b.y, w.y));
+  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && !vt.some((b) => overlap(b, w) > 0.3 * (w.w * w.h || 1));
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -104,10 +107,9 @@ function toUnits(page, res, raster, vt = []) {
       quad: l.quad.map((v, i) => (i % 2 ? Y(v) : X(v))),
       words: l.words.map((w) => ({ text: w.text, x: X(w.x), y: Y(w.y), w: X(w.w), h: Y(w.h) })),
     };
-    if (raster && !raster(ln.x + ln.w / 2, ln.y + ln.h / 2)) continue;
-    const area = ln.w * ln.h || 1;
-    if (vt.some((b) => Math.max(0, Math.min(b.x + b.w, ln.x + ln.w) - Math.max(b.x, ln.x)) * Math.max(0, Math.min(b.y + b.h, ln.y + ln.h) - Math.max(b.y, ln.y)) > 0.3 * area)) continue;
-    lines.push(ln);
+    const words = ln.words.filter(keep);
+    if (words.length === ln.words.length && ln.words.length) lines.push(ln);
+    else if (words.length) lines.push(shrink(ln, words));
   }
   return lines;
 }
@@ -127,7 +129,7 @@ function start(ctx, pages, { redo = false } = {}) {
     ctx.toast('Text recognition is already running.');
     return job;
   }
-  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, kept: {}, failed: [], cancelled: false, t0: performance.now(), renderMs: 0, waitMs: 0, visionMs: 0 };
+  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, kept: {}, keptPages: {}, failed: [], cancelled: false, t0: performance.now(), renderMs: 0, waitMs: 0, visionMs: 0 };
   job = j;
   showStatus(ctx);
   j.promise = run(ctx, j, pages, redo).then(
@@ -205,7 +207,10 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
     if (attempt < 2) return onePage(ctx, j, page, redo, attempt + 1);
     throw new Error('the page kept changing while it was read');
   }
-  if (redo && p.hadLayer && !rep.ok) j.kept[rep.why] = (j.kept[rep.why] || 0) + 1;
+  if (redo && p.hadLayer && !rep.ok) {
+    j.kept[rep.why] = (j.kept[rep.why] || 0) + 1;
+    (j.keptPages[rep.why] ||= []).push(j.doc.pages.indexOf(page) + 1);
+  }
   // (a page whose old layer is replaced has no painted text at all, and that layer may
   // have covered more than the images, text drawn as outlines say: keep every line read)
   const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible);
@@ -271,7 +276,8 @@ async function replaceable(page) {
     const name = o.op === 'Do' && doName(info.content.slice(o.start, o.end));
     if (name) draws.set(name, (draws.get(name) || 0) + 1);
   }
-  const text = Object.entries(info.forms).filter(([, f]) => f.shows > 0);
+  // (only forms the content draws: one the resources name but nothing draws is no text of the page)
+  const text = Object.entries(info.forms).filter(([name, f]) => f.shows > 0 && draws.get(name) > 0);
   if (text.some(([name, f]) => !f.invisibleOnly || draws.get(name) !== 1 || f.elsewhere)) return { ok: false, why: 'forms' };
   if (text.reduce((n, [, f]) => n + f.shows, 0) !== inForms) return { ok: false, why: 'unsure' };
   return { ok: true, shows, drop: text.map(([name]) => name) };
@@ -289,34 +295,46 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
   if (page.source.type !== 'pdf' || replaced || (!lines.length && !flat)) return lines;
-  let inside, kept = [];
+  // the page's own words, as { key, c: centre, has(x, y) } in one space: PDF space for a
+  // flattened page (the exporter's sourceText), page units otherwise
+  let own, at, kept = [];
   if (flat) {
-    const quads = (sourceText || []).map((w) => w.quad);
-    const carried = (w) => {
-      const [x, y] = toPdf(w.x + w.w / 2, w.y + w.h / 2);
-      return quads.some((q) => inQuad(q, x, y));
-    };
+    own = (sourceText || []).map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], has: (x, y) => inQuad(w.quad, x, y) }));
+    at = (x, y) => toPdf(x, y);
     // the old layer Redo kept (it couldn't replace it): all of it is the page's
     // text, but the exporter carries invisible text only over ink, so the words
-    // it left out go into this layer, less those pixel edits removed (integ)
+    // it left out go into this layer, less those pixel edits removed; they are
+    // the page's own words for the duplicate check too (integ)
     if (!R.replaces) {
+      const carried = (w) => own.some((o) => o.has(...toPdf(w.x + w.w / 2, w.y + w.h / 2)));
       const src = (await sourceLines(page)).map((l) => ({ ...l, words: l.words.filter((w) => !carried(w)) })).filter((l) => l.words.length);
       const all = src.flatMap((l) => l.words);
       const gone = page.layers.length ? await stillShows(page, all, [], page.layers) : [];
       const left = new Set(all.filter((_, n) => !gone[n]));
       kept = src.map((l) => ({ ...l, words: l.words.filter((w) => left.has(w)) })).filter((l) => l.words.length);
+      for (const w of kept.flatMap((l) => l.words)) {
+        const q = [toPdf(w.x, w.y), toPdf(w.x + w.w, w.y), toPdf(w.x + w.w, w.y + w.h), toPdf(w.x, w.y + w.h)];
+        own.push({ key: norm(w.text), c: toPdf(w.x + w.w / 2, w.y + w.h / 2), has: (x, y) => inQuad(q, x, y) });
+      }
     }
-    const there = kept.flatMap((l) => l.words);
-    inside = (w) => carried(w) || there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
     const src = (await sourceLines(page)).flatMap((l) => l.words);
     const gone = page.layers.length ? await stillShows(page, src, [], page.layers) : [];
-    const there = src.filter((_, n) => !gone[n]);
-    inside = (w) => there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
+    own = src.filter((_, n) => !gone[n]).map((b) => ({ key: norm(b.text), c: [b.x + b.w / 2, b.y + b.h / 2], has: (x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h }));
+    at = (x, y) => [x, y];
   }
-  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w)) }))];
+  // a recognized word goes where none of it is, and where no word of it with the same
+  // text (case and punctuation aside) lies within two text heights: an old layer out of
+  // register with the print is that word already
+  const dup = (w) => {
+    const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
+    const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
+    return own.some((o) => o.has(cx, cy) || (k && o.key === k && Math.hypot(o.c[0] - cx, o.c[1] - cy) <= reach));
+  };
+  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup(w)) }))];
 }
+const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 // inside a convex quad (corners in order)
 function inQuad(q, x, y) {
   let sign = 0;
@@ -327,6 +345,17 @@ function inQuad(q, x, y) {
     if (c) sign = Math.sign(c);
   }
   return true;
+}
+
+// page numbers as ranges: [3, 4, 5, 9] -> '3–5, 9'
+function pageRanges(ns) {
+  const out = [];
+  for (const n of [...new Set(ns)].sort((a, b) => a - b)) {
+    const last = out.at(-1);
+    if (last && n === last[1] + 1) last[1] = n;
+    else out.push([n, n]);
+  }
+  return out.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ');
 }
 
 // the layers of every state the doc's undo history can still reach, for `page`
@@ -369,7 +398,11 @@ function finish(ctx, j) {
   if (j.skipped.text) parts.push(`${j.skipped.text} already had text`);
   if (sk - (j.skipped.text || 0)) parts.push(`${sk - (j.skipped.text || 0)} needed none`);
   const kept = Object.values(j.kept).reduce((a, b) => a + b, 0);
-  if (kept) parts.push(`${kept} kept their old text layer (${[j.kept.visible && `${j.kept.visible} with visible text`, j.kept.forms && `${j.kept.forms} with text inside forms`, j.kept.inline && `${j.kept.inline} with inline image data that couldn't be read`, j.kept.unsure && `${j.kept.unsure} couldn't be checked`].filter(Boolean).join(', ')}; new words were added only where it had none)`);
+  if (kept) {
+    const why = { visible: 'visible text', forms: 'text inside forms', inline: "inline image data that couldn't be read", unsure: "couldn't be checked" };
+    const by = Object.entries(why).filter(([k]) => j.keptPages[k]?.length).map(([k, w]) => `${w}: page${j.keptPages[k].length === 1 ? '' : 's'} ${pageRanges(j.keptPages[k])}`);
+    parts.push(`${kept} kept their old text layer (${by.join('; ')}); new words were added only where it had none`);
+  }
   if (j.failed.length) parts.push(`${j.failed.length} failed (page ${j.failed.slice(0, 5).map((f) => f.page).join(', ')}${j.failed.length > 5 ? '…' : ''})`);
   if (ctx.app.doc === j.doc) ctx.toast((j.cancelled ? 'Text recognition stopped: ' : 'Text recognition done: ') + parts.join(', ') + '.', 5000);
 }
