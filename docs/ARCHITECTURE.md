@@ -76,30 +76,49 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   sends the whole list to main at startup and again when a feature registers later
   (`host.setFeatureMenu`), and main rebuilds the application menu.
   - Main validates the list: an array of plain objects with non-empty string `menu`,
-    `label` and `cmd`, an optional string `accelerator` and an optional boolean
-    `separatorBefore`. Other entries are dropped, a non-array is ignored, and the list
-    is kept only once a menu built from it is in place.
+    `label` and `cmd`, an optional supported `accelerator` (see Accelerators) and an
+    optional boolean `separatorBefore`. Other entries are dropped, a non-array is
+    ignored, and the list is kept only once a menu built from it is in place.
+    `registerFeature` checks the same things and throws, so a bad entry fails at once
+    in your feature instead of vanishing from the menu.
   - Clicking a feature entry only sends `cmd` to the document window's renderer, where
     it runs through `runCommand`. Nothing runs in the main process, and nothing happens
     when the focused window is not a document window (the tutorial). This holds for a
     built-in name like `closeTab` too.
   - Bare keys: an accelerator without ⌘/Ctrl (`'K'`, `'4'`, `'Shift+K'`, `'Alt+K'`,
-    `'Backspace'`) is typing in a text box, so the renderer handles it, only when the
-    user is not typing in an input or the text editor (`isBareKey`, the same rule in
-    `main.js` and `features.js`). The menu shows it but never registers it: on macOS,
-    where Electron ignores `registerAccelerator: false`, the key goes in the label
-    (`Count Mode  K`) with no native key equivalent; on Windows and Linux it is an
+    `'Space'`, `'Esc'`, `'Backspace'`) is typing in a text box, so the renderer handles
+    it, only when the user is not typing in an input or the text editor. The menu shows
+    it but never registers it: on macOS, where Electron ignores
+    `registerAccelerator: false`, the key goes in the label (`Count Mode  K`,
+    `Close  ⎋`) with no native key equivalent; on Windows and Linux it is an
     unregistered accelerator. The built-in tool keys and Backspace follow the same rule.
     Accelerators with ⌘/Ctrl are native menu shortcuts.
 - `keys: { 'Mod+Alt+Shift+k': 'commandName' | (ctx, keyEvent) => ... }`. Handled in the
   renderer keydown path when the user is not typing in an input or the text editor.
-  `Mod` is ⌘ (or Ctrl). Letters and digits match the physical key, so ⌥ combos
-  work. Don't bind the same combo in both `menu` and `keys`, or it runs twice.
+  `Mod` is ⌘ (or Ctrl). Letters, digits and punctuation match the physical key, so ⌥
+  combos work. Don't bind the same combo in both `menu` and `keys`, or it runs twice.
   The plain tool letters (`v l m w b t s h`) belong to the tools: registering one of
   them, in `keys` or as a single-key `menu` accelerator, throws.
 - `css: true` loads `renderer/js/features/<id>.css`.
 - `on: { event: (ctx, ...args) => ... }` and `init(ctx)`, which runs once after the app is
   ready. A feature registered later (from a test) is installed right away.
+
+### Accelerators
+
+`renderer/js/accel.mjs` (`parseAccel`, `comboOf`) is the one parser for both sides:
+`main.js` requires it and the renderer imports it.
+
+- Tokens are joined by `+`; spaces around them don't matter (`' CmdOrCtrl + K '` is
+  `CmdOrCtrl+K`). Case doesn't matter.
+- Modifiers, each at most once: `CmdOrCtrl` (also `CommandOrControl`, `Mod`), `Cmd` (also
+  `Command`, `Meta`, `Super`), `Ctrl` (also `Control`), `Alt` (also `Option`), `Shift`.
+- One key, last: `A`–`Z`, `0`–`9`, `F1`–`F24`, `Space`, `Tab`, `Enter` (`Return`),
+  `Escape` (`Esc`), `Backspace`, `Delete`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`,
+  `PageUp`, `PageDown`, and the punctuation keys `=`, `-`, `[`, `]`, `;`, `'`, `,`, `.`,
+  `/`, `\` and `` ` ``. Anything else (`Plus`, `AltGr`, `CmdOrCtrl+Frob`, a doubled
+  modifier) is unsupported: `registerFeature` throws and main
+  drops the entry.
+- In the renderer, `Cmd`, `Ctrl` and `CmdOrCtrl` all mean "⌘ or Ctrl" (`Mod`).
 
 ## ctx
 
@@ -122,11 +141,6 @@ function or object, by reference.
 | `unitsToClient(view, x, y)` | page units → client (screen) coordinates |
 | `askText(message, value, password)` | text prompt, resolves the string (OK, Enter) or null (Cancel, Escape) |
 | `modal({ title, body, buttons, width })` | dialog in the signature dialog's style; resolves the clicked button's `value`, null on backdrop / Escape |
-
-`askText` and `modal` share one dialog helper (`showDialog` in `features.js`): one dialog
-at a time, and opening one resolves the one on screen as cancelled (null). Focus moves
-into the dialog (its input, else the primary button) and goes back to where it was when
-the dialog closes. Enter and Escape that end an IME composition don't close it.
 | `history()` | the active `History` (`ctx.history().push()` before mutating, inside `mutate`) |
 | `getTextModel(page)`, `newTextObject(...)`, `newTextLike(page, x, y, base)`, `editTextObject(page, obj)`, `commitText()` | text (see `textmodel.js`) |
 | `addImageObject(canvas, w, h, { page, x, y })` | add a placed image object |
@@ -136,6 +150,17 @@ the dialog closes. Enter and Escape that end an IME composition don't close it.
 | `addSidebarTab(def)` / `showSidebarTab(id)` | see below |
 | `on(event, fn)` | subscribe, returns an unsubscribe function |
 | `registerFeature(def)` | same as the import |
+
+Every dialog goes through one helper (`showDialog` in `features.js`): `askText`, `modal`,
+the save-warning note and the signature dialog. There is one dialog at a time, and opening
+one resolves the one on screen as cancelled (null), so the command that was waiting on it
+finishes. Focus moves into the dialog (its first visible, enabled field, else the primary
+button) and goes back to where it was when the dialog closes. Escape cancels. Enter and
+Escape that end an IME composition don't close it.
+While a dialog is open it owns the keyboard: Escape closes it wherever focus is (drawing
+on the signature pad leaves focus on the page), and no key reaches the app's shortcuts.
+When nothing in the dialog can take focus, the dialog itself does. A feature dialog built
+by hand should use `ctx.modal`, never write into `#modal-root` itself.
 
 An edit looks like this:
 
@@ -158,7 +183,7 @@ await ctx.mutate(() => {
 | `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
 | `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt). Only for a real change: undo/redo of an object edit restores a new array with the same pages in the same order and fires nothing |
 | `history` | none | a checkpoint was taken (`history.push()`, **before** the edit changes anything), or an undo, redo or rollback (`revertLast`) restored a checkpoint (**after** the restore) |
-| `page-edited` | page, doc | a page's `objects` or `layers` changed, after the change is complete: any edit (text commit, move, erase, paste, a feature's `mutate`), undo and redo |
+| `page-edited` | page, doc | this page's `objects` or `layers` changed since you were last told: look at the page now (details below) |
 | `saved` | doc, path | the checkpoint frozen for the write is on disk at `path` |
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
 | `zoom` | zoom | the zoom on screen changed: setting the same zoom again fires nothing, and a tab switch fires it only when the new tab shows another zoom than the old one |
@@ -168,20 +193,51 @@ Listener errors are caught and logged with `console.error`, so one feature can't
 break another. Check `t.errors()` in your scenario to catch them.
 
 `history` versus `page-edited`. Because `history` fires at the checkpoint, before the
-edit, a listener that reads the page on `history` sees the old content. Opening the text
-editor on an existing object takes a checkpoint (`history`) and changes nothing yet; the
-commit (`commitText`) brings `page-edited` with the new text. A cancelled or unchanged text
-edit rolls the checkpoint back: `history` fires again and the page never changed, so no
-`page-edited`. To keep something in step with page content (a search index, OCR state),
-listen to `page-edited`.
+edit, a listener that reads the page on `history` sees the old content. To keep something
+in step with page content (a search index, OCR state), listen to `page-edited`.
 
-- `page-edited` comes from the `Page.objects` / `Page.layers` setters (`model.js`): those
-  arrays are replaced on every change, never mutated in place. It fires a microtask after
-  the assignment, once per changed page per task, and only for pages in an open tab
-  (`doc` is that tab's document). An edit that sets `layers` and then `objects` gives
-  one event.
-- An undo or redo gives `history` first, then `page-edited` for each page whose content
-  changed. Adding, removing or moving pages is `pages-changed`, not `page-edited`.
+What `page-edited` promises:
+
+- It means "this page's `objects` or `layers` changed since the last time you were told;
+  look at the page now". The changes come from the `Page.objects` / `Page.layers` setters
+  (`model.js`). Those arrays are replaced on every change, never mutated in place, so
+  nothing is missed.
+- It fires one microtask after a change, once per changed page per flush, for pages in an
+  open tab (`doc` is that tab's document). A page is skipped when its `layers` and
+  `objects` arrays are the same ones last reported for it (or, before its first report,
+  the ones it had before it changed). No two events in a row for a page show the same
+  state.
+- **Intermediate states are possible.** Nothing waits for an operation to finish. An
+  erase that bakes objects and then awaits its fill patch can give one event for the
+  baked page and another once the patch is in. A lasso move gives one when the piece is
+  lifted (while the mouse is still down) and one at the drop.
+- **The last event is the final state.** After the last change to a page another event
+  always follows within a microtask, so the last event a listener got for a page matches
+  what the page holds. No open editor, drag, dialog, `busy` or pending command can hold
+  it back.
+- Listeners must be idempotent (the same page can come several times during one user
+  action) and should debounce expensive work (search re-indexing, OCR) themselves.
+- A listener that edits pages during a flush: those changes are reported in the next
+  flush, a microtask later. A page whose turn in the current flush comes after the change
+  is reported once, already changed, and not again with the same state. Nothing is lost.
+- Pages that left the document before the flush are skipped. A page that comes back (undo
+  of a delete) arrives with `pages-changed`.
+- The bookkeeping is a WeakMap keyed by page, so it never keeps a page or document alive.
+
+Text, under this contract:
+
+- New text: the click adds an empty text object while the editor opens (one event). The
+  commit replaces it with the typed text (one event).
+- Editing an existing text object: opening the editor takes a checkpoint (`history`) and
+  changes no page arrays, so no event. The commit (`commitText`) gives one event with the
+  new text. Cancelling rolls the checkpoint back (`history` again) and the page never
+  changed, so no event.
+- The PDF's own (embedded) text: opening it covers the original with patches and adds an
+  editable copy, so one event (the page now shows the copy over a patch). Cancelling puts
+  the original arrays back, so one more event. The page is as it was, but a listener sees
+  the open state and then the restored one. Committing gives one event with the new text.
+- Undo and redo: `history` first, then `page-edited` for each page whose content changed.
+  Adding, removing or moving pages is `pages-changed`, not `page-edited`.
 
 `saved` does not mean the tab is clean. The save writes a frozen copy of the document as
 it was when the save started and marks that checkpoint clean. An edit made while the
@@ -278,6 +334,22 @@ whether anyone holds it.
 - The thumbnails tab is also the page organizer: click selects, Shift-click a range,
   Cmd-click toggles; dragging moves the selection; the context menu and the Page
   menu act on `app.pageSelection()`.
+
+## Pages
+
+`page.layers` and `page.objects` are own enumerable properties of every `Page` (accessors
+that report changes, with the arrays kept in a private store), so `{ ...page }`,
+`Object.assign` and `structuredClone` give plain objects with `layers` and `objects` as
+before. Replace the arrays, never push into them.
+
+## Drags
+
+A drag in progress is `app.drag` (pointer down to pointer up); the viewport captures the
+pointer while it lasts. Escape, `pointercancel`, window blur, a lost pointer capture and
+the dragged page leaving its document all end it through `cancelDrag(true)`, which also
+puts the document back as it was before the drag (a lifted selection is rolled back if
+nothing was checkpointed after the lift). Undo and redo during a drag only drop it; the
+undo does the rest.
 
 ## Main-process modules
 

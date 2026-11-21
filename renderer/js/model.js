@@ -58,34 +58,35 @@ export function imageDpi(b) {
 
 // page.layers / page.objects are replaced, never mutated (undo relies on it), so every
 // content change, undo/redo included, passes these setters. app.js turns the calls into
-// the page-edited feature event.
-export const pageEdits = { onChange: null };
+// the page-edited feature event (beforeChange runs before the new value is stored).
+// They are own enumerable properties of each page, so spreads and copies of a page are
+// plain objects with layers and objects as before; the values live in `content`.
+export const pageEdits = { beforeChange: null };
+const content = new WeakMap(); // page -> { layers, objects }
+const contentProp = (name) => ({
+  enumerable: true,
+  get() {
+    return content.get(this)[name];
+  },
+  set(v) {
+    const c = content.get(this);
+    if (v === c[name]) return;
+    pageEdits.beforeChange?.(this);
+    c[name] = v;
+  },
+});
+const LAYERS = contentProp('layers'), OBJECTS = contentProp('objects');
 
 export class Page {
-  get layers() {
-    return this._layers;
-  }
-  set layers(v) {
-    if (v === this._layers) return;
-    this._layers = v;
-    pageEdits.onChange?.(this);
-  }
-  get objects() {
-    return this._objects;
-  }
-  set objects(v) {
-    if (v === this._objects) return;
-    this._objects = v;
-    pageEdits.onChange?.(this);
-  }
   constructor({ source, index = 0, width, height, dpi = null }) {
     this.id = uid();
     this.source = source; // {type:'pdf', pdf, key} | {type:'image', canvas, bytes, mime} | {type:'blank'}
     this.index = index; // page index inside a PDF source
     this.width = width; // units (PDF points for PDFs, pixels for images)
     this.height = height;
-    this._layers = []; // not through the setters: a new page is not an edit
-    this._objects = [];
+    content.set(this, { layers: [], objects: [] }); // a new page is not an edit
+    Object.defineProperty(this, 'layers', LAYERS);
+    Object.defineProperty(this, 'objects', OBJECTS);
     this.userRotation = 0;
     const maxDim = Math.max(width, height);
     // ~300 dpi for letter-sized PDF pages; native pixels for images. Scanned

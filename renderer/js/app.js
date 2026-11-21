@@ -1596,7 +1596,11 @@ function onPointerMove(e) {
     trackTabHover(e);
     moveCarryGhost(e);
   }
-  if (app.drag) app.drag.move?.(e, hit);
+  if (app.drag) {
+    // captured: a release outside the window still ends the drag here
+    if (e.buttons && !viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
+    app.drag.move?.(e, hit);
+  }
 }
 
 async function onPointerUp(e) {
@@ -2118,8 +2122,19 @@ function startSelectionMove(e, hit, copy) {
   let lifting = null;
   let last = null;
   const carry = { tab: activeTab, page, id: null, u0 };
+  const sel0 = app.sel;
   app.drag = {
     carry,
+    page,
+    // cancelled (Escape, blur, pointercancel...): take the lift back if nothing came after it
+    cancel: () => lifting && mutate(async () => {
+      const o = await lifting.catch(() => null);
+      if (!o || carry.tab.history.stateId !== liftStates.get(o)) return;
+      carry.tab.history.revertLast();
+      if (carry.tab !== activeTab) return;
+      refresh(page);
+      if (!app.sel && sel0?.page === page) setSelection(page, sel0.mask);
+    }),
     move: (ev) => {
       if (carry.tab !== activeTab) return;
       const v = view();
@@ -2872,8 +2887,16 @@ const insertBlank = pageOp((ref) => {
 // A copy of a page for another document: same source, same edits, its own id.
 function copyPage(p) {
   const n = new Page({ source: p.source, index: p.index, width: p.width, height: p.height });
-  // (_layers/_objects: a copy for a new tab is not an edit, no page-edited)
-  for (const k of ['_layers', '_objects', 'userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale']) n[k] = p[k];
+  // a copy for a new tab is not an edit: its content goes in without page-edited
+  const hook = pageEdits.beforeChange;
+  pageEdits.beforeChange = null;
+  try {
+    n.layers = p.layers;
+    n.objects = p.objects;
+  } finally {
+    pageEdits.beforeChange = hook;
+  }
+  for (const k of ['userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale']) n[k] = p[k];
   if (p._infoDone || p.source.type !== 'pdf') {
     for (const k of ['images', 'vectorText', 'vectorInk', 'scan', 'scanScale']) if (k in p) n[k] = p[k];
     n._infoDone = !!p._infoDone;
@@ -3035,11 +3058,13 @@ async function writeDoc(path, { flatten = false, doc, page } = {}) {
 app.writeDoc = writeDoc;
 // A message that stays until dismissed.
 function note(message) {
-  const root = $('#modal-root');
-  root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:460px"><h2>${escapeHtml(message)}</h2>
-    <div class="modal-actions"><button class="btn primary" data-ok>OK</button></div></div></div>`;
-  root.querySelector('[data-ok]').onclick = () => (root.innerHTML = '');
+  const bg = el('div', 'modal-bg');
+  bg.innerHTML = `<div class="modal" style="width:460px"><h2>${escapeHtml(message)}</h2>
+    <div class="modal-actions"><button class="btn primary" data-ok>OK</button></div></div>`;
+  const close = showDialog(bg, () => {});
+  bg.querySelector('[data-ok]').onclick = () => close(null);
 }
+app.note = note; // test hook
 async function exportFlatNow() {
   if (editor.isOpen) commitText();
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
@@ -3171,9 +3196,12 @@ const commands = {
   tutorial: () => host.openTutorial(),
 };
 app.commands = commands;
-// Drop an in-progress drag (e.g. undo pressed with the mouse still down).
-function cancelDrag() {
-  if (!app.drag) return;
+// Drop an in-progress drag. Undo/redo pressed with the mouse still down only drop it (the
+// undo does the rest); restore (Escape, blur, pointercancel, lost capture, its page gone)
+// also puts the document back as it was before the drag.
+function cancelDrag(restore = false) {
+  const d = app.drag;
+  if (!d) return;
   app.drag = null;
   removeCarryGhost();
   for (const v of shown) {
@@ -3182,9 +3210,14 @@ function cancelDrag() {
     v._dirtyOverlay = true;
     v.drawOverlay();
   }
+  if (app.selObj) app.views.get(app.selObj.page)?.drawHandles(); // a resize preview
   viewport.classList.remove('panning');
+  if (restore) d.cancel?.();
   refreshPins();
 }
+window.addEventListener('pointercancel', () => cancelDrag(true));
+window.addEventListener('blur', () => cancelDrag(true));
+viewport.addEventListener('lostpointercapture', () => cancelDrag(true)); // pointerup clears app.drag first
 function afterHistory() {
   clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
@@ -3236,6 +3269,10 @@ document.addEventListener('click', (e) => {
 const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
 window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
+  if (e.key === 'Escape' && app.drag) {
+    e.preventDefault();
+    return cancelDrag(true);
+  }
   if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault();
     return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
@@ -3649,20 +3686,35 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
-// page-edited (page, doc): once per changed page, after the code that changed its
-// objects/layers has finished (a microtask later), for pages in an open tab
-const editedPages = new Set();
-pageEdits.onChange = (p) => {
-  if (!editedPages.size) {
-    queueMicrotask(() => {
-      const batch = new Set(editedPages);
-      editedPages.clear();
-      for (const t of tabs) for (const pg of t.doc?.pages || []) if (batch.has(pg)) emit('page-edited', pg, t.doc);
-    });
-  }
+// a drag whose page left its document (deleted, undone away) is over
+const dragPage = () => app.drag?.page || app.drag?.view?.page || app.drag?.carry?.page;
+const dragDoc = () => app.drag?.carry?.tab?.doc || app.doc;
+// page-edited (page, doc): a microtask after a page's objects/layers changed (model.js
+// setters), once per page per flush, for pages in an open tab. A page is skipped when its
+// arrays are the ones last reported for it (or the ones before its first change). Nothing
+// can hold a flush back; edits made by listeners during a flush get the next one.
+let editedPages = new Set();
+const reported = new WeakMap(); // page -> [layers, objects] last reported
+pageEdits.beforeChange = (p) => {
+  if (!reported.has(p)) reported.set(p, [p.layers, p.objects]);
+  if (!editedPages.size) queueMicrotask(flushEdits);
   editedPages.add(p);
 };
+function flushEdits() {
+  const batch = editedPages;
+  editedPages = new Set();
+  for (const t of tabs) {
+    for (const p of t.doc?.pages || []) {
+      if (!batch.has(p)) continue;
+      const r = reported.get(p);
+      if (r[0] === p.layers && r[1] === p.objects) continue;
+      reported.set(p, [p.layers, p.objects]);
+      emit('page-edited', p, t.doc);
+    }
+  }
+}
 startFeatures(featureCtx);
+featureCtx.on('pages-changed', () => dragPage() && !dragDoc()?.pages.includes(dragPage()) && cancelDrag(true));
 // Page menu items beyond main.js's (they act on the sidebar selection)
 registerFeature({
   id: 'pages',
