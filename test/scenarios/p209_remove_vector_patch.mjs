@@ -2,7 +2,8 @@
 // around them is never repainted. A rule just under the number (its "g"
 // reaching the rule) keeps its thickness, and the turned footer of pn3_tilt
 // (page 4) keeps its "DOSE 5MG": each saved page, drawn by Poppler, matches a
-// reference drawn without the number.
+// reference drawn without the number (within a few pixels where the glyphs'
+// own ink touched the rule: 630 differed when the patch repainted around them).
 import { py } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 // page p of two PDFs at 216 dpi: pixels that differ, and dark pixels of each in a crop (px)
@@ -45,7 +46,7 @@ export default async ({ launch, OUT }) => {
       // the rule (y 44.6 pt, 0.8 pt thick, x 216-396 pt), at 216 dpi
       const [diff, want, got] = compare('test/fixtures/pn5_tight_ref.pdf', out, p, [648, 1188, 2236, 2248]);
       console.log('tight', p, diff, want, got);
-      assert(Math.abs(got - want) <= 20 && diff <= 40, `tight p${p}: the rule changed (${want} -> ${got} dark pixels; ${diff} pixels differ from the reference)`);
+      assert(Math.abs(got - want) <= 30 && diff <= 60, `tight p${p}: the rule changed (${want} -> ${got} dark pixels; ${diff} pixels differ from the reference)`);
     }
   }
   {

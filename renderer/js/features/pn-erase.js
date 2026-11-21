@@ -60,10 +60,10 @@ export function vectorPlan(page, c, all) {
 // grown by 2 px, which can touch nothing else since the zone is otherwise
 // clean. { kind: 'raster', u, px, s, fill (mask, w*h), preview } or { why }.
 // Glyphs are told apart at a core level (half the zone's strongest contrast)
-// and counted per character box (one piece per character); the low level's
-// ink must all lie within 2 px of them.
-// ponytail: single specks (one pixel, under twice the threshold) are scanner
-// noise, not marks: ignored, and not filled
+// and counted per character box (one piece per character); at the low level
+// each piece of ink must hold a glyph's core and stay in the number's box.
+// ponytail: specks (6 px, or a tenth of the text height across; fainter than half the core level) are scanner
+// noise, not marks: ignored (filled only inside the number's box)
 export async function rasterPlan(page, c) {
   if (!c.chars?.length) return { why: "the recognizer didn't place each character" };
   await rasterInfo(page);
@@ -157,17 +157,42 @@ export async function rasterPlan(page, c) {
   for (let i = 0; i < w * h; i++) if (mask[i]) core.push(hue(i));
   const typ = [0, 1, 2].map((k) => core.map((v) => v[k]).sort((a, b) => a - b)[core.length >> 1]);
   if (core.filter((v) => Math.max(...v.map((x, k) => Math.abs(x - typ[k]))) > 14).length > 5) return refuse;
-  const near = dilate(mask, w, h, 2);
+  // all ink at the low level, piece by piece: a piece holding a glyph's core
+  // is that glyph with its soft edge (it must stay in the number's box, and
+  // is filled); a piece with no core is a mark of its own, unless it is a
+  // speck of scanner noise (a tenth of the text height across at most, fainter
+  // than half the core level)
+  const low = new Uint8ClampedArray(w * h), seen2 = new Uint8Array(w * h), speck = Math.max(6, (0.1 * th * s) ** 2);
+  // (a glyph's soft edge reaches a tenth of the text height from its core at
+  // most, but for a speck's worth of pixels: more ink further out, joined to
+  // it, is a pale rule or border)
+  const edge = dilate(mask, w, h, Math.max(2, Math.round(0.1 * th * s)));
   for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
-    const i = y * w + x;
-    if (dev(i) > t && !near[i]) {
-      // (a lone speck of scanner noise is no mark)
-      let n = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && inR(Z, x + dx, y + dy) && dev((y + dy) * w + x + dx) > t) n++;
-      if (n || dev(i) >= 2 * t) return refuse;
+    const i0 = y * w + x;
+    if (seen2[i0] || dev(i0) <= t) continue;
+    const comp = [];
+    let glyph = false, peak = 0;
+    seen2[i0] = 1;
+    stack.push(i0);
+    while (stack.length) {
+      const j = stack.pop();
+      comp.push(j);
+      glyph ||= mask[j] > 0;
+      peak = Math.max(peak, dev(j));
+      const jx = j % w, jy = (j - jx) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = jx + dx, qy = jy + dy;
+        if (!inR(Z, qx, qy)) continue;
+        const q = qy * w + qx;
+        if (!seen2[q] && dev(q) > t) (seen2[q] = 1), stack.push(q);
+      }
     }
+    const inside = comp.every((j) => inR(B, j % w, (j - (j % w)) / w));
+    if (glyph && (!inside || comp.filter((j) => !edge[j]).length > speck)) return refuse; // a faint rule or border joined to it
+    if (!glyph && (comp.length > speck || peak >= T / 2)) return refuse;
+    if (glyph || inside) for (const j of comp) low[j] = 255;
   }
-  const fill = dilate(mask, w, h, 2);
+  const fill = dilate(low, w, h, 2);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
   const preview = makeCanvas(w, h);
   const pi = ctxOf(preview).createImageData(w, h);

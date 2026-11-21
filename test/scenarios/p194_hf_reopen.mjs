@@ -54,6 +54,7 @@ export default async ({ launch, OUT }) => {
   assert((await t.eval(() => window.__ls.pnReview.selected().length)) === 0, 'something was pre-checked');
   await tickLikely(t);
   const sel = await t.eval(() => window.__ls.pnReview.selected().map((c) => c.text));
+  const selAt = await t.eval(() => window.__ls.pnReview.selected().map((c) => [window.__ls.doc.pages.indexOf(c.pg), c.text]));
   const stamps = sel.filter((x) => / of 14$/.test(x) && !/:/.test(x));
   console.log('selected', sel.length, stamps.length);
   assert(stamps.length === 14 && stamps.every((x, i) => x === `Page ${i + 1} of 14`), 'stamps not all found: ' + stamps);
@@ -65,11 +66,12 @@ export default async ({ launch, OUT }) => {
   await t.save(b);
   const txt = pdftext(b);
   assert(!/Page \d+ of 14\b/.test(txt.replace(/Page: \d+ of 14/g, '')) && /Doe, Jane/.test(txt) && /Room 12/.test(txt) && /Confidential/.test(txt), 'stamps still in the text, or other text lost');
-  // page by page, the text is exactly what it was without the stamp
+  // page by page, the text is exactly what it was without the numbers
+  // removed (the stamp and every other ticked number on that page)
   const was = raw(a), now = raw(b);
   assert(was.length === 14 && now.length === 14, 'pages: ' + now.length);
   for (let i = 0; i < 14; i++) {
-    const want = was[i].replace(`Page ${i + 1} of 14`, ' ').replace(/\s+/g, ' ').trim();
+    const want = selAt.filter(([p]) => p === i).reduce((x, [, text]) => x.replace(text, ' '), was[i]).replace(/\s+/g, ' ').trim();
     assert(was[i].includes(`Page ${i + 1} of 14`) && now[i] === want, `p194 page ${i + 1} text:\n${was[i]}\n${now[i]}`);
   }
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
