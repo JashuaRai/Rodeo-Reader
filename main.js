@@ -182,7 +182,7 @@ async function showOpenDialog() {
 }
 
 let featureMenu = []; // [{ menu, label, accelerator, cmd, separatorBefore }] from renderer/js/features
-function buildMenu() {
+function buildMenu(list = featureMenu) {
   const item = (label, accelerator, cmd) => ({
     label,
     accelerator,
@@ -280,23 +280,63 @@ function buildMenu() {
   ];
   // feature items: into their top-level menu, or a new one placed before Window
   const topLabel = (m) => m.label || { appMenu: app.name, window: 'Window', help: 'Help' }[m.role];
-  for (const f of featureMenu) {
+  for (const f of list) {
     let m = template.find((x) => topLabel(x) === f.menu);
     if (!m) {
       m = { label: f.menu, submenu: [] };
       template.splice(template.findIndex((x) => x.role === 'window'), 0, m);
     }
-    if (f.separatorBefore && m.submenu.length) m.submenu.push({ type: 'separator' });
-    m.submenu.push(item(f.label, f.accelerator, f.cmd));
+    if (!m.submenu) {
+      // the app menu is role-only: spell out Electron's default items, features go after About
+      m.submenu = Menu.buildFromTemplate([{ role: m.role }]).items[0].submenu.items.map((i) => (i.type === 'separator' ? { type: 'separator' } : { role: i.role }));
+      m.submenu.splice(1, 0, { type: 'separator' });
+      m.featureAt = 2;
+    }
+    const at = m.featureAt ?? m.submenu.length;
+    const add = [];
+    if (f.separatorBefore && at && m.submenu[at - 1].type !== 'separator') add.push({ type: 'separator' });
+    add.push(featureItem(f));
+    m.submenu.splice(at, 0, ...add);
+    if (m.featureAt != null) m.featureAt += add.length;
   }
-  // Single-key accelerators would swallow typing in text boxes, so tool keys
-  // are handled in the renderer; the menu just shows them.
+  // Bare keys (no ⌘/Ctrl) are typing in a text box, so the renderer handles them and the
+  // menu only shows them. registerAccelerator: false works on Windows and Linux only; on
+  // macOS any accelerator is a native key equivalent, so there the key goes in the label.
   for (const m of template) {
     for (const it of m.submenu || []) {
-      if (it.accelerator && /^[A-Z]$|^Backspace$/.test(it.accelerator)) it.registerAccelerator = false;
+      if (!it.accelerator || !isBareKey(it.accelerator)) continue;
+      if (process.platform === 'darwin') {
+        it.label += '  ' + it.accelerator.replace(/Backspace/, '⌫').replace(/Delete/, '⌦').replace(/Shift\+/, '⇧').replace(/(Alt|Option)\+/, '⌥');
+        delete it.accelerator;
+      } else it.registerAccelerator = false;
     }
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+// Same rule as isBareKey in renderer/js/features.js.
+const isBareKey = (a) => !/(^|\+)(CmdOrCtrl|CommandOrControl|Cmd|Command|Ctrl|Control|Super|Meta)(\+|$)/i.test(a);
+// A feature entry only ever sends its command string to a document window's renderer
+// (never the tutorial window, never main-process logic, even for a built-in name).
+function featureItem(f) {
+  return {
+    label: f.label,
+    accelerator: f.accelerator || undefined,
+    click: (_i, win) => {
+      const w = win || BrowserWindow.getFocusedWindow();
+      if (w && windows.has(w)) w.webContents.send('menu', f.cmd);
+    },
+  };
+}
+// The renderer's list: [{ menu, label, cmd, accelerator?, separatorBefore? }], all strings
+// except separatorBefore (boolean). Anything else is dropped; a non-array is ignored (null).
+function validFeatureMenu(items) {
+  if (!Array.isArray(items)) return null;
+  const str = (v) => typeof v === 'string' && v.length > 0 && v.length < 200;
+  return items
+    .filter((f) => f && Object.getPrototypeOf(f) === Object.prototype && str(f.menu) && str(f.label) && str(f.cmd)
+      && (f.accelerator == null || str(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean'))
+    .slice(0, 200)
+    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator || null, cmd: f.cmd, separatorBefore: !!f.separatorBefore }));
 }
 
 let tutorialWin = null;
@@ -413,11 +453,17 @@ ipcMain.on('save-close-failed', (e) => {
   quitPending = false;
 });
 ipcMain.on('open-tutorial', openTutorial);
-// every window sends the same list at startup; rebuilding is idempotent
+// every window sends the same list at startup; rebuilding is idempotent. The list is
+// kept only once a menu built from it is in place.
 ipcMain.on('feature-menu', (_e, items) => {
-  if (JSON.stringify(items) === JSON.stringify(featureMenu)) return;
-  featureMenu = items;
-  if (ready) buildMenu();
+  const list = validFeatureMenu(items);
+  if (!list || JSON.stringify(list) === JSON.stringify(featureMenu)) return;
+  try {
+    if (ready) buildMenu(list);
+    featureMenu = list;
+  } catch (err) {
+    console.error('feature menu not applied:', err);
+  }
 });
 
 // ---------- feature modules (main/*.js) ----------

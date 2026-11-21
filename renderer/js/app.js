@@ -1,6 +1,6 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { openPdf } from './pdfengine.js';
-import { Doc, Page, History, uid, imageDpi, placeScale } from './model.js';
+import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, overlayPainters, featureKey } from './features.js';
+import { startFeatures, emit, overlayPainters, featureKey, showDialog } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -530,6 +530,7 @@ function setZoom(z, anchor) {
     const v = viewFromPoint(cx, cy) || app.views.get(app.current);
     if (v) pin = { v, u: v.toUnits(cx, cy), ax: cx, ay: cy };
   }
+  const changed = z !== app.zoom;
   app.zoom = z;
   for (const v of app.views.values()) v.layout();
   editor.updateZoom();
@@ -541,7 +542,7 @@ function setZoom(z, anchor) {
     viewport.scrollTop += p.y - pin.ay;
   }
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
-  emit('zoom', z);
+  if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
   setZoom.t = setTimeout(() => {
     for (const v of app.views.values()) if (v.visible) v.ensureRendered().catch(fail);
@@ -2557,7 +2558,7 @@ function afterHistory() {
 // commands that run with no file open (features add theirs with `noDoc`)
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
-function runCommand(cmd) {
+function runCommand(cmd, arg) {
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -2573,10 +2574,10 @@ function runCommand(cmd) {
   // save-and-close answers a close prompt, so it must run even from an empty New Tab
   if (!app.doc && !noDocCommands.has(cmd)) return;
   const fn = commands[cmd];
-  if (fn) guard(fn)();
+  if (fn) guard(fn)(arg);
 }
 app.run = runCommand;
-host.onMenu(runCommand);
+host.onMenu((cmd) => runCommand(cmd));
 host.onOpenPath((p) => guard(openPath)(p));
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
@@ -2966,19 +2967,14 @@ function textPanel() {
 // ---------- misc ----------
 function askText(message, value = '', password = false) {
   return new Promise((resolve) => {
-    const root = $('#modal-root');
-    root.innerHTML = `<div class="modal-bg"><div class="modal" style="width:420px"><h2>${escapeHtml(message)}</h2>
+    const bg = el('div', 'modal-bg');
+    bg.innerHTML = `<div class="modal" style="width:420px"><h2>${escapeHtml(message)}</h2>
       <div class="row"><input type="${password ? 'password' : 'text'}" value="${escapeHtml(value)}" data-in></div>
-      <div class="modal-actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>OK</button></div></div></div>`;
-    const inp = root.querySelector('[data-in]');
-    const done = (v) => {
-      root.innerHTML = '';
-      resolve(v);
-    };
-    root.querySelector('[data-x]').onclick = () => done(null);
-    root.querySelector('[data-ok]').onclick = () => done(inp.value);
-    inp.onkeydown = (e) => e.key === 'Enter' && done(inp.value);
-    inp.focus();
+      <div class="modal-actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>OK</button></div></div>`;
+    const inp = bg.querySelector('[data-in]');
+    const close = showDialog(bg, resolve, { onEnter: () => inp.value });
+    bg.querySelector('[data-x]').onclick = () => close(null);
+    bg.querySelector('[data-ok]').onclick = () => close(inp.value);
   });
 }
 
@@ -3005,4 +3001,17 @@ const featureCtx = {
   _tables: { commands, noDocCommands },
 };
 app.features = featureCtx; // test hook
+// page-edited (page, doc): once per changed page, after the code that changed its
+// objects/layers has finished (a microtask later), for pages in an open tab
+const editedPages = new Set();
+pageEdits.onChange = (p) => {
+  if (!editedPages.size) {
+    queueMicrotask(() => {
+      const batch = new Set(editedPages);
+      editedPages.clear();
+      for (const t of tabs) for (const pg of t.doc?.pages || []) if (batch.has(pg)) emit('page-edited', pg, t.doc);
+    });
+  }
+  editedPages.add(p);
+};
 startFeatures(featureCtx);
