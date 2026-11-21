@@ -506,6 +506,14 @@ export function textWriter(out) {
     }
     for (const list of entries.values()) for (const e of list) {
       if (!e.list.length) continue;
+      try {
+        build(e);
+      } catch (err) {
+        console.warn('font build failed', e.face.ps, err);
+        failed.add(e);
+      }
+    }
+    function build(e) {
       const f = e.face, src = f.font, upm = src.unitsPerEm || 1000;
       const g0 = src.glyphs.get(0);
       const glyphs = [new opentype.Glyph({ name: '.notdef', advanceWidth: g0?.advanceWidth ?? upm / 2, path: g0?.path || new opentype.Path() })];
@@ -535,14 +543,14 @@ export function textWriter(out) {
       } catch (err) {
         console.warn('font build failed', ps, err);
         failed.add(e);
-        continue;
+        return;
       }
       const copyright = f.names ? nameOf(f.names, 'copyright') : null;
       const problem = checkFont(bytes, want, f.fsType, copyright);
       if (problem) {
         console.warn(`font ${ps} failed its check (${problem}); its text is saved as pictures`);
         failed.add(e);
-        continue;
+        return;
       }
       // a subset tag of its own: from its content, moved on until unused
       let h = 2166136261;
@@ -603,7 +611,13 @@ export function textWriter(out) {
     for (const e of failed) ctx.assign(e.ref, ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
     return failed;
   }
-  return { textObjectOps, finish };
+  // (every font of this export: all of them count as failed if finish throws)
+  const allEntries = () => {
+    const all = new Set([...entries.values()].flat());
+    for (const e of all) if (!out.context.lookup(e.ref)) out.context.assign(e.ref, out.context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+    return all;
+  };
+  return { textObjectOps, finish, allEntries };
 }
 
 export const _test = { cssFamilies, shapeRun, runMatches, checkFont, embeddable };

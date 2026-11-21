@@ -1879,7 +1879,12 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     // text that can't be, is drawn as pictures
     st.text ||= textWriter(out);
     const texts = new Map();
-    for (const o of page.objects) if (o.kind === 'text') texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf));
+    // (anything going wrong there, the shaper not loading included, only
+    // makes that object a picture: Save always succeeds)
+    for (const o of page.objects) {
+      if (o.kind !== 'text') continue;
+      texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf).catch((e) => (console.debug('text saved as a picture:', e), null)));
+    }
     if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
       ...layers.map((l) => ({ rect: l, canvas: l.canvas })),
@@ -1901,7 +1906,13 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
     st.outPages.push({ pg, page, kept: !!src, toPdf });
   }
-  const failed = st.text?.finish() || new Set();
+  let failed = new Set();
+  try {
+    failed = st.text?.finish() || failed;
+  } catch (e) {
+    console.debug('text fonts failed:', e);
+    failed = st.text.allEntries();
+  }
   for (const job of st.deferred) await drawOverlays(out, st, job, failed);
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
