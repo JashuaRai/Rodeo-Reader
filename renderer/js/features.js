@@ -154,6 +154,7 @@ function showSidebarTab(id) {
 
 // ---------- dialogs ----------
 // One dialog at a time in #modal-root (askText in app.js and modal below use this).
+// Every dialog goes through it: askText, modal, note (app.js), the signature dialog.
 // Opening one settles the one before it as cancelled (null). Focus moves into the dialog
 // and goes back where it was on close. Escape cancels; Enter in an input resolves
 // onEnter(). Keys that end an IME composition do neither.
@@ -182,7 +183,9 @@ export function showDialog(bg, settle, { onEnter } = {}) {
     }
   });
   root.replaceChildren(bg);
-  (bg.querySelector('input, select, textarea') || bg.querySelector('.btn.primary') || bg.querySelector('button'))?.focus({ preventScroll: true });
+  // first field, else the primary button, else any button; never a hidden or disabled one
+  const usable = (sel) => [...bg.querySelectorAll(sel)].find((x) => !x.disabled && x.checkVisibility({ visibilityProperty: true }));
+  (usable('input, select, textarea') || usable('.btn.primary') || usable('button'))?.focus({ preventScroll: true });
   return close;
 }
 
