@@ -439,33 +439,43 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3a. a recognized page's own text: the words a normal Save keeps, where their
-  // glyphs are (null while being worked out: indexed again on `ocr-page`)
+  // 3. a recognized page: its own words a normal Save keeps (findOwn, where their glyphs
+  // are) and the recognized words Save writes (findLines: its duplicate and erase rules;
+  // objects never take part), merged into lines by position and read left to right, so a
+  // phrase can run from a kept word into a new one (post/kept-layer). null while being
+  // worked out: the page is indexed again on `ocr-page`. Lines that follow each other
+  // closely (one paragraph) are one block.
+  // ponytail: lines by height on the page, left to right: text turned on the page reads by word
+  const rec = findLines(page);
   if (recognized) {
+    const words = [];
     for (const w of findOwn(page) || []) {
-      const q = w.quad; // (baseline start, baseline end, top end, top start)
-      b.add(w.text, seg({ kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] }));
-      b.space(-1, 0, 0);
+      const q = w.quad, xs = q.map((p) => p[0]), ys = q.map((p) => p[1]); // (baseline start, baseline end, top end, top start)
+      words.push({ text: w.text, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: w.h || 1, s: { kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] } });
+    }
+    for (const ln of rec || []) for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
+      if (w.text?.trim()) words.push({ text: w.text, x: w.x, y: w.y, w: w.w, h: w.h || 1, s: { kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h } });
+    }
+    words.sort((p, q) => p.y + p.h / 2 - (q.y + q.h / 2));
+    const lines = [];
+    for (const w of words) {
+      const cy = w.y + w.h / 2, l = lines.at(-1);
+      if (l && Math.abs(cy - l.cy) < 0.5 * Math.min(l.h, w.h)) l.ws.push(w);
+      else lines.push({ cy, h: w.h, ws: [w] });
+    }
+    let prev = null;
+    for (const l of lines) {
+      l.ws.sort((p, q) => p.x - q.x);
+      const x0 = Math.min(...l.ws.map((w) => w.x)), x1 = Math.max(...l.ws.map((w) => w.x + w.w));
+      if (prev && !(l.cy - prev.cy > 0.7 * prev.h && l.cy - prev.cy < 2.5 * prev.h && x0 < prev.x1 && x1 > prev.x0 - 2 * l.h)) b.bound();
+      else if (prev) b.eol();
+      for (const w of l.ws) {
+        b.add(w.text, seg(w.s));
+        b.space(-1, 0, 0);
+      }
+      prev = { cy: l.cy, h: l.h, x0, x1 };
     }
     b.bound();
-  }
-  // 3. recognized words: exactly what Save writes for this page (ocrpage.js
-  // pageText through findLines: its duplicate and erase rules, none of Find's
-  // own; objects never take part). null while it's being worked out: the page
-  // is indexed again on `ocr-page` (integ). Lines that follow each other
-  // closely (one paragraph) are one block.
-  const rec = findLines(page);
-  let prev = null;
-  for (const ln of rec || []) {
-    const h = ln.h || 1;
-    if (prev && !(ln.y - prev.y > 0.7 * prev.h && ln.y - prev.y < 2.5 * prev.h && ln.x < prev.x + prev.w && ln.x + ln.w > prev.x - 2 * h)) b.bound();
-    else if (prev) b.eol();
-    prev = ln;
-    for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
-      if (!w.text?.trim()) continue;
-      b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
-      b.space(-1, 0, 0);
-    }
   }
   const out = b.done();
   // the order matches are listed in: row order of the PDF's text, then objects, then OCR
