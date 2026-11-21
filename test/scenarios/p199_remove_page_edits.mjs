@@ -10,6 +10,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const openReview = async (t) => {
   await t.eval(() => window.__ls.run('hf.removeNumbers'));
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
 };
 const painters = (t) => t.eval(async () => (await import('./js/features.js')).overlayPainters.length);
 const count = (t) => t.eval(() => document.querySelector('#modal-root .pn-count').textContent);
@@ -19,7 +20,7 @@ export default async ({ launch }) => {
   // the reviewer's case: range = page 1, Delete Page, Remove
   await openReview(t);
   await t.eval(() => window.__ls.pnReview.setRange(1, 1));
-  assert(/Will remove 3 numbers on 1 page/.test(await count(t)), await count(t));
+  assert(/Will remove 1 number on 1 page/.test(await count(t)), await count(t));
   assert(!(await t.eval(() => window.__ls.run('deletePage'))) && (await t.eval(() => window.__ls.doc.pages.length)) === 14, 'Delete Page ran behind a dialog');
   await t.eval(async () => {
     const f = window.__ls.features, doc = window.__ls.doc;
@@ -55,7 +56,7 @@ export default async ({ launch }) => {
   });
   await t.win.waitForTimeout(300);
   const n1 = await t.eval(() => window.__ls.pnReview.selected().length);
-  assert(n0 === 42 && n1 === 39 && /3 finds dropped/.test(await count(t)), `page-edited: ${n0} -> ${n1}; ${await count(t)}`);
+  assert(n0 === 25 && n1 === 24 && /3 finds dropped/.test(await count(t)), `page-edited: ${n0} -> ${n1}; ${await count(t)}`);
   await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
   await t.idle();
 
@@ -73,7 +74,7 @@ export default async ({ launch }) => {
     return { ...res, onPage4: all.filter((c) => c.pg === p).length, layers4: p.layers.length };
   });
   console.log('edited before Remove', r);
-  assert(r.changed === r.onPage4 && r.onPage4 === 3 && r.layers4 === 0, 'page 4 was touched: ' + JSON.stringify(r));
+  assert(r.changed === r.onPage4 && r.onPage4 === 2 && r.layers4 === 0, 'page 4 was touched: ' + JSON.stringify(r));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
 
@@ -91,7 +92,7 @@ export default async ({ launch }) => {
   await t.win.waitForTimeout(400);
   const hl = await t.eval(() => {
     const a = window.__ls, p = a.doc.pages[1], v = a.views.get(p), s = v.overlay.width / p.width;
-    return [...v.overlay.getContext('2d').getImageData(Math.round((p.width - 60) * s), Math.round((p.height - 26) * s), 1, 1).data];
+    return [...v.overlay.getContext('2d').getImageData(Math.round(165 * s), Math.round(46 * s), 1, 1).data]; // the sure "Page: 2 of 14" in the top-left header
   });
   assert(hl[3] > 50, 'review highlight gone after replacing a dialog: ' + hl);
   await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());

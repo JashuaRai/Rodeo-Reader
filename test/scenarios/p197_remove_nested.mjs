@@ -9,6 +9,7 @@ export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/pn_nested.pdf');
   await t.eval(() => window.__ls.run('hf.removeNumbers'));
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
   const n = await t.eval(() => window.__ls.pnReview.selected().length);
   assert(n === 3, 'selected: ' + n);
   await t.win.click('#modal-root .modal-actions .btn.primary');

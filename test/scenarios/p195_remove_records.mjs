@@ -14,10 +14,11 @@ export default async ({ launch, OUT }) => {
     m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
   });
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
   const rv = await t.eval(() => {
     const r = window.__ls.pnReview;
     return {
-      series: r.series.map((s) => ({ slot: s.slot, sure: s.sure, checked: r.chosenSeries.has(s.id), texts: s.items.map((c) => c.text) })),
+      series: r.series.map((s) => ({ slot: s.slot, sure: s.sure, checked: r.chosen.has(s.key), texts: s.items.map((c) => c.text) })),
       selected: r.selected().map((c) => c.text),
       rows: [...document.querySelectorAll('#modal-root [data-serie]')].map((e) => e.textContent),
       count: document.querySelector('#modal-root .pn-count').textContent,
@@ -30,7 +31,7 @@ export default async ({ launch, OUT }) => {
   const record = /^(Room \d+|ID \d+|20\d\d|Ext\. \d+|1 of 1|\d+\/\d+\/2026|\d+ mg|Units|\d+)$/;
   for (const s of rv.series.filter((s) => !s.sure)) assert(s.texts.every((x) => record.test(x)), 'odd maybe: ' + s.texts);
   // the maybes the user sees, with their matched text
-  for (const re of [/Room 101, Room 102, Room 103/, /ID 000201, ID 000202/, /2017, 2018, 2019/, /Ext\. 201, Ext\. 202/, /1 of 1, 1 of 1/]) assert(rv.rows.some((r) => re.test(r) && /maybe/.test(r)), `no maybe row matching ${re}: ${rv.rows.join(' / ')}`);
+  for (const re of [/p\. 1 “Room 101”, p\. 2 “Room 102”, p\. 3 “Room 103”/, /“ID 000201”, p\. 2 “ID 000202”/, /“2017”, p\. 2 “2018”, p\. 3 “2019”/, /“Ext\. 201”, p\. 2 “Ext\. 202”/, /“1 of 1”, p\. 2 “1 of 1”/]) assert(rv.rows.some((r) => re.test(r) && /maybe/.test(r)), `no maybe row matching ${re}: ${rv.rows.join(' / ')}`);
   assert(/Will remove 10 numbers on 10 pages/.test(rv.count), rv.count);
   // a run of "1 of 1" at the spot of real "N of M" numbering is a maybe of its
   // own; the stepped documents stay sure

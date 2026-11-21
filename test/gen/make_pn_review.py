@@ -1,0 +1,158 @@
+"""Remove Page Numbers fixtures from review round 2 (the reviewer's cases,
+rebuilt here). Usage: make_pn_review.py OUT_DIR
+
+pn2_records.pdf  9 pages: composite top footer "Printed ... Page N of 9 MRN
+                 0012345" (only "Page N of 9" is a page number), Room/Bed/Unit/
+                 Account labels, an MRN 0012341.. and a BATES000101.. stamp.
+pn2_mar.pdf      6 pages: a medication table row at the top and bottom with
+                 date, time, dose and a value 101..106 in its own cell.
+pn2_labratio.pdf 6 pages: "Dilution    N/8" beside lab results.
+pn2_packet.pdf   9 pages: "Page k of 3" restarting every 3 pages, CASE000001..,
+                 and in the top slot a "1 of 1" form field (page 4) before a
+                 separate "1 of 3".. run (pages 5-9).
+pn2_repeat.pdf   3 pages: "Page N of 3" in one form XObject painted twice.
+pn2_mismatch.pdf 3 scanned pages printing "DOSE 5MG" under a stale invisible
+                 OCR layer that says "Page N of 3".
+pn2_nonbmp.pdf   3 pages: "@ DOSE 5MG   Page: N of 3", where @ maps (ToUnicode)
+                 to an emoji outside the BMP.
+pn2_linkap.pdf   3 pages: "Page N of 3" with a clickable link underline 2 pt
+                 below it (its own appearance stream).
+pn2_middle.pdf   3 pages: "Printed 11/20/2026 14:32   Page N of 3   MRN 0012345"
+                 in one text operator.
+"""
+import sys, os
+from PIL import Image, ImageDraw, ImageFont
+import pikepdf
+from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
+
+OUT = sys.argv[1]
+
+
+def make(name, n, fn):
+    c = canvas.Canvas(os.path.join(OUT, name + ".pdf"), pagesize=(612, 792), pageCompression=0)
+    for p in range(1, n + 1):
+        fn(c, p)
+        c.showPage()
+    c.save()
+    return os.path.join(OUT, name + ".pdf")
+
+
+def body(c, p):
+    c.setFont("Helvetica", 10)
+    c.drawString(72, 400, "Synthetic body record")
+
+
+def records(c, p):
+    body(c, p)
+    c.drawString(36, 760, f"Printed 11/20/2026 14:32   Page {p} of 9   MRN 0012345")
+    for x, t in [(36, "Room"), (180, "Bed"), (342, "Unit"), (475, "Account")]:
+        c.drawString(x, 53, f"{t} {100 + p}")
+    c.drawString(36, 24, f"MRN 00{12340 + p}")
+    c.drawString(200, 24, "Phone (555) 010-0100")
+    c.drawString(370, 24, "Fax (555) 010-0200")
+    c.drawRightString(575, 24, f"BATES{100 + p:06d}")
+
+
+def mar(c, p):
+    body(c, p)
+    for y in (745, 42):
+        c.rect(30, y - 8, 550, 22)
+        for x in (170, 280, 400):
+            c.line(x, y - 8, x, y + 14)
+        for x, t in [(36, "11/20/2026"), (180, "14:32"), (295, "5 mg"), (425, str(100 + p))]:
+            c.drawString(x, y, t)
+
+
+def labratio(c, p):
+    body(c, p)
+    c.drawString(40, 760, "Lab interpretation")
+    c.drawString(36, 43, "Sodium 142 mmol/L")
+    c.drawString(160, 43, "Ref. 136-145 mmol/L")
+    c.drawString(365, 43, f"Dilution    {p}/8")
+
+
+def packet(c, p):
+    body(c, p)
+    k = (p - 1) % 3 + 1
+    c.drawCentredString(306, 36, f"Page {k} of 3")
+    c.drawRightString(574, 36, f"CASE{p:06d}")
+    if p >= 4:
+        c.drawCentredString(306, 752, "1 of 1" if p == 4 else f"{(p - 5) % 3 + 1} of 3")
+    c.drawString(36, 36, "Preserve signature")
+
+
+def repeat(c, p):
+    body(c, p)
+    c.beginForm("footer" + str(p), -4, -4, 80, 18)
+    c.drawString(0, 0, f"Page {p} of 3")
+    c.endForm()
+    for x, y in ((280, 36), (100, 500)):
+        c.saveState()
+        c.translate(x, y)
+        c.doForm("footer" + str(p))
+        c.restoreState()
+
+
+def mismatch(c, p):
+    im = Image.new("RGB", (1224, 1584), "white")
+    d = ImageDraw.Draw(im)
+    font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 32)
+    d.text((528, 1460), "DOSE 5MG", font=font, fill="black")
+    d.text((144, 760), "Synthetic body record", font=font, fill="black")
+    c.drawImage(ImageReader(im), 0, 0, 612, 792)
+    t = c.beginText(264, 48)
+    t.setFont("Helvetica", 16)
+    t.setTextRenderMode(3)
+    t.textOut(f"Page {p} of 3")
+    c.drawText(t)
+
+
+def link(c, p):
+    body(c, p)
+    c.drawCentredString(306, 36, f"Page {p} of 3")
+    c.linkURL("https://example.com", (272, 26, 340, 28), relative=0, thickness=1)
+
+
+def middle(c, p):
+    body(c, p)
+    c.drawString(36, 43, f"Printed 11/20/2026 14:32   Page {p} of 3   MRN 0012345")
+
+
+def nonbmp(c, p):
+    body(c, p)
+    c.drawString(205, 48, f"@ DOSE 5MG   Page: {p} of 3")
+
+
+make("pn2_records", 9, records)
+make("pn2_mar", 6, mar)
+make("pn2_labratio", 6, labratio)
+make("pn2_packet", 9, packet)
+make("pn2_repeat", 3, repeat)
+make("pn2_mismatch", 3, mismatch)
+make("pn2_middle", 3, middle)
+
+raw = make("pn2_nonbmp", 3, nonbmp)
+with pikepdf.open(raw, allow_overwriting_input=True) as pdf:
+    cm = b"""/CIDInit /ProcSet findresource begin
+12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Round2-UCS def /CMapType 2 def
+1 begincodespacerange <00> <FF> endcodespacerange
+1 beginbfrange <00> <FF> <0000> endbfrange
+1 beginbfchar <40> <D83DDE00> endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end"""
+    pdf.pages[0].Resources.Font.F1.ToUnicode = pdf.make_stream(cm)
+    pdf.save(raw)
+
+raw = make("pn2_linkap", 3, link)
+with pikepdf.open(raw, allow_overwriting_input=True) as pdf:
+    for page in pdf.pages:
+        a = page.Annots[0]
+        a.Rect = pikepdf.Array([273, 30, 339, 34])
+        line = pdf.make_stream(b"0 0 1 RG 1.2 w 0 2 m 66 2 l S")
+        line.Type = pikepdf.Name.XObject
+        line.Subtype = pikepdf.Name.Form
+        line.BBox = pikepdf.Array([0, 0, 66, 4])
+        a.AP = pikepdf.Dictionary(N=line)
+    pdf.save(raw)

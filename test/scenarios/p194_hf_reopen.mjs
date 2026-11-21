@@ -1,0 +1,50 @@
+// Header & Footer stamps after save and reopen: they are page text now, with
+// no marker in the file (finding stamps again waits for the text writer to
+// tag their content). Header & Footer offers no set; Remove Page Numbers
+// finds the "Page N of 14" stamps as a sure series, the user-rotated page's
+// too, and removes them with everything else left in place.
+import { pdftext, py } from '../pdfcheck.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const info = (f) => py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);print(json.dumps(sorted(str(k) for k in p.docinfo.keys())))`, f);
+
+export default async ({ launch, OUT }) => {
+  let t = await launch('test/fixtures/pn_vector.pdf');
+  // page 2 turned by the user before stamping
+  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
+  await t.eval(() => window.__ls.run('rotatePage'));
+  await t.idle();
+  await t.eval(() => window.__ls.features.pagenumbers.applySet({ slots: { bc: 'Page {page} of {total}' }, margins: { top: 0.5, bottom: 1, left: 0.75, right: 0.75 } }));
+  await t.idle();
+  const a = OUT + 'p194_a.pdf', flat = OUT + 'p194_flat.pdf';
+  await t.save(a);
+  await t.save(flat, true);
+  await t.close();
+  for (const f of [a, flat]) assert(!info(f).some((k) => /Lasso/i.test(k)), 'a private marker was written: ' + info(f));
+
+  t = await launch(a);
+  await t.idle();
+  await t.eval(() => window.__ls.run('hf.dialog'));
+  await t.win.waitForSelector('#modal-root .pn-dialog');
+  const btns = await t.eval(() => [...document.querySelectorAll('#modal-root .modal-actions .btn')].map((b) => b.textContent).join());
+  assert(btns === 'Cancel,Apply', 'a set was offered after reopening: ' + btns);
+  await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
+  await t.idle();
+  await t.eval(() => window.__ls.run('hf.removeNumbers'));
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
+  const sel = await t.eval(() => window.__ls.pnReview.selected().map((c) => c.text));
+  const stamps = sel.filter((x) => / of 14$/.test(x) && !/:/.test(x));
+  console.log('selected', sel.length, stamps.length);
+  assert(stamps.length === 14 && stamps.every((x, i) => x === `Page ${i + 1} of 14`), 'stamps not all found: ' + stamps);
+  await t.win.click('#modal-root .modal-actions .btn.primary');
+  await t.idle();
+  const r = await t.eval(() => window.__ls.pnLastRemove);
+  assert(r.removed === sel.length && !r.refused && !r.textStays, 'removed: ' + JSON.stringify(r));
+  const b = OUT + 'p194_b.pdf';
+  await t.save(b);
+  const txt = pdftext(b);
+  assert(!/Page \d+ of 14\b/.test(txt.replace(/Page: \d+ of 14/g, '')) && /Doe, Jane/.test(txt) && /Room 12/.test(txt) && /Confidential/.test(txt), 'stamps still in the text, or other text lost');
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  console.log('p194 ok');
+};

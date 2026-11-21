@@ -1,0 +1,62 @@
+// Remove Page Numbers refuses or reports what it can't do exactly:
+// - a stale invisible OCR layer ("Page N of 3") over printed "DOSE 5MG": the
+//   pixels don't read as that number, so nothing is offered, the dose stays;
+// - a page number in a form painted twice: Save keeps that text, so it is
+//   reported as covered but still present, never as removed;
+// - a page number whose patch would touch a link: refused, the link stays.
+import { pdftext, py } from '../pdfcheck.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+
+async function review(launch, name) {
+  const t = await launch(`test/fixtures/${name}.pdf`);
+  await t.app.evaluate(({ Menu, BrowserWindow }) => {
+    const m = Menu.getApplicationMenu().items.find((x) => x.label === 'Document');
+    m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
+  });
+  await t.win.waitForFunction(() => window.__ls.pnReview && !/Looking|Checking|being checked/.test(document.querySelector('#modal-root .pn-count')?.textContent || 'Looking'), null, { timeout: 120000 });
+  const info = await t.eval(() => ({ count: document.querySelector('#modal-root .pn-count').textContent, selected: window.__ls.pnReview.selected().length, items: window.__ls.pnReview.series.flatMap((s) => s.items.map((c) => ({ text: c.text, exact: c.exact, why: c.why }))) }));
+  console.log(name, JSON.stringify(info).slice(0, 300));
+  return { t, info };
+}
+const finish = async (t, OUT, name) => {
+  const enabled = await t.eval(() => !document.querySelector('#modal-root .modal-actions .btn.primary').disabled);
+  if (enabled) await t.win.click('#modal-root .modal-actions .btn.primary');
+  else await t.eval(() => document.querySelector('#modal-root .modal-actions .btn').click());
+  await t.idle();
+  const out = OUT + `p202_${name}.pdf`;
+  await t.save(out);
+  return out;
+};
+
+export default async ({ launch, OUT }) => {
+  // stale OCR text over a printed dose
+  let { t, info } = await review(launch, 'pn2_mismatch');
+  assert(info.selected === 0 && info.items.length === 3 && info.items.every((c) => !c.exact && /printed text here doesn't match/.test(c.why)), 'mismatch: ' + JSON.stringify(info));
+  await finish(t, OUT, 'mismatch');
+  assert(await t.eval(() => window.__ls.doc.pages.every((p) => !p.layers.length)), 'mismatch: something was erased');
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  await t.close();
+
+  // a form painted twice (footer and body)
+  ({ t, info } = await review(launch, 'pn2_repeat'));
+  assert(info.selected === 3, 'repeat: selected ' + info.selected);
+  let out = await finish(t, OUT, 'repeat');
+  const r = await t.eval(() => window.__ls.pnLastRemove);
+  const toast = await t.eval(() => document.getElementById('toast').textContent);
+  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are covered but still present as hidden text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
+  const pages = pdftext(out).split('\f');
+  for (let p = 1; p <= 3; p++) assert((pages[p - 1].match(new RegExp(`Page ${p} of 3`, 'g')) || []).length === 2, `repeat p${p}: the text was reported as kept, and should be`);
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  await t.close();
+
+  // a link under the number
+  ({ t, info } = await review(launch, 'pn2_linkap'));
+  assert(info.selected === 0 && info.items.length === 3 && info.items.every((c) => !c.exact && /overlaps a link or form field/.test(c.why)), 'link: ' + JSON.stringify(info));
+  out = await finish(t, OUT, 'linkap');
+  const links = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);print(json.dumps([len(pg.get('/Annots',[])) for pg in p.pages]))`, out);
+  assert(links.join() === '1,1,1', 'links lost: ' + links);
+  assert(pdftext(out).split('\f').slice(0, 3).every((x, i) => x.includes(`Page ${i + 1} of 3`)), 'link: the number went although refused');
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  console.log('p202 ok');
+};

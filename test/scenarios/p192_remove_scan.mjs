@@ -45,16 +45,19 @@ async function run(launch, OUT, file, { pageOcr = false, pages = 6 } = {}) {
   const before = await Promise.all([0, 3].map((i) => ink(t, i, SPOTS)));
   const series = await t.eval(async () => {
     const { series } = await window.__ls.features.pagenumbers.scan();
-    window.__found = series.filter((x) => x.sure).flatMap((x) => x.items).filter((c) => c.exact && c.plan);
+    window.__found = series.flatMap((x) => x.items).filter((c) => c.exact && c.plan); // the maybe ticked too
     return series.map((x) => ({ label: `${x.slot}: “${x.items[0].text}” … “${x.items.at(-1).text}”`, n: x.items.length, sure: x.sure, ok: x.items.filter((c) => c.exact && c.plan).length, src: x.items[0].src }));
   });
   calls = await t.eval(() => window.__ocrCalls);
   console.log(file, pageOcr ? '(page.ocr)' : '', series, 'ocr calls', calls);
-  assert(series.length === 2 && series.every((s) => s.sure && s.ok === s.n), 'want 2 sure series, all removable: ' + JSON.stringify(series));
+  assert(series.length === 2 && series.every((s) => s.ok === s.n), 'want 2 series, all removable: ' + JSON.stringify(series));
+  assert(series.find((s) => /Page 1/.test(s.label))?.sure && !series.find((s) => /- ?1 ?-/.test(s.label))?.sure, '"Page N" sure, "- N -" a maybe: ' + JSON.stringify(series));
   assert(series.some((s) => /Top right: “Page 1” … “Page \d”/.test(s.label) && s.n === pages), 'top right Page N');
   assert(series.some((s) => /Bottom center: “- ?1 ?-” … “- ?\d ?-”/.test(s.label) && s.n === pages), 'bottom center - N -');
-  if (pageOcr || /ocr/.test(file)) assert(calls === 0, 'OCR ran although text was there: ' + calls);
-  else assert(calls > 0 && calls <= pages * 2, 'strip OCR calls: ' + calls);
+  // OCR: two strips per page when the page has no readable margin text; or,
+  // for a hidden text layer or page.ocr, one look at each number's own box
+  // (that text is only a hint: the printed number must read the same)
+  assert(calls === pages * 2, 'OCR calls: ' + calls);
   const r = await t.eval(async () => {
     const r = await window.__ls.features.pagenumbers.remove(window.__found);
     return { ...r, layers: window.__ls.doc.pages.map((p) => p.layers.length) };

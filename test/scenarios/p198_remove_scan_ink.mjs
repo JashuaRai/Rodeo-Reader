@@ -71,7 +71,8 @@ export default async ({ launch }) => {
     return new Promise((r) => requestAnimationFrame(() => r(performance.now() - t0)));
   });
   await t.win.click('#modal-root .pn-dialog .btn'); // Stop
-  await t.win.waitForFunction(() => window.__ls.pnReview || /Stopped/.test(document.querySelector('#modal-root .pn-dialog')?.textContent || ''), null, { timeout: 60000 });
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
   const text = await t.eval(() => document.querySelector('#modal-root .pn-dialog').textContent);
   console.log('frame while searching', Math.round(typed), 'ms;', text.slice(0, 160));
   assert(/Stopped: pages after \d were not searched/.test(text), 'no Stop message: ' + text);

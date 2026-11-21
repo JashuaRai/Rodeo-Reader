@@ -1,9 +1,9 @@
-// Remove Page Numbers on vector pages: two numbering systems (roman front
-// matter then "Page N of 12" with a skipped number, and a Bates number on
-// every page), a number inside one text op with a name, constant header text,
-// an unordered table cell and numbers in body text that must stay. The review
-// runs in the background, with series checkboxes, a page range, and a click
-// on a highlight to leave one number; one undo step; the saved text.
+// Remove Page Numbers on vector pages: "Page N of 12" with a skipped number
+// and "Page: N of 14" inside one text op with a name are sure (checked); the
+// roman front matter and the Bates stamp are maybes, ticked here with one
+// click each. Constant header text, an unordered table cell and numbers in
+// body text stay. Series checkboxes, a page range, a click on a highlight to
+// leave one number, one undo step, the saved text.
 import { pdftext } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
@@ -11,7 +11,8 @@ export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/pn_vector.pdf');
   const found = await t.eval(async () => (await window.__ls.features.pagenumbers.scan()).series.map((s) => ({ slot: s.slot, sure: s.sure, pages: s.items.map((c) => window.__ls.doc.pages.indexOf(c.pg) + 1), texts: s.items.map((c) => c.text), exact: s.items.every((c) => c.exact) })));
   console.log(found.map((s) => `${s.slot} ${s.sure ? 'sure' : 'maybe'} ${s.texts[0]}…${s.texts.at(-1)} [${s.pages.join(',')}]`).join('\n'));
-  assert(found.length === 4 && found.every((s) => s.sure && s.exact), 'want 4 sure, exact series: ' + JSON.stringify(found.map((s) => [s.slot, s.sure, s.exact])));
+  assert(found.length === 4 && found.every((s) => s.exact), 'want 4 exact series: ' + JSON.stringify(found.map((s) => [s.slot, s.sure, s.exact])));
+  assert(found.filter((s) => s.sure).map((s) => s.texts[0]).sort().join('|') === 'Page 1 of 12|Page: 1 of 14', 'sure: only the page-word series: ' + JSON.stringify(found.map((s) => [s.texts[0], s.sure])));
   const by = (re) => found.find((s) => re.test(s.texts[0]));
   assert(by(/^i$/)?.pages.join() === '1,2,3', 'roman');
   assert(by(/^Page 1 of 12$/)?.pages.join() === '4,5,6,7,8,9,10,11,12,13,14' && by(/^Page 1 of 12$/).texts[5] === 'Page 7 of 12', 'page n of m with a skip');
@@ -25,15 +26,22 @@ export default async ({ launch, OUT }) => {
     m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
   });
   await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
   const count = () => t.eval(() => document.querySelector('#modal-root .pn-count').textContent);
-  assert(/Will remove 42 numbers on 14 pages/.test(await count()), await count());
-  // uncheck the roman series
+  assert(/Will remove 25 numbers on 14 pages/.test(await count()), await count());
+  // the maybe rows say what they are: pattern, place, pages, samples
+  const rows = await t.eval(() => [...document.querySelectorAll('#modal-root [data-serie]')].map((r) => r.textContent));
+  assert(rows.some((r) => /Bottom right: BATES-style|Bottom right: ABC \+ 6 digits/.test(r) && /maybe/.test(r) && /14 pages \(p\. 1–14\): p\. 1 “ABC000101”, p\. 2 “ABC000102”/.test(r)), 'Bates maybe row: ' + rows.join(' / '));
+  assert(rows.some((r) => /Bottom center: roman/.test(r) && /maybe/.test(r)), 'roman maybe row');
+  // tick the Bates series (one click)
   await t.eval(() => {
-    const row = [...document.querySelectorAll('#modal-root [data-serie]')].find((r) => /: i,/.test(r.textContent));
+    const row = [...document.querySelectorAll('#modal-root [data-serie]')].find((r) => /ABC000101/.test(r.textContent));
     const cb = row.querySelector('[data-series]');
-    cb.checked = false;
+    cb.checked = true;
     cb.dispatchEvent(new Event('change'));
   });
+  await t.eval(() => window.__ls.pnReview.done());
+  await t.win.waitForTimeout(100);
   assert(/Will remove 39 numbers on 14 pages/.test(await count()), await count());
   // pages 1-13 only
   await t.eval(() => {
