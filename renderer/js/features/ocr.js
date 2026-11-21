@@ -531,20 +531,12 @@ registerFeature({
     document.querySelector('[data-cmd=open]')?.before(tb);
     ctx.on('tab-switch', () => showStatus(ctx));
     ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
-    // words dropped by an edit (or brought back by undo): tell search, after the edit is done
-    let checking = false;
-    ctx.on('history', () => {
-      if (checking) return;
-      checking = true;
-      ctx.mutate(() => {
-        checking = false;
-        for (const page of ctx.app.doc?.pages || []) {
-          const r = store.get(page);
-          if (!r || r.viewLayers === page.layers) continue;
-          const before = r.view;
-          if (viewOf(page, r) !== before) emit('ocr-page', page);
-        }
-      });
+    // words dropped by an edit (or brought back by undo/redo): tell search
+    ctx.on('page-edited', (page) => {
+      const r = store.get(page);
+      if (!r || r.viewLayers === page.layers) return;
+      const before = r.view;
+      if (viewOf(page, r) !== before) emit('ocr-page', page);
     });
     registerPageExportHook((a) => {
       const r = store.get(a.page);
