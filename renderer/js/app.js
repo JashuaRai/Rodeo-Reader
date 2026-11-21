@@ -4658,7 +4658,7 @@ function renderPanel() {
     case 'text': return (panel.innerHTML = `<h3>Edit text</h3><p>${HINTS.text}</p><div class="note">Works on real PDF text and on scans or photos (OCR). The font, size, color, spacing and alignment are matched automatically, and you can change them while editing.</div>`);
     default:
       panel.innerHTML = `<h3>${escapeHtml(app.doc.name)}</h3><p>${app.doc.pages.length} page${app.doc.pages.length > 1 ? 's' : ''}</p><h3>Quick start</h3>
-        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br>Document ▸ Header &amp; Footer: page numbers</p>
+        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
         <button class="btn" data-pcmd="tutorial">Open tutorial</button>`;
   }
   bindPanel();
