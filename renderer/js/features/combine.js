@@ -24,9 +24,10 @@ export function parseRange(text, count) {
   const pages = [];
   for (const part of s.split(',').map((x) => x.trim())) {
     if (!part) continue;
-    const m = /^(\d*)\s*(-?)\s*(\d*)$/.exec(part);
-    if (!m || (!m[1] && !m[3]) || (!m[2] && !m[1])) return { error: `"${part}" is not a page or a range (use forms like 1-5, 8, 12-)` };
-    const a = m[1] ? +m[1] : 1, b = m[2] ? (m[3] ? +m[3] : count) : a;
+    // a page ("8") or a range ("1-5", "12-", "-3"); nothing else (not "1 2")
+    const m = /^(?:(\d+)|(\d*)\s*-\s*(\d*))$/.exec(part);
+    if (!m || (m[1] == null && !m[2] && !m[3])) return { error: `"${part}" is not a page or a range (use forms like 1-5, 8, 12-, separated by commas)` };
+    const a = m[1] != null ? +m[1] : m[2] ? +m[2] : 1, b = m[1] != null ? a : m[3] ? +m[3] : count;
     if (a < 1 || b < 1) return { error: 'Pages start at 1.' };
     if (a > count || b > count) return { error: `Page ${Math.max(a, b)} is past the end (${plural(count)}).` };
     if (a > b) return { error: `${part}: the first page comes after the last.` };
@@ -47,7 +48,8 @@ function addPaths(paths) {
 }
 async function loadRow(row) {
   const s = session;
-  if (!s || !s.rows.includes(row)) return;
+  const live = () => session === s && s.rows.includes(row);
+  if (!live()) return;
   try {
     const f = await ctx.host.loadFile(row.path);
     if (f.kind === 'pdf') {
@@ -55,10 +57,17 @@ async function loadRow(row) {
         f.pdf = await openPdf(f.bytes);
       } catch (e) {
         if (e?.name !== 'PasswordException') throw e;
+        if (!live()) return; // (the dialog closed or the row went while it read: no prompt)
         f.pdf = await askPassword(s, f); // the existing prompt; the dialog steps aside for it
       }
       row.count = f.pdf.numPages;
-    } else row.count = 1;
+    } else {
+      // an image is decoded once here, so one that can't be read is said now, not at Combine
+      const bmp = await createImageBitmap(new Blob([f.bytes], { type: f.mime })).catch(() => null);
+      if (!bmp) throw new Error('This image could not be read.');
+      bmp.close();
+      row.count = 1;
+    }
     row.f = f;
     if (session !== s || !s.rows.includes(row)) forget(row); // removed or closed meanwhile
   } catch (e) {
@@ -160,12 +169,16 @@ function openDialog() {
   bg.addEventListener('drop', (e) => e.preventDefault());
   render();
 }
-// the dialog went away: Cancel, Escape, the backdrop, or another dialog replacing it
+// the dialog went away: Cancel, Escape, the backdrop, or another dialog replacing it. Its rows'
+// readers go (a combine still running stops and owns nothing), and so do its references to
+// files and open documents.
 function settled(s) {
   if (s.aside) return; // a password prompt: it comes back
-  if (s.busy) s.cancelled = true; // (a combine in progress stops; it cleans up after itself)
-  else for (const r of s.rows) forget(r);
-  if (session === s) session = null;
+  if (s.busy) s.cancelled = true;
+  for (const r of s.rows) forget(r);
+  s.rows = [];
+  s.close = null;
+  if (session === s) (session = null), (els = null);
 }
 function render() {
   if (!els || !session) return;
@@ -215,7 +228,8 @@ function moveRow(fromId, beforeId) {
 async function action(a, b) {
   const s = session;
   if (!s) return;
-  if (a === 'stop' || a === 'cancel') return s.close?.(null);
+  if (a === 'stop') return void (s.cancelled = true); // (the combine stops; the dialog and its rows stay)
+  if (a === 'cancel') return s.close?.(null);
   if (s.busy) return;
   const id = +b.closest('[data-row]')?.dataset.row, i = s.rows.findIndex((r) => r.id === id);
   if (a === 'add') {
@@ -230,18 +244,29 @@ async function action(a, b) {
 }
 
 // ---------- combining ----------
+// Rows are only read here, never used up: a row that fails, or a Cancel, leaves every row
+// as it was (its reader and bytes), and the dialog stays. The rows' readers pass to the new tab
+// only once it exists.
 async function combine(s) {
   await loading; // rows still reading
+  if (session !== s || s.busy) return;
+  // open documents as their queued edits leave them (as Save waits for the queue), shown as such
+  await ctx.mutate(() => {});
   if (session !== s) return;
+  render();
   const use = s.rows.filter((r) => !r.error && r.count != null);
   const bad = use.find((r) => rangeOf(r).error);
   if (bad) return ctx.toast(`Fix the page range of ${bad.name}: ${rangeOf(bad).error}`, 4200);
   if (!total()) return ctx.toast(s.rows.length ? 'Nothing to combine: no readable pages.' : 'Add files to combine first.');
+  // what was checked and shown: each open document's page count; the build must find the same
+  const shown = new Map(use.filter((r) => r.kind === 'tab').map((r) => [r, r.doc.pages.length]));
   s.busy = true;
+  s.cancelled = false;
   els.progress.hidden = false;
   els.box.classList.add('cb-busy');
-  const staged = []; // the files' readers, for the new tab (destroyed if it never gets them)
-  const parts = []; // per row, in order: pages read from a file, or a tab to copy from
+  const staged = []; // the source records for the new tab (the rows keep their readers until it exists)
+  const parts = []; // per row, in order: pages read from a file, or an open document to copy from
+  let failed = null;
   try {
     const files = use.filter((r) => r.kind === 'file');
     let k = 0;
@@ -250,29 +275,39 @@ async function combine(s) {
         parts.push({ r });
         continue;
       }
-      els.ptext.textContent = `Reading ${esc(r.name)} (file ${++k} of ${files.length})…`;
+      els.ptext.textContent = `Reading ${r.name} (file ${++k} of ${files.length})…`;
       if (ctx.app.combineDelay) await new Promise((res) => setTimeout(res, ctx.app.combineDelay)); // tests: a slow job
-      if (s.cancelled) throw new Error('cancelled');
-      const pages = await ctx.pageOps.pagesFromFile(r.f, null, staged);
-      r.f.bytes = null; // (the pages and their source keep their own reference)
-      r.used = true;
+      if (s.cancelled) return cancelled(s);
+      let pages;
+      try {
+        if (ctx.app.combineFailOn === r.name) throw new Error('Test read failure.'); // tests: a row that fails at Combine
+        pages = await ctx.pageOps.pagesFromFile(r.f, null, staged);
+      } catch (e) {
+        failed = { r, e };
+        break;
+      }
       parts.push({ r, pages });
-      if (s.cancelled) throw new Error('cancelled');
+      if (s.cancelled) return cancelled(s);
+    }
+    if (failed) {
+      failed.r.error = String(failed.e?.message || failed.e).replace(/^(Error: )+/, '') || 'This file could not be read.';
+      render();
+      return ctx.toast(`${failed.r.name} could not be read, so nothing was combined. Remove it and combine again.`, 4200);
     }
     els.ptext.textContent = 'Making the combined document…';
     // one edit slot: open documents are copied as they are now (unsaved edits included), and
     // the tab is added there, like Extract
     const t = await ctx.mutate(() => {
-      if (s.cancelled) return null;
+      if (s.cancelled || session !== s) return null;
+      for (const [r, n] of shown) if (!ctx.app.tabs.some((t) => t.doc === r.doc) || r.doc.pages.length !== n) return { changed: r };
       const nd = new Doc();
       nd.name = 'Combined';
       nd.kind = 'pdf';
       const out = [], seen = new Set(), keys = new Set();
       for (const { r, pages } of parts) {
-        const src = pages || (ctx.app.tabs.some((t) => t.doc === r.doc) ? r.doc.pages : []);
-        for (const i of rangeOf(r).pages || []) {
+        const src = pages || r.doc.pages;
+        for (const i of rangeOf(r).pages) {
           const p = src[i];
-          if (!p) continue;
           // a page of an open document, or one picked twice, goes in as a copy
           const q = !pages || seen.has(p) ? ctx.pageOps.copyPage(p) : p;
           seen.add(p);
@@ -280,37 +315,37 @@ async function combine(s) {
           if (!pages && q.source.key) keys.add(q.source.key);
         }
       }
-      if (!out.length) return null;
       nd.pages = out;
       const tabSources = new Map();
       for (const t of ctx.app.tabs) for (const src of t.doc?.sources || []) if (keys.has(src.key)) tabSources.set(src.key, src);
       nd.sources = [...staged, ...tabSources.values()];
       return ctx.pageOps.addBuiltTab(nd);
     });
-    if (!t) throw new Error(s.cancelled ? 'cancelled' : 'Nothing to combine: the open documents were closed.');
+    if (!t) return cancelled(s);
+    if (t.changed) {
+      render();
+      return ctx.toast(`${t.changed.name} changed while combining; check its row and combine again.`, 4200);
+    }
+    // the new tab owns the rows' readers now
     s.busy = false;
-    for (const r of s.rows) if (!r.used) forget(r);
+    for (const r of s.rows) if (!parts.some((x) => x.r === r && x.pages)) forget(r);
     s.rows = [];
     s.close(null);
     await ctx.pageOps.bringForward(t);
     ctx.toast(`Combined ${plural(t.doc.pages.length)} into a new tab.`);
     return t;
-  } catch (e) {
-    for (const src of staged) src.pdf?.loadingTask?.destroy?.();
-    s.busy = false;
-    if (s.cancelled || e.message === 'cancelled') {
-      for (const r of s.rows) forget(r);
-      s.close?.(null);
-      ctx.toast('Combine cancelled.');
-      return null;
-    }
-    throw e;
   } finally {
-    if (els) {
+    s.busy = false;
+    if (els && session === s) {
       els.progress.hidden = true;
       els.box.classList.remove('cb-busy');
     }
   }
+}
+// a Cancel: nothing made; the rows stay as they were if the dialog is still open
+function cancelled(s) {
+  ctx.toast('Combine cancelled.');
+  return null;
 }
 
 registerFeature({
@@ -328,10 +363,17 @@ registerFeature({
   noDoc: ['combine.open'],
   init(c) {
     ctx = c;
+    // an open document's row shows what it holds now; a closed one's row goes
+    c.on('pages-changed', (d) => session?.rows.some((r) => r.doc === d) && render());
+    c.on('doc-close', (d) => {
+      if (!session?.rows.some((r) => r.doc === d)) return;
+      session.rows = session.rows.filter((r) => r.doc !== d);
+      render();
+    });
     window.__lsCombine = {
       // tests
       session: () => session,
-      rows: () => session?.rows.map((r) => ({ name: r.name, kind: r.kind, count: r.count, range: r.range, error: r.error, rangeError: r.count != null && !r.error ? rangeOf(r).error || null : null })),
+      rows: () => session?.rows.map((r) => ({ name: r.name, kind: r.kind, count: r.kind === 'tab' ? r.doc.pages.length : r.count, range: r.range, error: r.error, rangeError: r.count != null && !r.error ? rangeOf(r).error || null : null })),
       addPaths: (p) => addPaths(p),
       addOpen: () => addOpenDocuments(),
       setRange: (i, v) => ((session.rows[i].range = v), render()),

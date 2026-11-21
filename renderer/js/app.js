@@ -12,6 +12,7 @@ import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './tex
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
+import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
@@ -1189,6 +1190,7 @@ function setPageSel(pages, anchor) {
   if (anchor !== undefined) u.anchor = anchor;
 }
 app.setPageSelection = (pages) => setPageSel(pages, pages.at(-1) || null);
+app.selectedPages = () => (app.doc ? app.doc.pages.filter((p) => uiOf(app.doc).sel.has(p)) : []); // the sidebar's selection itself (none: [])
 function thumbClick(e, p) {
   if (!app.doc?.pages.includes(p)) return;
   const u = uiOf(app.doc);
@@ -1576,8 +1578,14 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
   if (f.kind === 'pdf') {
     const key = 'src' + uid();
     const { pdf, pages } = await pdfPagesFrom(bytes, key, f.pdf);
-    for (const p of pages) p.source.bytes = bytes;
-    sources.push({ key, bytes, pdf, path: f.path });
+    // pages copied into another document (Insert Pages from File, Combine Files) from a
+    // protected file: Save copies them from a decrypted copy, so they keep their links, fields
+    // and rotation (decrypt.js); a protected file opened as a tab keeps its protection
+    let src = bytes;
+    if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
+      src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => (console.debug('kept encrypted:', e), bytes)); // (an unknown handler: flattened at Save, as before)
+    for (const p of pages) p.source.bytes = src;
+    sources.push({ key, bytes: src, pdf, path: f.path });
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);

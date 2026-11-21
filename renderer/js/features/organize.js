@@ -32,17 +32,25 @@ async function open() {
   show(app.doc);
   scroller.focus({ preventScroll: true });
 }
+// per document: where the grid was (scroll, cursor), kept while the view is open and the
+// user switches tabs (weak: it goes with the document)
+const kept = new WeakMap();
 function show(d) {
+  if (doc) kept.set(doc, { top: scroller.scrollTop, anchor, focus, returnTo });
+  const k = kept.get(d);
+  kept.delete(d);
   doc = d;
-  returnTo = app.current;
-  sel = new Set();
-  anchor = focus = null;
+  returnTo = k?.returnTo || app.current;
+  // the tab's own selection (the sidebar's): the grid and the sidebar are one selection
+  sel = new Set(app.selectedPages());
+  anchor = inDoc(k?.anchor) ? k.anchor : ordered()[0] || null;
+  focus = inDoc(k?.focus) ? k.focus : ordered().at(-1) || null;
   dropCells();
   root.hidden = false;
   app.coverPages(true); // the page views leave the render window (view-hidden)
   layout();
   const i = d.pages.indexOf(app.current);
-  scroller.scrollTop = i > 0 ? Math.max(0, rowTop(i) - geo.rowH / 2) : 0;
+  scroller.scrollTop = k ? k.top : i > 0 ? Math.max(0, rowTop(i) - geo.rowH / 2) : 0;
   windowCells();
   updateCount();
 }
@@ -55,6 +63,9 @@ function close(target = null, scroll = true) {
   closeMenu();
   target ||= ordered()[0] || (inDoc(returnTo) ? returnTo : app.current);
   doc = null;
+  // nothing of the document stays here (its pages and, through them, its bytes)
+  sel = new Set();
+  anchor = focus = returnTo = null;
   root.hidden = true;
   dropCells();
   app.coverPages(false); // the views in the render window come back (view-visible)
@@ -252,6 +263,14 @@ function showResult(pages) {
 }
 
 // ---------- actions (each an existing page operation) ----------
+// a gap by the pages on either side of it; where it is now: after the page before it, else in
+// front of the page after it, else at the end
+const gapRef = (g) => ({ prev: doc.pages[g - 1] || null, next: doc.pages[g] || null });
+function place({ prev, next }) {
+  if (inDoc(prev)) return { page: prev, before: false };
+  if (inDoc(next)) return { page: next, before: true };
+  return { page: doc.pages.at(-1), before: false };
+}
 function need() {
   const pages = ordered();
   if (!pages.length) ctx.toast('Select pages first.');
@@ -280,24 +299,25 @@ const act = {
     await ops.movePagesTo(pages.filter(inDoc), before);
     showResult(pages);
   },
-  // a blank page into gap g
-  blank: async (g) => {
+  // a blank page into a gap (gapRef: the pages on either side, so an Undo or another edit
+  // before it runs doesn't send it elsewhere)
+  blank: async (gap) => {
     if (!doc) return;
-    const first = g === 0, ref = first ? doc.pages[0] : doc.pages[Math.min(g, doc.pages.length) - 1];
-    const p = await ops.insertBlank(ref, first);
+    const { page, before } = place(gap);
+    const p = await ops.insertBlank(page, before);
     if (p) showResult([p]);
   },
-  // pages from files (picked, or `paths`) into gap g, in the order given
-  files: async (g, paths = null) => {
+  // pages from files (picked, or `paths`) into a gap, in the order given
+  files: async (gap, paths = null) => {
     if (!doc) return;
-    const first = g === 0, ref = first ? doc.pages[0] : doc.pages[Math.min(g, doc.pages.length) - 1];
-    const added = await ops.addPagesFromFile(ref, { before: first, paths });
+    const { page, before } = place(gap);
+    const added = await ops.addPagesFromFile(page, { before, paths });
     if (added?.length) showResult(added);
   },
   // the strip's inserts: after the last selected page, or at the end
   afterSel: () => {
     const last = ordered().at(-1);
-    return last ? doc.pages.indexOf(last) + 1 : doc.pages.length;
+    return gapRef(last ? doc.pages.indexOf(last) + 1 : doc.pages.length);
   },
 };
 
@@ -337,6 +357,7 @@ function pageMenu(e, p) {
   ]);
 }
 function gapMenu(x, y, g) {
+  g = gapRef(g);
   menu(x, y, [
     ['Blank Page', () => act.blank(g)],
     ['Pages from File…', () => act.files(g)],
@@ -473,7 +494,7 @@ function onDrop(e) {
   marker.hidden = true;
   const { x, y } = gridPoint(e);
   const paths = [...e.dataTransfer.files].map((f) => ctx.host.pathForFile(f)).filter(Boolean);
-  if (paths.length) ctx.guard(() => act.files(gapAt(x, y), paths))();
+  if (paths.length) ctx.guard(() => act.files(gapRef(gapAt(x, y)), paths))();
 }
 
 // ---------- build ----------
@@ -613,8 +634,9 @@ registerFeature({
     over('deletePage', () => act.delete());
     over('rotatePage', () => act.rotate(90));
     over('rotatePageLeft', () => act.rotate(270));
-    over('blankPage', () => act.blank(act.afterSel()));
-    over('addPages', () => act.files(act.afterSel()));
+    // (the Page menu's inserts need a selection here; the strip's append without one)
+    over('blankPage', () => need().length && act.blank(act.afterSel()));
+    over('addPages', () => need().length && act.files(act.afterSel()));
     over('extractPages', () => act.extract());
     // Undo / Redo (keys or the native menu) during a move drag only end it
     for (const name of ['undo', 'redo']) {
@@ -623,6 +645,10 @@ registerFeature({
     }
     c.on('pages-changed', (d) => {
       if (d !== doc) return;
+      // the page order changed: an open gap or page menu, the "+" and a move drag were for the old one
+      closeMenu();
+      plus.hidden = true;
+      endDrag();
       const live = ordered();
       if (live.length !== sel.size) setSel(live, inDoc(anchor) ? anchor : null, inDoc(focus) ? focus : null);
       layout();
@@ -644,6 +670,7 @@ registerFeature({
       sel: () => ordered().map((p) => doc.pages.indexOf(p)),
       geo: () => geo, cells: () => cells.size, held: () => [...cells.values()].filter((x) => x.canvas.width > 1).length,
       painted: () => [...cells.values()].filter((x) => x.sig).map((x) => x.i),
+      gapRef: (g) => gapRef(g), refs: () => ({ sel: sel.size, anchor: !!anchor, focus: !!focus, returnTo: !!returnTo, doc: !!doc }),
       quiet: () => !renders && !nextCell(), sync: () => windowCells(), scroller: () => scroller, gapPos, setAcross,
       // client points: the middle of page i's thumbnail (scrolled into view), the middle of gap g
       cellPoint: (i) => {
