@@ -589,9 +589,12 @@ export function linesBox(lines) {
 // by its own pixels, or a placed image over it)? Retyping the line would
 // bring that word back. Words are placed evenly along each run (close enough
 // to tell which words a patch took).
+// Two tests, either refuses: each glyph's own ink (where the content stream
+// puts it), and, as a backstop that needs no glyph positions at all, each
+// connected group of ink in the line's box (see readInk).
 export function erasedPart(page, ln) {
   if (!ln._ink) return false; // (read with the model: textModelFor)
-  return ln._ink.some((g) => wordErased(page, g.box, g.ink));
+  return ln._ink.some((g) => wordErased(page, g.box, g.ink)) || (ln._groups || []).some((g) => wordErased(page, g.box, g.ink));
 }
 
 // The one rule for "the user erased this text" (the export branch removes
@@ -630,6 +633,53 @@ export function wordErased(page, box, ink) {
   return gone / (ink.length / 2) >= 0.6;
 }
 
+// A box's background: its most common brightness (the median: paper under
+// dark text, the fill under light text).
+const background = (lum) => [...lum].sort((p, q) => p - q)[lum.length >> 1] ?? 255;
+
+// The connected groups of ink (8-connected pixels differing from the
+// background by 60) in a line's box grown by 0.3 of its size, from the page as
+// the PDF draws it at 2 px a unit. Not text, so left out: a group reaching
+// more than 0.3 of the size past the line's box (a rule, a border, a glyph of
+// the next line), one wider than 2 sizes or taller than 1.6 sizes (no glyph is
+// that big), and one under 6 pixels (noise).
+function inkGroups(g, W, H, s, ln) {
+  const b = pageBox(ln), m = 0.3 * ln.size, big = 0.6 * ln.size; // (the box is searched a little wider than allowed)
+  const X0 = Math.max(0, Math.floor((b.x - m - big) * s)), X1 = Math.min(W, Math.ceil((b.x + b.w + m + big) * s));
+  const Y0 = Math.max(0, Math.floor((b.y - m - big) * s)), Y1 = Math.min(H, Math.ceil((b.y + b.h + m + big) * s));
+  if (X1 <= X0 || Y1 <= Y0) return [];
+  const w = X1 - X0, h = Y1 - Y0, d = g.getImageData(X0, Y0, w, h).data, lum = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const bg = background(lum), seen = new Uint8Array(w * h), out = [];
+  const lim = { x0: b.x - m, x1: b.x + b.w + m, y0: b.y - m, y1: b.y + b.h + m };
+  for (let start = 0; start < w * h; start++) {
+    if (seen[start] || Math.abs(lum[start] - bg) < 60) continue;
+    const stack = [start], pix = [];
+    seen[start] = 1;
+    let gx0 = Infinity, gx1 = -Infinity, gy0 = Infinity, gy1 = -Infinity;
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i / w) | 0;
+      pix.push(i);
+      gx0 = Math.min(gx0, x); gx1 = Math.max(gx1, x); gy0 = Math.min(gy0, y); gy1 = Math.max(gy1, y);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy, j = ny * w + nx;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[j] || Math.abs(lum[j] - bg) < 60) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+    const ux0 = (X0 + gx0) / s, ux1 = (X0 + gx1 + 1) / s, uy0 = (Y0 + gy0) / s, uy1 = (Y0 + gy1 + 1) / s;
+    if (pix.length < 6 || ux1 - ux0 > 2 * ln.size || uy1 - uy0 > 1.6 * ln.size) continue;
+    if (ux0 < lim.x0 || ux1 > lim.x1 || uy0 < lim.y0 || uy1 > lim.y1) continue;
+    // (it must touch the line's own box: the middle of the line's band)
+    if (ux1 < b.x || ux0 > b.x + b.w || uy1 < b.y || uy0 > b.y + b.h) continue;
+    const ink = new Float32Array(pix.length * 2);
+    pix.forEach((i, k) => ((ink[2 * k] = (X0 + (i % w) + 0.5) / s), (ink[2 * k + 1] = (Y0 + ((i / w) | 0) + 0.5) / s)));
+    out.push({ box: { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 }, ink });
+  }
+  return out;
+}
+
 // Each glyph's box and original ink (the page as the PDF draws it, at 2 px a
 // unit), kept on its line for wordErased. A PDF's own glyphs come with their
 // real quads from the content stream (the text matrix and each glyph's
@@ -647,7 +697,7 @@ async function readInk(page, lines) {
     if (X1 <= X0 || Y1 <= Y0) return [];
     const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0, lum = [];
     for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    const paper = [...lum].sort((p, q2) => q2 - p)[Math.floor(lum.length * 0.1)] ?? 255;
+    const paper = background(lum);
     const inside = (x, y) => q.every((p, i) => {
       const n = q[(i + 1) % q.length];
       return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) >= 0;
@@ -658,7 +708,7 @@ async function readInk(page, lines) {
     const ink = [];
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
       const ux = (x + 0.5) / s, uy = (y + 0.5) / s;
-      if (lum[(y - Y0) * rw + (x - X0)] <= paper - 60 && inside(ux, uy)) ink.push(ux, uy);
+      if (Math.abs(lum[(y - Y0) * rw + (x - X0)] - paper) >= 60 && inside(ux, uy)) ink.push(ux, uy);
     }
     return ink;
   };
@@ -693,6 +743,7 @@ async function readInk(page, lines) {
       });
     }
   }
+  for (const ln of todo) ln._groups = inkGroups(g, W, H, s, ln);
   for (const ln of todo.filter((l) => l.source !== 'vector')) {
     const out = [], ch = [...ln.text], n = ch.length || 1;
     ch.forEach((cc, k) => {
