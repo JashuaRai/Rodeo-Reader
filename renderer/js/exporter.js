@@ -337,7 +337,11 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
       const u0 = x + (pen / 1000) * fs * th;
       pen -= part;
       if (!v.glyph[k]) {
-        if (Math.abs(part) > 250) flush(); // (a wide gap in a TJ array: a new word)
+        // (a gap in a TJ array: a new word, by ocrpage.js ownWords' rule, so the
+        // flattened carry and the kept layer's pairing see the same words: 0.1 of the
+        // text height ahead, or 0.3 back; post/kept-layer)
+        const gap = (-part / 1000) * th, hh = (b.geo.asc ?? 0.8) - (b.geo.desc ?? -0.2);
+        if (gap >= 0.1 * hh || gap < -0.3 * hh) flush();
         return;
       }
       const g = els[k], visible = vis[j];
