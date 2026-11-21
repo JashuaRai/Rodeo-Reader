@@ -1,6 +1,7 @@
 // Header & Footer on a 961-page document: applying a set takes under 1 s,
-// renders no page that isn't on screen, and is one undo step. Removing it
-// too. (Synthetic: built here with pdf-lib.)
+// renders no page that isn't on screen, and is one undo step (undo takes the
+// set away). Remove Page Numbers on a big packet is p203. (Synthetic: built
+// here with pdf-lib.)
 import { writeFileSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TMP } from '../tmp.mjs';

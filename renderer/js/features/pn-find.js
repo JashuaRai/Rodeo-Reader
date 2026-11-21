@@ -38,7 +38,10 @@ function romanValue(s) {
 // "Page 3", "Pg. 3 of 12", "P.3/12", "page: 3": the only form that can be sure
 const PAGE_WORD = String.raw`(?:page|pg\.?|p\.)\s*:?\s*`;
 const PAGE_RE = new RegExp(String.raw`^${PAGE_WORD}(\d{1,5})(?:\s*(?:of|\/)\s*(\d{1,5}))?$`, 'i');
-const PAGE_IN = new RegExp(String.raw`(?<![A-Za-z0-9])${PAGE_WORD}\d{1,5}(?:\s*(?:of|\/)\s*\d{1,5})?(?![\d\/])`, 'gi');
+// inside a longer line only where it stands apart (a footer field, not prose
+// like "see page 3 of the report"): at the start or end, or set off by a wide
+// gap (2+ spaces) or a separator
+const PAGE_IN = new RegExp(String.raw`(?<=^\s*|\s{2}|[|•·:;,]\s*|\s[-–—]\s+)${PAGE_WORD}\d{1,5}(?:\s*(?:of|\/)\s*\d{1,5})?(?=\s*\.?\s*$|\s{2}|\s*[|•·;,]|\s+[-–—]\s)`, 'gi');
 const fixOcr = (t) => t.replace(/\b[\dOolI|]+\b/g, (w) => (/\d/.test(w) ? w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1') : w));
 
 // What a margin string says: { fam, kind, value, of }. kind 'page' (the page
@@ -124,7 +127,7 @@ async function quickLines(page) {
       cur = { text: '', x: it.x, w: 0, base: it.base, size: it.size, words: [] };
       out.lines.push(cur);
     }
-    const sep = cur.text && gap > 0.12 * it.size && !/\s$/.test(cur.text) && !/^\s/.test(it.str) ? ' ' : '';
+    const sep = cur.text && gap > 0.12 * it.size && !/\s$/.test(cur.text) && !/^\s/.test(it.str) ? (gap > 0.6 * it.size ? '  ' : ' ') : '';
     // each character's x (approximate), for word boxes
     const total = measure(it.str, HELV) || 1;
     const start = cur.text.length + sep.length;
@@ -362,8 +365,8 @@ export function glyphSegments(page, glyphs, { all = false } = {}) {
         cur = { text: '', chars: [], glyphs: [] };
         segs.push(cur);
       } else if (gap > 0.15 * size && !/\s$/.test(cur.text) && !g.space && !/^\s/.test(g.ch)) {
-        cur.text += ' ';
-        cur.chars.push(null);
+        // a wide gap (a field separator) reads as two spaces
+        for (let n = gap > 0.6 * size ? 2 : 1; n > 0; n--) (cur.text += ' '), cur.chars.push(null);
       }
       cur.glyphs.push(g);
       const ch = g.space && !g.ch ? ' ' : g.ch;
