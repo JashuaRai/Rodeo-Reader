@@ -186,3 +186,5 @@ input, select, textarea { font: inherit; }
 .swatches { display: flex; gap: 6px; }
 .swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; }
 .swatch.on { border-color: var(--accent); }
+/* a provisional drag waiting for the edit queue: wait wins over page and handle cursors */
+#viewport.waiting, #viewport.waiting * { cursor: wait !important; }

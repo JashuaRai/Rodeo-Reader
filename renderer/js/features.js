@@ -188,7 +188,13 @@ export const dialogOpen = () => !!openDialog;
 const canFocus = (x) => !x.matches(':disabled') && !x.closest('[inert]') && x.checkVisibility({ visibilityProperty: true })
   && (x.tabIndex >= 0 || (x.isContentEditable && !x.parentElement?.isContentEditable && !x.hasAttribute('tabindex')));
 function focusEnd(bg, last) {
-  const all = [...bg.querySelectorAll('*')].filter((x) => !x.dataset.sentinel && canFocus(x));
+  // a radio group is one stop, like the browser's: its checked button, else its first
+  const inGroup = (x) => x.type === 'radio' && x.name && [...bg.querySelectorAll('input[type=radio]')].filter((r) => r.name === x.name && r.form === x.form);
+  const radioStop = (x) => {
+    const g = inGroup(x);
+    return !g || x === (g.find((r) => r.checked) || g[0]);
+  };
+  const all = [...bg.querySelectorAll('*')].filter((x) => !x.dataset.sentinel && canFocus(x) && radioStop(x));
   const key = (x) => (x.tabIndex > 0 ? x.tabIndex : Infinity);
   const order = all.map((x, i) => [x, i]).sort((a, b) => key(a[0]) - key(b[0]) || a[1] - b[1]).map(([x]) => x);
   for (const x of last ? order.reverse() : order) {
