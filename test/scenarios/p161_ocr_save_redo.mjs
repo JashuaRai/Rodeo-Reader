@@ -84,13 +84,13 @@ export default async ({ launch }) => {
   console.log(`page 5 (excess Q + translation): ${job.words[4].length} words in place, worst x error ${worst.toFixed(2)} pt`);
   if (t.errors().length) throw new Error(t.errors().join('\n'));
 
-  // flattened Redo: only the new result (no stale source words anywhere)
+  // flattened Redo
   const flat = `${TMP}p161_flat.pdf`;
   await t.save(flat, true);
-  for (const p of [1, 2, 4]) {
-    const fw = words(flat, p);
-    if (fw.some((w) => /^STALE|^DEEP/.test(w.text))) throw new Error(`flattened page ${p}: stale words carried over`);
-  }
+  // (page 1's old layer was replaced: none of it; pages 2 and 4 kept theirs, so their
+  // flattened text has every source word that shows, the old layer's included)
+  if (words(flat, 1).some((w) => /^STALE/.test(w.text))) throw new Error('flattened page 1: the replaced layer carried over');
+  if (!words(flat, 2).some((w) => w.text === 'STALEONE') || !words(flat, 4).some((w) => w.text === 'DEEPONE')) throw new Error('flattened: a kept old layer was not carried');
   // ...but the page's visible text, still visible, comes over (Redo replaces the old
   // invisible layer, not the page's real text)
   if (!words(flat, 2).some((w) => w.text === 'VISIBLEWORD') || !words(flat, 3).some((w) => /MOVEME/.test(w.text))) throw new Error('flattened Redo lost the visible text');
