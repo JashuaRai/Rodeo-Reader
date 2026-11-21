@@ -103,7 +103,7 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
 
 ### Accelerators
 
-`renderer/js/accel.js` (`parseAccel`, `comboOf`) is the one parser for both sides:
+`renderer/js/accel.mjs` (`parseAccel`, `comboOf`) is the one parser for both sides:
 `main.js` requires it and the renderer imports it.
 
 - Tokens are joined by `+`; spaces around them don't matter (`' CmdOrCtrl + K '` is
@@ -154,8 +154,11 @@ the save-warning note and the signature dialog. There is one dialog at a time, a
 one resolves the one on screen as cancelled (null), so the command that was waiting on it
 finishes. Focus moves into the dialog (its first visible, enabled field, else the primary
 button) and goes back to where it was when the dialog closes. Escape cancels. Enter and
-Escape that end an IME composition don't close it. A feature dialog built by hand should
-use `ctx.modal`, never write into `#modal-root` itself.
+Escape that end an IME composition don't close it.
+While a dialog is open it owns the keyboard: Escape closes it wherever focus is (drawing
+on the signature pad leaves focus on the page), and no key reaches the app's shortcuts.
+When nothing in the dialog can take focus, the dialog itself does. A feature dialog built
+by hand should use `ctx.modal`, never write into `#modal-root` itself.
 
 An edit looks like this:
 
@@ -178,7 +181,7 @@ await ctx.mutate(() => {
 | `page-current` | page | the current page changed (scrolling, Go to Page, tab switch) |
 | `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt) |
 | `history` | none | a checkpoint was taken (`history.push()`, **before** the edit changes anything), or an undo, redo or rollback (`revertLast`) restored a checkpoint (**after** the restore) |
-| `page-edited` | page, doc | a page's `objects` or `layers` changed, once the operation that changed it is over, with the page in its final state (details below) |
+| `page-edited` | page, doc | this page's `objects` or `layers` changed since you were last told: look at the page now (details below) |
 | `saved` | doc, path | the checkpoint frozen for the write is on disk at `path` |
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px) |
 | `zoom` | zoom | the zoom changed (setting the same zoom again fires nothing; a tab switch fires it) |
@@ -191,43 +194,46 @@ break another. Check `t.errors()` in your scenario to catch them.
 edit, a listener that reads the page on `history` sees the old content. To keep something
 in step with page content (a search index, OCR state), listen to `page-edited`.
 
-When `page-edited` fires:
+What `page-edited` promises:
 
-- Changes are collected from the `Page.objects` / `Page.layers` setters (`model.js`).
-  Those arrays are replaced on every change, never mutated in place, so nothing is missed.
-- They are reported once the operation is over. That means no `guard`, `mutate`, `busy`
-  or `withTabLock` call is running (every command, pointer handler and edit runs inside
-  one), no drag is in progress, and the text editor is closed. A change made outside all
-  of those (an arrow-key nudge) is reported a microtask later. So an erase that bakes
-  objects and then awaits its fill patch is one event with the patch in place. A lasso
-  move (lift during the drag, drop at the end) is one event at the dropped position.
-- Each report covers every changed page in an open tab once, in its state at that moment
-  (`doc` is that tab's document). A page is skipped when its content is the same as the
-  last state reported for it, or as before its first change. So an edit that is undone
-  before the operation ends (undo pressed mid-drag, erase then undo at once) reports
-  nothing.
-- Pages that left the document before the report are skipped. A page that comes back
-  (undo of a delete) arrives with `pages-changed`.
-- A listener's own edits go into the next report. A page whose turn in the current report
-  comes after a listener changed it is reported once, already in the changed state, and
-  not again.
-- Ceiling: while any operation runs, reports wait. A feature doing long background work
-  should not hold `busy` or `withTabLock` for the whole job, or other pages' reports wait
-  with it.
+- It means "this page's `objects` or `layers` changed since the last time you were told;
+  look at the page now". The changes come from the `Page.objects` / `Page.layers` setters
+  (`model.js`). Those arrays are replaced on every change, never mutated in place, so
+  nothing is missed.
+- It fires one microtask after a change, once per changed page per flush, for pages in an
+  open tab (`doc` is that tab's document). A page is skipped when its `layers` and
+  `objects` arrays are the same ones last reported for it (or, before its first report,
+  the ones it had before it changed). No two events in a row for a page show the same
+  state.
+- **Intermediate states are possible.** Nothing waits for an operation to finish. An
+  erase that bakes objects and then awaits its fill patch can give one event for the
+  baked page and another once the patch is in. A lasso move gives one when the piece is
+  lifted (while the mouse is still down) and one at the drop.
+- **The last event is the final state.** After the last change to a page another event
+  always follows within a microtask, so the last event a listener got for a page matches
+  what the page holds. No open editor, drag, dialog, `busy` or pending command can hold
+  it back.
+- Listeners must be idempotent (the same page can come several times during one user
+  action) and should debounce expensive work (search re-indexing, OCR) themselves.
+- A listener that edits pages during a flush: those changes are reported in the next
+  flush, a microtask later. A page whose turn in the current flush comes after the change
+  is reported once, already changed, and not again with the same state. Nothing is lost.
+- Pages that left the document before the flush are skipped. A page that comes back (undo
+  of a delete) arrives with `pages-changed`.
+- The bookkeeping is a WeakMap keyed by page, so it never keeps a page or document alive.
 
-Text:
+Text, under this contract:
 
+- New text: the click adds an empty text object while the editor opens (one event). The
+  commit replaces it with the typed text (one event).
 - Editing an existing text object: opening the editor takes a checkpoint (`history`) and
-  changes nothing. The commit (`commitText`) gives one `page-edited` with the new text.
-- New text: the click adds an empty object while the editor is open. The commit gives one
-  `page-edited` with the typed text.
+  changes no page arrays, so no event. The commit (`commitText`) gives one event with the
+  new text. Cancelling rolls the checkpoint back (`history` again) and the page never
+  changed, so no event.
 - The PDF's own (embedded) text: opening it covers the original with patches and adds an
-  editable copy while the editor is open. Cancelling rolls that back, so `history` fires
-  twice (open, rollback) and there is **no** `page-edited`, because the page ends as it
-  was. A search index never sees the text disappear and come back. Committing gives one
-  `page-edited`.
-- A cancelled or unchanged edit rolls the checkpoint back: `history` fires again and
-  nothing is reported.
+  editable copy, so one event (the page now shows the copy over a patch). Cancelling puts
+  the original arrays back, so one more event. The page is as it was, but a listener sees
+  the open state and then the restored one. Committing gives one event with the new text.
 - Undo and redo: `history` first, then `page-edited` for each page whose content changed.
   Adding, removing or moving pages is `pages-changed`, not `page-edited`.
 
@@ -283,6 +289,15 @@ file is being written keeps the tab dirty.
 that report changes, with the arrays kept in a private store), so `{ ...page }`,
 `Object.assign` and `structuredClone` give plain objects with `layers` and `objects` as
 before. Replace the arrays, never push into them.
+
+## Drags
+
+A drag in progress is `app.drag` (pointer down to pointer up); the viewport captures the
+pointer while it lasts. Escape, `pointercancel`, window blur, a lost pointer capture and
+the dragged page leaving its document all end it through `cancelDrag(true)`, which also
+puts the document back as it was before the drag (a lifted selection is rolled back if
+nothing was checkpointed after the lift). Undo and redo during a drag only drop it; the
+undo does the rest.
 
 ## Main-process modules
 
