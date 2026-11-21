@@ -992,7 +992,8 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
   // (a straight run of ink through the whole box, a row or a column, that
   // goes on past it on both sides by half the box's height, the page's edge
   // counting as going on, is a rule or a table line: not this glyph's ink,
-  // however small the glyph; what is left is its own, maybe nothing)
+  // however small the glyph; what is left is its own, maybe nothing, with
+  // the rule's rows and columns)
   if (ink.length) {
     const c0 = typeof paper === 'function' ? null : paper;
     const e = area.edges || {};
@@ -1018,7 +1019,7 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
       if (all) cols.add(x);
     }
     const kept = rows.size || cols.size ? ink.filter((p) => !rows.has((p / W) | 0) && !cols.has(p % W)) : ink;
-    kept.inBox = box;
+    Object.assign(kept, { inBox: box, rows, cols });
     if (kept.length || rows.size || cols.size) return kept;
   }
   box.box = true;
@@ -1324,9 +1325,8 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
         // the page's look; plain paper, or anything unclear: the plain rule)
         const ex = o.paper.expected;
         const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
-        // (very little ink of its own, a rule taken out: undecided, it goes
-        // as the nearest decided glyph of its word does)
-            if (!Mx.box && Mx.length < 12) return 'small';
+        // (little or no ink of its own in its box: a mark, judged by the ink it has)
+        if (Mx.box || Mx.length < 12) return markGone(area, me, nearestIs(me), ex || null);
         if (inkGone(area, Mx, GONE_OCR, null, { expected: ex })) return true;
         if (ex || !(o.paper.d >= 0.03)) return false;
         return looksLikePaper(area, Mx.inBox || Mx, o.paper);
@@ -1334,15 +1334,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
       const m = o.pm[j]?.m;
       return m?.length ? inkGone(area, m, GONE_PRINTED, o.pm[j].strong) : null; // (paints nothing: a space)
     });
-    // a glyph with very little ink as the nearest decided one; glyphs that
-    // paint nothing go when the inked glyphs on both sides do
-    for (let j = 0; j < gone.length; j++) if (gone[j] === 'small') {
-      let pick = null;
-      for (let d = 1; d < gone.length && pick === null; d++) {
-        for (const k of [j - d, j + d]) if (typeof gone[k] === 'boolean') { pick = gone[k]; break; }
-      }
-      gone[j] = pick ?? false;
-    }
+    // glyphs that paint nothing go when the inked glyphs on both sides do
     const v = gone.map((x, j) => {
       if (x !== null) return x;
       let l = j - 1, r = j + 1;
@@ -1354,6 +1346,62 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
     else if (v.some(Boolean)) out.set(o.b, { keep: v.map((x) => !x) });
   }
   return out;
+}
+
+// A small recognized mark (punctuation; a glyph whose box holds little or no
+// ink once rules are taken out) by the ink it actually has: the connected
+// groups of ink (rules taken out, other glyphs' pixels not counted) in its
+// box `me` grown sideways and down by about 0.3 em (recognized boxes are
+// approximate, and a comma hangs below its box) that touch the box itself
+// or meet it through a rule taken out (not the edge of a tinted box below
+// it, say). Gone when GONE_OCR of that ink is in K; with no such ink, when
+// GONE_OCR of its box is.
+function markGone(area, me, owned, paper) {
+  const { W, K } = area;
+  const [p0, p1, p2, p3] = me.q;
+  const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const u = [(p1[0] - p0[0]) / dist(p0, p1), (p1[1] - p0[1]) / dist(p0, p1)], v = [(p3[0] - p0[0]) / dist(p0, p3), (p3[1] - p0[1]) / dist(p0, p3)];
+  const a = 0.4 * dist(p0, p3); // (the box reaches the ascent, ~0.75 em)
+  const mv = (p, su, sv) => [p[0] + a * (su * u[0] + sv * v[0]), p[1] + a * (su * u[1] + sv * v[1])];
+  const q = [mv(p0, -1, -1), mv(p1, 1, -1), mv(p2, 1, 0), mv(p3, -1, 0)];
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+  const ink = scanInk(area, [Math.floor(Math.min(...xs)), Math.ceil(Math.max(...xs)), Math.floor(Math.min(...ys)), Math.ceil(Math.max(...ys))], q, owned, paper);
+  const inBox = (p) => inQuad(me.q, (p % W) + 0.5, Math.floor(p / W) + 0.5);
+  let M = [];
+  if (!ink.box && ink.length) {
+    const left = new Set(ink), groups = [];
+    for (const p of ink) {
+      if (!left.delete(p)) continue;
+      const g = [p];
+      for (let k = 0; k < g.length; k++) {
+        const x = g[k] % W;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const n = g[k] + dy * W + dx;
+          if (x + dx >= 0 && x + dx < W && left.delete(n)) g.push(n);
+        }
+      }
+      groups.push(g);
+    }
+    // (touching it, or meeting it through the rule taken out: a comma whose
+    // head is all on the rule)
+    const rule = (n) => ink.rows?.has(Math.floor(n / W)) || ink.cols?.has(n % W);
+    const meets = (p) => {
+      if (inBox(p)) return true;
+      const x = p % W;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const n = p + dy * W + dx;
+        if (x + dx >= 0 && x + dx < W && n >= 0 && n < W * area.H && rule(n) && inBox(n)) return true;
+      }
+      return false;
+    };
+    M = groups.filter((g) => g.some(meets)).flat();
+  }
+  if (!M.length) {
+    for (let y = Math.max(0, me.r[2]); y < Math.min(area.H, me.r[3]); y++) for (let x = Math.max(0, me.r[0]); x < Math.min(W, me.r[1]); x++) if (inBox(y * W + x)) M.push(y * W + x);
+  }
+  let n = 0;
+  for (const p of M) if (K[p]) n++;
+  return M.length > 0 && n >= GONE_OCR * M.length;
 }
 
 // Page-unit boxes of the glyphs of text op `b`, through the op's text space:
