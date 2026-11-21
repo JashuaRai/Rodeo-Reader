@@ -12,6 +12,14 @@ export default async ({ launch }) => {
   const file = await makeBig(TMP + 'search_big_600_v2.pdf');
   const t = await launch(file, { timeout: 120000 });
   const state = () => t.eval(() => window.__ls.search.state());
+  // retained heap, precise, after a full GC
+  const cdp = await t.win.context().newCDPSession(t.win);
+  const heap = async () => {
+    for (let i = 0; i < 2; i++) await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize;
+  };
+  await t.idle(500);
+  const heap0 = await heap();
 
   // one fresh build: from page 301, type 'needle', time to the match there,
   // the event-loop lag while it builds, and the time to the full index
@@ -153,6 +161,22 @@ export default async ({ launch }) => {
   assert(paints.px[3] > 40, 'the dense page is not painted');
   assert(paints.n === 2400, 'dense page count ' + paints.n);
   assert(paints.ms[5] < BUDGET.paintMs, 'painting 2,400 matches took ' + paints.ms[5]);
+
+  // caches stay bounded: scroll through every page with 13,000 matches highlighted
+  await t.win.fill('#find-q', 'lorem');
+  await t.win.waitForFunction(() => window.__ls.search.state().query === 'lorem' && window.__ls.search.state().last.done, null, { timeout: 20000 });
+  let most = 0;
+  for (let p = 0; p < 600; p += 15) {
+    await t.eval((p) => window.__ls.features.scrollToPage(window.__ls.doc.pages[p], false), p);
+    await t.win.waitForTimeout(60);
+    most = Math.max(most, (await t.eval(() => window.__ls.search.held())).paths);
+  }
+  await t.idle(500);
+  const heap1 = await heap();
+  const held = await t.eval(() => window.__ls.search.held());
+  console.log('memory: heap growth with Find used', ((heap1 - heap0) / 2 ** 20).toFixed(1), 'MB (index estimate', (await t.eval(() => window.__ls.search.bytes()) / 2 ** 20).toFixed(1), 'MB); painted pages cached at most', most, 'now', held.paths);
+  assert(heap1 - heap0 < BUDGET.bytes, 'heap grew ' + ((heap1 - heap0) / 2 ** 20).toFixed(1) + ' MB');
+  assert(most <= 12, 'painted-page cache not bounded: ' + most);
 
   const errs = t.errors();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
