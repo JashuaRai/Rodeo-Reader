@@ -4,120 +4,24 @@
 // text tool reads them (textmodel.js ocrLines), search listens to `ocr-page`, and
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
-import { Page, uid } from '../model.js';
+import { uid } from '../model.js';
 import { rasterInfo, drawLayers, renderComposite } from '../render.js';
 import { renderRegion, textContent, baseViewport } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook } from '../exporter.js';
 import { writeOcrLayer } from '../ocrlayer.js';
-
-// ---------- page.ocr ----------
-// The stored result plus the page's layers when its pixels were read. `page.ocr`
-// is that result minus the words under layers added since (lasso, erase, heal,
-// text edits), computed from page.layers, so undo/redo (which restore
-// page.layers) bring the words back, and tab switches keep them (it's the page).
-// It's an own property (page._ocr), so Save's frozen page copies (app.js
-// frozenDoc, Object.assign) carry it, with their own layers.
-// page._ocr = { raw, base: Set(layer), existing: [text boxes already in the file], view, viewLayers }
-const store = { get: (p) => p._ocr, has: (p) => !!p._ocr, set: (p, r) => (p._ocr = r) };
-Object.defineProperty(Page.prototype, 'ocr', {
-  configurable: true,
-  get() {
-    return this._ocr && viewOf(this, this._ocr);
-  },
-  set(v) {
-    this._ocr = v ? { raw: v, base: new Set(this.layers), existing: [] } : undefined;
-  },
-});
-export const ocrInfo = (page) => page._ocr;
-
-function viewOf(page, r) {
-  if (r.viewLayers !== page.layers) {
-    const fresh = page.layers.filter((l) => !r.base.has(l));
-    r.view = fresh.length ? dropUnder(r.raw, fresh) : r.raw;
-    r.viewLayers = page.layers;
-  }
-  return r.view;
-}
-
-// a small alpha map of a layer (cached per canvas; layer canvases are never redrawn)
-const alphaMaps = new WeakMap();
-function alphaOf(l) {
-  let a = alphaMaps.get(l.canvas);
-  if (!a) {
-    const k = Math.min(1, 512 / Math.max(l.canvas.width, l.canvas.height));
-    const w = Math.max(1, Math.round(l.canvas.width * k)), h = Math.max(1, Math.round(l.canvas.height * k));
-    const c = makeCanvas(w, h);
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(l.canvas, 0, 0, w, h);
-    const d = g.getImageData(0, 0, w, h).data;
-    a = { w, h, d };
-    alphaMaps.set(l.canvas, a);
-  }
-  return a;
-}
-// is (x, y) under opaque pixels of layer l?
-function opaqueAt(l, x, y) {
-  if (x < l.x || y < l.y || x >= l.x + l.w || y >= l.y + l.h) return false;
-  const a = alphaOf(l);
-  const px = Math.min(a.w - 1, Math.floor(((x - l.x) / l.w) * a.w)), py = Math.min(a.h - 1, Math.floor(((y - l.y) / l.h) * a.h));
-  return a.d[(py * a.w + px) * 4 + 3] > 128;
-}
-// a word goes when at least half of a 4x3 grid inside its box is under a new layer
-// (the exporter's rule for original text: what the patches hide is gone)
-function covered(wd, layers) {
-  const near = layers.filter((l) => l.x < wd.x + wd.w && wd.x < l.x + l.w && l.y < wd.y + wd.h && wd.y < l.y + l.h);
-  if (!near.length) return false;
-  let n = 0;
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
-    const x = wd.x + wd.w * (0.125 + i * 0.25), y = wd.y + wd.h * (0.2 + j * 0.3);
-    if (near.some((l) => opaqueAt(l, x, y))) n++;
-  }
-  return n >= 6;
-}
-function dropUnder(raw, layers) {
-  let changed = false;
-  const lines = [];
-  for (const ln of raw.lines) {
-    const words = ln.words.filter((w) => !covered(w, layers));
-    if (words.length === ln.words.length) {
-      lines.push(ln);
-      continue;
-    }
-    changed = true;
-    if (words.length) lines.push(shrink(ln, words));
-  }
-  return changed ? { ...raw, lines } : raw;
-}
-// the line cut down to `words`: its quad keeps its angle, spanning only them
-function shrink(ln, words) {
-  const q = ln.quad;
-  const ux = q[2] - q[0], uy = q[3] - q[1], len = Math.hypot(ux, uy) || 1;
-  const along = (x, y) => ((x - q[0]) * ux + (y - q[1]) * uy) / len;
-  let t0 = Infinity, t1 = -Infinity;
-  for (const w of words) for (const [x, y] of [[w.x, w.y], [w.x + w.w, w.y], [w.x, w.y + w.h], [w.x + w.w, w.y + w.h]]) {
-    const t = along(x, y);
-    t0 = Math.min(t0, t);
-    t1 = Math.max(t1, t);
-  }
-  t0 = Math.max(0, t0);
-  t1 = Math.min(len, t1);
-  const ex = ux / len, ey = uy / len, dx = q[6] - q[0], dy = q[7] - q[1];
-  const tl = [q[0] + ex * t0, q[1] + ey * t0], tr = [q[0] + ex * t1, q[1] + ey * t1];
-  const quad = [...tl, ...tr, tr[0] + dx, tr[1] + dy, tl[0] + dx, tl[1] + dy];
-  const xs = [quad[0], quad[2], quad[4], quad[6]], ys = [quad[1], quad[3], quad[5], quad[7]];
-  const x = Math.min(...xs), y = Math.min(...ys);
-  return { text: words.map((w) => w.text).join(' '), x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y, quad, words };
-}
+import { addResult, current, exactView, inkHidden, sourceLines, onScreen, release } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results) | 'vector' (raster covers < 15%) | 'text' (has an invisible text layer)
-// else { raster(x, y), existing: [boxes of the invisible text already there] }
+// else { raster(x, y), hadLayer: the page has invisible text of its own }
 async function plan(page, redo) {
   if (page.source.type === 'blank') return { skip: 'blank' };
-  // (read again when pixels changed since)
-  if (store.has(page) && !redo && page.layers.every((l) => page._ocr.base.has(l))) return { skip: 'done' };
-  if (page.source.type === 'image') return { raster: null, existing: [] };
+  // results read from exactly these pixels (read again after edits, or after an
+  // undo took away pixels the results were read from)
+  const R = current(page);
+  if (R && !redo && page.layers.every((l) => R.base.has(l))) return { skip: 'done' };
+  if (page.source.type === 'image') return { raster: null, hadLayer: false };
   await rasterInfo(page);
   const ims = (page.images || []).map((im) => im.vis || im);
   const inRaster = (x, y) => ims.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
@@ -149,7 +53,7 @@ async function plan(page, redo) {
   const full = chars >= 20 && area >= 0.02 * (hit / 400) * page.width * page.height;
   const lost = page.layers.some((l) => l.scanFix); // (a full-page patch drops it on save)
   if (full && !lost && !redo) return { skip: 'text' };
-  return { raster: inRaster, existing: lost ? [] : existing };
+  return { raster: inRaster, hadLayer: chars > 0 && !lost };
 }
 
 // px per unit to read a page at: the scan's own resolution, between 150 and 300 dpi
@@ -236,6 +140,7 @@ async function run(ctx, j, pages, redo) {
     while (inflight.size >= procs + 2) await Promise.race(inflight);
     if (j.cancelled) break;
     const p = onePage(ctx, j, page, redo)
+      .finally(() => release(page))
       .catch((e) => !j.cancelled && j.failed.push({ page: j.doc.pages.indexOf(page) + 1, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
       .finally(() => {
         j.done++;
@@ -247,7 +152,7 @@ async function run(ctx, j, pages, redo) {
   await Promise.allSettled([...inflight]);
 }
 
-async function onePage(ctx, j, page, redo) {
+async function onePage(ctx, j, page, redo, attempt = 0) {
   const skip = (why) => (j.skipped[why] = (j.skipped[why] || 0) + 1);
   if (!j.doc.pages.includes(page)) return skip('gone');
   const p = await plan(page, redo);
@@ -279,12 +184,28 @@ async function onePage(ctx, j, page, redo) {
   j.waitMs += performance.now() - t1; // queue + Vision + IPC
   j.visionMs += res.ms;
   if (j.cancelled || !j.doc.pages.includes(page)) return;
-  const r = { raw: { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, base: new Set(layers), existing: p.existing };
-  // the text tool's cached lines came from the old results (textmodel.js rebuilds it)
-  if (store.has(page) && page._textModel?.ocrDone) delete page._textModel;
-  store.set(page, r);
-  viewOf(page, r); // (edits made while it was read already drop their words)
+  // an undo took away pixels it was read from while it ran: read it again
+  if (!layers.every((l) => page.layers.includes(l))) {
+    if (attempt < 2) return onePage(ctx, j, page, redo, attempt + 1);
+    throw new Error('the page kept changing while it was read');
+  }
+  addResult(page, { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, layers, { replaces: redo && p.hadLayer });
+  ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
+  await publish(page);
+}
+
+// tell search what page.ocr now is, when that changed since it was last told
+// (edits that hide words, undo/redo that bring them back, new results)
+async function publish(page) {
+  const o = page._ocr;
+  if (!o) return;
+  const layers = page.layers, R = current(page);
+  const v = R ? await exactView(page, R, layers) : undefined;
+  if (page.layers !== layers) return; // edited meanwhile: that edit's own publish follows
+  release(page);
+  if ((v?.sig ?? null) === (o.published ?? null)) return;
+  o.published = v?.sig ?? null;
   emit('ocr-page', page);
 }
 
@@ -481,7 +402,7 @@ async function scanFix(ctx, pages, make, verb) {
   const doc = ctx.app.doc;
   // pages whose text would be lost on save under a full-page patch: read again after
   const hadText = [];
-  for (const p of pages) if (p._ocr || (p.source.type === 'pdf' && (await plan(p, true)).existing?.length)) hadText.push(p);
+  for (const p of pages) if (p._ocr || (p.source.type === 'pdf' && (await plan(p, true)).hadLayer)) hadText.push(p);
   let changed = 0;
   await ctx.mutate(() => ctx.busy(`${verb}…`, async () => {
     if (ctx.app.doc !== doc) return;
@@ -546,21 +467,36 @@ registerFeature({
     ctx.on('tab-switch', () => showStatus(ctx));
     ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
     // words dropped by an edit (or brought back by undo/redo): tell search
-    ctx.on('page-edited', (page) => {
-      const r = store.get(page);
-      if (!r || r.viewLayers === page.layers) return;
-      const before = r.view;
-      if (viewOf(page, r) !== before) emit('ocr-page', page);
+    ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
+    ctx.on('view-visible', (page) => onScreen.add(page));
+    ctx.on('view-hidden', (page) => onScreen.delete(page));
+    registerPageExportHook(async (a) => {
+      const { page, sourceTextKept } = a;
+      const R = current(page);
+      let lines = R ? (await exactView(page, R, page.layers)).lines : [];
+      const strip = !!(R?.replaces && sourceTextKept); // Redo: the new layer replaces the file's
+      if (page.source.type === 'pdf' && (!sourceTextKept || (lines.length && !strip))) {
+        // the file's own text, minus what the user erased
+        const src = await sourceLines(page);
+        const words = src.flatMap((l) => l.words);
+        const hidden = page.layers.length ? await inkHidden(page, words, [], page.layers) : [];
+        const kept = new Set(words.filter((_, n) => !hidden[n]));
+        const inside = (w, boxes) => boxes.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
+        const ocrWords = lines.flatMap((l) => l.words);
+        if (!sourceTextKept) {
+          // flattened: the file's text is gone from this page, so its words come over
+          // too (OCR's where both read the same place)
+          const carried = src.map((l) => ({ ...l, words: l.words.filter((w) => kept.has(w) && !inside(w, ocrWords)) })).filter((l) => l.words.length);
+          lines = [...carried, ...lines];
+        } else {
+          // a copy: the file's text is in it; OCR adds only words outside that text
+          const there = [...kept];
+          lines = lines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w, there)) }));
+        }
+        release(page);
+      }
+      return writeOcrLayer({ ...a, lines, strip });
     });
-    registerPageExportHook((a) => {
-      const r = store.get(a.page);
-      if (!r) return;
-      // text the file already has stays, and gets no second copy: only words outside it
-      const ex = r.existing || [], v = viewOf(a.page, r);
-      const fresh = (w) => !ex.some((b) => w.x + w.w / 2 > b.x - 1 && w.x + w.w / 2 < b.x + b.w + 1 && w.y + w.h / 2 > b.y - 1 && w.y + w.h / 2 < b.y + b.h + 1);
-      const ocr = ex.length ? { ...v, lines: v.lines.map((l) => ({ ...l, words: l.words.filter(fresh) })) } : v;
-      return writeOcrLayer({ ...a, ocr });
-    });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf, session: SESSION }; // tests, probes
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf, session: SESSION }; // tests, probes
   },
 });

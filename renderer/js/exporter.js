@@ -179,7 +179,7 @@ const numbers = (a) => (a instanceof PDFArray ? a.asArray().map((v) => v.asNumbe
 
 // Operators of a content stream with the span of each, operands included.
 const DELIMS = '()<>[]{}/%';
-function contentOps(s) {
+export function contentOps(s) {
   const ops = [];
   const n = s.length;
   const ws = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
@@ -1422,8 +1422,11 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
-// Features add their own output to saved pages: fn({ out, pg, page, doc, fontCache })
-// runs for each output page after that page's own content is final.
+// Features add their own output to saved pages: fn({ out, pg, page, doc, fontCache,
+// toPdf, sourceTextKept }) runs for each output page after that page's own content is
+// final. toPdf(x, y): page units -> that output page's PDF space. sourceTextKept: the
+// page is a copy of its source PDF page, so the source's own text is in it (minus
+// what the patches hide); false for flattened, raster-fallback and image pages.
 const pageExportHooks = [];
 export const registerPageExportHook = (fn) => pageExportHooks.push(fn);
 
@@ -1444,6 +1447,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     await radioGroupsToBake(st, doc);
   }
   let textFont = null;
+  const hookInfo = []; // per output page, for pageExportHooks (default: drawn at page size, no source text)
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
@@ -1472,6 +1476,7 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
       const vp = baseViewport(page.pdfPage);
       toPdf = (x, y) => vp.convertToPdfPoint(x, y);
       rot0 = page.pdfPage.rotate || 0;
+      hookInfo[i] = { toPdf, sourceTextKept: true };
     } else {
       k = page.ptPerUnit;
       pg = out.addPage([page.width * k, page.height * k]);
@@ -1533,7 +1538,11 @@ export async function exportPdf(doc, { flatten = false, dpi = 220, onProgress } 
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
   }
   const fontCache = new Map(); // every doc.pages entry added exactly one output page, in order
-  for (const [i, pg] of out.getPages().entries()) for (const fn of pageExportHooks) await fn({ out, pg, page: doc.pages[i], doc, fontCache });
+  for (const [i, pg] of out.getPages().entries()) {
+    const page = doc.pages[i], k = page.ptPerUnit;
+    const info = hookInfo[i] || { toPdf: (x, y) => [x * k, (page.height - y) * k], sourceTextKept: false };
+    for (const fn of pageExportHooks) await fn({ out, pg, page, doc, fontCache, ...info });
+  }
   await finishCatalog(st, doc, flatten);
   // the file, plus what the user should know about it (bytes.warnings)
   const bytes = await out.save();

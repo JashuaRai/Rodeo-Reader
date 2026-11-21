@@ -144,15 +144,24 @@ print(json.dumps([str(t.Subtype), str(t.Encoding), '/ToUnicode' in t, str(d.Subt
   if (t.errors().length) throw new Error(t.errors().join('\n'));
   await t.close();
 
-  // a file that already has a text layer (tesseract): skipped; with redo, no second layer on save
+  // a file that already has a text layer (tesseract): skipped; with Redo the new layer
+  // replaces the old one on save (each word once, as many words as OCR read)
   t = await launch('test/fixtures/scanned_ocr.pdf');
   const skip = await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages); await j.promise; return j.skipped; });
   if (skip.text !== 2) throw new Error('pages with a text layer not skipped: ' + JSON.stringify(skip));
-  const redo = await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true }); await j.promise; return j.ocred; });
-  if (redo !== 2) throw new Error('redo did not read the pages');
+  const redo = await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true }); await j.promise; return { n: j.ocred, words: window.__ls.doc.pages.map((p) => p.ocr.lines.reduce((k, l) => k + l.words.length, 0)) }; });
+  if (redo.n !== 2) throw new Error('redo did not read the pages');
   const out3 = `${TMP}p151_hadtext.pdf`;
   await t.save(out3);
-  const a = pdftext('test/fixtures/scanned_ocr.pdf'), b = pdftext(out3);
-  if (a !== b) throw new Error('a page with a text layer got a second one');
+  for (const pg of [1, 2]) {
+    const before = popplerWords('test/fixtures/scanned_ocr.pdf', pg), after = popplerWords(out3, pg);
+    const fonts = py(`import sys,json,pikepdf
+p=pikepdf.open(sys.argv[1]);pg=p.pages[int(sys.argv[2])]
+print(json.dumps(sorted(str(k) for k in pg.Resources.Font.keys())))`, out3, String(pg - 1));
+    console.log(`page ${pg}: old layer ${before.length} words, saved ${after.length}, OCR ${redo.words[pg - 1]}, fonts ${fonts.join(' ')}`);
+    if (Math.abs(after.length - redo.words[pg - 1]) > 0.05 * redo.words[pg - 1]) throw new Error('saved words are not the new layer alone');
+  }
+  const count = (f) => (execFileSync('pdftotext', ['-f', '1', '-l', '1', f, '-']).toString().match(/Whitfield/g) || []).length;
+  if (count(out3) !== count('test/fixtures/scanned_ocr.pdf')) throw new Error('old and new layer both saved');
   if (t.errors().length) throw new Error(t.errors().join('\n'));
 };

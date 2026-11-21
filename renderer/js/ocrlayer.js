@@ -1,9 +1,12 @@
 // The saved OCR text layer: invisible (Tr 3) text placed word by word over the
-// page's OCR results, in a glyphless Type0 font whose codes are UTF-16 units
-// with an identity ToUnicode map, so any BMP character (names, accents) copies
-// and searches exactly. Every glyph is 1 em wide and the font spans
-// -0.2..0.8 em, so a word's box is set by its size (the line height) and Tz.
-import { PDFString } from '../vendor/pdf-lib.mjs';
+// page's OCR results, in a glyphless Type0 font. Its codes are UTF-16 units with an
+// identity ToUnicode map, so any BMP character (names, accents) copies and searches
+// exactly; characters past the BMP get codes from the surrogate range (unused by
+// the BMP map) that ToUnicode maps to their surrogate pairs. Every glyph is 1 em
+// wide and the font spans -0.2..0.8 em, so a word's box is set by its size (the
+// line height) and Tz.
+import { PDFString, PDFName, PDFArray, PDFDict, PDFStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { contentOps } from './exporter.js';
 
 const num = (v) => String(+v.toFixed(3));
 
@@ -72,14 +75,23 @@ function glyphlessTtf() {
   return bytes;
 }
 
-function toUnicodeCMap() {
-  const hex = (v) => v.toString(16).padStart(2, '0').toUpperCase();
+// BMP codes map to themselves; `supp` (code -> code point) adds the characters past it
+function toUnicodeCMap(supp = new Map()) {
+  const hex = (v, n = 2) => v.toString(16).padStart(n, '0').toUpperCase();
   const ranges = [];
   for (let hi = 0; hi < 256; hi++) if (hi < 0xd8 || hi > 0xdf) ranges.push(`<${hex(hi)}00> <${hex(hi)}FF> <${hex(hi)}00>`);
+  const chars = [...supp].map(([code, cp]) => {
+    const v = cp - 0x10000;
+    return `<${hex(code, 4)}> <${hex(0xd800 + (v >> 10), 4)}${hex(0xdc00 + (v & 0x3ff), 4)}>`;
+  });
   let blocks = '';
   for (let i = 0; i < ranges.length; i += 100) {
     const b = ranges.slice(i, i + 100);
     blocks += `${b.length} beginbfrange\n${b.join('\n')}\nendbfrange\n`;
+  }
+  for (let i = 0; i < chars.length; i += 100) {
+    const b = chars.slice(i, i + 100);
+    blocks += `${b.length} beginbfchar\n${b.join('\n')}\nendbfchar\n`;
   }
   return `/CIDInit /ProcSet findresource begin
 12 dict begin
@@ -97,6 +109,7 @@ end
 `;
 }
 
+// The font for one saved file: { ref, toUni (ref, rewritten as `supp` grows), supp }
 function glyphlessFont(out) {
   const c = out.context;
   const ttf = glyphlessTtf();
@@ -112,37 +125,34 @@ function glyphlessFont(out) {
     CIDSystemInfo: c.obj({ Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 }),
     FontDescriptor: c.register(desc), DW: 1000, CIDToGIDMap: c.register(c.flateStream(gids)),
   });
-  return c.register(c.obj({
+  const toUni = c.register(c.flateStream(toUnicodeCMap()));
+  const ref = c.register(c.obj({
     Type: 'Font', Subtype: 'Type0', BaseFont: 'LassoOCR', Encoding: 'Identity-H',
-    DescendantFonts: [c.register(cid)], ToUnicode: c.register(c.flateStream(toUnicodeCMap())),
+    DescendantFonts: [c.register(cid)], ToUnicode: toUni,
   }));
+  return { ref, toUni, supp: new Map(), codes: new Map(), grew: false };
 }
 
-// UTF-16 code units as a hex string (outside the BMP: U+FFFD, one unit)
-function encode(s) {
+// a string as codes (hex) for `font`: BMP characters as themselves, others as a
+// code from the surrogate range (2048 of them per file; past that U+FFFD)
+function encode(s, font) {
   let h = '', n = 0;
   for (const ch of s) {
-    const cp = ch.codePointAt(0);
-    h += (cp > 0xffff || (cp >= 0xd800 && cp <= 0xdfff) ? 0xfffd : cp).toString(16).padStart(4, '0');
+    let cp = ch.codePointAt(0);
+    if (cp > 0xffff) {
+      let code = font.codes.get(cp);
+      if (code == null && font.codes.size < 2048) {
+        code = 0xd800 + font.codes.size;
+        font.codes.set(cp, code);
+        font.supp.set(code, cp);
+        font.grew = true;
+      }
+      cp = code ?? 0xfffd;
+    } else if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
+    h += cp.toString(16).padStart(4, '0');
     n++;
   }
   return { hex: `<${h}>`, n };
-}
-
-// page units (top-left origin, the page as the app shows it before userRotation)
-// -> the output page's PDF space, from its crop box and /Rotate (the output page
-// is turned by its own rotation plus the user's; units are points times ptPerUnit)
-export function unitsToPdf(pg, page) {
-  const b = pg.getCropBox();
-  const rot = ((((pg.getRotation().angle - (page.userRotation || 0)) % 360) + 360) % 360);
-  const k = page.ptPerUnit || 1;
-  return (x, y) => {
-    const X = x * k, Y = y * k;
-    if (rot === 90) return [b.x + Y, b.y + X];
-    if (rot === 180) return [b.x + b.width - X, b.y + Y];
-    if (rot === 270) return [b.x + b.width - Y, b.y + b.height - X];
-    return [b.x + X, b.y + b.height - Y];
-  };
 }
 
 // The length-weighted median direction of the lines (radians, y down).
@@ -154,7 +164,7 @@ function mainAngle(lines) {
 }
 
 // Content-stream operators for `ocr` on `page`, with font resource `font`.
-export function ocrOps(ocr, toPdf, font) {
+export function ocrOps(ocr, toPdf, fontName, font) {
   let ops = '';
   const main = mainAngle(ocr.lines);
   for (const ln of ocr.lines) {
@@ -181,7 +191,7 @@ export function ocrOps(ocr, toPdf, font) {
     // glyph fills the gap to the next word so every reader sees a word break
     const placed = [];
     for (const w of ln.words) {
-      const { hex, n } = encode(w.text);
+      const { hex, n } = encode(w.text, font);
       if (!n) continue;
       let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span;
       if (level) {
@@ -216,16 +226,114 @@ export function ocrOps(ocr, toPdf, font) {
       ops += '\n';
     });
   }
-  return ops && `BT 3 Tr ${font} 1 Tf\n${ops}ET\n`;
+  return ops && `q BT 3 Tr ${fontName} 1 Tf\n${ops}ET Q\n`;
 }
 
-// registerPageExportHook callback (features/ocr.js passes the page's current OCR).
-export function writeOcrLayer({ out, pg, page, fontCache, ocr }) {
-  if (!ocr?.lines.some((l) => l.words.length)) return;
-  let ref = fontCache.get('lasso-ocr');
-  if (!ref) fontCache.set('lasso-ocr', (ref = glyphlessFont(out)));
-  const name = String(pg.node.newFontDictionary('LsOcr', ref)); // normalizes: page content is wrapped in q/Q
-  const ops = ocrOps(ocr, unitsToPdf(pg, page), name);
+// ---------- the page's own content ----------
+// The output page's content as one fresh stream: q ... Q around it, unmatched q
+// closed, an open BT ended (the exporter's repair in rewriteContent), so what's
+// appended starts from the default graphics state, and a /Contents array shared
+// with another page (a duplicated page) is never written into. With `strip`, text
+// shown in invisible mode (Tr 3) goes, in the page content and in form XObjects it
+// paints (those get a private copy): Redo replaces the file's old OCR layer.
+const latin1 = (b) => {
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return s;
+};
+const bytesOf = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
+const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
+
+// content without its invisible text shows (null when there were none)
+function stripInvisible(s) {
+  const ops = contentOps(s);
+  let tr = 0, cut = false;
+  const stack = [];
+  const parts = [];
+  let last = 0;
+  for (const o of ops) {
+    if (o.op === 'q') stack.push(tr);
+    else if (o.op === 'Q') tr = stack.length ? stack.pop() : tr;
+    else if (o.op === 'Tr') tr = Number(/([+\-]?\d+)\s*Tr$/.exec(s.slice(o.start, o.end))?.[1] ?? tr);
+    else if (SHOWS.has(o.op) && tr === 3) {
+      const src = s.slice(o.start, o.end);
+      // (' and " also move to the next line, which later text may rely on)
+      const rep = o.op === "'" ? 'T*' : o.op === '"' ? (() => { const [aw, ac] = src.match(/[+\-]?(\d+\.?\d*|\.\d+)/g) || ['0', '0']; return `${aw} Tw ${ac} Tc T*`; })() : '';
+      parts.push(s.slice(last, o.start), rep);
+      last = o.end;
+      cut = true;
+    }
+  }
+  if (!cut) return null;
+  parts.push(s.slice(last));
+  return parts.join('');
+}
+
+function ownContent(out, pg, strip) {
+  const ctx = out.context;
+  const refs = pg.node.get(PDFName.of('Contents'));
+  const list = refs instanceof PDFArray ? refs.asArray() : ctx.lookup(refs) instanceof PDFArray ? ctx.lookup(refs).asArray() : refs ? [refs] : [];
+  let s;
+  try {
+    s = list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n');
+  } catch {
+    // unsupported filter: leave it alone, isolated with q/Q in an array of its own
+    pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream('\nQ\n'))]));
+    return;
+  }
+  if (strip) s = stripInvisible(s) ?? s;
+  const ops = contentOps(s);
+  let depth = 0, inText = false;
+  for (const o of ops) {
+    if (o.op === 'q') depth++;
+    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
+    else if (o.op === 'BT') inText = true;
+    else if (o.op === 'ET') inText = false;
+  }
+  pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + s + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
+  if (!strip) return;
+  // forms the page content paints: private copies without their invisible text
+  const res = pg.node.Resources();
+  const xo = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+  if (!xo) return;
+  const names = new Set(ops.filter((o) => o.op === 'Do').map((o) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(s.slice(o.start, o.end))?.[1]).filter(Boolean));
+  let xo2 = null;
+  for (const name of names) {
+    const f = xo.lookup(PDFName.of(name));
+    if (!(f instanceof PDFStream) || f.dict.get(PDFName.of('Subtype')) !== PDFName.of('Form')) continue;
+    let fs;
+    try {
+      fs = latin1(decodePDFRawStream(f).decode());
+    } catch {
+      continue;
+    }
+    const stripped = stripInvisible(fs);
+    if (stripped == null) continue;
+    const copy = ctx.flateStream(bytesOf(stripped));
+    for (const [k, v] of f.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
+    (xo2 ||= xo.clone(ctx)).set(PDFName.of(name), ctx.register(copy));
+  }
+  if (!xo2) return;
+  const res2 = res.clone(ctx);
+  res2.set(PDFName.of('XObject'), xo2);
+  pg.node.set(PDFName.of('Resources'), res2);
+}
+
+// Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
+// `toPdf` maps page units to that page's PDF space). `strip`: drop the page's own
+// invisible text first (Redo). Pages get their content repaired either way.
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip = false }) {
+  const has = lines.some((l) => l.words.length);
+  if (!has && !strip) return;
+  ownContent(out, pg, strip);
+  if (!has) return;
+  let font = fontCache.get('lasso-ocr');
+  if (!font) fontCache.set('lasso-ocr', (font = glyphlessFont(out)));
+  const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
+  const ops = ocrOps({ lines }, toPdf, name, font);
   if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
+  if (font.grew) {
+    out.context.assign(font.toUni, out.context.flateStream(toUnicodeCMap(font.supp)));
+    font.grew = false;
+  }
 }
-

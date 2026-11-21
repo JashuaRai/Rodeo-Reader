@@ -305,6 +305,7 @@ async function ocrLines(app, page) {
         angle: Math.atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x),
         words: l.words,
         domFont: 'ocr',
+        after: known && new Set(known.baseLayers), // layers already there when it was read
       };
     });
   clusterAngles(lines);
@@ -430,7 +431,16 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     page._textModel = { lines, blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
-  if ((ocr || page.ocr) && !m.ocrDone) {
+  // Recognize Text results replace earlier OCR lines whenever page.ocr changes
+  const known = page.ocr;
+  if (!known && m.ocrOf) {
+    // the results it used no longer apply (an undo took their pixels away)
+    m.lines = m.lines.filter((l) => l.source !== 'ocr');
+    m.blocks = groupBlocks(m.lines);
+    m.ocrDone = false;
+    m.ocrOf = null;
+  }
+  if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
       return !m.lines.some((vl) => {
@@ -438,9 +448,10 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
         return b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h;
       });
     });
-    m.lines = [...m.lines, ...o];
+    m.lines = [...m.lines.filter((l) => l.source !== 'ocr'), ...o];
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
+    m.ocrOf = known;
   }
   return m;
 }
@@ -450,6 +461,7 @@ export function isConsumed(page, ln) {
   const b = pageBox(ln);
   const area = b.w * b.h;
   for (const l of page.layers) {
+    if (ln.after?.has(l)) continue; // (OCR read those pixels with it)
     if (l.srcLines?.includes(ln.id)) return true;
     const ix = Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x);
     const iy = Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y);
