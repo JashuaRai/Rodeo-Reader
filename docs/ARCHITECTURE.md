@@ -260,31 +260,47 @@ and images), `fonts.js`, `raster.js` (masks, inpaint), `signature.js`.
 
 ## Document OCR (`page.ocr`, `ocr-page`)
 
-Owned by W1-C (`renderer/js/features/ocr.js`, `renderer/js/ocrlayer.js`, `main/ocr.js`).
+Owned by W1-C (`renderer/js/features/ocr.js`, `renderer/js/ocrlayer.js`, `main/ocr.js`,
+`native/ocr.swift`).
 
 ```js
 page.ocr = {
   lines: [{
     text,              // the recognized line, words separated by single spaces
-    x, y, w, h,        // line box
+    x, y, w, h,        // line box (axis-aligned)
     quad,              // [tlx, tly, trx, try, brx, bry, blx, bly], the line's rotated box
-    words: [{ text, x, y, w, h }],
+    words: [{ text, x, y, w, h }],  // axis-aligned word boxes
   }],
   source: 'vision',    // who made it
   scale,               // device pixels per page unit the page was rendered at for OCR
 }
 ```
 
-All coordinates are page units (the same units as `page.width` / `page.height` and
-object `x/y/w/h`) with a top-left origin on the unrotated page, y down. A page
-without results has no `ocr` property (`undefined`); a page that was OCR'd and
-had no text has `lines: []`.
+Coordinates are page units (the same units as `page.width` / `page.height` and object
+`x/y/w/h`; for PDF pages, points of the page as pdf.js shows it with its own `/Rotate`),
+top-left origin, y down, before the app's Rotate Page (`page.userRotation`). The quad's
+tl→tr edge is the reading direction, so a page scanned sideways has quads pointing down
+(90°) or left (180°). A page without results has no `ocr` (`undefined`); a page that was
+read and had no text has `lines: []`.
 
-- Set by Recognize Text (Document menu). The object is replaced, never mutated in
-  place, so history snapshots keep their own copy and undo/redo restores it.
-- Pixel edits (lasso move, erase, heal) drop the words and lines under the edited
-  region (a new `page.ocr` object without them).
-- Event `ocr-page` (args: `page`) fires each time a page gets results (and when
-  results change after an edit). Search indexes it; the text tool reads `page.ocr`
-  through `ocrLines` in `textmodel.js`.
-- On save, pages with `page.ocr` get an invisible (render mode 3) text layer.
+- Read-only for other features. `page.ocr` is a getter (on `Page.prototype`, installed by
+  features/ocr.js) over `page._ocr`, the stored result plus the layers the page had when
+  its pixels were read. It returns the result minus the words under layers added since
+  (lasso erase/move, remove brush, text edits: the exporter's rule for original text), so
+  undo/redo, which restore `page.layers`, bring words back. The returned object changes
+  identity whenever its contents change; it is never mutated.
+- `_ocr` is an own property so Save's frozen page copies (`frozenDoc`) and tab switches
+  keep it; it is freed with the page.
+- Event `ocr-page` (args: `page`) fires when a page gets results, and after any edit,
+  undo or redo that changes what `page.ocr` returns.
+- Which pages are read: blank pages and pages whose images cover under 15% are skipped
+  ('vector'); pages with 20+ characters of invisible text over their images already have
+  an OCR layer ('text') and are skipped unless "Redo pages that already have text" is
+  ticked; OCR lines over visible vector text are dropped (a letterhead over a scan).
+- The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper call).
+- Save: `registerPageExportHook` (exporter.js) writes an invisible (Tr 3) text layer for
+  each page with results, word by word in a glyphless Type0 font with an identity
+  ToUnicode map (`ocrlayer.js`). Pages that had a text layer get no second one.
+- Commands: `ocr.recognize` (dialog, or `{ from, to, redo }` as the argument),
+  `ocr.page`, `ocr.stop`. Main: `feat:ocr-recognize`, `feat:ocr-cancel`, `feat:ocr-info`,
+  `feat:ocr-warm` (main/ocr.js, a pool of `lsocr --serve 1` helpers, one page each).
