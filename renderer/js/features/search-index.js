@@ -334,14 +334,13 @@ function layoutGroup(raw, f, idx) {
   if (cut) {
     // a column: each segment continues on the nearest segment below it (within
     // four lines' height) that overlaps it, read top to bottom
-    const below = new Map(), above = new Set();
+    // (only the next lines within reach are looked at: near-linear on dense tables)
+    const below = new Map(), above = new Set(), byLine = lines.map(() => []);
+    for (const S of segs) byLine[S.li].push(S);
     for (const S of segs) {
       let best = null;
-      for (const T of segs) {
-        if (T.li <= S.li || above.has(T) || T.a0 >= S.a1 || T.a1 <= S.a0) continue;
-        const dc = lines[T.li].top - lines[S.li].top;
-        if (dc > 4 * S.size) continue;
-        if (!best || T.li < best.li) best = T;
+      for (let lj = S.li + 1; lj < lines.length && !best && lines[lj].top - lines[S.li].top <= 4 * S.size; lj++) {
+        best = byLine[lj].find((T) => !above.has(T) && T.a0 < S.a1 && T.a1 > S.a0) || null;
       }
       if (best) below.set(S, best), above.add(best);
     }

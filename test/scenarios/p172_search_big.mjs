@@ -6,7 +6,7 @@
 import { TMP } from '../tmp.mjs';
 import { makeBig } from '../gen/make_search_big.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50, refineMs: 50, paintMs: 4, firstPaintMs: 50 };
+const BUDGET = { nearbyMs: 300, fullMs: 10000 * 600 / 961, lagMs: 100, bytes: 100 * 2 ** 20, listMs: 50, stepMs: 50, refineMs: 50, paintMs: 4, firstPaintMs: 50, densePageMs: 30 };
 
 export default async ({ launch }) => {
   const file = await makeBig(TMP + 'search_big_600_v2.pdf');
@@ -181,6 +181,29 @@ export default async ({ launch }) => {
   assert(paints.placedPaint < BUDGET.firstPaintMs, `repaint with placed glyphs took ${paints.placedPaint.toFixed(1)} ms`);
   assert(paints.n === 2400, 'dense page count ' + paints.n);
   assert(paints.ms[5] < BUDGET.paintMs, 'painting 2,400 matches took ' + paints.ms[5]);
+
+  // one dense page: 100 lines of 30 table cells (3,000 segments) indexed in one slice under 30 ms
+  const dense = await t.eval(async () => {
+    const I = await import('./js/features/search-index.js');
+    const n = 3000, str = [], geo = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) {
+      const line = Math.floor(i / 30), cell = i % 30;
+      str.push('c ' + i);
+      geo.set([8, 0, 0, -8, 20 + cell * 26, 30 + line * 10, 14, 0.8, 0.2], i * 9);
+    }
+    const raw = { n, str, fonts: ['f'], font: new Uint16Array(n), flags: new Uint8Array(n), geo };
+    const page = { objects: [], layers: [], ocr: null, source: { type: 'pdf' } };
+    const times = [];
+    for (let k = 0; k < 3; k++) {
+      const t0 = performance.now();
+      const e = I.buildEntry(page, raw);
+      times.push(performance.now() - t0);
+      if (!e.text.includes('c 2999') || !e.extra) throw new Error('dense page not indexed');
+    }
+    return times.sort((a, b) => a - b)[0];
+  });
+  console.log('dense page (3,000 segments) indexed in', dense.toFixed(1), 'ms');
+  assert(dense < BUDGET.densePageMs, `a page of 3,000 segments took ${dense.toFixed(1)} ms (budget ${BUDGET.densePageMs})`);
 
   // caches stay bounded: scroll through every page with 13,000 matches highlighted
   await t.win.fill('#find-q', 'lorem');
