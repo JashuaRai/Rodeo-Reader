@@ -218,11 +218,21 @@ async function sourceWords(page) {
   } finally {
     release();
   }
+  try {
+    return await wordsOf(page, p2, ol, boxes, gone, geom);
+  } finally {
+    // (each page is read once per flattened export: pdf.js's caches for it
+    // on the edit copy go, or hundreds of pages pile up)
+    delete p2._lsTextOps;
+    p2.cleanup?.();
+  }
+}
+async function wordsOf(page, p2, ol, boxes, gone, geom) {
   // printed text (fill, stroke and clipping modes) that paints something:
   // the page against itself without its text; invisible text that sits on
   // ink: its box in the finished picture (the pixel edits and objects over
   // the source) holds some
-  const s = 2, R = { x: 0, y: 0, w: page.width, h: page.height };
+  const s = 1, R = { x: 0, y: 0, w: page.width, h: page.height };
   const W = Math.round(R.w * s), H = Math.round(R.h * s);
   const printed = new Set(boxes.filter((b) => ![3, 7].includes(b.tr)).map((b) => b.op));
   const fc = await renderWithout(page, { scale: s, rect: R, skip: new Set() });
