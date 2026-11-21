@@ -1573,7 +1573,9 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       await runPageHooks(st, pg, page, doc);
       continue;
     }
-    await rasterInfo(page);
+    // (the raster survey sets the scale glyph removal works at, and pictures'
+    // resolution; a page with only real text needs neither)
+    if (page.layers.length) await rasterInfo(page);
     // (first: it decodes the page's own content, before anything adds resources)
     let layers = page.layers;
     if (src) {
@@ -1588,6 +1590,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     st.text ||= textWriter(out);
     const texts = new Map();
     for (const o of page.objects) if (o.kind === 'text') texts.set(o, await st.text.textObjectOps(pg, page, o, toPdf));
+    if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
       ...layers.map((l) => ({ rect: l, canvas: l.canvas })),
       ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), ops: texts.get(o) } : objectRaster(o, page))),
