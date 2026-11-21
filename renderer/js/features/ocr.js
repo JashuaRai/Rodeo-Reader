@@ -268,6 +268,8 @@ async function onePage(ctx, j, page, redo) {
   j.visionMs += res.ms;
   if (j.cancelled || !j.doc.pages.includes(page)) return;
   const r = { raw: { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, base: new Set(layers), existing: p.existing };
+  // the text tool's cached lines came from the old results (textmodel.js rebuilds it)
+  if (store.has(page) && page._textModel?.ocrDone) delete page._textModel;
   store.set(page, r);
   viewOf(page, r); // (edits made while it was read already drop their words)
   j.ocred++;
