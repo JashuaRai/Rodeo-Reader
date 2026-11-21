@@ -1,162 +1,22 @@
 // Finding page numbering in the top and bottom margins (Remove Page Numbers).
-// PDF text is read glyph by glyph from the page's own text operators (each
-// glyph's unicode and box), so a match maps to exact glyphs or is refused.
-// Scans without usable text are read by OCR, one margin strip at a time.
-// Rule throughout: when in doubt, it's a "maybe" (unchecked), and what can't
-// be mapped exactly is listed but never removed.
-import { textOpBoxes, editPage, renderRegion, OPS } from '../pdfengine.js';
+// The search reads pdf.js text content only (no rendering), so a 1000-page
+// packet is searched in seconds; scans without text are read by OCR, one
+// margin strip at a time. Only "Page N" / "Page N of M" (Pg, P.) chains are
+// "sure" (checked by default); everything else that looks like numbering is
+// a "maybe". Before anything can be removed it is checked exactly
+// (checkCandidate): mapped to its own glyphs in the page's text operators,
+// or for scans, read again from the pixels.
+import { textOpBoxes, editPage, textContent, baseViewport, Util } from '../pdfengine.js';
 import { areaRegion } from '../render.js';
 import { ctxOf } from '../raster.js';
-import { vectorPlan } from './pn-erase.js';
+import { familyStyle, measure } from '../fonts.js';
+import { vectorPlan, rasterPlan } from './pn-erase.js';
 
-export const STRIP = 0.12; // top and bottom margins: this share of the page height
+export const STRIP = 0.12; // top and bottom margins: this share of the page height,
+const stripH = (page) => Math.max(page.height * STRIP, 108 / (page.ptPerUnit || 1)); // and at least 1.5 in (landscape pages)
 export const SLOT_NAMES = { tl: 'Top left', tc: 'Top center', tr: 'Top right', bl: 'Bottom left', bc: 'Bottom center', br: 'Bottom right' };
-const inStrip = (page, y) => y < page.height * STRIP || y > page.height * (1 - STRIP);
-
-// ---------- glyphs ----------
-// Page-unit boxes of an op's glyph elements (as glyphBoxes in exporter.js):
-// core = the advance from the baseline up to the ascent; ink = joined with the
-// font's FontBBox and a stroke's reach (what Save checks before dropping it).
-export function opGlyphBoxes(b, ink = false) {
-  const { m, x, y, fs, th, asc, bbox, reach = 0 } = b.geo;
-  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
-  const out = [];
-  let pen = 0;
-  b.parts.forEach((p, k) => {
-    const u0 = x + (pen / 1000) * fs * th;
-    pen -= p;
-    if (!b.glyph[k]) return;
-    const u1 = x + (pen / 1000) * fs * th;
-    let [ux0, ux1, vy0, vy1] = [Math.min(u0, u1), Math.max(u0, u1), y, y + asc * fs];
-    if (ink) {
-      const [bx0, by0, bx1, by1] = bbox || [-0.3, -0.35, (u1 - u0) / (fs * th || 1) + 0.3, 1.05];
-      (ux0 = Math.min(u0 + bx0 * fs * th, u0, u1)), (ux1 = Math.max(u0 + bx1 * fs * th, u0, u1));
-      (vy0 = Math.min(y + by0 * fs, y)), (vy1 = Math.max(y + by1 * fs, y + asc * fs));
-    }
-    const pts = [at(ux0, vy0), at(ux1, vy0), at(ux0, vy1), at(ux1, vy1)];
-    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-    const r = ink ? reach : 0;
-    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r });
-  });
-  return out;
-}
-
-// Every glyph of a PDF page: { ch, op, k, core, ink, tr, size, horizontal,
-// saveable }. `saveable`: the exporter can rewrite that op (it drops glyphs
-// only from the page content and first-level forms, see rewriteContent).
-// `bad` is set when the op list doesn't line up with the boxes (refuse all).
-export async function pageGlyphs(page) {
-  if (page.source.type !== 'pdf') return Object.assign([], { boxes: [] });
-  const p2 = await editPage(page);
-  const cached = !!p2._lsTextOps;
-  const boxes = await textOpBoxes(page);
-  let list = null;
-  await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
-  // text render mode per show op: 3 and 7 paint nothing (an OCR layer)
-  const tr = new Map();
-  if (list) {
-    let cur = 0;
-    const stack = [];
-    for (let i = 0; i < list.fnArray.length; i++) {
-      const fn = list.fnArray[i];
-      if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) stack.push(cur);
-      else if ((fn === OPS.restore || fn === OPS.paintFormXObjectEnd) && stack.length) cur = stack.pop();
-      else if (fn === OPS.setTextRenderingMode) cur = list.argsArray[i][0];
-      else if (fn === OPS.showText) tr.set(i, cur);
-    }
-  }
-  const out = [];
-  for (const b of boxes) {
-    const args = list?.argsArray[b.op]?.[0];
-    if (!b.parts || !b.geo || !Array.isArray(args) || args.length !== b.parts.length) {
-      out.unmapped = (out.unmapped || 0) + 1; // can't say which glyph is which: nothing in it is offered
-      out.push({ ch: '', op: b.op, k: -1, core: { x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }, ink: { x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }, tr: tr.get(b.op) ?? 0, size: b.y1 - b.y0, horizontal: false, unknown: true });
-      continue;
-    }
-    const { m } = b.geo;
-    const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3]);
-    const horizontal = Math.abs(m[1]) < 0.02 * sx && Math.abs(m[2]) < 0.02 * sy && m[0] > 0 && m[3] < 0;
-    const core = opGlyphBoxes(b), ink = opGlyphBoxes(b, true);
-    let j = 0;
-    b.glyph.forEach((isG, k) => {
-      if (!isG) return;
-      const g = args[k];
-      const ok = g && typeof g === 'object';
-      out.push({ ch: ok ? g.unicode ?? '' : '', space: ok && !!g.isSpace, op: b.op, k, core: core[j], ink: ink[j], tr: tr.get(b.op) ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal, saveable: b.ord >= 0 && b.adv != null, unknown: !ok });
-      j++;
-    });
-  }
-  out.boxes = boxes;
-  // a scan of 900 pages shouldn't keep 900 op lists: drop what this made
-  if (!cached) {
-    delete p2._lsTextOps;
-    try {
-      p2.cleanup();
-    } catch {}
-  }
-  return out;
-}
-
-// Margin text as segments split at wide gaps ("Confidential" and its page
-// number are two segments). `chars[i]` is the glyph that drew character i
-// (null for a space put in for a gap); a glyph whose unicode has several
-// characters (a ligature) draws them all.
-export function glyphSegments(page, glyphs, { all = false } = {}) {
-  const gs = glyphs.filter((g) => g.horizontal && !g.unknown && g.core && (all || inStrip(page, (g.core.y0 + g.core.y1) / 2)));
-  for (const g of gs) g.base = g.core.y1;
-  gs.sort((a, b) => a.base - b.base || a.core.x0 - b.core.x0);
-  const lines = [];
-  for (const g of gs) {
-    const l = lines.at(-1);
-    if (l && Math.abs(g.base - l.base) < 0.3 * Math.min(g.size, l.size)) l.gs.push(g);
-    else lines.push({ base: g.base, size: g.size, gs: [g] });
-  }
-  const segs = [];
-  for (const l of lines) {
-    l.gs.sort((a, b) => a.core.x0 - b.core.x0);
-    let cur = null, prev = null;
-    for (const g of l.gs) {
-      const gap = prev ? g.core.x0 - prev.core.x1 : Infinity;
-      const size = Math.max(g.size, prev?.size || 0);
-      if (!cur || gap > 1.0 * size) {
-        cur = { text: '', chars: [], glyphs: [], src: 'text' };
-        segs.push(cur);
-      } else if (gap > 0.15 * size && !/\s$/.test(cur.text) && !g.space && !/^\s/.test(g.ch)) {
-        cur.text += ' ';
-        cur.chars.push(null);
-      }
-      cur.glyphs.push(g);
-      const ch = g.space && !g.ch ? ' ' : g.ch;
-      for (const c of ch) (cur.text += c), cur.chars.push(g);
-      prev = g;
-    }
-  }
-  return segs;
-}
-
-// The glyphs that draw characters [a, b) of a segment, or the reason that
-// isn't exact: a glyph that draws characters on both sides of the cut, a
-// glyph with no text of its own (no ToUnicode) near it, glyphs of one op in
-// another order than on the page, or visible and invisible text mixed.
-export function spanGlyphs(seg, a, b) {
-  const inside = new Set(), outside = new Set();
-  seg.chars.forEach((g, i) => g && (i >= a && i < b ? inside : outside).add(g));
-  for (const g of inside) if (outside.has(g)) return { why: 'a glyph draws more than the number' };
-  const list = [...inside];
-  if (!list.length) return { why: 'no glyphs' };
-  const x0 = Math.min(...list.map((g) => g.core.x0)), x1 = Math.max(...list.map((g) => g.core.x1));
-  const size = Math.max(...list.map((g) => g.size));
-  // glyphs between the number's glyphs (spaces drawn as glyphs) go with it
-  for (const g of seg.glyphs) if (!inside.has(g) && !outside.has(g) && g.core.x0 >= x0 - 0.01 && g.core.x1 <= x1 + 0.01) inside.add(g);
-  for (const g of seg.glyphs) if (!inside.has(g) && !outside.has(g) && !(g.ch && /^\s+$/.test(g.ch))) return { why: 'a glyph with no readable text' };
-  for (const g of outside) if (g.core.x1 > x0 + 0.05 * size && g.core.x0 < x1 - 0.05 * size) return { why: 'other text overlaps it' };
-  const byOp = new Map();
-  for (const g of seg.glyphs) (byOp.get(g.op) || byOp.set(g.op, []).get(g.op)).push(g);
-  for (const gs of byOp.values()) for (let i = 1; i < gs.length; i++) if (gs[i].k < gs[i - 1].k) return { why: 'its glyphs are drawn out of order' };
-  const vis = [...inside].map((g) => g.tr % 4 !== 3);
-  if (vis.some((v) => v !== vis[0])) return { why: 'visible and hidden text mixed' };
-  return { glyphs: [...inside], visible: vis[0] };
-}
+const inStrip = (page, y) => y < stripH(page) || y > page.height - stripH(page);
+const squash = (s) => s.replace(/\s+/g, '');
 
 // ---------- reading the numbers ----------
 const ROMAN = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
@@ -168,7 +28,6 @@ function romanValue(s) {
     const a = ROMAN[t[i]], b = ROMAN[t[i + 1]] || 0;
     v += a < b ? -a : a;
   }
-  // canonical numerals only ("mid", "dim", "civil" are words)
   const canon = (n) => [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']].reduce((acc, [k, r]) => {
     while (n >= k) (acc += r), (n -= k);
     return acc;
@@ -176,88 +35,152 @@ function romanValue(s) {
   return v > 0 && v < 400 && canon(v) === t ? v : null;
 }
 
-// What a margin string says: { fam, kind, value, of, digits }. kind:
-// 'page' (Page/Pg/P. N, N of M, - N -, roman), 'bare' (a number alone),
-// 'bates' (prefix + 6 or more digits), 'label' (any other word + number:
-// Room 101, Ext. 201, ID 987: never a confident series). null otherwise.
-const PAGE_WORD = /^(?:(page|pg\.?|p\.)\s*[:#]?\s*)?/i;
+// "Page 3", "Pg. 3 of 12", "P.3/12", "page: 3": the only form that can be sure
+const PAGE_WORD = String.raw`(?:page|pg\.?|p\.)\s*:?\s*`;
+const PAGE_RE = new RegExp(String.raw`^${PAGE_WORD}(\d{1,5})(?:\s*(?:of|\/)\s*(\d{1,5}))?$`, 'i');
+const PAGE_IN = new RegExp(String.raw`(?<![A-Za-z0-9])${PAGE_WORD}\d{1,5}(?:\s*(?:of|\/)\s*\d{1,5})?(?![\d\/])`, 'gi');
+const fixOcr = (t) => t.replace(/\b[\dOolI|]+\b/g, (w) => (/\d/.test(w) ? w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1') : w));
+
+// What a margin string says: { fam, kind, value, of }. kind 'page' (the page
+// word, then N or N of M) or 'other' (a bare number, N of M, N/M, - N -, a
+// roman numeral, a Bates-style or labeled number: never pre-checked).
 export function parseNumbering(raw, ocr = false) {
   let t = raw.trim().replace(/\s+/g, ' ');
-  if (ocr) t = t.replace(/\b[\dOolI|]+\b/g, (w) => (/\d/.test(w) ? w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1') : w));
+  if (ocr) t = fixOcr(t);
   if (!t || t.length > 40) return null;
-  let m = new RegExp(PAGE_WORD.source + /(\d{1,5})(?:\s*(of|\/)\s*(\d{1,5}))?$/.source, 'i').exec(t);
+  let m = PAGE_RE.exec(t);
   if (m) {
-    const value = +m[2], of = m[4] ? +m[4] : null;
+    const value = +m[1], of = m[2] ? +m[2] : null;
     if (of != null && (value > of || value < 1)) return null;
-    const word = !!m[1];
-    if (!word && of == null) {
-      // a number alone: a year, or anything past 9999, is not a page number we'd bet on
-      const year = /^(19|20)\d\d$/.test(m[2]);
-      return { fam: year ? 'year' : 'n', kind: year || value > 9999 ? 'label' : 'bare', value, of };
-    }
-    return { fam: (word ? 'page ' : '') + (of != null ? 'n of m' : 'n'), kind: 'page', value, of };
+    return { fam: of != null ? 'page n of m' : 'page n', kind: 'page', value, of };
   }
-  m = /^[-–—]\s*(\d{1,5})\s*[-–—]$/.exec(t);
-  if (m) return { fam: '- n -', kind: 'page', value: +m[1], of: null };
-  m = new RegExp(PAGE_WORD.source + /([ivxlcdm]{1,9})$/.source, 'i').exec(t);
-  if (m) {
-    const v = romanValue(m[2]);
-    if (v) return { fam: (m[1] ? 'page ' : '') + 'roman', kind: 'page', value: v, of: null };
+  if ((m = /^(\d{1,5})(?:\s*(of|\/)\s*(\d{1,5}))?$/i.exec(t))) {
+    const value = +m[1], of = m[3] ? +m[3] : null;
+    if (of != null && (value > of || value < 1)) return null;
+    if (of != null) return { fam: m[2] === '/' ? 'n/m' : 'n of m', kind: 'other', value, of };
+    return { fam: /^(19|20)\d\d$/.test(m[1]) ? 'year' : 'n', kind: 'other', value, of };
   }
-  m = /^([A-Za-z][A-Za-z0-9 _.-]{0,24}?)[ _-]?(\d{6,10})$/.exec(t);
-  if (m && /[A-Za-z]/.test(m[1])) return { fam: `bates ${m[1].toUpperCase().trim()} ${m[2].length}`, kind: 'bates', value: +m[2], of: null, digits: m[2] };
-  m = /^([A-Za-z][A-Za-z.]{0,15})\s*[:#.]?\s*(\d{1,9})$/.exec(t);
-  if (m) return { fam: `label ${m[1].toUpperCase()}`, kind: 'label', value: +m[2], of: null };
+  if ((m = /^[-–—]\s*(\d{1,5})\s*[-–—]$/.exec(t))) return { fam: '- n -', kind: 'other', value: +m[1], of: null };
+  if ((m = new RegExp(String.raw`^(?:${PAGE_WORD})?([ivxlcdm]{1,9})$`, 'i').exec(t))) {
+    const v = romanValue(m[1]);
+    if (v) return { fam: 'roman', kind: 'other', value: v, of: null };
+  }
+  if ((m = /^([A-Za-z][A-Za-z0-9 _.-]{0,24}?)[ _-]?(\d{6,10})$/.exec(t)) && /[A-Za-z]/.test(m[1])) return { fam: `id ${m[1].toUpperCase().trim()} ${m[2].length}`, kind: 'other', value: +m[2], of: null };
+  if ((m = /^([A-Za-z][A-Za-z.]{0,15})\s*[:#.]?\s*(\d{1,9})(?:\s*(?:of|\/)\s*\d{1,9})?$/.exec(t))) return { fam: `label ${m[1].toUpperCase()}`, kind: 'other', value: +m[2], of: null };
   return null;
 }
 
+// Character ranges of a margin string to read: every page-word phrase in it
+// (a composite footer "Printed 11/20/2026  Page 3 of 12  MRN 0012345" gives
+// exactly "Page 3 of 12"); without one, the whole string, else the longest
+// run of words at either end that reads as numbering (a label in front of a
+// number makes it a labeled number, never a page number).
+export function spansOf(text, ocr = false) {
+  const t = ocr ? fixOcr(text) : text;
+  const out = [...t.matchAll(PAGE_IN)].map((m) => [m.index, m.index + m[0].length]);
+  if (out.length) return out;
+  const words = [...t.matchAll(/\S+/g)].map((m) => [m.index, m.index + m[0].length]);
+  if (!words.length) return [];
+  const tries = [[0, words.length]];
+  for (let k = words.length - 1; k >= 1; k--) tries.push([words.length - k, words.length], [0, k]);
+  for (const [w0, w1] of tries) {
+    const a = words[w0][0], b = words[w1 - 1][1];
+    if (parseNumbering(t.slice(a, b), ocr)) return [[a, b]];
+  }
+  return [];
+}
+
+// ---------- the quick read (text content) ----------
+const HELV = { ...familyStyle('Helvetica'), size: 10 };
+// Margin text as lines split at wide gaps, with approximate word boxes (by
+// share of measured width): enough to find and show numbers; the exact
+// check maps them to glyphs. `any`: the page has text; `strips`: which
+// margin strips hold some.
+async function quickLines(page) {
+  const out = { any: false, strips: { t: false, b: false }, lines: [], boxes: [] };
+  if (page.source.type !== 'pdf') return out;
+  const tc = await textContent(page.pdfPage);
+  const vp = baseViewport(page.pdfPage);
+  const k = Math.hypot(vp.transform[0], vp.transform[1]); // widths are in user space (/UserUnit)
+  const items = [];
+  for (const it of tc.items) {
+    if (!it.str?.trim()) continue;
+    out.any = true;
+    const tx = Util.transform(vp.transform, it.transform);
+    const size = Math.hypot(tx[2], tx[3]);
+    if (size < 1 || Math.abs(Math.atan2(tx[1], tx[0])) > 0.035) continue;
+    const mid = tx[5] - size * 0.3;
+    if (!inStrip(page, mid)) continue;
+    out.strips[mid < page.height / 2 ? 't' : 'b'] = true;
+    items.push({ str: it.str, x: tx[4], base: tx[5], w: it.width * k, size });
+    out.boxes.push({ x0: tx[4], x1: tx[4] + it.width * k, y0: tx[5] - size, y1: tx[5] + size * 0.3 });
+  }
+  items.sort((a, b) => a.base - b.base || a.x - b.x);
+  let cur = null;
+  for (const it of items) {
+    const near = cur && Math.abs(it.base - cur.base) < 0.3 * Math.min(it.size, cur.size);
+    const gap = near ? it.x - (cur.x + cur.w) : Infinity;
+    if (!near || gap > 1.0 * Math.max(it.size, cur.size) || gap < -0.5 * it.size) {
+      cur = { text: '', x: it.x, w: 0, base: it.base, size: it.size, words: [] };
+      out.lines.push(cur);
+    }
+    const sep = cur.text && gap > 0.12 * it.size && !/\s$/.test(cur.text) && !/^\s/.test(it.str) ? ' ' : '';
+    // each character's x (approximate), for word boxes
+    const total = measure(it.str, HELV) || 1;
+    const start = cur.text.length + sep.length;
+    cur.text += sep + it.str;
+    (cur.xs ||= []).length = start;
+    for (let k = 0; k <= it.str.length; k++) cur.xs[start + k] = it.x + (it.w * measure(it.str.slice(0, k), HELV)) / total;
+    cur.w = Math.max(cur.w, it.x + it.w - cur.x);
+    cur.size = Math.max(cur.size, it.size);
+  }
+  for (const l of out.lines) Object.assign(l, { y: l.base - l.size * 0.85, h: l.size * 1.07, src: 'quick' });
+  return out;
+}
+
 // ---------- candidates ----------
-// One page's candidates from its segments (text) or OCR lines: the whole
-// segment, else the longest run of words at either end that reads as one.
-export function candidates(page, segs, pageIndex) {
-  const out = [];
+function makeCand(page, i, text, box, extra) {
+  const p = parseNumbering(text, extra.src === 'ocr');
+  if (!p) return null;
+  const W = page.width, H = page.height;
   // distance from the edge in the file's own space (a /UserUnit page is drawn bigger)
-  const W = page.width, H = page.height, u = (page.ptPerUnit || 1) / (page.pdfPage?.userUnit || 1);
-  const add = (text, box, extra) => {
-    const p = parseNumbering(text, extra.src === 'ocr');
-    if (!p) return false;
-    const row = box.y + box.h / 2 < H / 2 ? 't' : 'b';
-    const c = (box.x + box.w / 2) / W;
-    out.push({ ...p, ...extra, text: text.trim(), ...box, pg: page, i: pageIndex, row, col: c < 0.36 ? 'l' : c > 0.64 ? 'r' : 'c', edge: (row === 't' ? box.y : H - box.y - box.h) * u, cx: c });
-    return true;
-  };
-  const boxOf = (gs) => {
-    const x0 = Math.min(...gs.map((g) => g.core.x0)), y0 = Math.min(...gs.map((g) => g.core.y0));
-    return { x: x0, y: y0, w: Math.max(...gs.map((g) => g.core.x1)) - x0, h: Math.max(...gs.map((g) => g.core.y1)) - y0 };
-  };
-  for (const seg of segs) {
-    if (seg.src === 'ocr') {
-      const ws = seg.words?.length ? seg.words : [{ text: seg.text, x: seg.x, y: seg.y, w: seg.w, h: seg.h }];
-      const union = (a) => {
-        const x0 = Math.min(...a.map((w) => w.x)), y0 = Math.min(...a.map((w) => w.y));
-        return { x: x0, y: y0, w: Math.max(...a.map((w) => w.x + w.w)) - x0, h: Math.max(...a.map((w) => w.y + w.h)) - y0 };
-      };
-      if (add(seg.text, { x: seg.x, y: seg.y, w: seg.w, h: seg.h }, { src: 'ocr', part: false, exact: true })) continue;
-      for (let k = ws.length - 1; k >= 1; k--) {
-        const tail = ws.slice(ws.length - k), head = ws.slice(0, k);
-        if (add(tail.map((w) => w.text).join(' '), union(tail), { src: 'ocr', part: true, exact: true }) || add(head.map((w) => w.text).join(' '), union(head), { src: 'ocr', part: true, exact: true })) break;
+  const u = (page.ptPerUnit || 1) / (page.pdfPage?.userUnit || 1);
+  const row = box.y + box.h / 2 < H / 2 ? 't' : 'b';
+  const c = (box.x + box.w / 2) / W;
+  return { ...p, ...extra, text: text.trim(), ...box, pg: page, i, row, col: c < 0.36 ? 'l' : c > 0.64 ? 'r' : 'c', edge: (row === 't' ? box.y : H - box.y - box.h) * u, cx: c, exact: false, plan: null, why: null };
+}
+// a quick line's candidates (approximate boxes)
+function quickCands(page, i, line) {
+  const out = [];
+  for (const [a, b] of spansOf(line.text)) {
+    const x0 = line.xs?.[a] ?? line.x, x1 = line.xs?.[b] ?? line.x + line.w;
+    const c = makeCand(page, i, line.text.slice(a, b), { x: Math.min(x0, x1), y: line.y, w: Math.max(1, Math.abs(x1 - x0)), h: line.h }, { src: 'quick', size: line.size, part: b - a < line.text.trim().length, line: { x: line.x, w: line.w } });
+    if (c) out.push(c);
+  }
+  return out;
+}
+// an OCR line's candidates (word boxes from OCR)
+function ocrCands(page, i, line) {
+  const t = fixOcr(line.text), words = line.words?.length ? line.words : null;
+  const out = [];
+  for (const [a, b] of spansOf(t, true)) {
+    let box = { x: line.x, y: line.y, w: line.w, h: line.h };
+    if (words && (a > 0 || b < t.length)) {
+      // the words that make up characters [a, b)
+      let pos = 0;
+      const ws = [];
+      for (const w of words) {
+        const at = t.indexOf(fixOcr(w.text), pos);
+        if (at < 0) break;
+        pos = at + w.text.length;
+        if (at < b && pos > a) ws.push(w);
       }
-      continue;
+      if (!ws.length) continue;
+      const x0 = Math.min(...ws.map((w) => w.x)), y0 = Math.min(...ws.map((w) => w.y));
+      box = { x: x0, y: y0, w: Math.max(...ws.map((w) => w.x + w.w)) - x0, h: Math.max(...ws.map((w) => w.y + w.h)) - y0 };
     }
-    // text: words are character ranges of the segment
-    const words = [...seg.text.matchAll(/\S+/g)].map((m) => [m.index, m.index + m[0].length]);
-    if (!words.length) continue; // only space glyphs
-    const tries = [[0, words.length]];
-    for (let k = words.length - 1; k >= 1; k--) tries.push([words.length - k, words.length], [0, k]);
-    for (const [w0, w1] of tries) {
-      const a = words[w0][0], b = words[w1 - 1][1];
-      const text = seg.text.slice(a, b);
-      if (!parseNumbering(text)) continue;
-      const sp = spanGlyphs(seg, a, b);
-      const gs = sp.glyphs || seg.chars.slice(a, b).filter(Boolean);
-      add(text, boxOf(gs), { src: sp.glyphs ? (sp.visible ? 'text' : 'hidden') : 'text', part: w1 - w0 < words.length, glyphs: sp.glyphs || null, exact: !!sp.glyphs, why: sp.why || null, size: Math.max(...gs.map((g) => g.size)) });
-      break;
-    }
+    const c = makeCand(page, i, t.slice(a, b), box, { src: line.fromModel ? 'model' : 'ocr', size: box.h, part: b - a < t.trim().length });
+    if (c) out.push(c);
   }
   return out;
 }
@@ -265,17 +188,13 @@ export function candidates(page, segs, pageIndex) {
 // ---------- series ----------
 // Candidates of one format at one spot (top/bottom x left/center/right),
 // chained page to page while the number goes up by about the page step
-// (skipped numbers allowed), at the same distance from the edge; "N of M"
-// may restart at 1 after M. Confident ("sure", checked by default) only:
-//  - page formats (Page N, N of M, - N -, roman) in a chain of 3, or 2 with
-//    an exact step; an "N of M" chain needs a real step inside one document
-//    (a run of "1 of 1" is a form field as often as a page number);
-//  - a bare number below 10000 (not a year) in a chain of 3 with steps;
-//  - Bates: 6+ digits with leading zeros, on most (60%) of the pages.
-// Everything else that chains, word-labeled numbers (Room 101, ID 987)
-// above all, and a bare "1" repeated in one spot, is a "maybe".
-// A grid (3+ of one format in one spot on a page) leaves that page out.
+// (skipped numbers allowed) at the same distance from the edge; "N of M" may
+// restart at 1 after M. Sure (checked by default) only: a chain of page-word
+// numbers ("Page N", "Page N of M") with a real step; inside it, any "of 1"
+// item stays unchecked (`off`). Every other chain is a maybe. A grid (3+ of
+// one format in one spot on a page) leaves that page out.
 export function findSeries(cands, pageCount) {
+  void pageCount;
   const groups = new Map();
   for (const c of cands) {
     const k = `${c.row}${c.col}|${c.fam}`;
@@ -304,14 +223,11 @@ export function findSeries(cands, pageCount) {
     }
     const taken = new Set();
     for (const ch of chains) {
-      const f = ch[0];
       const stepped = ch.some((c, i) => i && c.value - ch[i - 1].value >= 1);
       const exact = ch.every((c, i) => !i || c.value - ch[i - 1].value === c.i - ch[i - 1].i || c.value === 1);
-      let keep = ch.length >= 3 || (ch.length === 2 && exact && f.kind === 'page');
-      if (!keep) continue;
-      let sure = false;
-      if (f.kind === 'page') sure = f.of != null ? stepped : ch.length >= 3 || exact;
-      else if (f.kind === 'bare') sure = ch.length >= 3 && stepped;
+      if (!(ch.length >= 3 || (ch.length === 2 && exact && stepped))) continue;
+      const sure = ch[0].kind === 'page' && stepped;
+      for (const c of ch) c.off = sure && c.of === 1;
       series.push({ key, items: ch, sure });
       ch.forEach((c) => taken.add(c));
     }
@@ -330,7 +246,7 @@ export function findSeries(cands, pageCount) {
     flush();
   }
   // one entry per format and spot (a numbering that restarts is one series),
-  // its unsure chains (a run of "1 of 1" between documents) a maybe of their own
+  // the unsure chains a maybe of their own
   const merged = new Map();
   for (const s of series) {
     const key = s.key + (s.sure ? '' : '|maybe');
@@ -341,25 +257,179 @@ export function findSeries(cands, pageCount) {
   return [...merged.values()].map((s, id) => {
     s.items.sort((a, b) => a.i - b.i);
     const a = s.items[0];
-    // Bates: zero-padded and on most pages, or it's a record number
-    if (a.kind === 'bates') s.sure = s.items.every((c) => /^0/.test(c.digits)) && new Set(s.items.map((c) => c.i)).size >= 0.6 * pageCount;
     s.id = id;
     s.slot = SLOT_NAMES[a.row + a.col];
+    s.pattern = a.fam.replace(/^page /, 'Page ').replace(/^id (.*) (\d+)$/, (_, p, n) => `${p} + ${n} digits`).replace(/^label (.*)$/, (_, p) => `${p[0] + p.slice(1).toLowerCase()} + number`).replace(/^n$/, 'a number alone').replace(/^year$/, 'a year');
     for (const c of s.items) c.series = id;
     return s;
   });
 }
 
-// ---------- the scan ----------
-// Already erased (an opaque patch over most of it): not found again.
-export function covered(page, c) {
-  for (const l of page.layers) {
-    const ix = Math.min(l.x + l.w, c.x + c.w) - Math.max(l.x, c.x), iy = Math.min(l.y + l.h, c.y + c.h) - Math.max(l.y, c.y);
-    if (ix > 0 && iy > 0 && ix * iy > 0.6 * c.w * c.h) return true;
-  }
-  return false;
+// ---------- glyphs (the exact check) ----------
+// Page-unit boxes of an op's glyph elements (as glyphBoxes in exporter.js):
+// core = the advance from the baseline up to the ascent; ink = joined with the
+// font's FontBBox and a stroke's reach (what Save checks before dropping it).
+export function opGlyphBoxes(b, ink = false) {
+  const { m, x, y, fs, th, asc, bbox, reach = 0 } = b.geo;
+  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+  const out = [];
+  let pen = 0;
+  b.parts.forEach((p, k) => {
+    const u0 = x + (pen / 1000) * fs * th;
+    pen -= p;
+    if (!b.glyph[k]) return;
+    const u1 = x + (pen / 1000) * fs * th;
+    let [ux0, ux1, vy0, vy1] = [Math.min(u0, u1), Math.max(u0, u1), y, y + asc * fs];
+    if (ink) {
+      const [bx0, by0, bx1, by1] = bbox || [-0.3, -0.35, (u1 - u0) / (fs * th || 1) + 0.3, 1.05];
+      (ux0 = Math.min(u0 + bx0 * fs * th, u0, u1)), (ux1 = Math.max(u0 + bx1 * fs * th, u0, u1));
+      (vy0 = Math.min(y + by0 * fs, y)), (vy1 = Math.max(y + by1 * fs, y + asc * fs));
+    }
+    const pts = [at(ux0, vy0), at(ux1, vy0), at(ux0, vy1), at(ux1, vy1)];
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    const r = ink ? reach : 0;
+    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r });
+  });
+  return out;
 }
 
+// Every glyph of a PDF page, from one textOpBoxes pass: { ch, op, k, core,
+// ink, tr, size, horizontal, saveable }. `saveable`: Save can drop it. The
+// exporter rewrites only the page content and first-level forms painted
+// once, so glyphs deeper down, in annotations, or in a form painted twice
+// (its text twice over: the same signature) aren't.
+export async function pageGlyphs(page) {
+  if (page.source.type !== 'pdf') return Object.assign([], { boxes: [] });
+  const p2 = await editPage(page);
+  const cached = !!p2._lsTextOps;
+  const boxes = await textOpBoxes(page);
+  const sigs = new Map();
+  for (const b of boxes) if (b.form >= 0) sigs.set(b.form, (sigs.get(b.form) || '') + '#' + (b.uni || []).join('') + '|' + (b.parts || []).join(','));
+  const count = new Map();
+  for (const sig of sigs.values()) count.set(sig, (count.get(sig) || 0) + 1);
+  const twice = new Set([...sigs].filter(([, sig]) => count.get(sig) > 1).map(([f]) => f));
+  const out = [];
+  for (const b of boxes) {
+    if (!b.parts || !b.geo || !b.uni) {
+      out.push({ ch: '', op: b.op, k: -1, core: { x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }, ink: { x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }, tr: b.tr ?? 0, size: b.y1 - b.y0, horizontal: false, unknown: true });
+      continue;
+    }
+    const { m } = b.geo;
+    const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3]);
+    const horizontal = Math.abs(m[1]) < 0.02 * sx && Math.abs(m[2]) < 0.02 * sy && m[0] > 0 && m[3] < 0;
+    const core = opGlyphBoxes(b), ink = opGlyphBoxes(b, true);
+    const saveable = b.ord >= 0 && b.adv != null && !twice.has(b.form);
+    let j = 0;
+    b.glyph.forEach((isG, k) => {
+      if (!isG) return;
+      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal, saveable, twice: twice.has(b.form) });
+      j++;
+    });
+  }
+  out.boxes = boxes;
+  // a 900-page search shouldn't keep 900 op lists: drop what this made
+  if (!cached) {
+    delete p2._lsTextOps;
+    try {
+      p2.cleanup();
+    } catch {}
+  }
+  return out;
+}
+
+// Margin text from glyphs, as segments split at wide gaps. `chars[i]` is the
+// glyph that drew UTF-16 unit i of `text` (null for a space put in for a
+// gap); a glyph whose text has several units (a ligature, a character
+// outside the BMP) draws them all.
+export function glyphSegments(page, glyphs, { all = false } = {}) {
+  const gs = glyphs.filter((g) => g.horizontal && !g.unknown && g.core && (all || inStrip(page, (g.core.y0 + g.core.y1) / 2)));
+  for (const g of gs) g.base = g.core.y1;
+  gs.sort((a, b) => a.base - b.base || a.core.x0 - b.core.x0);
+  const lines = [];
+  for (const g of gs) {
+    const l = lines.at(-1);
+    if (l && Math.abs(g.base - l.base) < 0.3 * Math.min(g.size, l.size)) l.gs.push(g);
+    else lines.push({ base: g.base, size: g.size, gs: [g] });
+  }
+  const segs = [];
+  for (const l of lines) {
+    l.gs.sort((a, b) => a.core.x0 - b.core.x0);
+    let cur = null, prev = null;
+    for (const g of l.gs) {
+      const gap = prev ? g.core.x0 - prev.core.x1 : Infinity;
+      const size = Math.max(g.size, prev?.size || 0);
+      if (!cur || gap > 1.0 * size) {
+        cur = { text: '', chars: [], glyphs: [] };
+        segs.push(cur);
+      } else if (gap > 0.15 * size && !/\s$/.test(cur.text) && !g.space && !/^\s/.test(g.ch)) {
+        cur.text += ' ';
+        cur.chars.push(null);
+      }
+      cur.glyphs.push(g);
+      const ch = g.space && !g.ch ? ' ' : g.ch;
+      for (let k = 0; k < ch.length; k++) (cur.text += ch[k]), cur.chars.push(g);
+      prev = g;
+    }
+  }
+  return segs;
+}
+
+// The glyphs that draw characters [a, b) of a segment, or the reason that
+// isn't exact: a glyph drawing characters on both sides of the cut, a glyph
+// with no text of its own (no ToUnicode) near it, glyphs of one op in
+// another order than on the page, visible and hidden text mixed, or glyphs
+// whose own text doesn't spell the matched text.
+export function spanGlyphs(seg, a, b) {
+  const inside = new Set(), outside = new Set();
+  seg.chars.forEach((g, i) => g && (i >= a && i < b ? inside : outside).add(g));
+  for (const g of inside) if (outside.has(g)) return { why: 'a glyph draws more than the number' };
+  const list = [...inside];
+  if (!list.length) return { why: 'no glyphs' };
+  const x0 = Math.min(...list.map((g) => g.core.x0)), x1 = Math.max(...list.map((g) => g.core.x1));
+  const size = Math.max(...list.map((g) => g.size));
+  for (const g of seg.glyphs) if (!inside.has(g) && !outside.has(g) && g.core.x0 >= x0 - 0.01 && g.core.x1 <= x1 + 0.01) inside.add(g);
+  for (const g of seg.glyphs) if (!inside.has(g) && !outside.has(g) && !(g.ch && /^\s+$/.test(g.ch))) return { why: 'a glyph with no readable text' };
+  for (const g of outside) if (g.core.x1 > x0 + 0.05 * size && g.core.x0 < x1 - 0.05 * size) return { why: 'other text overlaps it' };
+  const byOp = new Map();
+  for (const g of seg.glyphs) (byOp.get(g.op) || byOp.set(g.op, []).get(g.op)).push(g);
+  for (const gs of byOp.values()) for (let i = 1; i < gs.length; i++) if (gs[i].k < gs[i - 1].k) return { why: 'its glyphs are drawn out of order' };
+  const glyphs = [...inside].sort((p, q) => p.core.x0 - q.core.x0);
+  if (squash(glyphs.map((g) => g.ch).join('')) !== squash(seg.text.slice(a, b))) return { why: "its glyphs don't spell it" };
+  const vis = glyphs.map((g) => g.tr % 4 !== 3);
+  if (vis.some((v) => v !== vis[0])) return { why: 'visible and hidden text mixed' };
+  return { glyphs, visible: vis[0] };
+}
+
+// The glyph span of a quick candidate: the same text (spaces aside) in the
+// glyph segments, within its text line (word positions from text content are
+// estimates) and on its baseline, found exactly once.
+function findGlyphs(page, glyphs, c) {
+  const want = squash(c.text);
+  const hits = [];
+  for (const seg of glyphSegments(page, glyphs)) {
+    // the segment without spaces, with each kept unit's index
+    const idx = [];
+    let flat = '';
+    for (let i = 0; i < seg.text.length; i++) if (!/\s/.test(seg.text[i])) (flat += seg.text[i]), idx.push(i);
+    for (let at = flat.indexOf(want); at >= 0; at = flat.indexOf(want, at + 1)) {
+      const a = idx[at], b = idx[at + want.length - 1] + 1;
+      // whole words of their own
+      if ((a > 0 && /[A-Za-z0-9]/.test(seg.text[a - 1]) && /[A-Za-z0-9]/.test(seg.text[a])) || (b < seg.text.length && /[\dA-Za-z]/.test(seg.text[b]) && /[\dA-Za-z]/.test(seg.text[b - 1]))) continue;
+      const sp = spanGlyphs(seg, a, b);
+      const gs = sp.glyphs || seg.chars.slice(a, b).filter(Boolean);
+      if (!gs.length) continue;
+      const x0 = Math.min(...gs.map((g) => g.core.x0)), x1 = Math.max(...gs.map((g) => g.core.x1));
+      const y0 = Math.min(...gs.map((g) => g.core.y0)), y1 = Math.max(...gs.map((g) => g.core.y1));
+      const em = Math.max(...gs.map((g) => g.size));
+      const lx0 = (c.line?.x ?? c.x) - em, lx1 = (c.line ? c.line.x + c.line.w : c.x + c.w) + em;
+      if (x0 < lx0 || x1 > lx1 || Math.abs((y0 + y1) / 2 - (c.y + c.h / 2)) > em) continue;
+      hits.push({ ...sp, box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, em });
+    }
+  }
+  return hits.length === 1 ? hits[0] : { why: hits.length ? 'it is printed more than once there' : "it couldn't be matched to its glyphs" };
+}
+
+// ---------- scans ----------
 const toPng = (c) => new Promise((r) => c.toBlob((b) => b.arrayBuffer().then((a) => r(new Uint8Array(a))), 'image/png'));
 // dark pixels in a canvas outside the given unit boxes (r: the canvas's unit rect at scale s)
 function inkOutside(c, r, s, boxes) {
@@ -375,71 +445,128 @@ function inkOutside(c, r, s, boxes) {
   return n;
 }
 
-// OCR lines in the margins: page.ocr when the OCR feature has read the page,
-// else the OCR helper on each strip whose ink isn't already text. Lines that
-// overlap text are dropped (the text has them).
-async function ocrSegments(ctx, page, glyphs) {
-  const H = page.height, W = page.width, sh = H * STRIP;
-  const textBoxes = glyphs.filter((g) => g.ink).map((g) => g.ink);
+// OCR of an area (unit rect) at about 300 dpi: lines with unit boxes
+async function ocrArea(ctx, page, r) {
+  const s = Math.min((300 / 72) * (page.ptPerUnit || 1), 3200 / Math.max(r.w, 1));
+  const res = await ctx.host.ocr(await toPng(await areaRegion(page, r, s)));
+  const box = (b) => ({ x: r.x + b.x * r.w, y: r.y + b.y * r.h, w: b.w * r.w, h: b.h * r.h });
+  return (res?.lines || []).filter((l) => l.text?.trim()).map((l) => ({ text: l.text, ...box(l), words: (l.words || []).map((w) => ({ text: w.text, ...box(w) })), src: 'ocr' }));
+}
+
+// Margin lines read from pixels: page.ocr when the OCR feature has read the
+// page, else OCR of each strip with ink that the page's text doesn't explain
+// (`textBoxes`, unit boxes). Lines overlapping text are dropped.
+async function rasterLines(ctx, page, textBoxes, { stripsWithText = { t: false, b: false } } = {}) {
+  const H = page.height, W = page.width, sh = stripH(page);
   const overlapsText = (l) => textBoxes.some((b) => b.x0 < l.x + l.w && b.x1 > l.x && b.y0 < l.y + l.h && b.y1 > l.y);
+  if (page.ocr?.lines) return page.ocr.lines.filter((l) => l.text?.trim() && inStrip(page, l.y + l.h / 2) && !overlapsText(l)).map((l) => ({ text: l.text, x: l.x, y: l.y, w: l.w, h: l.h, words: l.words, src: 'ocr', fromModel: true }));
+  if (page.source.type === 'blank') return [];
   const out = [];
-  if (page.ocr?.lines) {
-    for (const l of page.ocr.lines) if (l.text?.trim() && inStrip(page, l.y + l.h / 2) && !overlapsText(l)) out.push({ text: l.text, x: l.x, y: l.y, w: l.w, h: l.h, words: l.words, src: 'ocr' });
-    return out;
-  }
-  if (page.source.type === 'blank') return out;
   for (const y0 of [0, H - sh]) {
     const r = { x: 0, y: y0, w: W, h: sh };
-    // a quick look first: is there ink that isn't text?
+    void stripsWithText;
     const ls = Math.min(2.5 * (page.ptPerUnit || 1), 1600 / W);
     if (inkOutside(await areaRegion(page, r, ls), r, ls, textBoxes) < 12) continue;
-    const s = Math.min((300 / 72) * (page.ptPerUnit || 1), 3200 / W);
-    const res = await ctx.host.ocr(await toPng(await areaRegion(page, r, s)));
-    for (const l of res?.lines || []) {
-      if (!l.text?.trim()) continue;
-      const box = (b) => ({ x: r.x + b.x * r.w, y: r.y + b.y * r.h, w: b.w * r.w, h: b.h * r.h });
-      const line = { text: l.text, ...box(l), words: (l.words || []).map((w) => ({ text: w.text, ...box(w) })), src: 'ocr' };
-      if (!overlapsText(line)) out.push(line);
-    }
+    for (const l of await ocrArea(ctx, page, r)) if (!overlapsText(l)) out.push(l);
   }
   return out;
 }
 
-// One page: its candidates (not already erased), bound to the page object
-// and the [layers, objects] it had when read.
-// (a page that has started is always read whole: half a page reads as no numbers)
-export async function scanPage(ctx, page, i) {
+// ---------- the search ----------
+// Already erased (an opaque patch over most of it): not found again.
+export function covered(page, c) {
+  for (const l of page.layers) {
+    const ix = Math.min(l.x + l.w, c.x + c.w) - Math.max(l.x, c.x), iy = Math.min(l.y + l.h, c.y + c.h) - Math.max(l.y, c.y);
+    if (ix > 0 && iy > 0 && ix * iy > 0.6 * c.w * c.h) return true;
+  }
+  return false;
+}
+
+// One page, quickly: candidates from its text content, or for a page with
+// no text at all (a scan) from page.ocr or margin OCR. `raster: true` also
+// reads the margins of a page with text from its pixels (numbers printed in
+// a scanned part), which renders the page: the slow, later pass.
+export async function scanPage(ctx, page, i, { raster = false } = {}) {
   const snap = { layers: page.layers, objects: page.objects };
-  const glyphs = await pageGlyphs(page);
-  const segs = [...glyphSegments(page, glyphs), ...(await ocrSegments(ctx, page, glyphs))];
-  const out = candidates(page, segs, i).filter((c) => !covered(page, c));
-  for (const c of out) {
-    c.snap = snap;
-    // visible text: planned now, while the page's glyphs are at hand
-    if (c.exact && c.src === 'text') {
-      c.plan = vectorPlan(page, c, glyphs);
-      if (c.plan.why) (c.exact = false), (c.why = c.plan.why), (c.plan = null);
-    }
-  }
-  return out;
+  const q = await quickLines(page);
+  let cands = [];
+  if (!raster) {
+    for (const l of q.lines) cands.push(...quickCands(page, i, l));
+    if (!q.any) for (const l of await rasterLines(ctx, page, [])) cands.push(...ocrCands(page, i, l));
+  } else if (q.any) for (const l of await rasterLines(ctx, page, q.boxes, { stripsWithText: q.strips })) cands.push(...ocrCands(page, i, l));
+  cands = cands.filter((c) => !covered(page, c));
+  for (const c of cands) c.snap = snap;
+  return cands;
 }
 
-// The whole document, 4 pages at a time (margin OCR runs a process per
-// strip). Stops early when `signal` aborts; `done` says how far it got.
-export async function scanDoc(ctx, doc, { onProgress, signal } = {}) {
-  const pages = doc.pages.slice(), per = new Array(pages.length);
+// Pages 4 at a time (margin OCR runs a process per strip). Stops starting
+// pages when `signal` aborts (a page that has started is read whole).
+export async function scanDoc(ctx, doc, { onProgress, signal, raster = false, pages = doc.pages.slice() } = {}) {
+  const per = new Array(pages.length);
   let next = 0, done = 0;
   const worker = async () => {
     while (next < pages.length && !signal?.aborted) {
-      const i = next++;
-      per[i] = await scanPage(ctx, pages[i], i);
+      const k = next++;
+      per[k] = await scanPage(ctx, pages[k], doc.pages.indexOf(pages[k]), { raster });
       onProgress?.(++done, pages.length);
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
-  const cands = per.flat().filter(Boolean);
-  // contiguous prefix of pages read (with 4 workers, pages after a gap may be done too)
   let upto = 0;
   while (upto < pages.length && per[upto]) upto++;
-  return { cands, upto, complete: upto === pages.length, pages };
+  return { cands: per.flat().filter(Boolean), upto, complete: upto === pages.length, pages };
+}
+
+// ---------- the exact check ----------
+// Annotations (links, form fields) of a page, as unit rects: Save flattens
+// any that a patch touches, so no patch may.
+async function annotRects(page) {
+  if (page.source.type !== 'pdf') return [];
+  if (!page._pnAnnots) {
+    const vp = baseViewport(page.pdfPage);
+    const list = await page.pdfPage.getAnnotations().catch(() => []);
+    page._pnAnnots = list.filter((a) => a.rect).map((a) => {
+      const [x0, y0] = vp.convertToViewportPoint(a.rect[0], a.rect[1]), [x1, y1] = vp.convertToViewportPoint(a.rect[2], a.rect[3]);
+      return { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
+    });
+  }
+  return page._pnAnnots;
+}
+const touchesAny = (u, rects) => rects.some((a) => a.x < u.x + u.w && u.x < a.x + a.w && a.y < u.y + u.h && u.y < a.y + a.h);
+
+// The same number read from the pixels in its box: a hidden text layer or
+// page.ocr is only a hint about where to look.
+async function printedMatches(ctx, page, c) {
+  const pad = c.h * 0.8;
+  const r = { x: Math.max(0, c.x - pad * 2), y: Math.max(0, c.y - pad), w: c.w + pad * 4, h: c.h + 2 * pad };
+  r.w = Math.min(r.w, page.width - r.x);
+  r.h = Math.min(r.h, page.height - r.y);
+  const lines = await ocrArea(ctx, page, r);
+  const want = parseNumbering(c.text, true);
+  return lines.some((l) => spansOf(l.text, true).some(([a, b]) => {
+    const p = parseNumbering(fixOcr(l.text).slice(a, b), true);
+    return p && p.kind === want.kind && p.value === want.value && p.of === want.of;
+  }));
+}
+
+// Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
+// `glyphsOf(page)` gives (and caches) a page's glyphs.
+export async function checkCandidate(ctx, c, glyphsOf) {
+  const page = c.pg;
+  if (c.snap.layers !== page.layers || c.snap.objects !== page.objects) return void (c.why = 'the page changed');
+  const refuse = (why) => ((c.exact = false), (c.plan = null), (c.why = why));
+  if (c.src === 'quick') {
+    const m = findGlyphs(page, await glyphsOf(page), c);
+    if (!m.glyphs) return refuse(m.why);
+    Object.assign(c, m.box, { glyphs: m.glyphs, src: m.visible ? 'text' : 'hidden', size: m.em });
+  }
+  if (c.src === 'hidden' || c.src === 'model') {
+    if (!(await printedMatches(ctx, page, c))) return refuse("the printed text here doesn't match");
+  }
+  const plan = c.src === 'text' ? vectorPlan(page, c, await glyphsOf(page)) : await rasterPlan(page, c);
+  if (plan.why) return refuse(plan.why);
+  if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
+  c.exact = true;
+  c.plan = plan;
+  c.why = null;
 }

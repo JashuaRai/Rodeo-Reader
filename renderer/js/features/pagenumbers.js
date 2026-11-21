@@ -6,10 +6,9 @@ import { registerFeature } from '../features.js';
 import { FONT_CHOICES } from '../fonts.js';
 import { drawObject } from '../render.js';
 import { uid } from '../model.js';
-import { registerPageExportHook } from '../exporter.js';
-import { SLOTS, DEFAULTS, LIMITS, isHf, cleanSettings, settingsErrors, rangePages, totalOf, buildSet, markerHook, parseMarker, locateSaved, MARKER } from './pn-stamp.js';
-import { SLOT_NAMES, parseNumbering, findSeries, scanDoc, covered } from './pn-find.js';
-import { vectorPlan, rasterPlan, patchFor, removeCandidates } from './pn-erase.js';
+import { SLOTS, DEFAULTS, LIMITS, isHf, cleanSettings, settingsErrors, rangePages, totalOf, buildSet } from './pn-stamp.js';
+import { SLOT_NAMES, parseNumbering, findSeries, scanDoc, pageGlyphs, checkCandidate } from './pn-find.js';
+import { removeCandidates } from './pn-erase.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const el = (tag, props = {}, ...kids) => {
@@ -21,75 +20,32 @@ const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const settingsOf = (doc) => (doc._hfSettings ||= new Map()); // set id -> settings
 
 // ---------- sets on the document ----------
-// Saved stamps (from the file's marker) that a Remove or Update erased are
-// remembered with the box they had; they count as gone while it's covered
-// (so undo brings them back).
-const erased = (it) => it._pg && covered(it._pg, it._box);
-function savedItemsOn(doc, page) {
-  const m = doc._hfMarker;
-  if (!m || m.n !== m.pagesAtOpen || page.source.key !== m.src) return [];
-  return m.items.filter((it) => it.i === page.index && !erased(it));
-}
-// set id -> { stamps: count on the pages now, saved: stamps from the file }
+// Sets are found by their stamps' tags, in this session only: a saved file's
+// stamps are page text (Remove Page Numbers finds "Page N of M" ones). The
+// tag stays on every stamp so a future text writer can mark its content.
+// set id -> number of stamps on the pages now
 function liveSets(doc) {
   const found = new Map();
-  const at = (id) => found.get(id) || found.set(id, { stamps: 0, saved: 0 }).get(id);
-  for (const p of doc.pages) for (const o of p.objects) if (isHf(o)) at(o.tag.set).stamps++;
-  for (const it of doc._hfMarker?.items || []) if (!erased(it)) at(it.set).saved++;
+  for (const p of doc.pages) for (const o of p.objects) if (isHf(o)) found.set(o.tag.set, (found.get(o.tag.set) || 0) + 1);
   return found;
 }
 
-async function readMarker(doc) {
-  const src = doc.sources?.[0];
-  if (doc.sources?.length !== 1 || !src?.pdf?.getMetadata) return;
-  const custom = (await src.pdf.getMetadata().catch(() => null))?.info?.Custom;
-  const m = parseMarker(custom instanceof Map ? custom.get(MARKER) : custom?.[MARKER]);
-  if (!m) return;
-  for (const [id, s] of m.sets) settingsOf(doc).set(id, s);
-  doc._hfMarker = { ...m, src: src.key, pagesAtOpen: doc.pages.length };
-}
-
-// Replace (s = null: remove) a set in one undo step: its stamps on the pages
-// go, the saved stamps `located` (locateSaved) are erased where they still
-// match exactly, and the new stamps come in. Pages that changed since they
-// were read are left alone. Returns { ms, erased, refused, changed, misfit }.
-async function applySet(ctx, doc, s, set, located = null) {
+// Replace (s = null: remove) a set in one undo step: its stamps go and the
+// new ones come in. Returns { ms, misfit }.
+async function applySet(ctx, doc, s, set) {
   const t0 = performance.now();
-  const res = { ms: 0, erased: 0, refused: 0, changed: 0, misfit: [] };
-  await ctx.mutate(async () => {
+  const res = { ms: 0, misfit: [] };
+  await ctx.mutate(() => {
     if (ctx.app.doc !== doc) return;
     const built = s ? buildSet(doc, s, set) : new Map();
     res.misfit = built.misfit || [];
     ctx.history().push();
-    try {
-      for (const f of located?.found || []) {
-        const page = f.page;
-        if (!doc.pages.includes(page) || f.layers !== page.layers) {
-          res.changed++;
-          continue;
-        }
-        const c = { ...f.m, glyphs: f.m.glyphs };
-        const plan = f.m.visible ? vectorPlan(page, c, f.glyphs) : await rasterPlan(page, c);
-        const patch = plan.kind ? await patchFor(page, plan) : null;
-        if (!patch) {
-          res.refused++;
-          continue;
-        }
-        page.layers = [...page.layers, patch];
-        Object.assign(f.it, { _pg: page, _box: { x: f.m.x, y: f.m.y, w: f.m.w, h: f.m.h } });
-        res.erased++;
-        if (ctx.app.views.has(page)) ctx.refresh(page);
-      }
-      for (const page of doc.pages) {
-        const had = page.objects.some((o) => isHf(o, set));
-        const add = built.get(page);
-        if (!had && !add) continue;
-        page.objects = [...(had ? page.objects.filter((o) => !isHf(o, set)) : page.objects), ...(add || [])];
-        if (ctx.app.views.has(page)) ctx.refresh(page);
-      }
-    } catch (err) {
-      ctx.history().revertLast();
-      throw err;
+    for (const page of doc.pages) {
+      const had = page.objects.some((o) => isHf(o, set));
+      const add = built.get(page);
+      if (!had && !add) continue;
+      page.objects = [...(had ? page.objects.filter((o) => !isHf(o, set)) : page.objects), ...(add || [])];
+      if (ctx.app.views.has(page)) ctx.refresh(page);
     }
     if (s) settingsOf(doc).set(set, structuredClone(s));
     res.ms = performance.now() - t0;
@@ -143,7 +99,7 @@ function hfForm(doc, s, sets, editing) {
   if (sets.size) {
     box.querySelector('[data-setrow]').hidden = false;
     let i = 0;
-    for (const [id, c] of sets) f('set').append(el('option', { value: id, selected: id === editing, textContent: `Set ${++i} (${c.stamps + c.saved} stamps${c.saved ? ', saved in the file' : ''})` }));
+    for (const [id, c] of sets) f('set').append(el('option', { value: id, selected: id === editing, textContent: `Set ${++i} (${c} stamps)` }));
     f('set').append(el('option', { value: '', selected: !editing, textContent: 'New set' }));
   }
   for (const k of SLOTS) f('slot.' + k).value = s.slots[k];
@@ -275,18 +231,10 @@ async function hfDialog(ctx, chosen) {
   if (switchTo !== undefined) return hfDialog(ctx, switchTo);
   if (res !== 'remove' && (res !== 'apply' || problems.length)) return;
   const set = editing || 'hf' + uid();
-  // saved stamps of this set: found on the pages as they are now, or left alone
-  let located = null;
-  if (editing && doc._hfMarker?.items.some((it) => it.set === editing && !erased(it))) {
-    located = await ctx.busy('Finding the saved stamps…', () => locateSaved(doc, doc._hfMarker, editing, { onProgress: progressText('Finding the saved stamps:') }));
-    for (const f2 of located.found) f2.layers = f2.page.layers;
-  }
   if (res === 'apply') ctx._hfLast = structuredClone(s);
-  const r = await applySet(ctx, doc, res === 'apply' ? s : null, set, located);
-  ctx.app.hfLast = { ...r, located: located && { found: located.found.length, missing: located.missing.length, total: located.total } }; // tests read it
+  const r = await applySet(ctx, doc, res === 'apply' ? s : null, set);
+  ctx.app.hfLast = r; // tests read it
   const msgs = [];
-  const left = located ? located.missing.length + r.refused + r.changed : 0;
-  if (left) msgs.push(`${left} of ${located.total} saved stamps no longer match the page and were left as they are.`);
   if (r.misfit.length) msgs.push(`${plural(r.misfit.length, 'page')} got no stamp: it wouldn't fit.`);
   if (msgs.length) ctx.toast(msgs.join(' '), 6000);
 }
@@ -297,18 +245,62 @@ const progressText = (label) => (i, n) => {
   if (b && (i % 10 === 0 || i === n)) b.textContent = `${label} ${i} of ${n}…`;
 };
 
-// Raster plans (scans) for the found numbers; vector ones were made while scanning.
-async function planScans(series, { onProgress, signal } = {}) {
-  const todo = series.flatMap((s) => s.items).filter((c) => c.exact && !c.plan);
-  let k = 0;
-  for (const c of todo) {
+// The search as the dialog runs it, in three stages, each updating `state`:
+// 1. the quick search (text content; margin OCR of pages with no text);
+// 2. the exact check of each found number, sure series first (a maybe the
+//    user ticks moves to the front);
+// 3. the margins of pages with text read from their pixels (numbers printed
+//    in scanned parts), then their check.
+// `state.series` is recomputed after stage 3; choices are kept by series key.
+function searchJob(ctx, doc, { onChange, signal, stopSignal } = {}) {
+  const state = { stage: 'search', done: 0, total: doc.pages.length, series: [], cands: [], upto: 0, complete: false, checking: 0, checked: 0, front: [] };
+  const cache = new Map(); // page -> its glyphs, while its numbers are checked
+  const glyphsOf = async (p) => cache.get(p) || cache.set(p, await pageGlyphs(p)).get(p);
+  const check = async (list) => {
+    state.checking += list.length;
+    onChange?.();
+    let lastPage = null;
+    for (let k = 0; k < list.length; k++) {
+      // a series the user ticked meanwhile goes first
+      const hurry = state.front.shift();
+      const c = hurry || list[k];
+      if (hurry) k--;
+      if (c.checkedOnce) continue;
+      if (signal?.aborted) return;
+      c.checkedOnce = true;
+      if (lastPage && lastPage !== c.pg) cache.delete(lastPage);
+      lastPage = c.pg;
+      await checkCandidate(ctx, c, glyphsOf);
+      state.checked++;
+      onChange?.();
+    }
+    cache.clear();
+  };
+  const order = (series) => [...series.filter((s) => s.sure), ...series.filter((s) => !s.sure)].flatMap((s) => [...s.items].sort((a, b) => a.i - b.i));
+  state.promise = (async () => {
+    const t0 = performance.now();
+    const scan = await scanDoc(ctx, doc, { signal: stopSignal, onProgress: (i, n) => ((state.done = i), (state.total = n), onChange?.()) });
+    Object.assign(state, { cands: scan.cands, upto: scan.upto, complete: scan.complete, series: findSeries(scan.cands, doc.pages.length), stage: 'check', searchMs: performance.now() - t0 });
+    onChange?.();
+    await check(order(state.series));
     if (signal?.aborted) return;
-    onProgress?.(++k, todo.length);
-    if (c.snap.layers !== c.pg.layers) continue; // changed meanwhile: it'll be dropped
-    const plan = await rasterPlan(c.pg, c);
-    if (plan.why) (c.exact = false), (c.why = plan.why);
-    else c.plan = plan;
-  }
+    // stage 3, pages with text only (pages without were read from pixels already)
+    state.stage = 'raster';
+    state.done = 0;
+    onChange?.();
+    const textPages = scan.pages.slice(0, scan.upto).filter((p) => p.source.type === 'pdf');
+    const more = await scanDoc(ctx, doc, { raster: true, pages: textPages, signal: stopSignal, onProgress: (i, n) => ((state.done = i), (state.total = n), onChange?.()) });
+    if (more.cands.length) {
+      state.cands = [...state.cands, ...more.cands];
+      state.series = findSeries(state.cands, doc.pages.length);
+      onChange?.();
+      await check(order(state.series));
+    }
+    state.stage = 'done';
+    state.allMs = performance.now() - t0;
+    onChange?.();
+  })();
+  return state;
 }
 
 async function removeDialog(ctx) {
@@ -320,89 +312,110 @@ async function removeDialog(ctx) {
   box.append(el('div', { className: 'pn-row' }, status, stop), body);
   const ctl = new AbortController(), stopCtl = new AbortController(); // closed / Stop (ends the search only)
   ctl.signal.addEventListener('abort', () => stopCtl.abort());
-  // review state, all local to this dialog
-  let series = [], excluded = new Set(), dropped = 0, from = 1, to = doc.pages.length, ready = false;
+  // review state, all local to this dialog; series choices by key (series are
+  // recomputed when the pixel pass finds more)
+  const chosen = new Set(), seen = new Set(), excluded = new Set();
+  let dropped = 0, from = 1, to = doc.pages.length, job = null;
   const idx = (c) => doc.pages.indexOf(c.pg);
-  const chosenSeries = new Set();
+  const series = () => job?.series || [];
+  const allItems = () => series().flatMap((s) => s.items);
+  const keyOf = (c) => series().find((s) => s.items.includes(c))?.key;
   const selectable = (c) => c.exact && !!c.plan && !c.stale;
-  const selected = (c) => chosenSeries.has(c.series) && selectable(c) && !excluded.has(c) && idx(c) + 1 >= from && idx(c) + 1 <= to;
-  const allItems = () => series.flatMap((s) => s.items);
+  const selected = (c) => chosen.has(keyOf(c)) && selectable(c) && !excluded.has(c) && idx(c) + 1 >= from && idx(c) + 1 <= to;
   const primary = () => box.closest('.modal')?.querySelector('.modal-actions .btn.primary');
 
   const summary = () => {
-    if (!ready) return;
+    if (!job) return;
     const list = allItems().filter(selected);
-    const refused = allItems().filter((c) => !c.exact && !c.stale);
+    const chosenItems = allItems().filter((c) => chosen.has(keyOf(c)) && !c.stale);
+    const refused = chosenItems.filter((c) => c.checkedOnce && !c.exact);
+    const pending = chosenItems.filter((c) => !c.checkedOnce).length;
     const why = new Map();
     for (const c of refused) why.set(c.why, (why.get(c.why) || 0) + 1);
-    status.textContent = `Will remove ${plural(list.length, 'number')} on ${plural(new Set(list.map((c) => c.pg)).size, 'page')} (highlighted).` +
+    const stage = job.stage === 'search' ? `Looking for page numbers: page ${job.done} of ${job.total}…` : job.stage === 'check' || (job.stage === 'raster' && job.checked < job.checking) ? `Checking what was found: ${job.checked} of ${job.checking}…` : job.stage === 'raster' ? `Looking at scanned margins: page ${job.done} of ${job.total}…` : '';
+    status.textContent = (job.stage === 'search' ? stage : `Will remove ${plural(list.length, 'number')} on ${plural(new Set(list.map((c) => c.pg)).size, 'page')} (highlighted).` +
+      (pending ? ` ${pending} still being checked.` : '') +
       (refused.length ? ` ${plural(refused.length, 'number')} can't be removed exactly and will stay: ${[...why].map(([w, n]) => `${w} (${n})`).join('; ')}.` : '') +
-      (dropped ? ` ${plural(dropped, 'find')} dropped: the page changed while this was open.` : '');
-    if (primary()) primary().disabled = !list.length;
+      (dropped ? ` ${plural(dropped, 'find')} dropped: the page changed while this was open.` : '') + (stage ? ` ${stage}` : ''));
+    stop.hidden = job.stage === 'done' || stopCtl.signal.aborted;
+    if (primary()) primary().disabled = !list.length || pending > 0;
     ctx.redrawOverlays();
   };
 
+  const rowsEl = el('div', { className: 'pn-series' });
   const render = () => {
-    const rows = series.map((s) => {
+    for (const s of series()) if (!seen.has(s.key)) {
+      seen.add(s.key);
+      if (s.sure) chosen.add(s.key);
+      for (const c of s.items) if (c.off) excluded.add(c);
+    }
+    const rows = series().map((s) => {
       const items = s.items.filter((c) => !c.stale);
-      const texts = items.slice(0, 6).map((c) => c.text).join(', ') + (items.length > 6 ? ', …' : '');
-      const cb = el('input', { type: 'checkbox', checked: chosenSeries.has(s.id) });
+      const pages = items.map((c) => idx(c) + 1);
+      const cb = el('input', { type: 'checkbox', checked: chosen.has(s.key) });
       cb.dataset.series = s.id;
-      cb.onchange = () => (cb.checked ? chosenSeries.add(s.id) : chosenSeries.delete(s.id), summary());
+      cb.onchange = () => {
+        if (cb.checked) chosen.add(s.key), job.front.push(...items.filter((c) => !c.checkedOnce));
+        else chosen.delete(s.key);
+        summary();
+      };
       const list = el('div', { className: 'pn-items' });
       for (const c of items) {
-        const ic = el('input', { type: 'checkbox', checked: !excluded.has(c), disabled: !selectable(c) });
+        const ic = el('input', { type: 'checkbox', checked: !excluded.has(c), disabled: c.checkedOnce && !selectable(c) });
         ic.dataset.item = '';
         ic.onchange = () => (ic.checked ? excluded.delete(c) : excluded.add(c), summary());
         c._box = ic;
-        list.append(el('label', { title: selectable(c) ? '' : `Stays: ${c.why || 'not checked yet'}` }, ic, ` p. ${idx(c) + 1}: ${c.text}`, selectable(c) ? '' : el('span', { className: 'pn-note', textContent: ` (stays: ${c.why || 'unchecked'})` })));
+        const note = !c.checkedOnce ? ' (checking…)' : !selectable(c) ? ` (stays: ${c.why})` : c.off ? ' (total of 1: unchecked)' : '';
+        list.append(el('label', {}, ic, ` p. ${idx(c) + 1}: ${c.text}`, note ? el('span', { className: 'pn-note', textContent: note }) : ''));
       }
-      const det = el('details', {}, el('summary', { textContent: `${items.length} matches: ${texts}` }), list);
-      const row = el('div', { className: 'pn-serie' + (s.sure ? '' : ' maybe') }, el('label', {}, cb, ` ${s.slot}`, el('span', { className: 'pn-tag', textContent: s.sure ? ' page numbers' : ' maybe (check it)' })), det);
+      const samples = items.slice(0, 5).map((c) => `p. ${idx(c) + 1} “${c.text}”`).join(', ');
+      const head = el('label', {}, cb, ` ${s.slot}: ${s.pattern}`, el('span', { className: 'pn-tag', textContent: s.sure ? '  page numbers' : '  maybe: tick it only if these are page numbers' }));
+      const info = el('div', { className: 'pn-note', textContent: `${plural(items.length, 'page')} (p. ${pages[0]}–${pages.at(-1)}): ${samples}${items.length > 5 ? ', …' : ''}` });
+      const det = el('details', {}, el('summary', { textContent: 'Each match' }), list);
+      const row = el('div', { className: 'pn-serie' + (s.sure ? '' : ' maybe') }, head, info, det);
       row.dataset.serie = s.id;
       return row;
     });
-    const range = el('div', { className: 'pn-row' });
-    const fromIn = el('input', { type: 'number', min: 1, max: doc.pages.length, value: from });
-    const toIn = el('input', { type: 'number', min: 1, max: doc.pages.length, value: to });
-    fromIn.dataset.k = 'from';
-    toIn.dataset.k = 'to';
-    const onRange = () => {
-      from = clamp(Math.round(+fromIn.value) || 1, 1, doc.pages.length);
-      to = clamp(Math.round(+toIn.value) || doc.pages.length, from, doc.pages.length);
-      summary();
-    };
-    fromIn.oninput = toIn.oninput = onRange;
-    const step = (dir) => () => {
-      const cur = doc.pages.indexOf(ctx.app.current);
-      const pages = [...new Set(allItems().filter(selected).map(idx))].sort((a, b) => a - b);
-      const next = dir > 0 ? pages.find((p) => p > cur) : pages.reverse().find((p) => p < cur);
-      if (next != null) ctx.scrollToPage(doc.pages[next], false);
-    };
-    const prev = el('button', { className: 'btn', textContent: '‹ Found', onclick: step(-1) }), nextB = el('button', { className: 'btn', textContent: 'Found ›', onclick: step(1) });
-    prev.dataset.step = '-1';
-    nextB.dataset.step = '1';
-    range.append(el('label', {}, 'Pages ', fromIn), el('label', {}, 'to ', toIn), prev, nextB);
-    body.replaceChildren(el('div', { className: 'pn-series' }, ...rows), range, el('p', { className: 'pn-note', textContent: 'Click a highlight on the page to leave that one as it is.' }));
+    rowsEl.replaceChildren(...rows);
     summary();
   };
 
-  // a page edited or pages moved while open: finds on those pages are dropped
+  const range = el('div', { className: 'pn-row' });
+  const fromIn = el('input', { type: 'number', min: 1, max: doc.pages.length, value: from });
+  const toIn = el('input', { type: 'number', min: 1, max: doc.pages.length, value: to });
+  fromIn.dataset.k = 'from';
+  toIn.dataset.k = 'to';
+  fromIn.oninput = toIn.oninput = () => {
+    from = clamp(Math.round(+fromIn.value) || 1, 1, doc.pages.length);
+    to = clamp(Math.round(+toIn.value) || doc.pages.length, from, doc.pages.length);
+    summary();
+  };
+  const step = (dir) => () => {
+    const cur = doc.pages.indexOf(ctx.app.current);
+    const pages = [...new Set(allItems().filter(selected).map(idx))].sort((a, b) => a - b);
+    const next = dir > 0 ? pages.find((p) => p > cur) : pages.reverse().find((p) => p < cur);
+    if (next != null) ctx.scrollToPage(doc.pages[next], false);
+  };
+  const prev = el('button', { className: 'btn', textContent: '‹ Found', onclick: step(-1) }), nextB = el('button', { className: 'btn', textContent: 'Found ›', onclick: step(1) });
+  prev.dataset.step = '-1';
+  nextB.dataset.step = '1';
+  range.append(el('label', {}, 'Pages ', fromIn), el('label', {}, 'to ', toIn), prev, nextB);
+  const stoppedNote = el('p', { className: 'pn-note' });
+  body.append(stoppedNote, rowsEl, range, el('p', { className: 'pn-note', textContent: 'Click a highlight on the page to leave that one as it is.' }));
+  body.hidden = true;
+
+  // a page edited, or pages moved, while open: finds on those pages are dropped
   const stale = (pred) => {
     let n = 0;
     for (const c of allItems()) if (!c.stale && pred(c)) (c.stale = true), n++;
-    if (n) (dropped += n), ready && render();
+    if (n) (dropped += n), render();
   };
-  // (page-edited waits for running operations, this dialog's own command among
-  // them, so pages are compared with what was read: after any undo
-  // checkpoint, and every so often)
   const changed = () => stale((c) => c.pg.layers !== c.snap.layers || c.pg.objects !== c.snap.objects);
-  const offHist = ctx.on('history', () => setTimeout(changed, 0));
-  const poll = setInterval(changed, 400);
-  const offEdit = () => (offHist(), clearInterval(poll));
-  // pages added, removed or moved: page numbers and the range no longer mean the same
+  const offEdit = ctx.on('page-edited', (p) => p && stale((c) => c.pg === p && (c.pg.layers !== c.snap.layers || c.pg.objects !== c.snap.objects)));
   const offPages = ctx.on('pages-changed', (d) => d === doc && stale(() => true));
+  const poll = setInterval(changed, 400);
 
+  let lastSeries = null, lastChecked = -1;
   const off = dialogHooks(ctx, (g, page) => {
     if (ctx.app.doc !== doc) return;
     const unit = 1 / g.getTransform().a;
@@ -422,20 +435,21 @@ async function removeDialog(ctx) {
     }
   }, cancelButton(box));
 
-  const shown = ctx.modal({ title: 'Remove Page Numbers', body: box, buttons: [{ label: 'Cancel', value: null }, { label: 'Remove', value: 'remove', primary: true }], width: 540 });
+  const shown = ctx.modal({ title: 'Remove Page Numbers', body: box, buttons: [{ label: 'Cancel', value: null }, { label: 'Remove', value: 'remove', primary: true }], width: 560 });
   primary().disabled = true;
   // clicks on the page (through the light backdrop) toggle a highlight; the wheel scrolls
   const bg = box.closest('.modal-bg');
   bg.addEventListener('pointerdown', (e) => {
-    if (e.target !== bg || !ready) return;
+    if (e.target !== bg || !job) return;
     for (const v of ctx.app.views.values()) {
       const r = v.el.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue;
       const u = v.toUnits(e.clientX, e.clientY);
-      const c = allItems().find((c) => c.pg === v.page && !c.stale && selectable(c) && chosenSeries.has(c.series) && u.x >= c.x - 3 && u.x <= c.x + c.w + 3 && u.y >= c.y - 3 && u.y <= c.y + c.h + 3);
+      const c = allItems().find((c) => c.pg === v.page && !c.stale && selectable(c) && chosen.has(keyOf(c)) && u.x >= c.x - 3 && u.x <= c.x + c.w + 3 && u.y >= c.y - 3 && u.y <= c.y + c.h + 3);
       if (c) excluded.has(c) ? excluded.delete(c) : excluded.add(c);
       if (c?._box) c._box.checked = !excluded.has(c);
       summary();
+      ctx.redrawOverlays();
       e.stopImmediatePropagation(); // a click on a page never closes the dialog
       e.preventDefault();
       return;
@@ -443,40 +457,34 @@ async function removeDialog(ctx) {
   }, true);
   bg.addEventListener('wheel', (e) => e.target === bg && document.getElementById('viewport')?.scrollBy(e.deltaX, e.deltaY), { passive: true });
 
-  // the search, in the background: Stop keeps what it found so far
   stop.onclick = () => stopCtl.abort();
-  const t0 = performance.now();
-  let scan = null;
-  const job = (async () => {
-    scan = await scanDoc(ctx, doc, { signal: stopCtl.signal, onProgress: (i, n) => (status.textContent = `Looking for page numbers: page ${i} of ${n}…`) });
-    series = findSeries(scan.cands, doc.pages.length);
-    for (const s of series) if (s.sure) chosenSeries.add(s.id);
-    status.textContent = 'Checking what was found…';
-    await planScans(series, { signal: ctl.signal, onProgress: (i, n) => (status.textContent = `Checking what was found: ${i} of ${n}…`) });
-  })();
-  const res = await Promise.race([shown, job.then(() => null, (e) => (ctx.fail(e), 'error'))]);
-  if (res === 'error' || res !== null || !scan) {
-    // closed (or failed) while searching
-    ctl.abort();
-    off(), offEdit(), offPages();
-    await job.catch(() => {});
-    return;
-  }
-  ctx.app.pnDetectMs = performance.now() - t0;
-  ready = true;
-  stop.remove();
-  if (!series.length) {
-    status.textContent = scan.complete ? 'No page numbers found in the top or bottom margins.' : `Stopped after page ${scan.upto}: no page numbers found so far.`;
-  } else {
-    render();
-    if (!scan.complete) body.prepend(el('p', { className: 'pn-note', textContent: `Stopped: pages after ${scan.upto} were not searched.` }));
-    const first = allItems().find(selected);
-    if (first) ctx.scrollToPage(first.pg, false);
-  }
-  ctx.app.pnReview = { series, excluded, chosenSeries, setRange: (a, b) => ((from = a), (to = b), summary()), selected: () => allItems().filter(selected) }; // tests
+  let scrolled = false;
+  job = searchJob(ctx, doc, {
+    signal: ctl.signal,
+    stopSignal: stopCtl.signal,
+    onChange: () => {
+      if (job.stage !== 'search') body.hidden = false;
+      // re-render the rows when the series change, or every so often while checking
+      if (job.series !== lastSeries || (job.checked !== lastChecked && (job.checked % 25 === 0 || job.checked === job.checking))) {
+        lastSeries = job.series;
+        lastChecked = job.checked;
+        render();
+        ctx.redrawOverlays();
+      } else summary();
+      if (job.stage !== 'search' && !job.complete) stoppedNote.textContent = `Stopped: pages after ${job.upto} were not searched.`;
+      if (!scrolled && job.stage !== 'search') {
+        const first = allItems().find(selected);
+        if (first) (scrolled = true), ctx.scrollToPage(first.pg, false);
+      }
+    },
+  });
+  job.promise.catch((e) => ctx.fail(e));
+  ctx.app.pnReview = { get series() { return series(); }, job, excluded, chosen, setRange: (a, b) => ((from = a), (to = b), summary()), selected: () => allItems().filter(selected), done: () => job.promise }; // tests
   const answer = await shown;
   changed();
   const list = allItems().filter(selected);
+  ctl.abort();
+  clearInterval(poll);
   off(), offEdit(), offPages();
   ctx.app.pnReview = null;
   if (answer !== 'remove' || ctx.app.doc !== doc || !list.length) return;
@@ -502,9 +510,7 @@ registerFeature({
     'hf.dialog': (ctx) => hfDialog(ctx),
     'hf.removeNumbers': (ctx) => removeDialog(ctx),
   },
-  on: { 'doc-open': (ctx, doc) => readMarker(doc).catch((e) => console.warn('page-number marker', e)) },
   init(ctx) {
-    registerPageExportHook((a) => markerHook(a, settingsOf, (page) => savedItemsOn(a.doc, page)));
     // test hooks
     ctx.pagenumbers = {
       buildSet,
@@ -515,13 +521,11 @@ registerFeature({
         if (!clean) throw new Error('bad settings');
         return applySet(ctx, ctx.app.doc, clean, set || 'hf' + uid());
       },
-      // the search as the dialog runs it: { series, cands, upto }
-      scan: async (opts) => {
-        const doc = ctx.app.doc;
-        const scan = await scanDoc(ctx, doc, opts);
-        const series = findSeries(scan.cands, doc.pages.length);
-        await planScans(series);
-        return { ...scan, series };
+      // the search as the dialog runs it, all three stages: { series, cands, upto, searchMs, allMs }
+      scan: async () => {
+        const job = searchJob(ctx, ctx.app.doc);
+        await job.promise;
+        return job;
       },
       remove: (cands) => removeCandidates(ctx, ctx.app.doc, cands),
     };
