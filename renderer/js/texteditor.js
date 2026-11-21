@@ -1,6 +1,6 @@
 // In-place rich text editor for text objects. Works in page units inside a
 // wrapper scaled by the zoom, so computed styles read back directly in units.
-import { layoutText, withBox, primaryStyle, renderPristine, objectBounds } from './render.js';
+import { layoutText, withBox, primaryStyle, renderPristine, objectBounds, runWidth } from './render.js';
 import { quote } from './fonts.js';
 
 const rgbToHex = (s) => {
@@ -39,6 +39,7 @@ function readStyle(el) {
   };
 }
 
+const MAC = /Mac/.test(navigator.platform);
 const sameStyle = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // the same text whatever line ends a clipboard gives it
@@ -186,6 +187,33 @@ function visualLines(ln, angle, pitch) {
   return pieces;
 }
 
+// ponytail: only for an editor that isn't laid out: words fill each line by
+// canvas widths (the browser's own line breaking may differ at the margin)
+function greedyWrap(lines, W) {
+  return lines.flatMap((ln) => {
+    const toks = [];
+    for (const r of ln.runs) for (const m of r.text.match(/\S+\s*|\s+/g) || []) toks.push({ text: m, style: r.style });
+    const out = [];
+    let cur = { dx: ln.dx, rest: ln.rest, runs: [] }, w = 0;
+    for (const t of toks) {
+      const avail = W - (out.length ? ln.rest ?? ln.dx : ln.dx);
+      if (cur.runs.length && w + runWidth({ ...t, text: t.text.trimEnd() }) > avail) {
+        cur.soft = true;
+        out.push(cur);
+        cur = { dx: ln.rest ?? ln.dx, runs: [] };
+        w = 0;
+      }
+      const last = cur.runs.at(-1);
+      if (last?.style === t.style) last.text += t.text;
+      else cur.runs.push({ ...t });
+      w += runWidth(t);
+    }
+    if (!cur.runs.length) cur.runs = ln.runs;
+    out.push(cur);
+    return out;
+  });
+}
+
 const intersects = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const lineRect = (ln) => {
   if (!ln.angle) return { x: ln.x, y: ln.top, w: ln.w, h: ln.bottom - ln.top };
@@ -270,7 +298,8 @@ export class TextEditor {
         this.app.commitText();
       }
       // ⌘B ⌘I ⌘U, ⌘⇧> and ⌘⇧< (size): the selection, or what is typed next
-      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+      // (⌃B, ⌃H... are caret keys on macOS: only ⌘ there)
+      const mod = (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey) && !e.altKey;
       const k = e.code === 'Period' ? '>' : e.code === 'Comma' ? '<' : e.key.toLowerCase();
       if (!ime && mod && !e.shiftKey && ['b', 'i', 'u'].includes(k)) {
         e.preventDefault();
@@ -344,7 +373,11 @@ export class TextEditor {
   // The lines as the editor shows them now.
   parse() {
     const a = this.active;
-    return parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom });
+    // an editor that isn't laid out (its page view hidden) has no glyph boxes
+    // to read wraps from: its paragraphs are wrapped by canvas widths instead
+    const blind = a.obj.wrap && !a.el.getClientRects().length;
+    const lines = parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap && !blind, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom });
+    return blind ? greedyWrap(lines, a.obj.wrap) : lines;
   }
 
   // Opening a paragraph must not move its text: where the browser wraps a

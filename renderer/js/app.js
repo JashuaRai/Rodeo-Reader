@@ -1814,14 +1814,16 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null } = 
 // else the dragged rectangle (page units, at least 6 CSS px wide).
 function trackPress(e, hit) {
   const { v, u } = hit, id = e.pointerId;
-  let last = u, done = false, frame = null, resolve;
+  // (the frame only shows once the press is known to make a new box, not
+  // while it may still turn out to be a click on text)
+  let last = u, done = false, frame = null, resolve, showing = false;
   const up = new Promise((r) => (resolve = r));
   const rect = () => ({ x: Math.min(u.x, last.x), y: Math.min(u.y, last.y), w: Math.abs(last.x - u.x), h: Math.abs(last.y - u.y) });
   const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
   const move = (ev) => {
     if (ev.pointerId !== id || done) return;
-    last = v.toUnits(ev.clientX, ev.clientY);
-    if (!dragged() || !v.inner.isConnected) return;
+    if (ev.clientX != null) last = v.toUnits(ev.clientX, ev.clientY);
+    if (!showing || !dragged() || !v.inner.isConnected) return;
     frame ||= v.inner.appendChild(Object.assign(document.createElement('div'), { className: 'text-drag-box' }));
     const r = rect();
     Object.assign(frame.style, { left: r.x * app.zoom + 'px', top: r.y * app.zoom + 'px', width: r.w * app.zoom + 'px', height: Math.max(r.h, 1) * app.zoom + 'px' });
@@ -1846,7 +1848,15 @@ function trackPress(e, hit) {
   window.addEventListener('pointercancel', end, true);
   // (a press whose button is no longer down when we look is over)
   if (!(e.buttons & 1)) stop();
-  return { stop, box: async () => (await up, dragged() ? rect() : null) };
+  return {
+    stop,
+    box: async () => {
+      showing = true;
+      if (!done) move({ pointerId: id });
+      await up;
+      return dragged() ? rect() : null;
+    },
+  };
 }
 
 // The Text tool resting over a page warms its text (see warmText).
