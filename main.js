@@ -92,12 +92,18 @@ let quitAttempt = 0; // counts quit attempts; a deferred close remembers which o
 let resumingQuit = 0; // a deferred window resuming its quit: that attempt, not a new one
 let quitPass = 0; // the quit attempt whose windows Electron is closing right now (0 otherwise)
 const cancelledQuits = new Set();
-// the current quit attempt is over (Cancel, a failed save, Escape while waiting): every close
-// it deferred is dropped
+// the current quit attempt is over (Cancel, a failed save, Escape while waiting): nothing of it
+// is left in progress, and every close it deferred is dropped, its "Finishing edits…" wait
+// dismissed in that window
 function cancelQuit() {
-  quitPending = false;
+  quitting = quitPending = false;
+  resumingQuit = 0;
   cancelledQuits.add(quitAttempt);
-  for (const w of windows) if (w.lasso.deferred === quitAttempt) w.lasso.deferred = null;
+  for (const w of windows) {
+    if (w.lasso.deferred !== quitAttempt) continue;
+    w.lasso.deferred = null;
+    w.webContents.send('menu', 'wait-cancel:' + w.lasso.askSeq);
+  }
 }
 // ask a busy window's renderer to report when its edits and tab requests are done; each
 // question has a number, so an answer to an older one is ignored
@@ -150,6 +156,15 @@ function createWindow(paths = []) {
       askIdle(win);
       return;
     }
+    // a quit closes no window, and asks none, while another window is still busy: this one
+    // waits with it (deferred, not asked) and stays open if the quit is cancelled; the quit
+    // goes on once the busy window is done (idle-for-close)
+    if (quitPass && !cancelledQuits.has(quitPass) && [...windows].some((w) => w.lasso.busy)) {
+      e.preventDefault();
+      win.lasso.deferred = quitPass;
+      return;
+    }
+    win.lasso.deferred = null;
     if (!win.lasso.dirty) return;
     e.preventDefault();
     // a quit reaching a window that is already saving to close: no second prompt, quit once that save closes it
@@ -466,13 +481,13 @@ ipcMain.on('save-close-failed', (e) => {
   cancelQuit();
 });
 ipcMain.on('open-tutorial', openTutorial);
-// the renderer's edit queue went idle after a close or quit had to wait for it: try again
-// (`force`: the user chose "Close anyway" with an edit still running)
-ipcMain.on('idle-for-close', (e, ask, busySeq, force) => {
+// the renderer's edits and tab requests are done after a close or quit had to wait for them:
+// try again
+ipcMain.on('idle-for-close', (e, ask, busySeq) => {
   const win = fromWin(e);
   if (!win || ask !== win.lasso.askSeq || win.lasso.deferred == null) return; // a stale answer
   // busy was reported again after the renderer answered: ask again
-  if (!force && (busySeq !== win.lasso.busySeq || win.lasso.busy)) return askIdle(win);
+  if (busySeq !== win.lasso.busySeq || win.lasso.busy) return askIdle(win);
   const d = win.lasso.deferred;
   win.lasso.deferred = null;
   win.lasso.busy = false;
@@ -483,9 +498,9 @@ ipcMain.on('idle-for-close', (e, ask, busySeq, force) => {
   }
 });
 // Escape while "Finishing edits…": the close or quit waiting for them is cancelled
-ipcMain.on('cancel-close', (e) => {
+ipcMain.on('cancel-close', (e, ask) => {
   const win = fromWin(e);
-  if (!win) return;
+  if (!win || ask !== win.lasso.askSeq) return; // an older wait's Escape
   const d = win.lasso.deferred;
   win.lasso.deferred = null;
   if (typeof d === 'number') cancelQuit();
