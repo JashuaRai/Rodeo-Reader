@@ -6,7 +6,10 @@ import { py } from './pdfcheck.mjs';
 // of the same page, over unit rect `r` at `scale` px/unit. Both are blurred by
 // a 3x3 box first, and compared at the best shift of up to one pixel, so only
 // antialiasing and pixel snapping are forgiven. Returns the share of pixels
-// whose channels differ by more than `tol`, and the worst difference.
+// whose channels differ by more than `tol`, and the worst difference. The
+// object's ink (every pixel it changes on the page without objects, however
+// faintly) is compared as well: the count within 15%, 90% overlap, edges
+// within 3 px; when it disagrees the share is 1.
 export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null) => {
   const res = await t.eval(async ([b64, i, r, scale, tol, dump]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -19,6 +22,8 @@ export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null)
     r = { x: x0, y: y0, w: Math.min(pg0.width, r.x + r.w) - x0, h: Math.min(pg0.height, r.y + r.h) - y0 };
     const saved = await renderRegion(await pdf.getPage(i + 1), { scale, rect: r });
     const full = await renderComposite(window.__ls.doc.pages[i], scale);
+    // the page without its objects: what counts as background
+    const bare = await renderComposite(window.__ls.doc.pages[i], scale, { objects: false });
     const shown = document.createElement('canvas');
     shown.width = saved.width;
     shown.height = saved.height;
@@ -40,8 +45,58 @@ export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null)
       }
       return o;
     };
-    const a = blur(saved.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data);
-    const b = blur(g.getImageData(0, 0, W, H).data);
+    const sd = saved.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const shd = g.getImageData(0, 0, W, H).data;
+    const bgc = document.createElement('canvas');
+    bgc.width = W;
+    bgc.height = H;
+    const bgx = bgc.getContext('2d', { willReadFrequently: true });
+    bgx.fillStyle = '#fff';
+    bgx.fillRect(0, 0, W, H);
+    bgx.drawImage(bare, -Math.round(r.x * scale), -Math.round(r.y * scale));
+    const bg = bgx.getImageData(0, 0, W, H).data;
+    // ink: where the object changes the background at all (faint text too),
+    // i.e. leaves the range the background spans around that pixel (so the
+    // background's own antialiasing at a slightly different offset isn't ink)
+    const lo = new Uint8Array(W * H * 3), hi = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) {
+      let mn = 255, mx = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = Math.min(W - 1, Math.max(0, x + dx)), Y = Math.min(H - 1, Math.max(0, y + dy));
+        const v = bg[(Y * W + X) * 4 + c];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      lo[(y * W + x) * 3 + c] = mn;
+      hi[(y * W + x) * 3 + c] = mx;
+    }
+    const inkOf = (d) => {
+      const m = new Uint8Array(W * H);
+      for (let p = 0; p < W * H; p++) for (let c = 0; c < 3; c++) {
+        const v = d[p * 4 + c];
+        if (v < lo[p * 3 + c] - 6 || v > hi[p * 3 + c] + 6) { m[p] = 1; break; }
+      }
+      return m;
+    };
+    const ia = inkOf(sd), ib = inkOf(shd);
+    const extent = (m) => {
+      let x0 = W, x1 = -1, y0 = H, y1 = -1, n = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (m[y * W + x]) { n++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      return { n, x0, x1, y0, y1 };
+    };
+    const ea = extent(ia), eb = extent(ib);
+    // overlap of the two ink masks, each grown by a pixel
+    const grow = (m) => {
+      const o = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (m[y * W + x]) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H) o[Y * W + X] = 1; }
+      return o;
+    };
+    const ga = grow(ia), gb = grow(ib);
+    let covA = 0, covB = 0;
+    for (let p = 0; p < W * H; p++) { if (ia[p] && gb[p]) covA++; if (ib[p] && ga[p]) covB++; }
+    const inkCheck = { saved: ea.n, shown: eb.n, overlap: +Math.min(ea.n ? covA / ea.n : 1, eb.n ? covB / eb.n : 1).toFixed(3), edges: eb.n && ea.n ? Math.max(Math.abs(ea.x0 - eb.x0), Math.abs(ea.x1 - eb.x1), Math.abs(ea.y0 - eb.y0), Math.abs(ea.y1 - eb.y1)) : (ea.n || eb.n ? 1e9 : 0) };
+    const a = blur(sd);
+    const b = blur(shd);
     // at the best whole-pixel shift of at most 1 px (the canvas snaps
     // baselines to device pixels; pdf.js doesn't)
     let best = null;
@@ -59,11 +114,13 @@ export const parity = async (t, pdfPath, i, r, scale = 4, tol = 60, dump = null)
     }
     const { bad, worst, ink, shift } = best;
     await pdf.loadingTask?.destroy?.();
-    return { share: bad / (W * H), bad, ink, worst: Math.round(worst), shift, w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL() } : {}) };
+    // the ink must agree too: about as much, in the same place, to the same edges
+    const inkBad = inkCheck.shown > 30 && (inkCheck.saved < 0.85 * inkCheck.shown || inkCheck.saved > 1.15 * inkCheck.shown || inkCheck.overlap < 0.9 || inkCheck.edges > 3);
+    return { share: inkBad ? 1 : bad / (W * H), bad, ink, worst: Math.round(worst), shift, inkCheck, w: W, h: H, ...(dump ? { saved: saved.toDataURL(), shown: shown.toDataURL(), bare: bgc.toDataURL() } : {}) };
   }, [readFileSync(pdfPath).toString('base64'), i, r, scale, tol, !!dump]);
   if (dump) {
-    for (const k of ['saved', 'shown']) writeFileSync(`${dump}_${k}.png`, Buffer.from(res[k].split(',')[1], 'base64'));
-    delete res.saved, delete res.shown;
+    for (const k of ['saved', 'shown', 'bare']) writeFileSync(`${dump}_${k}.png`, Buffer.from(res[k].split(',')[1], 'base64'));
+    delete res.saved, delete res.shown, delete res.bare;
   }
   return res;
 };

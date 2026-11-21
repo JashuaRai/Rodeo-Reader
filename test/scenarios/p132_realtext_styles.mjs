@@ -2,7 +2,7 @@
 // text: each object's saved pixels match the screen; text extraction returns
 // the typed words (CJK and Cyrillic through the system fallback fonts); an
 // emoji object stays a picture with its invisible text layer.
-import { qpdfCheck } from '../pdfcheck.mjs';
+import { qpdfCheck, py } from '../pdfcheck.mjs';
 import { parity, textBounds, pageInfo, textIn } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export const SPECS = [
@@ -10,6 +10,7 @@ export const SPECS = [
   { text: 'Times bold italic Waffle', fam: 'Times New Roman', bold: true, italic: true },
   { text: 'Arial red underlined', fam: 'Arial', color: '#c81e1e', underline: true },
   { text: 'Georgia half opacity', fam: 'Georgia', opacity: 0.5 },
+  { text: 'Faint twenty percent', fam: 'Arial', opacity: 0.2 },
   { text: 'Rotated Verdana thirty', fam: 'Verdana', rot: 30, x: 340 },
   { text: 'Tracked Menlo text', fam: 'Menlo', spacing: 1.2 },
   { text: 'Wide word spacing here', fam: 'Gill Sans', wordSpacing: 6 },
@@ -70,6 +71,20 @@ export default async ({ launch, OUT }) => {
     worst = Math.max(worst, p.share);
     // (the emoji object is a 450 dpi picture, resampled here)
     assert(p.share < (SPECS[k] ? 0.002 : 0.01), `object ${k} differs from the screen: ${JSON.stringify(p)}`);
+  }
+  // the checker itself: with every real-text object made invisible (Tr 3),
+  // each must fail
+  const blanked = OUT + 'p132_blanked.pdf';
+  py(`import sys,json,pikepdf,re
+p=pikepdf.open(sys.argv[1])
+for c in p.pages[1].obj.Contents if isinstance(p.pages[1].obj.Contents,pikepdf.Array) else [p.pages[1].obj.Contents]:
+  b=c.read_bytes()
+  if b'/LsF' in b: c.write(re.sub(rb'(/LsF[^ ]* [0-9.]+ Tf )[02] Tr',rb'\\g<1>3 Tr',b))
+p.save(sys.argv[2]);print(1)`, out, blanked);
+  for (const [k, r] of bounds.entries()) {
+    if (!SPECS[k]) continue;
+    const p = await parity(t, blanked, 1, r, 4);
+    assert(p.share >= 0.002, `the checker passed blanked object ${k} (${SPECS[k].text}): ${JSON.stringify(p)}`);
   }
   assert(!t.errors().length, t.errors().join('\n'));
   console.log('ok, worst share', worst);
