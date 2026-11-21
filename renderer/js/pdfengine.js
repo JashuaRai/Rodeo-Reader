@@ -77,6 +77,13 @@ export async function acquireEdit(page) {
     throw err;
   }
 }
+// (the page without holding the copy: code that only reads the page right
+// away; anything that renders or waits should acquireEdit)
+export async function editPage(page) {
+  const { p2, release } = await acquireEdit(page);
+  release();
+  return p2;
+}
 function closeEdit(pdf, e) {
   if (editDocs.get(pdf) === e) editDocs.delete(pdf);
   e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
