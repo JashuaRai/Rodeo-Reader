@@ -83,6 +83,14 @@ export default async ({ launch, OUT }) => {
   p8.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
   p8.drawText('Printed line one', { x: 35, y: 430, font: sf, size: 14 });
   p8.drawText('Printed line two', { x: 35, y: 394, font: sf, size: 14 });
+  // pages 9, 10: two typed boxes beside each other on and near a printed
+  // baseline (Review this note, and urgent / Send today further right)
+  for (let k = 0; k < 2; k++) {
+    const q = s.addPage([640, 250]);
+    q.drawImage(scan, { x: 0, y: 0, width: 640, height: 250 });
+    q.drawText('Upper instruction', { x: 35, y: 185, font: sf, size: 14 });
+    q.drawText('Printed label', { x: 35, y: 120, font: sf, size: 14 });
+  }
   const src = TMP + 'p159_source.pdf';
   writeFileSync(src, await s.save());
   const t = await launch(src);
@@ -155,6 +163,17 @@ export default async ({ launch, OUT }) => {
     const rv = withBox({ ...newTextObject(300, 0, r), lines: [{ dx: 0, runs: [{ text: 'Review', style: big }, { text: ' this note', style: r }] }] });
     rv.y += (q8.height - 397) - layoutText(rv).lines[0].baseline;
     q8.objects.push(withBox(rv));
+    // (a typed line of runs [text, size] at x on baseline y from the top of page n)
+    const line = (n, runs, x, y) => {
+      const q = window.__ls.doc.pages[n];
+      const o = withBox({ ...newTextObject(x, 0, r), lines: [{ dx: 0, runs: runs.map(([text, size]) => ({ text, style: { ...r, size } })) }] });
+      o.y += y - layoutText(o).lines[0].baseline;
+      q.objects.push(withBox(o));
+    };
+    line(8, [['Review', 36], [' this note', 14]], 190, 133);
+    line(8, [['urgent', 14]], 405, 130);
+    line(9, [['Review', 36], [' this note', 14]], 190, 134);
+    line(9, [['Send', 14], [' today', 36]], 405, 131);
   }, [printedEnd, blanks, urgent, dueX]);
   await t.idle();
   // (mixed sizes and the angled line: not in Poppler's default and -layout
@@ -222,6 +241,25 @@ print(json.dumps(extract_text(sys.argv[1],page_numbers=[int(sys.argv[2])-1])))`,
         const ok = Array.isArray(text) ? text.includes(lineOnly) : text.includes(phrase);
         if (!ok) bad.push(`${name} page ${n}, ${reader}: not "${Array.isArray(text) ? lineOnly : phrase}"`);
       }
+    }
+  }
+  // pages 9, 10 flattened: each typed box's line whole
+  {
+    const out = OUT + 'p159_flat.pdf';
+    for (const [n, phrases] of [[9, ['Review this note', 'urgent']], [10, ['Review this note', 'Send today']]]) {
+      const page = {
+        'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', String(n), '-l', String(n), out, '-']).toString()),
+        'pdf.js': flat(await t.eval(async ([b64, n]) => {
+          const { openPdf } = await import('./js/pdfengine.js');
+          const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+          const items = (await (await pdf.getPage(n)).getTextContent()).items;
+          await pdf.loadingTask.destroy();
+          return items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('');
+        }, [readFileSync(out).toString('base64'), n])),
+        PDFKit: flat(pdfkitCheck(out).pages[n - 1].text),
+      };
+      console.log('flat page', n, JSON.stringify(page));
+      for (const [reader, text] of Object.entries(page)) for (const ph of phrases) if (!text.includes(ph)) bad.push(`flat page ${n}, ${reader}: no "${ph}"`);
     }
   }
   // page 6, normal Save: the image still covers the italic f's overhang,

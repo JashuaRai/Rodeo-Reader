@@ -2131,11 +2131,8 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
 // Writes `words` (textLayer's, any order) and, on a flattened page, the
 // page's own words `own` (in the page's order, written as they are: { text,
 // s, e, ux, vy } with unit ux, vy, and size in points, src: true), as one
-// text in reading order: the typed words by line (a baseline, in its own
-// direction, whatever object each word is in, along it, lines top to
-// bottom), each word beside the nearest of the page's own words on its
-// baseline, on the side it lies; a line with none of them after the last
-// word of their nearest line above it (or before their first). A space
+// text in reading order: each typed line (an object's line) whole, by its
+// start among the page's own words (below). A space
 // glyph goes over the gap between two words of a line: within an object's
 // line where only whitespace stands between them; between objects, or a
 // typed word and the page's own, whenever the next goes on along the same
@@ -2161,50 +2158,38 @@ function textLayerOps(words, font, fontName, own = []) {
     w.a = dot(w.s, w.dir); // (where it starts along it)
   }
   const sameLine = (A, B) => dot(A.dir, B.dir) > 0.999 && Math.abs(A.b - B.b) < 0.1 * Math.max(A.pt, B.pt);
-  // the typed words by line: same direction and baseline, along it
-  const lines = [];
-  for (const w of [...words].sort((p, q) => q.b - p.b)) {
-    const L = lines.find((L) => sameLine(L[0], w));
-    if (L) L.push(w);
-    else lines.push([w]);
-  }
-  for (const L of lines) L.sort((p, q) => p.a - q.a);
-  // each typed word beside the nearest of the page's own words on its
-  // baseline (by the gap between their facing edges): after it when that
-  // word is to its left, before it when to its right; typed words placed
-  // left to right, so several beside one word keep their order
-  // (where w's start lies from printed word p's baseline, across it, at w:
-  // positive above it)
+  // each typed line (an object's line, whatever its sizes) whole, placed by
+  // its start among the page's own words, which keep their order: on a
+  // baseline of theirs (within 0.1 of the smaller size, measured at the
+  // line's own place) beside the nearest of them by facing edges: before
+  // the one starting after its end when that gap is the smaller, else after
+  // the one ending before its start (or before their first on it); off
+  // their baselines after the last
+  // word of their nearest line above, or before all; none that way up: last.
+  // Lines at one place go by baseline, then start.
   const rel = (p, w) => -(w.s[0] - p.s[0]) * p.dir[1] + (w.s[1] - p.s[1]) * p.dir[0];
-  const seq = [...own], tail = [], done = new Set();
-  for (const L of lines) for (const w0 of L) {
-    // each typed line (an object's line, whatever its sizes) once, by its
-    // own baseline (within 0.1 of the smaller size, at its own place)
-    const U = w0.unit || [w0];
-    if (done.has(U)) continue;
-    done.add(U);
-    const z = Math.min(...U.map((w) => w.pt));
-    const on = own.filter((p) => dot(p.dir, w0.dir) > 0.999 && Math.abs(rel(p, w0)) < 0.1 * Math.min(z, p.pt));
-    if (!on.length) {
-      // (a line with none of them: whole, after the last word of their
-      // nearest line above it, or before their first; none that way up: last)
-      const up = own.filter((p) => dot(p.dir, w0.dir) > 0.999);
-      if (!up.length) { tail.push(...U); continue; }
+  const units = [...new Set(words.map((w) => w.unit || [w]))];
+  const slots = new Map(); // (place: before own[k]) -> lines
+  for (const U of units) {
+    const w0 = U[0], z = Math.min(...U.map((w) => w.pt)), up = own.filter((p) => dot(p.dir, w0.dir) > 0.999);
+    const on = up.filter((p) => Math.abs(rel(p, w0)) < 0.1 * Math.min(z, p.pt));
+    let k = own.length;
+    if (on.length) {
+      const end = dot(U.at(-1).e, w0.dir);
+      const L = on.filter((p) => dot(p.e, w0.dir) <= w0.a + 1e-6).reduce((m, q) => (!m || dot(q.e, w0.dir) > dot(m.e, w0.dir) ? q : m), null);
+      const R = on.filter((p) => p.a >= end - 1e-6).reduce((m, q) => (!m || q.a < m.a ? q : m), null);
+      k = R && (!L || R.a - end < w0.a - dot(L.e, w0.dir)) ? own.indexOf(R) : L ? own.indexOf(L) + 1 : own.indexOf(on[0]);
+    } else if (up.length) {
       const near = up.filter((p) => rel(p, w0) < 0).reduce((m, p) => (!m || rel(p, w0) > rel(m, w0) ? p : m), null);
-      let i = near ? Math.max(...seq.map((q, k) => (q.src && sameLine(q, near) ? k : -1))) + 1 : seq.indexOf(up[0]);
-      while (seq[i] && !seq[i].src && (seq[i].b > w0.b || (sameLine(seq[i], w0) && seq[i].a < w0.a))) i++;
-      seq.splice(i, 0, ...U);
-      continue;
+      k = near ? Math.max(...own.map((q, i) => (sameLine(q, near) ? i : -1))) + 1 : 0;
     }
-    for (const w of U) {
-      const gap = (p) => (p.a < w.a ? dot([w.s[0] - p.e[0], w.s[1] - p.e[1]], w.dir) : dot([p.s[0] - w.e[0], p.s[1] - w.e[1]], w.dir));
-      const p = on.reduce((m, q) => (Math.abs(gap(q)) < Math.abs(gap(m)) ? q : m));
-      let i = seq.indexOf(p);
-      if (p.a < w.a) for (i++; seq[i] && !seq[i].src && seq[i].a < w.a && sameLine(seq[i], w); i++);
-      seq.splice(i, 0, w);
-    }
+    (slots.get(k) || slots.set(k, []).get(k)).push(U);
   }
-  seq.push(...tail);
+  const seq = [];
+  for (let k = 0; k <= own.length; k++) {
+    for (const U of (slots.get(k) || []).sort((P, Q) => (sameLine(P[0], Q[0]) ? P[0].a - Q[0].a : Q[0].b - P[0].b))) seq.push(...U);
+    if (k < own.length) seq.push(own[k]);
+  }
   // the word before each spaced one
   for (let i = 0; i < seq.length; i++) {
     const A = seq[i - 1], B = seq[i];
