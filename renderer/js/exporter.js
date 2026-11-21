@@ -189,16 +189,17 @@ async function flatTextLayer(out, st, pg, page) {
       const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
       if (along > 0 && across < 0.1 * size && prev[2] * dx + prev[3] * dy > 0.999) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(prev[0], prev[1])} Tm ${font.encode(' ').hex} Tj ET\n`;
     }
-    prev = [ex, ey, dx, dy];
+    prev = [ex, ey, dx, dy, size];
     ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
-  const carry = prev ? { end: prev.slice(0, 2), dir: prev.slice(2) } : {};
+  const typed = [];
   for (const o of texts) {
     await st.breathe();
-    ops += textLayer(page, o, toPdf, font, name, await showingChars(page, o), carry);
+    textLayer(page, o, toPdf, await showingChars(page, o), typed);
   }
+  ops += textLayerOps(typed, font, name, prev && { e: prev.slice(0, 2), dir: prev.slice(2, 4), pt: prev[4] });
   addContent(out, pg, 'q\n' + ops + 'Q\n');
   return { pg, words };
 }
@@ -2091,44 +2092,29 @@ function ocName(out, pg, ref) {
 
 // Invisible (Tr 3) text over each text object saved as a picture, in the
 // glyphless font (glyphless.js: any Unicode text), so Find, copy and
-// pdftotext see what the page shows.
+// pdftotext see what the page shows: textLayer gathers an object's words
+// into `words` (for one page, every object's), textLayerOps writes them.
 // `keep` (showingChars): only these characters, each stretch where the page
-// shows it. `carry` (shared by the calls for one page): the last word
-// written, so a space goes between it and the next object's first word when
-// that one goes on along its baseline.
-function textLayer(page, o, toPdf, font, fontName, keep = null, carry = {}) {
-  if (o.kind !== 'text') return '';
+// shows it.
+// Each word (each stretch of kept characters of it) goes on its own, from
+// where the layout puts its first character to where its last one ends
+// (without the letter spacing after it), whatever the glyphless font's own
+// advances; a right-to-left run is written whole. Words in PDF space: { text,
+// s, e (baseline start and end), ux, vy (one unit along the baseline and
+// up), size (units), first (of its line), spaced (only whitespace between
+// it and the word before, in whichever runs) }.
+function textLayer(page, o, toPdf, keep = null, words = []) {
+  if (o.kind !== 'text') return words;
   const lay = layoutText(o);
   const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
-  let ops = '';
-  const write = (text, x, w, y, size, space = false) => {
-    // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
-    const { hex, n } = font.encode(visualOrder(text.replace(/[\t\n\f\r]/g, ' ')));
-    if (!n || !size || (!space && !text.trim())) return;
-    const [ox, oy] = U(x, y), [ax, ay] = U(x + 1, y), [bx, by] = U(x, y - 1);
-    const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
-    // (glyphs in the order the page shows them: right-to-left runs reversed)
-    ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * w) / (n * size))} Tz ${tm} Tm ${hex} Tj ET\n`;
-  };
-  // each word (each stretch of kept characters of it) on its own, from where
-  // the layout puts its first character to where its last one ends (without
-  // the letter spacing after it), whatever the glyphless font's own
-  // advances; a right-to-left run is written whole. The space between two
-  // words of a line goes over the gap whenever only whitespace stands
-  // between them, in whichever runs: extractors see a real space, however
-  // wide the gap. Poppler ignores spaces and breaks words by their gap alone
-  // (over 0.2 of the larger size: a 22 pt word, then a 14 pt space, is one
-  // word to it): a narrower gap is widened to WORD_GAP of the larger size,
-  // the two words' facing ends pulled back by half of that each, at most a
-  // fifth of a word.
   lay.lines.forEach((ln, li) => {
-    const words = []; // [text, x0, x1, size, after a space]
-    let between = ''; // (the text since the last word)
+    let between = '', first = true; // (the text since the last word)
     const word = (text, x0, x1, size) => {
-      words.push([text, x0, x1, size, words.length > 0 && /^\s+$/.test(between)]);
-      between = '';
+      const y = ln.baseline, [ox, oy] = U(x0, y), [ax, ay] = U(x0 + 1, y), [bx, by] = U(x0, y - 1);
+      words.push({ text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first, spaced: !first && /^\s+$/.test(between) });
+      (between = ''), (first = false);
     };
     ln.runs.forEach((r, ri) => {
       if (!r.text) return;
@@ -2152,33 +2138,64 @@ function textLayer(page, o, toPdf, font, fontName, keep = null, carry = {}) {
         i = j;
       }
     });
-    // (gaps too narrow for Poppler widened, from the words' original extents)
-    const len = words.map((w) => w[2] - w[1]);
-    for (let n = 1; n < words.length; n++) {
-      const A = words[n - 1], B = words[n];
-      if (!B[4]) continue;
-      const need = WORD_GAP * Math.max(A[3], B[3]) - (B[1] - A[2]);
-      if (need <= 0) continue;
-      const da = Math.min(need / 2, 0.2 * len[n - 1]), db = Math.min(need / 2, 0.2 * len[n]);
-      (A[2] -= da), (B[1] += db);
-    }
-    words.forEach(([text, x0, x1, size, spaced], n) => {
-      if (spaced) write(' ', words[n - 1][2], Math.max(0.01, x0 - words[n - 1][2]), ln.baseline, size, true);
-      else if (!n && carry.end) {
-        // (the first word of a line: after the last object's last word, on its baseline)
-        const [sx, sy] = U(x0, ln.baseline), [ex, ey] = U(x0 + 1, ln.baseline);
-        const l = Math.hypot(ex - sx, ey - sy) || 1, dx = (ex - sx) / l, dy = (ey - sy) / l;
-        const gx = sx - carry.end[0], gy = sy - carry.end[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx), pt = size * l;
-        if (along > 0 && across < 0.1 * pt && carry.dir[0] * dx + carry.dir[1] * dy > 0.999) {
-          const t = [dx * pt, dy * pt, -dy * pt, dx * pt, ...carry.end].map(num).join(' ');
-          ops += `BT 3 Tr ${fontName} 1 Tf ${num((100 * along) / pt)} Tz ${t} Tm ${font.encode(' ').hex} Tj ET\n`;
-        }
-      }
-      write(text, x0, Math.max(0.01, x1 - x0), ln.baseline, size);
-      const [ex, ey] = U(x1, ln.baseline), [fx, fy] = U(x1 + 1, ln.baseline), l = Math.hypot(fx - ex, fy - ey) || 1;
-      Object.assign(carry, { end: [ex, ey], dir: [(fx - ex) / l, (fy - ey) / l] });
-    });
   });
+  return words;
+}
+// Writes `words` (textLayer's, in page order). A space glyph goes over the
+// gap before a spaced word, and before a line's first word when it goes on
+// along the baseline of the word written before it (another object's; or
+// `before`, { e, dir, pt }: the page's own last word, already written): an
+// extractor sees a real space, however wide the gap. Poppler ignores spaces
+// and breaks words by their gap alone (over 0.2 of the larger size: a 22 pt
+// word, then a 14 pt space, is one word to it): a narrower gap is widened to
+// WORD_GAP of the larger size, by pulling back the two facing ends, each by
+// at most a fifth of its word (half each, or what one can't give the other
+// does); a gap the two can't widen enough is left as it is.
+function textLayerOps(words, font, fontName, before = null) {
+  const len = (v) => Math.hypot(v[0], v[1]) || 1;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+  for (const w of words) {
+    w.dir = [w.ux[0] / len(w.ux), w.ux[1] / len(w.ux)];
+    w.pt = w.size * len(w.vy);
+    w.len = Math.hypot(w.e[0] - w.s[0], w.e[1] - w.s[1]);
+  }
+  // the word before each spaced one
+  let prev = before && { ...before, len: 0, fixed: true };
+  for (const w of words) {
+    if (w.first && prev) {
+      const g = [w.s[0] - prev.e[0], w.s[1] - prev.e[1]], along = dot(g, w.dir), across = Math.abs(-g[0] * w.dir[1] + g[1] * w.dir[0]);
+      w.spaced = along > 0 && across < 0.1 * w.pt && dot(prev.dir, w.dir) > 0.999;
+    }
+    w.prev = w.spaced ? prev : null;
+    prev = w;
+  }
+  // gaps too narrow for Poppler widened, from the words' own extents
+  for (const w of words) {
+    const A = w.prev;
+    if (!A) continue;
+    const need = WORD_GAP * Math.max(A.pt, w.pt) - dot([w.s[0] - A.e[0], w.s[1] - A.e[1]], w.dir);
+    if (need <= 0) continue;
+    const capA = A.fixed ? 0 : 0.2 * A.len, capB = 0.2 * w.len;
+    if (capA + capB < need) continue; // ponytail: left as is; such a pair stays one word to Poppler
+    const db = Math.min(capB, Math.max(need / 2, need - capA)), da = need - db;
+    if (!A.fixed) A.e = [A.e[0] - A.dir[0] * da, A.e[1] - A.dir[1] * da];
+    w.s = [w.s[0] + w.dir[0] * db, w.s[1] + w.dir[1] * db];
+  }
+  // (every glyph of the glyphless font is 1 em wide: Tz fits the run)
+  const put = (text, w, from, to) => {
+    const { hex, n } = font.encode(text);
+    if (!n || !w.size) return '';
+    const units = Math.max(0.01, Math.hypot(to[0] - from[0], to[1] - from[1]) / len(w.ux));
+    const tm = [w.ux[0] * w.size, w.ux[1] * w.size, w.vy[0] * w.size, w.vy[1] * w.size, from[0], from[1]].map(num).join(' ');
+    return `BT 3 Tr ${fontName} 1 Tf ${num((100 * units) / (n * w.size))} Tz ${tm} Tm ${hex} Tj ET\n`;
+  };
+  let ops = '';
+  for (const w of words) {
+    if (w.prev) ops += put(' ', w, w.prev.e, w.s);
+    // (glyphs in the order the page shows them: right-to-left runs reversed)
+    const text = visualOrder(w.text.replace(/[\t\n\f\r]/g, ' '));
+    if (text.trim()) ops += put(text, w, w.s, w.e);
+  }
   return ops;
 }
 const WORD_GAP = 0.25;
@@ -3006,22 +3023,25 @@ async function embedOverlay(out, canvas) {
 }
 
 // A pixel layer as saved over a page with pictures in it (a scan): what
-// covers (alpha of at least 0.5) and a ring of 1 pt around it, opaque, in the
+// covers (alpha of at least 0.5) and a ring of 2 pt of paper around it, in the
 // colour the app shows there (the page and the layers up to this one). A
 // viewer samples the page and the layer a little apart (Poppler, by up to
 // half a pixel at any size; any viewer below the layer's resolution, where
-// a pixel of the view spans several of the layer's): the ring makes what it
-// shows at the layer's edge the page itself, never the ink the layer covers
-// (1 pt: a pixel at 100%). A rule or a letter in the ring is redrawn as
-// itself, within that half pixel; what the page paints as vectors there
-// (and no picture covers), and the ring's width around it, is left to the
-// page, drawn exactly. Pixels that
-// only tint (a highlight) stay as they are. The canvas grows by the ring (within the page).
-// { canvas, rect }.
+// its filter spreads the covered ink a pixel or two): the ring makes what it
+// shows around the layer the page itself, never the ink the layer covers.
+// Only paper is ringed: anything else (a rule, a letter, a photo), with 1 pt
+// of room around it, and what the page paints as vectors (with the ring's
+// width around it), stay the page's own, drawn where each viewer draws them;
+// paper within 1 pt of what covers is ringed regardless (erased ink peeking
+// out beats a neighbour's edge half a pixel off). Pixels that only tint (a
+// highlight) stay as they are. The canvas grows by the ring (within the
+// page). { canvas, rect, clip }: clip, when nothing only tints, the shown
+// pixels as rectangles (pixelRuns) cutting out the canvas, then opaque; else
+// null, the canvas keeping its alpha.
 const PICTURE_OPS = new Set(['paintImageXObject', 'paintInlineImageXObject', 'paintInlineImageXObjectGroup', 'paintImageXObjectRepeat', 'paintImageMaskXObject', 'paintImageMaskXObjectGroup', 'paintImageMaskXObjectRepeat', 'paintSolidColorImageMask'].map((k) => OPS[k]).filter((v) => v != null));
 async function ringed(page, l) {
   const c0 = l.canvas, w0 = c0.width, h0 = c0.height, s = w0 / l.w;
-  const k = Math.max(1, Math.ceil(s / (page.ptPerUnit || 1) - 1e-6));
+  const k = 2 * Math.max(1, Math.ceil(s / (page.ptPerUnit || 1) - 1e-6)), K = k;
   // (the ring on the layer's own pixel grid, up to the page's edges)
   const room = (u) => Math.max(0, Math.min(k, Math.floor(u * s + 1e-6)));
   const ox = room(l.x), oy = room(l.y), w = w0 + ox + room(page.width - l.x - l.w), h = h0 + oy + room(page.height - l.y - l.h);
@@ -3034,7 +3054,7 @@ async function ringed(page, l) {
   let any = false;
   for (let p = 0; p < w * h; p++) if (d[p * 4 + 3] >= 128) (cov[p] = 1), (any = true);
   if (!any) return { canvas: c0, rect: l };
-  const grow = (src, along) => {
+  const grow = (src, along, k = K) => {
     const out = new Uint8Array(w * h), n = along ? w : h, m = along ? h : w;
     for (let j = 0; j < m; j++) {
       let last = -1e9;
@@ -3072,18 +3092,67 @@ async function ringed(page, l) {
     g.restore();
   } else comp = await areaRegion(view, rect, s);
   const cd = ctxOf(comp).getImageData(0, 0, Math.min(w, comp.width), Math.min(h, comp.height));
+  // what shows: what covers, and of the ring only paper (its commonest
+  // colour, within 24): a rule, a letter or a photo in it stays the page's
+  // own, as do the vectors' room
+  const inRing = (x, y) => ring[y * w + x] && !cov[y * w + x] && x < cd.width && y < cd.height;
+  const paper = paperColor({ base: cd.data }, (f) => {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (inRing(x, y)) f(y * cd.width + x);
+  });
+  // (and half the ring's width of room around anything that isn't paper:
+  // a viewer that draws a picture half a pixel off sees that edge as itself)
+  const ink = new Uint8Array(w * h);
+  for (let y = 0; y < Math.min(h, cd.height); y++) for (let x = 0; x < Math.min(w, cd.width); x++) {
+    const p = y * w + x, j = (y * cd.width + x) * 4;
+    if (!cov[p] && Math.max(Math.abs(cd.data[j] - paper[0]), Math.abs(cd.data[j + 1] - paper[1]), Math.abs(cd.data[j + 2] - paper[2])) > 24) ink[p] = 1;
+  }
+  // (but paper right by what covers, within that half width, is always
+  // covered: erased ink peeking out beats a neighbour's edge half a pixel off)
+  const clear = grow(grow(ink, true, k >> 1), false, k >> 1), close = grow(grow(cov, true, k >> 1), false, k >> 1);
+  const shown = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x;
+    if (cov[p] && x < cd.width && y < cd.height) shown[p] = 1;
+    else if (inRing(x, y) && !vector?.(x, y) && !ink[p] && (close[p] || !clear[p])) shown[p] = 1;
+  }
+  // no pixel left that only tints: an opaque picture of what the app shows,
+  // the whole canvas, cut out by a clip of the shown pixels' runs (no mask:
+  // PDFKit resamples a mask with a filter that overshoots past full
+  // coverage, which on tinted paper shows the covered ink, lighter, through
+  // the edge of a masked patch)
+  let tints = false;
+  for (let p = 0; p < w * h && !tints; p++) if (d[p * 4 + 3] && !shown[p]) tints = true;
   const im = new ImageData(w, h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const p = y * w + x, i = p * 4;
-    if (ring[p] && !cov[p] && vector?.(x, y)) im.data.set(d.subarray(i, i + 4), i);
-    else if (ring[p] && x < cd.width && y < cd.height) {
-      const j = (y * cd.width + x) * 4;
-      im.data.set([cd.data[j], cd.data[j + 1], cd.data[j + 2], 255], i);
-    } else if (!ring[p]) im.data.set(d.subarray(i, i + 4), i);
+    const p = y * w + x, i = p * 4, j = (y * cd.width + x) * 4;
+    const own = x < cd.width && y < cd.height;
+    if (shown[p] || (!tints && own)) im.data.set([cd.data[j], cd.data[j + 1], cd.data[j + 2], 255], i);
+    else im.data.set(d.subarray(i, i + 4), i);
   }
   const out = makeCanvas(w, h);
   ctxOf(out).putImageData(im, 0, 0);
-  return { canvas: out, rect };
+  return { canvas: out, rect, clip: tints ? null : pixelRuns(shown, w, h) };
+}
+// The set pixels of a w x h mask as rectangles [x, y, w, h] (pixels, y down):
+// each row's runs, a run that repeats on the next rows one taller rectangle.
+function pixelRuns(m, w, h) {
+  const out = [], open = new Map(); // 'x0,x1' -> its rectangle
+  for (let y = 0; y <= h; y++) {
+    const runs = new Set();
+    for (let x = 0; y < h && x < w;) {
+      if (!m[y * w + x]) { x++; continue; }
+      let e = x;
+      while (e < w && m[y * w + e]) e++;
+      const key = x + ',' + e;
+      runs.add(key);
+      const r = open.get(key);
+      if (r) r[3]++;
+      else open.set(key, [x, y, e - x, 1]);
+      x = e;
+    }
+    for (const [key, r] of open) if (!runs.has(key)) out.push(r), open.delete(key);
+  }
+  return out;
 }
 
 // The page's edits in stacking order, in one content stream: real text as its
@@ -3097,7 +3166,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   const scan = overlays.some((ov) => ov.layer) && mayHaveRaster(out, pg);
   for (const ov of overlays) {
     if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
-    const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov.layer && scan ? await ringed(page, ov.layer) : ov;
+    const { canvas, rect: r, clip } = ov.real ? objectRaster(ov.obj, page) : ov.layer && scan ? await ringed(page, ov.layer) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
     const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
     // size from transformed corners too, so /UserUnit and rotation scale right
@@ -3105,14 +3174,18 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
     const [tx, ty] = toPdf(r.x, r.y);
     const a = (rot0 * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
-    draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${name} Do Q\n`;
+    // (a clip in the picture's pixels: into them, the clip, and back)
+    const cw = canvas.width, ch = canvas.height, fine = (v) => String(+v.toPrecision(12));
+    const cut = clip ? `${fine(1 / cw)} 0 0 ${fine(-1 / ch)} 0 1 cm ${clip.map((q) => q.join(' ') + ' re').join(' ')} W n ${cw} 0 0 ${-ch} 0 ${ch} cm ` : '';
+    draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${cut}${name} Do Q\n`;
   }
   if (pictured.length) {
     const font = glyphlessFont(out, st.fontCache);
     const name = String(pg.node.newFontDictionary('LsText', font.ref)); // '/LsText-…'
     // (in q/Q: its 3 Tr and Tz are text state, which outlives ET)
-    const carry = {};
-    draw += 'q\n' + pictured.map((o) => textLayer(page, o, toPdf, font, name, null, carry)).join('') + 'Q\n';
+    const words = [];
+    for (const o of pictured) textLayer(page, o, toPdf, null, words);
+    draw += 'q\n' + textLayerOps(words, font, name) + 'Q\n';
   }
   addContent(out, pg, draw);
 }
