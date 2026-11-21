@@ -288,14 +288,26 @@ const SHOW_OPS = new Set(['Tj', 'TJ', "'", '"']);
 async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
-  if (!lines.length || page.source.type !== 'pdf' || replaced) return lines;
-  let inside;
+  if (page.source.type !== 'pdf' || replaced || (!lines.length && !flat)) return lines;
+  let inside, kept = [];
   if (flat) {
     const quads = (sourceText || []).map((w) => w.quad);
-    inside = (w) => {
+    const carried = (w) => {
       const [x, y] = toPdf(w.x + w.w / 2, w.y + w.h / 2);
       return quads.some((q) => inQuad(q, x, y));
     };
+    // the old layer Redo kept (it couldn't replace it): all of it is the page's
+    // text, but the exporter carries invisible text only over ink, so the words
+    // it left out go into this layer, less those pixel edits removed (integ)
+    if (!R.replaces) {
+      const src = (await sourceLines(page)).map((l) => ({ ...l, words: l.words.filter((w) => !carried(w)) })).filter((l) => l.words.length);
+      const all = src.flatMap((l) => l.words);
+      const gone = page.layers.length ? await stillShows(page, all, [], page.layers) : [];
+      const left = new Set(all.filter((_, n) => !gone[n]));
+      kept = src.map((l) => ({ ...l, words: l.words.filter((w) => left.has(w)) })).filter((l) => l.words.length);
+    }
+    const there = kept.flatMap((l) => l.words);
+    inside = (w) => carried(w) || there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
   } else {
     // the file's text a copy keeps: its words, less those pixel edits removed
     const src = (await sourceLines(page)).flatMap((l) => l.words);
@@ -303,7 +315,7 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
     const there = src.filter((_, n) => !gone[n]);
     inside = (w) => there.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
   }
-  return lines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w)) }));
+  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !inside(w)) }))];
 }
 // inside a convex quad (corners in order)
 function inQuad(q, x, y) {
