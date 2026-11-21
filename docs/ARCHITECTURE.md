@@ -635,6 +635,7 @@ page.ocr = {
     text,              // the recognized line, words separated by single spaces
     x, y, w, h,        // line box (axis-aligned)
     quad,              // [tlx, tly, trx, try, brx, bry, blx, bly], the line's rotated box
+                       // (assigning page.ocr without it: the box's corners)
     words: [{ text, x, y, w, h }],  // axis-aligned word boxes
   }],
   source: 'vision',    // who made it
@@ -687,7 +688,8 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   (glyphless.js). Recognized words go only where the page's own text isn't: a copied
   page's words less those pixel edits removed, or, on a flattened or raster-fallback page,
   the words the exporter carried (`sourceText`). After Redo the page's old invisible layer
-  is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text).
+  is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text; a
+  value assigned to it is the page's own).
 - Redo replaces the file's old layer only on pages where every text-show is invisible
   (render mode 3, as pdf.js reads the page), each in the page's own content or in a form
   the content draws directly that holds invisible text only, no painting, is drawn once on

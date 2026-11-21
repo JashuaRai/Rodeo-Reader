@@ -66,8 +66,10 @@ Object.defineProperty(Page.prototype, 'ocr', {
     return v;
   },
   set(v) {
-    // (tests and other features: a result read from the current pixels)
-    if (v) addResult(this, { lines: v.lines, source: v.source || 'vision', scale: v.scale || 1 }, this.layers);
+    // (tests and other features: a result read from the current pixels; a line given
+    // without its quad gets its box's corners)
+    const quad = (l) => l.quad || [l.x, l.y, l.x + l.w, l.y, l.x + l.w, l.y + l.h, l.x, l.y + l.h];
+    if (v) addResult(this, { lines: v.lines.map((l) => ({ ...l, quad: quad(l) })), source: v.source || 'vision', scale: v.scale || 1 }, this.layers);
     else this._ocr = undefined;
   },
 });
@@ -79,6 +81,10 @@ Object.defineProperty(Page.prototype, 'ocrReplacesLayer', {
   configurable: true,
   get() {
     return !!current(this)?.replaces;
+  },
+  // (set by hand, tests and other features: that value, the page's own)
+  set(v) {
+    Object.defineProperty(this, 'ocrReplacesLayer', { value: !!v, writable: true, configurable: true, enumerable: true });
   },
 });
 
