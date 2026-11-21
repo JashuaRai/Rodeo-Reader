@@ -120,7 +120,22 @@ function createWindow(paths = []) {
     for (const p of paths) win.webContents.send('open-path', p);
   });
   win.on('close', (e) => {
-    if (!win.lasso.dirty || win.lasso.forceClose) return;
+    if (win.lasso.forceClose) return;
+    // an edit still queued or running counts as edited: let it finish (the renderer shows
+    // its busy indicator), then decide with the state it leaves (idle-for-close)
+    if (win.lasso.busy) {
+      e.preventDefault();
+      if (quitting) {
+        quitting = false;
+        win.lasso.quitAfterIdle = true;
+      }
+      if (!win.lasso.waitingIdle) {
+        win.lasso.waitingIdle = true;
+        win.webContents.send('menu', 'wait-idle');
+      }
+      return;
+    }
+    if (!win.lasso.dirty) return;
     e.preventDefault();
     // a quit reaching a window that is already saving to close: no second prompt, quit once that save closes it
     if (win.lasso.saveClosing && quitting) {
@@ -455,6 +470,17 @@ ipcMain.on('save-close-failed', (e) => {
   quitPending = false;
 });
 ipcMain.on('open-tutorial', openTutorial);
+// the renderer's edit queue went idle after a close or quit had to wait for it: try again
+ipcMain.on('idle-for-close', (e) => {
+  const win = fromWin(e);
+  if (!win) return;
+  win.lasso.waitingIdle = false;
+  win.lasso.busy = false;
+  if (win.lasso.quitAfterIdle) {
+    win.lasso.quitAfterIdle = false;
+    app.quit();
+  } else win.close();
+});
 // every window sends the same list at startup; rebuilding is idempotent. The list is
 // kept only once a menu built from it is in place.
 ipcMain.on('feature-menu', (_e, items) => {
