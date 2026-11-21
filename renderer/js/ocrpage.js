@@ -1,27 +1,34 @@
 // page.ocr: Recognize Text results on a page, which of them apply to the page's
 // current pixels, and which words later edits hid (docs/ARCHITECTURE.md).
 //
-// page._ocr = { results: [R, ...] (newest last), published }
-// R = { id, raw: { lines, source, scale }, base: Set(layer), replaces }
+// page._ocr = { results: [R, ...] (newest last) }, replaced (never changed) on every
+// update, so Save's frozen page copy (frozenDoc copies own properties) keeps the
+// results it was frozen with.
+// R = { id, raw: { lines, source, scale }, base: Set(layer), redo, replaces, shows }
 //   base: the layers the page had when its pixels were read. A result applies while
 //   all of them are still there, so undo/redo switch to the result read from those
-//   pixels (or to none). Layers added since ("fresh") hide the words whose ink they
-//   cover, by the exporter's rule for invisible source text (hiddenGlyphs).
-// It's an own property, so Save's frozen page copies (frozenDoc) carry it.
+//   pixels (or to none). Layers added since and the page's objects ("cover") hide the
+//   words whose ink they cover (inkHidden). Results live while some state the undo
+//   history can still reach has their pixels.
 import { Page } from './model.js';
 import { renderRegion, textContent, baseViewport } from './pdfengine.js';
-import { drawLayers } from './render.js';
+import { drawLayers, drawObject, paintBounds } from './render.js';
 import { makeCanvas } from './raster.js';
 
-const MAX_RESULTS = 4;
 let ids = 0;
 
-export function addResult(page, raw, layers, { replaces = false } = {}) {
-  const o = (page._ocr ||= { results: [], published: undefined });
+// `reachable`: the layer arrays of every state the page's undo history can reach (the
+// current one included); results none of them can show again are let go
+export function addResult(page, raw, layers, { redo = false, replaces = false, shows = null, reachable = null } = {}) {
   const base = new Set(layers);
-  const R = { id: ++ids, raw, base, replaces, views: new WeakMap(), prov: new WeakMap() };
+  const R = { id: ++ids, raw, base, redo, replaces, shows, views: new WeakMap(), prov: new WeakMap() };
   const same = (r) => r.base.size === base.size && [...r.base].every((l) => base.has(l));
-  o.results = [...o.results.filter((r) => !same(r)), R].slice(-MAX_RESULTS);
+  let rs = [...(page._ocr?.results || []).filter((r) => !same(r)), R];
+  if (reachable) {
+    const sets = reachable.map((L) => new Set(L));
+    rs = rs.filter((r) => r === R || sets.some((S) => [...r.base].every((l) => S.has(l))));
+  }
+  page._ocr = { results: rs.slice(-64) };
   return R;
 }
 
@@ -35,17 +42,24 @@ export function current(page, layers = page.layers) {
 }
 const freshOf = (R, layers) => layers.filter((l) => !R.base.has(l));
 const touches = (w, l) => l.x < w.x + w.w && w.x < l.x + l.w && l.y < w.y + w.h && w.y < l.y + l.h;
+// views cached per (layers, objects) pair: both arrays are replaced on every edit
+const slot = (map, layers) => {
+  let m = map.get(layers);
+  if (!m) map.set(layers, (m = new WeakMap()));
+  return m;
+};
 
-// `page.ocr`: the exact view once computed for these layers, else a provisional one
-// that drops every word a fresh layer paints over at all (never keeps erased text).
+// `page.ocr`: the exact view once computed for these layers and objects, else a
+// provisional one that drops every word a fresh layer paints over at all, or an
+// object covers (never keeps hidden text).
 Object.defineProperty(Page.prototype, 'ocr', {
   configurable: true,
   get() {
     const R = current(this);
     if (!R) return undefined;
-    const layers = this.layers;
-    let v = R.views.get(layers) || R.prov.get(layers);
-    if (!v) R.prov.set(layers, (v = provisional(R, layers)));
+    const layers = this.layers, objects = this.objects || [];
+    let v = slot(R.views, layers).get(objects) || slot(R.prov, layers).get(objects);
+    if (!v) slot(R.prov, layers).set(objects, (v = provisional(R, layers, objects)));
     return v;
   },
   set(v) {
@@ -100,39 +114,42 @@ function paintsIn(l, w) {
   }
   return false;
 }
-function provisional(R, layers) {
-  const fresh = freshOf(R, layers);
-  if (!fresh.length) return view(R, R.raw.lines, []);
-  return filterLines(R, (w) => fresh.some((l) => touches(w, l) && paintsIn(l, w)));
+function provisional(R, layers, objects) {
+  const fresh = freshOf(R, layers), boxes = objects.map(paintBounds);
+  if (!fresh.length && !boxes.length) return view(R, R.raw.lines, []);
+  return filterLines(R, (w) => fresh.some((l) => touches(w, l) && paintsIn(l, w)) || boxes.some((b) => touches(w, b)));
 }
 
-// The exact view of R under `layers` (cached): words whose own ink fresh layers hide go.
-export async function exactView(page, R, layers = page.layers) {
-  let v = R.views.get(layers);
+// The exact view of R under `layers` and `objects` (cached): words whose own ink fresh
+// layers or objects hide go.
+export async function exactView(page, R, layers = page.layers, objects = page.objects || []) {
+  let v = slot(R.views, layers).get(objects);
   if (v) return v;
-  const fresh = freshOf(R, layers);
+  const fresh = freshOf(R, layers), boxes = objects.map(paintBounds);
   const cand = [];
-  if (fresh.length) R.raw.lines.forEach((ln, i) => ln.words.forEach((w, k) => fresh.some((l) => touches(w, l)) && cand.push({ w, i, k })));
+  if (fresh.length || boxes.length) R.raw.lines.forEach((ln, i) => ln.words.forEach((w, k) => (fresh.some((l) => touches(w, l)) || boxes.some((b) => touches(w, b))) && cand.push({ w, i, k })));
   if (!cand.length) v = view(R, R.raw.lines, []);
   else {
-    const hidden = await inkHidden(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh);
+    const hidden = await inkHidden(page, cand.map((c) => c.w), layers.filter((l) => R.base.has(l)), fresh, objects);
     const gone = new Set(cand.filter((_, n) => hidden[n]).map((c) => `${c.i}.${c.k}`));
     v = filterLines(R, (w, i, k) => gone.has(`${i}.${k}`));
   }
-  R.views.set(layers, v);
+  slot(R.views, layers).set(objects, v);
   return v;
 }
 
-// For each box in `boxes` (page units): is its ink hidden by `fresh` layers, over the
-// page's pixels with `base` layers? The exporter's rule for invisible text
+// For each box in `boxes` (page units): is its ink hidden by `fresh` layers and then
+// `objects` (drawn over them, as on screen and in the saved page), over the page's
+// pixels with `base` layers? The exporter's rule for invisible text
 // (hiddenGlyphs, same thresholds): ink is what differs from the dominant colour around
 // the box in the pixels it was read from; it's hidden when under 15% of that ink still
-// shows, or, with no ink in it, when the fresh layers cover 90% of the box. "Shows" is
-// judged on the result (the ink pixel still differs from that colour with the fresh
-// layers drawn over it), not on the layers' alpha alone: an erase that paints paper
-// over exactly the ink (a magic-wand mask, partly transparent once resampled) hides it,
-// and a layer that repaints the same ink doesn't.
-export async function inkHidden(page, boxes, base, fresh) {
+// shows, or, with no ink in it, when the cover hides 90% of the box. An ink pixel shows
+// while, with the fresh layers drawn, it still stands out from that colour (judged on
+// the result, not on the layers' alpha: an erase that paints paper over exactly the
+// ink, a magic-wand mask partly transparent once resampled, hides it; a layer that
+// repaints the same ink doesn't), and no object paints over it at half opacity or
+// more (an opaque image or a new text run hides it, a translucent highlight doesn't).
+export async function inkHidden(page, boxes, base, fresh, objects = []) {
   if (!boxes.length) return [];
   const pad = Math.max(2, Math.max(...boxes.map((b) => Math.min(b.w, b.h))) * 0.6);
   const x0 = Math.max(0, Math.min(...boxes.map((b) => b.x)) - pad), y0 = Math.max(0, Math.min(...boxes.map((b) => b.y)) - pad);
@@ -154,24 +171,33 @@ export async function inkHidden(page, boxes, base, fresh) {
   drawLayers(g, page, s, base);
   g.restore();
   const img = g.getImageData(0, 0, W, H).data;
-  g.save();
-  g.translate(-R.x * s, -R.y * s);
-  drawLayers(g, page, s, fresh);
-  g.restore();
+  const draw = (ctx, layers, objs) => {
+    ctx.save();
+    ctx.translate(-R.x * s, -R.y * s);
+    drawLayers(ctx, page, s, layers);
+    ctx.scale(s, s);
+    for (const o of objs) drawObject(ctx, o, s);
+    ctx.restore();
+  };
+  draw(g, fresh, []);
   const now = g.getImageData(0, 0, W, H).data;
+  // the objects' own paint (an image, a text run, a signature) over the words
+  const oc = makeCanvas(W, H);
+  const og = oc.getContext('2d', { willReadFrequently: true });
+  draw(og, [], objects);
+  const over = og.getImageData(0, 0, W, H).data;
+  oc.width = oc.height = 0;
   const ac = makeCanvas(W, H);
   const ag = ac.getContext('2d', { willReadFrequently: true });
-  ag.translate(-R.x * s, -R.y * s);
-  drawLayers(ag, page, s, fresh);
+  draw(ag, fresh, objects);
   const alpha = ag.getImageData(0, 0, W, H).data;
   c.width = c.height = ac.width = ac.height = 0;
   const px = (b) => [Math.max(0, Math.floor((b.x0 - R.x) * s)), Math.min(W, Math.ceil((b.x1 - R.x) * s)), Math.max(0, Math.floor((b.y0 - R.y) * s)), Math.min(H, Math.ceil((b.y1 - R.y) * s))];
-  return boxes.map((b) => {
-    const span = Math.min(b.w, b.h), e = span * 0.5;
-    const [ax0, ax1, ay0, ay1] = px({ x0: b.x - e, x1: b.x + b.w + e, y0: b.y - e, y1: b.y + b.h + e });
+  // the dominant colour of a window of `d`, and how noisy it is around that colour
+  const ground = (d, ax0, ax1, ay0, ay1) => {
     const bins = new Map();
     for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
-      const i = (y * W + x) * 4, k = ((img[i] >> 4) << 8) | ((img[i + 1] >> 4) << 4) | (img[i + 2] >> 4);
+      const i = (y * W + x) * 4, k = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
       bins.set(k, (bins.get(k) || 0) + 1);
     }
     const mode = [...bins].sort((p, q) => q[1] - p[1])[0]?.[0] ?? 0xfff;
@@ -179,24 +205,31 @@ export async function inkHidden(page, boxes, base, fresh) {
     let nb = 0;
     for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
       const i = (y * W + x) * 4;
-      if ((((img[i] >> 4) << 8) | ((img[i + 1] >> 4) << 4) | (img[i + 2] >> 4)) !== mode) continue;
-      bg[0] += img[i], bg[1] += img[i + 1], bg[2] += img[i + 2], nb++;
+      if ((((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4)) !== mode) continue;
+      bg[0] += d[i], bg[1] += d[i + 1], bg[2] += d[i + 2], nb++;
     }
     bg.forEach((v, k) => (bg[k] = v / (nb || 1)));
-    const dist = (i, d = img) => Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2]));
+    const dist = (i, e = d) => Math.max(Math.abs(e[i] - bg[0]), Math.abs(e[i + 1] - bg[1]), Math.abs(e[i + 2] - bg[2]));
     let sq = 0, nq = 0;
     for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
-      const d = dist((y * W + x) * 4);
-      if (d < 24) sq += d * d, nq++;
+      const v = dist((y * W + x) * 4);
+      if (v < 24) sq += v * v, nq++;
     }
-    const thr = Math.max(12, 3 * Math.sqrt(sq / (nq || 1)));
+    return { dist, thr: Math.max(12, 3 * Math.sqrt(sq / (nq || 1))) };
+  };
+  return boxes.map((b) => {
+    const span = Math.min(b.w, b.h), e = span * 0.5;
+    const win = px({ x0: b.x - e, x1: b.x + b.w + e, y0: b.y - e, y1: b.y + b.h + e });
+    const was = ground(img, ...win);
     const [gx0, gx1, gy0, gy1] = px({ x0: b.x, x1: b.x + b.w, y0: b.y, y1: b.y + b.h });
     let all = 0, cov = 0, ink = 0, shown = 0;
     for (let y = gy0; y < gy1; y++) for (let x = gx0; x < gx1; x++) {
       const i = (y * W + x) * 4;
       all++;
       if (alpha[i + 3] === 255) cov++;
-      if (dist(i) > thr) ink++, dist(i, now) > thr && shown++;
+      // ink still shows: it stands out from the paper with the layers drawn, and no
+      // object paints over it at half opacity or more
+      if (was.dist(i) > was.thr) ink++, was.dist(i, now) > was.thr && over[i + 3] < 128 && shown++;
     }
     if (ink < Math.max(4, 0.01 * all)) return all > 0 && cov >= 0.9 * all;
     return shown < Math.max(3, 0.15 * ink);

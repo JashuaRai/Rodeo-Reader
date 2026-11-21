@@ -3092,8 +3092,9 @@ const featureCtx = {
   // unsaved work outside the undo history (OCR results): the tab is Edited until saved
   sideChange(doc) {
     doc.sideChanges = (doc.sideChanges ?? 0) + 1;
-    if (doc === app.doc) updateTitle();
+    if (app.doc) updateTitle();
     else renderTabs();
+    host.setState({ dirty: tabs.some(tabDirty) }); // the window's flag, which closing reads, for any tab
   },
   redrawOverlays(page) {
     for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();

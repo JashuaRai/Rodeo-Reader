@@ -3,6 +3,8 @@
 // bar and the Document menu.
 import { readFileSync } from 'node:fs';
 import { score } from '../ocrcheck.mjs';
+import { TMP } from '../tmp.mjs';
+import { py } from '../pdfcheck.mjs';
 const truth = JSON.parse(readFileSync(new URL('../fixtures/ocr_suite_truth.json', import.meta.url)));
 
 export default async ({ launch }) => {
@@ -60,4 +62,19 @@ export default async ({ launch }) => {
   // the names with accents come through
   if (!pages[0].lines.some((l) => l.text.includes('Zoë Müller'))) throw new Error('accented name lost');
   if (t.errors().length) throw new Error(t.errors().join('\n'));
+  await t.close();
+
+  // invisible text that is only spaces is no text layer: the scan is still read
+  const f = `${TMP}p150_spaces.pdf`;
+  py(`import sys,json,pikepdf
+src=pikepdf.open(sys.argv[1]); out=pikepdf.new(); out.pages.append(src.pages[0]); p=out.pages[0]
+c=b''.join(x.read_bytes() for x in p.Contents) if isinstance(p.Contents, pikepdf.Array) else p.Contents.read_bytes()
+sp=b'(' + b' '*120 + b')'
+p.Contents=out.make_stream(c+b'\\nBT 3 Tr /F1 14 Tf '+b' '.join(b'1 0 0 1 60 %d Tm %s Tj' % (y, sp) for y in (700, 500, 300))+b' ET')
+p.Resources.Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica))
+out.save(sys.argv[2]); print(json.dumps(1))`, new URL('../fixtures/ocr_suite.pdf', import.meta.url).pathname, f);
+  const t2 = await launch(f);
+  const skip = await t2.eval(async () => (await window.__lsOcr.plan(window.__ls.doc.pages[0], false)).skip ?? 'read');
+  console.log('scan with space-only invisible text:', skip);
+  if (skip === 'text') throw new Error('space-only invisible text counted as a text layer');
 };

@@ -5,7 +5,7 @@
 // the BMP map) that ToUnicode maps to their surrogate pairs. Every glyph is 1 em
 // wide and the font spans -0.2..0.8 em, so a word's box is set by its size (the
 // line height) and Tz.
-import { PDFString, PDFName, PDFArray, PDFDict, PDFStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { PDFString, PDFName, PDFArray, PDFRawStream, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { contentOps } from './exporter.js';
 
 const num = (v) => String(+v.toFixed(3));
@@ -230,12 +230,12 @@ export function ocrOps(ocr, toPdf, fontName, font) {
 }
 
 // ---------- the page's own content ----------
-// The output page's content as one fresh stream: q ... Q around it, unmatched q
-// closed, an open BT ended (the exporter's repair in rewriteContent), so what's
-// appended starts from the default graphics state, and a /Contents array shared
-// with another page (a duplicated page) is never written into. With `strip`, text
-// shown in invisible mode (Tr 3) goes, in the page content and in form XObjects it
-// paints (those get a private copy): Redo replaces the file's old OCR layer.
+// The OCR stream must start from the page's initial graphics state whatever the page's
+// content leaves behind (an unmatched q, extra Q, a cm after the last Q, an open BT).
+// The content itself isn't rewritten: the page gets a new /Contents array (never a
+// shared one) of [enough q] + its own streams + [ET if left open, the matching Q] +
+// ours. "Enough" counts the deepest unmatched Q the content has, so its excess Q
+// only ever pop our own q, never the initial state.
 const latin1 = (b) => {
   let s = '';
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
@@ -244,89 +244,69 @@ const latin1 = (b) => {
 const bytesOf = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 
-// content without its invisible text shows (null when there were none)
-function stripInvisible(s) {
-  const ops = contentOps(s);
-  let tr = 0, cut = false;
-  const stack = [];
-  const parts = [];
-  let last = 0;
-  for (const o of ops) {
-    if (o.op === 'q') stack.push(tr);
-    else if (o.op === 'Q') tr = stack.length ? stack.pop() : tr;
-    else if (o.op === 'Tr') tr = Number(/([+\-]?\d+)\s*Tr$/.exec(s.slice(o.start, o.end))?.[1] ?? tr);
-    else if (SHOWS.has(o.op) && tr === 3) {
-      const src = s.slice(o.start, o.end);
-      // (' and " also move to the next line, which later text may rely on)
-      const rep = o.op === "'" ? 'T*' : o.op === '"' ? (() => { const [aw, ac] = src.match(/[+\-]?(\d+\.?\d*|\.\d+)/g) || ['0', '0']; return `${aw} Tw ${ac} Tc T*`; })() : '';
-      parts.push(s.slice(last, o.start), rep);
-      last = o.end;
-      cut = true;
-    }
-  }
-  if (!cut) return null;
-  parts.push(s.slice(last));
-  return parts.join('');
-}
-
-export function ownContent(out, pg, strip) {
+function contentList(out, pg) {
   const ctx = out.context;
   const refs = pg.node.get(PDFName.of('Contents'));
-  const list = refs instanceof PDFArray ? refs.asArray() : ctx.lookup(refs) instanceof PDFArray ? ctx.lookup(refs).asArray() : refs ? [refs] : [];
-  let s;
+  const arr = ctx.lookup(refs);
+  return arr instanceof PDFArray ? arr.asArray() : refs ? [refs] : [];
+}
+// the page content as one string, or null if a stream can't be decoded
+function contentText(out, pg) {
   try {
-    s = list.map((r) => latin1(decodePDFRawStream(ctx.lookup(r)).decode())).join('\n');
+    return contentList(out, pg).map((r) => {
+      const st = out.context.lookup(r);
+      // (streams the exporter itself added this time are pdf-lib's own, not parsed raw ones)
+      return latin1(st instanceof PDFRawStream ? decodePDFRawStream(st).decode() : st.getUnencodedContents());
+    }).join('\n');
   } catch {
-    // unsupported filter: leave it alone, isolated with q/Q in an array of its own
-    pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n')), ...list, ctx.register(ctx.flateStream('\nQ\n'))]));
-    return;
+    return null;
   }
-  if (strip) s = stripInvisible(s) ?? s;
-  const ops = contentOps(s);
-  let depth = 0, inText = false;
+}
+// how many text-show operators the page's own content has (null: can't read it)
+export function pageShows(out, pg) {
+  const s = contentText(out, pg);
+  return s == null ? null : contentOps(s).filter((o) => SHOWS.has(o.op)).length;
+}
+
+// Make room for ours: returns false when the content can't be read (nothing is written).
+// With `strip`, the page's text-show operators are dropped whole (callers check that
+// all of them are invisible and in this content); every other operator stays as it is.
+function prepare(out, pg, strip) {
+  const ctx = out.context;
+  let s = contentText(out, pg);
+  if (s == null) return false;
+  let ops = contentOps(s);
+  let list = contentList(out, pg);
+  if (strip) {
+    const parts = [];
+    let last = 0;
+    for (const o of ops) if (SHOWS.has(o.op)) parts.push(s.slice(last, o.start)), (last = o.end);
+    parts.push(s.slice(last));
+    s = parts.join('');
+    ops = contentOps(s);
+    list = [ctx.register(ctx.flateStream(bytesOf(s)))];
+  }
+  let depth = 0, low = 0, inText = false;
   for (const o of ops) {
     if (o.op === 'q') depth++;
-    else if (o.op === 'Q') depth = Math.max(0, depth - 1);
+    else if (o.op === 'Q') low = Math.min(low, --depth);
     else if (o.op === 'BT') inText = true;
     else if (o.op === 'ET') inText = false;
   }
-  pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream(bytesOf('q\n' + s + (inText ? '\nET' : '') + '\nQ'.repeat(depth + 1) + '\n')))]));
-  if (!strip) return;
-  // forms the page content paints: private copies without their invisible text
-  const res = pg.node.Resources();
-  const xo = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
-  if (!xo) return;
-  const names = new Set(ops.filter((o) => o.op === 'Do').map((o) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(s.slice(o.start, o.end))?.[1]).filter(Boolean));
-  let xo2 = null;
-  for (const name of names) {
-    const f = xo.lookup(PDFName.of(name));
-    if (!(f instanceof PDFStream) || f.dict.get(PDFName.of('Subtype')) !== PDFName.of('Form')) continue;
-    let fs;
-    try {
-      fs = latin1(decodePDFRawStream(f).decode());
-    } catch {
-      continue;
-    }
-    const stripped = stripInvisible(fs);
-    if (stripped == null) continue;
-    const copy = ctx.flateStream(bytesOf(stripped));
-    for (const [k, v] of f.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(String(k))) copy.dict.set(k, v);
-    (xo2 ||= xo.clone(ctx)).set(PDFName.of(name), ctx.register(copy));
-  }
-  if (!xo2) return;
-  const res2 = res.clone(ctx);
-  res2.set(PDFName.of('XObject'), xo2);
-  pg.node.set(PDFName.of('Resources'), res2);
+  const lead = 1 - low; // q's ahead of the content: never all popped by it
+  const before = ctx.register(ctx.flateStream('q\n'.repeat(lead)));
+  const after = ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(lead + depth)}`));
+  pg.node.set(PDFName.of('Contents'), ctx.obj([before, ...list, after]));
+  return true;
 }
 
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
-// `toPdf` maps page units to that page's PDF space). `strip`: drop the page's own
-// invisible text first (Redo). Pages get their content repaired either way.
+// `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
+// (invisible) text-shows go first.
 export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip = false }) {
   const has = lines.some((l) => l.words.length);
   if (!has && !strip) return;
-  ownContent(out, pg, strip);
-  if (!has) return;
+  if (!prepare(out, pg, strip) || !has) return;
   let font = fontCache.get('lasso-ocr');
   if (!font) fontCache.set('lasso-ocr', (font = glyphlessFont(out)));
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));

@@ -5,10 +5,10 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion } from '../pdfengine.js';
+import { renderRegion, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook } from '../exporter.js';
-import { writeOcrLayer } from '../ocrlayer.js';
+import { writeOcrLayer, pageShows } from '../ocrlayer.js';
 import { addResult, current, exactView, inkHidden, sourceLines, onScreen, release, makeup, releaseMakeup } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
@@ -36,10 +36,26 @@ async function plan(page, redo) {
   const chars = inv.length ? mk.inv.chars * (inv.length / mk.inv.boxes.length) : 0;
   // a layer worth keeping covers 2% of the image area (three or so lines); a fax
   // header or stamp alone doesn't make a page "done"
-  const full = chars >= 20 && area >= 0.02 * (hit / 400) * page.width * page.height;
-  if (full && !redo) return { skip: 'text' };
+  const rasterArea = (hit / 400) * page.width * page.height;
+  if (chars >= 20 && area >= 0.02 * rasterArea && !redo && (await usableText(page, inRaster, mk.visible, rasterArea))) return { skip: 'text' };
   const big = ims.filter((im) => im.w * im.h >= 0.05 * page.width * page.height && im.scale > 0);
   return { raster: inRaster, visible: mk.visible, native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+}
+
+// Does the page's existing text, as pdf.js extracts it, hold real words over the images
+// (letters or digits, 20 of them, covering 2% of the image area)? A layer of spaces or
+// symbols doesn't make a page searchable.
+async function usableText(page, inRaster, visible, rasterArea) {
+  const shown = (w) => visible.some((b) => w.x + w.w / 2 > b.x - 1 && w.x + w.w / 2 < b.x + b.w + 1 && w.y + w.h / 2 > b.y - 1 && w.y + w.h / 2 < b.y + b.h + 1);
+  let chars = 0, area = 0;
+  for (const ln of await sourceLines(page)) for (const w of ln.words) {
+    if (!inRaster(w.x + w.w / 2, w.y + w.h / 2) || shown(w)) continue;
+    const n = (w.text.match(/[\p{L}\p{N}]/gu) || []).length;
+    if (!n) continue;
+    chars += n;
+    area += w.w * w.h;
+  }
+  return chars >= 20 && area >= 0.02 * rasterArea;
 }
 
 // px per unit to read a page at: the scan's own resolution, between 150 and 300 dpi
@@ -107,7 +123,7 @@ function start(ctx, pages, { redo = false } = {}) {
     ctx.toast('Text recognition is already running.');
     return job;
   }
-  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, failed: [], cancelled: false, t0: performance.now(), renderMs: 0, waitMs: 0, visionMs: 0 };
+  const j = { id: ++jobIds, doc: ctx.app.doc, total: pages.length, done: 0, ocred: 0, skipped: {}, kept: {}, failed: [], cancelled: false, t0: performance.now(), renderMs: 0, waitMs: 0, visionMs: 0 };
   job = j;
   showStatus(ctx);
   j.promise = run(ctx, j, pages, redo).then(
@@ -156,12 +172,14 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
   const t1 = performance.now();
   let res;
   for (;;) {
+    if (j.cancelled) return; // (Stop while it waited for room: nothing more is sent)
     try {
       res = await ctx.host.feat('ocr-recognize', { session: SESSION, job: j.id, ...px });
       break;
     } catch (e) {
       // every window's queued pages share one byte budget in main: wait for room
       if (!/OCR queue full/.test(e?.message) || j.cancelled) throw e;
+      j.full = (j.full || 0) + 1;
       await new Promise((r) => setTimeout(r, 250));
     }
   }
@@ -173,23 +191,80 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
     if (attempt < 2) return onePage(ctx, j, page, redo, attempt + 1);
     throw new Error('the page kept changing while it was read');
   }
-  addResult(page, { lines: toUnits(page, res, p.raster, p.visible), source: 'vision', scale: s }, layers, { replaces: redo && p.hadLayer });
+  // Redo replaces the file's own layer only where that touches nothing else (replaceable)
+  let rep = { ok: false, shows: null };
+  if (redo && p.hadLayer) {
+    rep = await replaceable(page);
+    if (!rep.ok) j.kept[rep.why] = (j.kept[rep.why] || 0) + 1;
+  }
+  addResult(page, { lines: toUnits(page, res, p.raster, p.visible), source: 'vision', scale: s }, layers, { redo, replaces: rep.ok, shows: rep.shows, reachable: reachableLayers(ctx, j.doc, page) });
   ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
   await publish(page);
 }
 
+// Can Redo remove this page's old invisible text without touching anything else? Only
+// when every text-show on the page is invisible (render mode 3, as pdf.js reads the
+// page) and all of them are in the page's own content, not in forms. { ok, why
+// ('visible' | 'forms' | 'unsure'), shows (how many, for Save's tokenizer to agree) }
+async function replaceable(page) {
+  if (page.source.type !== 'pdf') return { ok: false, why: 'unsure' };
+  let ol;
+  try {
+    ol = await page.pdfPage.getOperatorList(); // (the read just rendered it: cached)
+  } catch {
+    return { ok: false, why: 'unsure' };
+  }
+  const O = pdfjsOps;
+  const SHOW = new Set([O.showText, O.showSpacedText, O.nextLineShowText, O.nextLineSetSpacingShowText]);
+  let tr = 0, forms = 0, annots = 0, shows = 0;
+  const stack = [];
+  for (let i = 0; i < ol.fnArray.length; i++) {
+    const fn = ol.fnArray[i];
+    if (fn === O.beginAnnotation) annots++;
+    else if (fn === O.endAnnotation) annots--;
+    if (annots) continue; // (annotation appearances aren't the page's content)
+    if (fn === O.save) stack.push(tr);
+    else if (fn === O.restore) tr = stack.length ? stack.pop() : tr;
+    else if (fn === O.paintFormXObjectBegin) forms++, stack.push(tr);
+    else if (fn === O.paintFormXObjectEnd) forms--, (tr = stack.length ? stack.pop() : tr);
+    else if (fn === O.setTextRenderingMode) tr = ol.argsArray[i][0];
+    else if (SHOW.has(fn)) {
+      if (tr !== 3) return { ok: false, why: 'visible' };
+      if (forms) return { ok: false, why: 'forms' };
+      shows++;
+    }
+  }
+  return { ok: shows > 0, why: 'unsure', shows };
+}
+
+// the layers of every state the doc's undo history can still reach, for `page`
+function reachableLayers(ctx, doc, page) {
+  const h = ctx.app.doc === doc ? ctx.app.history : ctx.app.tabs.find((t) => t.doc === doc)?.history;
+  const out = [page.layers];
+  if (!h) return out;
+  const visit = (snap) => {
+    for (const [p, l] of snap?.states || []) if (p === page) out.push(l);
+  };
+  for (const s of h.undoStack) {
+    visit(s);
+    for (const r of s.redo || []) visit(r);
+  }
+  for (const s of h.redoStack) visit(s);
+  return out;
+}
+
 // tell search what page.ocr now is, when that changed since it was last told
 // (edits that hide words, undo/redo that bring them back, new results)
+const published = new WeakMap(); // page -> the sig last announced
 async function publish(page) {
-  const o = page._ocr;
-  if (!o) return;
-  const layers = page.layers, R = current(page);
-  const v = R ? await exactView(page, R, layers) : undefined;
-  if (page.layers !== layers) return; // edited meanwhile: that edit's own publish follows
+  if (!page._ocr && !published.has(page)) return;
+  const layers = page.layers, objects = page.objects, R = current(page);
+  const v = R ? await exactView(page, R, layers, objects) : undefined;
+  if (page.layers !== layers || page.objects !== objects) return; // edited meanwhile: that edit's own publish follows
   release(page);
-  if ((v?.sig ?? null) === (o.published ?? null)) return;
-  o.published = v?.sig ?? null;
+  if ((v?.sig ?? null) === (published.get(page) ?? null)) return;
+  published.set(page, v?.sig ?? null);
   emit('ocr-page', page);
 }
 
@@ -202,6 +277,8 @@ function finish(ctx, j) {
   const parts = [`${j.ocred} page${j.ocred === 1 ? '' : 's'} recognized`];
   if (j.skipped.text) parts.push(`${j.skipped.text} already had text`);
   if (sk - (j.skipped.text || 0)) parts.push(`${sk - (j.skipped.text || 0)} needed none`);
+  const kept = Object.values(j.kept).reduce((a, b) => a + b, 0);
+  if (kept) parts.push(`${kept} kept their old text layer (${[j.kept.visible && `${j.kept.visible} with visible text`, j.kept.forms && `${j.kept.forms} with text inside forms`, j.kept.unsure && `${j.kept.unsure} couldn't be checked`].filter(Boolean).join(', ')}; new words were added only where it had none)`);
   if (j.failed.length) parts.push(`${j.failed.length} failed (page ${j.failed.slice(0, 5).map((f) => f.page).join(', ')}${j.failed.length > 5 ? '…' : ''})`);
   if (ctx.app.doc === j.doc) ctx.toast((j.cancelled ? 'Text recognition stopped: ' : 'Text recognition done: ') + parts.join(', ') + '.', 5000);
 }
@@ -303,20 +380,28 @@ registerFeature({
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
     ctx.on('view-visible', (page) => onScreen.add(page));
     ctx.on('view-hidden', (page) => onScreen.delete(page));
+    // views are rebuilt on a tab switch and go with a closed tab
+    ctx.on('tab-switch', () => onScreen.clear());
+    ctx.on('doc-close', (doc) => doc.pages.forEach((p) => onScreen.delete(p)));
     registerPageExportHook(async (a) => {
-      const { page, sourceTextKept } = a;
+      const { out, pg, page, sourceTextKept } = a;
       const R = current(page);
-      let lines = R ? (await exactView(page, R, page.layers)).lines : [];
-      const strip = !!(R?.replaces && sourceTextKept); // Redo: the new layer replaces the file's
-      if (page.source.type === 'pdf' && (!sourceTextKept || (lines.length && !strip))) {
-        // the file's own text, minus what the user erased
+      let lines = R ? (await exactView(page, R, page.layers, page.objects || [])).lines : [];
+      // Redo on a page where only its own invisible text goes, and Save's tokenizer
+      // finds the same text-shows pdf.js did
+      const strip = !!(R?.replaces && sourceTextKept && pageShows(out, pg) === R.shows);
+      // (a flattened page has no source text left: a Redo result is all it gets)
+      const carry = !sourceTextKept && !R?.redo;
+      if (page.source.type === 'pdf' && (carry || (sourceTextKept && lines.length && !strip))) {
+        // the file's own text, minus what the user erased or covered
         const src = await sourceLines(page);
         const words = src.flatMap((l) => l.words);
-        const hidden = page.layers.length ? await inkHidden(page, words, [], page.layers) : [];
+        const cover = page.layers.length || page.objects?.length;
+        const hidden = cover ? await inkHidden(page, words, [], page.layers, page.objects || []) : [];
         const kept = new Set(words.filter((_, n) => !hidden[n]));
         const inside = (w, boxes) => boxes.some((b) => w.x + w.w / 2 > b.x && w.x + w.w / 2 < b.x + b.w && w.y + w.h / 2 > b.y && w.y + w.h / 2 < b.y + b.h);
         const ocrWords = lines.flatMap((l) => l.words);
-        if (!sourceTextKept) {
+        if (carry) {
           // flattened: the file's text is gone from this page, so its words come over
           // too (OCR's where both read the same place)
           const carried = src.map((l) => ({ ...l, words: l.words.filter((w) => kept.has(w) && !inside(w, ocrWords)) })).filter((l) => l.words.length);
@@ -330,6 +415,6 @@ registerFeature({
       }
       return writeOcrLayer({ ...a, lines, strip });
     });
-    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION }; // tests, probes
+    window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, onScreen, releaseMakeup, replaceable }; // tests, probes
   },
 });

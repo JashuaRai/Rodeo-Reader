@@ -113,15 +113,19 @@ exports.register = (api) => {
   // The sender's page lifetime. Each page load sends its own `session` token; a
   // reload, a crash or closing the window ends that token's work, and requests the
   // old page sent just before (still in flight over IPC) are refused.
-  const sessions = new Map(); // webContents id -> Set(session)
+  const sessions = new Map(); // webContents id -> Set(owner)
+  const sent = new Map(); // owner -> Map(job -> requests that reached main), for tests
   const ended = new Set();
+  // owner: the sender and its token together (a token another window repeats is that
+  // window's own, separate work)
   function own(e, session) {
-    if (typeof session !== 'string' || !session || ended.has(session)) throw new Error('cancelled');
-    const wc = e.sender, id = wc.id;
+    if (typeof session !== 'string' || !session) throw new Error('cancelled');
+    const wc = e.sender, id = wc.id, owner = `${id}:${session}`;
+    if (ended.has(owner)) throw new Error('cancelled');
     if (!sessions.has(id)) {
       sessions.set(id, new Set());
       const end = () => {
-        for (const s of sessions.get(id) || []) ended.add(s), cancel(s);
+        for (const s of sessions.get(id) || []) ended.add(s), sent.delete(s), cancel(s);
         sessions.get(id)?.clear();
       };
       wc.on('did-start-loading', end);
@@ -133,8 +137,8 @@ exports.register = (api) => {
         if (!api.BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.webContents.id !== id)) for (const h of [...helpers]) h.task ? stop(h) : retire(h);
       });
     }
-    sessions.get(id).add(session);
-    return session;
+    sessions.get(id).add(owner);
+    return owner;
   }
   // a frame is a w x h 8-bit gray image, exactly w * h bytes
   function frame({ w, h, gray } = {}) {
@@ -146,6 +150,8 @@ exports.register = (api) => {
   let nextId = 1;
   api.handle('ocr-recognize', (e, args) => {
     const owner = own(e, args?.session);
+    if (!sent.has(owner)) sent.set(owner, new Map());
+    sent.get(owner).set(args.job, (sent.get(owner).get(args.job) || 0) + 1);
     const data = frame(args);
     if (queued + data.length > MAX_QUEUED) throw new Error('OCR queue full');
     return new Promise((resolve, reject) => {
@@ -155,7 +161,10 @@ exports.register = (api) => {
     });
   });
   api.handle('ocr-cancel', (e, { session, job } = {}) => cancel(own(e, session), job));
-  api.handle('ocr-info', (e, { session } = {}) => ({ procs: size, pids: helpers.map((h) => h.proc.pid), busy: helpers.filter((h) => h.task?.owner).map((h) => ({ pid: h.proc.pid, mine: h.task.owner === session })) }));
+  api.handle('ocr-info', (e, { session } = {}) => {
+    const me = `${e.sender.id}:${session}`;
+    return { procs: size, pids: helpers.map((h) => h.proc.pid), busy: helpers.filter((h) => h.task?.owner).map((h) => ({ pid: h.proc.pid, mine: h.task.owner === me })), sent: Object.fromEntries(sent.get(me) || []) };
+  });
   // start the pool and load Vision's models (about a second each) while the user
   // is still in the Recognize Text dialog (a small image with a line of text: a
   // blank one skips recognition)

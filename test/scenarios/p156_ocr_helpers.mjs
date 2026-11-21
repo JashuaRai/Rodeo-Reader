@@ -83,4 +83,46 @@ export default async ({ launch }) => {
   console.log('flood:', JSON.stringify(flood));
   if (!flood.full) throw new Error('the queue took more than its byte budget');
   if (t.errors().filter((e) => !/cancelled|helper stopped/.test(e)).length) throw new Error(t.errors().join('\n'));
+  await t.close();
+
+  // M8: Stop while a page waits for room in a full queue sends nothing more
+  const t2 = await launch(bench, { timeout: 60000 });
+  const W = t2.win;
+  const m8 = await W.evaluate(async () => {
+    const host = window.__ls.features.host, session = window.__lsOcr.session;
+    const gray = new Uint8Array(1024 * 1024).fill(255);
+    const flood = Array.from({ length: 300 }, () => host.feat('ocr-recognize', { session, job: 77, w: 1024, h: 1024, gray }).catch(() => {}));
+    const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true });
+    const sent = async () => (await host.feat('ocr-info', { session })).sent?.[j.id] ?? 0;
+    for (let k = 0; k < 200 && !(j.full > 0); k++) await new Promise((r) => setTimeout(r, 10));
+    const full = j.full;
+    window.__ls.commands['ocr.stop']();
+    const atStop = await sent();
+    await new Promise((r) => setTimeout(r, 1000));
+    const later = await sent();
+    await host.feat('ocr-cancel', { session, job: 77 });
+    await Promise.all(flood);
+    await j.promise;
+    return { full, atStop, later };
+  });
+  console.log('stop during queue-full retry:', JSON.stringify(m8));
+  if (!m8.full) throw new Error('the queue never filled up');
+  if (m8.later !== m8.atStop) throw new Error('a page was sent after Stop');
+  // a second window using the first window's session token can't reach its work
+  const op2 = t2.app.waitForEvent('window');
+  await t2.app.evaluate(({ Menu, BrowserWindow }) => Menu.getApplicationMenu().items.flatMap((m) => m.submenu?.items || []).find((i) => i.label === 'New Window').click(undefined, BrowserWindow.getAllWindows()[0]));
+  const W2 = await op2;
+  await W2.waitForFunction(() => window.__lsOcr, null, { timeout: 20000 });
+  const tok = await W.evaluate(() => { window.__j2 = window.__lsOcr.start(window.__ls.doc.pages.slice(0, 12), { redo: true }); return { session: window.__lsOcr.session, job: window.__j2.id }; });
+  await W.waitForFunction(() => window.__j2.done > 0 || window.__j2.renderMs > 0, null, { timeout: 20000 });
+  const other = await W2.evaluate(async ({ session, job }) => {
+    const host = window.__ls.features.host;
+    const info = await host.feat('ocr-info', { session });
+    await host.feat('ocr-cancel', { session, job }).catch(() => {});
+    return { mine: info.busy.filter((b) => b.mine).length };
+  }, tok);
+  const a = await W.evaluate(async () => { await window.__j2.promise; return { ocred: window.__j2.ocred, failed: window.__j2.failed.length, cancelled: window.__j2.cancelled }; });
+  console.log('another window with the same token:', JSON.stringify(other), '| first window', JSON.stringify(a));
+  if (other.mine || a.ocred !== 12 || a.failed) throw new Error("a reused session token reached another window's work");
+  await t2.close();
 };

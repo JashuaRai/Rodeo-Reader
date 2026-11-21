@@ -175,9 +175,20 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.type === 'open') {
-      docs.set(m.key, PDFDocument.load(m.bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false }));
+      // pdf-lib copies every stream it parses (Uint8Array#slice); here they only ever
+      // get read, so they can be views onto the one copy of the file this worker was
+      // handed. ponytail: a worker-global swap for the load only (nothing else runs here)
+      const slice = Uint8Array.prototype.slice;
+      Uint8Array.prototype.slice = Uint8Array.prototype.subarray;
+      let doc;
+      try {
+        doc = await PDFDocument.load(m.bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
+      } finally {
+        Uint8Array.prototype.slice = slice;
+      }
+      docs.set(m.key, Promise.resolve(doc));
       // (an encrypted file's streams can't be read here: the caller asks pdf.js instead)
-      self.postMessage({ id: m.id, ok: true, encrypted: (await docs.get(m.key)).isEncrypted });
+      self.postMessage({ id: m.id, ok: true, encrypted: doc.isEncrypted });
     } else if (m.type === 'page') {
       self.postMessage({ id: m.id, page: analyze(await docs.get(m.key), m.index) });
     } else if (m.type === 'close') docs.delete(m.key);

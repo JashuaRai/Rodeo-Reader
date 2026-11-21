@@ -3,7 +3,6 @@
 // don't); the text tool's cached lines follow page.ocr; ocr-page isn't lost when
 // page.ocr is read right after an edit.
 import { TMP } from '../tmp.mjs';
-import { benchPdf } from '../ocrbench.mjs';
 const angle = (o) => { const a = o.lines.map((l) => (Math.atan2(l.quad[3] - l.quad[1], l.quad[2] - l.quad[0]) * 180) / Math.PI).sort((x, y) => x - y); return a[a.length >> 1]; };
 
 export default async ({ launch }) => {
@@ -104,19 +103,72 @@ export default async ({ launch }) => {
   if (tm.hit !== tm.want || tm.consumed) throw new Error('a layer from before the read consumed its lines');
   await t.close();
 
-  // 7b. results arriving during a Save leave the tab Edited
-  t = await launch(benchPdf(40), { timeout: 60000 });
-  const during = await t.eval(async (p) => {
-    window.__ls.doc.savePath = p;
-    const j = window.__lsOcr.start(window.__ls.doc.pages);
-    while (j.ocred < 3) await new Promise((r) => setTimeout(r, 50));
-    const before = j.ocred;
-    await window.__ls.run('save');
-    const after = j.ocred;
+  // 7b. a result that arrives after a Save took its snapshot (held open at the moment
+  // it marks the snapshot as being saved, as p100 does) is not in the file, and the
+  // window (main's flag, which the close handler reads) stays Edited
+  t = await launch('test/fixtures/ocr_suite.pdf');
+  const edited = () => t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isDocumentEdited());
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[0]])).promise);
+  const held = await t.eval(async (path) => {
+    const ls = window.__ls, ctx = ls.features, p = ls.doc.pages[0]; // (a page with results already)
+    let v = ls.savingTop ?? null, done = false;
+    Object.defineProperty(ls, 'savingTop', {
+      configurable: true,
+      get: () => v,
+      set(x) {
+        v = x;
+        if (x == null || done) return;
+        done = true;
+        // a newer result for page 1 lands while the frozen copy is being written
+        p.ocr = { lines: [{ text: 'LATECOMER', x: 72, y: 600, w: 90, h: 12, quad: [72, 600, 162, 600, 162, 612, 72, 612], words: [{ text: 'LATECOMER', x: 72, y: 600, w: 90, h: 12 }] }], source: 'test' };
+        ctx.sideChange(ls.doc);
+      },
+    });
+    ls.doc.savePath = path;
+    await ls.run('save');
+    return { tab: !!document.querySelector('.tab.active.dirty') };
+  }, `${TMP}p158_held.pdf`);
+  await t.idle();
+  const txt = (await import('node:child_process')).execFileSync('pdftotext', ['-f', '1', '-l', '1', `${TMP}p158_held.pdf`, '-']).toString();
+  const win = await edited();
+  console.log('held save: LATECOMER in file', txt.includes('LATECOMER'), '| tab Edited', held.tab, '| window Edited', win);
+  if (txt.includes('LATECOMER')) throw new Error('a result added after the snapshot was saved');
+  if (!held.tab || !win) throw new Error('the late result was marked saved');
+
+  // M2: OCR finishing in a tab that isn't showing still marks the window Edited
+  await t.eval((p) => { window.__ls.doc.savePath = p; }, `${TMP}p158_clean.pdf`);
+  await t.eval(() => window.__ls.run('save'));
+  await t.idle();
+  if (await edited()) throw new Error('not clean after a save');
+  await t.eval(async () => {
+    const j = window.__lsOcr.start(window.__ls.doc.pages.slice(2, 6));
+    window.__ls.run('newTab'); // another tab comes forward while it runs
     await j.promise;
-    return { before, after, dirty: !!document.querySelector('.tab.active.dirty') };
-  }, `${TMP}p158_during.pdf`);
-  console.log('save during OCR:', JSON.stringify(during));
-  if (!during.dirty) throw new Error('results after the save started were marked saved');
+  });
+  await t.idle();
+  const bg = { win: await edited(), tab: await t.eval(() => [...document.querySelectorAll('.tab')].map((e) => e.classList.contains('dirty'))) };
+  console.log('OCR in a background tab: window Edited', bg.win, 'tabs', JSON.stringify(bg.tab));
+  if (!bg.win) throw new Error("the window's Edited flag missed background OCR");
+  await t.close();
+
+  // m1: four edits, each read again; undoing all four gets the first read back
+  t = await launch('test/fixtures/ocr_suite.pdf');
+  const m1 = await t.eval(async () => {
+    const ls = window.__ls, ctx = ls.features, p = ls.doc.pages[0];
+    await window.__lsOcr.start([p]).promise;
+    const first = p.ocr.lines.length;
+    const { makeCanvas } = await import('./js/raster.js');
+    for (let k = 0; k < 4; k++) {
+      const c = makeCanvas(10, 10), g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 10, 10);
+      await ctx.mutate(() => { ctx.history().push(); p.layers = [...p.layers, { kind: 'patch', id: 2e9 + k, x: 60, y: 160 + k * 60, w: 480, h: 40, canvas: c }]; ctx.refresh(p); });
+      await window.__lsOcr.start([p]).promise;
+    }
+    const after = p.ocr.lines.length;
+    for (let k = 0; k < 4; k++) { await ls.run('undo'); await new Promise((r) => setTimeout(r, 120)); } // (a repeat within 60 ms counts once)
+    return { first, after, back: p.ocr?.lines.length ?? null, layers: p.layers.length };
+  });
+  console.log('four edits + reads, then four undos:', JSON.stringify(m1));
+  if (m1.layers !== 0 || m1.back !== m1.first) throw new Error('undo lost the first read');
   if (t.errors().length) throw new Error(t.errors().join('\n'));
 };
