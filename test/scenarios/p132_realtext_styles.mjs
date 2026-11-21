@@ -3,20 +3,22 @@
 // the typed words (CJK and Cyrillic through the system fallback fonts); an
 // emoji object stays a picture with its invisible text layer.
 import { qpdfCheck } from '../pdfcheck.mjs';
-import { parity, textBounds, pageInfo } from '../realtext.mjs';
+import { parity, textBounds, pageInfo, textIn } from '../realtext.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export const SPECS = [
   { text: 'Helvetica plain 0123', fam: 'Helvetica' },
   { text: 'Times bold italic Waffle', fam: 'Times New Roman', bold: true, italic: true },
   { text: 'Arial red underlined', fam: 'Arial', color: '#c81e1e', underline: true },
   { text: 'Georgia half opacity', fam: 'Georgia', opacity: 0.5 },
-  { text: 'Rotated Verdana thirty', fam: 'Verdana', rot: 30 },
+  { text: 'Rotated Verdana thirty', fam: 'Verdana', rot: 30, x: 340 },
   { text: 'Tracked Menlo text', fam: 'Menlo', spacing: 1.2 },
   { text: 'Wide word spacing here', fam: 'Gill Sans', wordSpacing: 6 },
   { text: 'Stroked Futura', fam: 'Futura', stroke: 0.6 },
   { text: 'Chancery fake bold slant', fam: 'Apple Chancery', bold: true, italic: true },
   { text: 'Mixed 中文 Привет Ελλάδα', fam: 'Helvetica Neue' },
   { text: 'Carlito bundled AV To', fam: 'Carlito', bold: true },
+  { text: 'Times and Courier faces', fam: 'Times', runs: [['Times and ', false], ['Courier', false, 'Courier'], [' faces', true]] },
+  { text: 'Unknown family uses generic', fam: 'No Such Face Anywhere' },
   // one line, three runs: a bold word, then a fallback-only character
   { text: 'Runs: plain bold ✓ end', fam: 'Times New Roman', runs: [['Runs: plain ', false], ['bold', true], [' ✓ end', false]] },
 ];
@@ -30,7 +32,7 @@ export async function addObjects(t, specs, page = 0, y0 = 60, step = 40) {
     const objs = specs.map((s, i) => {
       const style = { ...familyStyle(s.fam, s.bold, s.italic), size: s.size || 16, color: s.color || '#111111', ...(s.spacing ? { spacing: s.spacing } : {}), ...(s.wordSpacing ? { wordSpacing: s.wordSpacing } : {}), ...(s.underline ? { underline: true } : {}), ...(s.stroke ? { stroke: s.stroke } : {}) };
       const o = newTextObject(s.x ?? 40, y0 + i * step, style);
-      const runs = s.runs ? s.runs.map(([text, bold]) => ({ text, style: { ...style, ...familyStyle(s.fam, bold, s.italic) } })) : [{ text: s.text, style }];
+      const runs = s.runs ? s.runs.map(([text, bold, fam]) => ({ text, style: { ...style, ...familyStyle(fam || s.fam, bold, s.italic) } })) : [{ text: s.text, style }];
       return withBox({ ...o, rot: s.rot || 0, opacity: s.opacity ?? 1, lines: [{ dx: 0, runs }] });
     });
     // fonts load lazily: draw once, wait for them, then compose
@@ -47,7 +49,7 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   const bi = await t.eval(() => window.__ls.doc.pages.findIndex((p) => p.source.type === 'blank'));
   assert(bi === 1, 'blank page at ' + bi);
-  await addObjects(t, [...SPECS, { text: 'Emoji 😀 stays a picture', fam: 'Helvetica' }], 1, 60, 50);
+  await addObjects(t, [...SPECS, { text: 'Emoji 😀 stays a picture', fam: 'Helvetica' }], 1, 50, 46);
   await t.idle();
   const out = OUT + 'p132_styles.pdf';
   await t.save(out);
@@ -56,10 +58,11 @@ export default async ({ launch, OUT }) => {
   const ours = Object.values(info.fonts).filter((f) => f.subtype === '/Type0');
   console.log(ours.map((f) => f.base).join(' '));
   assert(info.images === 1, 'expected only the emoji object as an image, got ' + info.images);
-  // (pdfplumber spaces out rotated letters: compared without whitespace)
-  const txt = info.text.replace(/\s+/g, '');
-  for (const s of SPECS) assert(txt.includes(s.text.replace(/\s+/g, '')), 'text extraction misses: ' + s.text + '\n' + info.text);
   const bounds = await textBounds(t, 1);
+  // each object's words inside its own box (pdfplumber spaces out rotated
+  // letters: compared without whitespace)
+  const found = textIn(out, 2, bounds);
+  SPECS.forEach((s, k) => assert(found[k].replace(/\s+/g, '').includes(s.text.replace(/\s+/g, '')), `text extraction misses "${s.text}": got "${found[k]}"`));
   let worst = 0;
   for (const [k, r] of bounds.entries()) {
     const p = await parity(t, out, 1, r, 4, 60, OUT + 'p132_' + k);

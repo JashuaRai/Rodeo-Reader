@@ -94,3 +94,14 @@ imgs=[k for k,v in xo.items() if v.get('/Subtype')=='/Image']
 with pdfplumber.open(sys.argv[1]) as q:
   t=q.pages[int(sys.argv[2])-1].extract_text() or ''
 print(json.dumps({'fonts':fonts,'images':len(imgs),'text':t}))`, pdf, String(page));
+
+// Text pdfplumber extracts inside each unit rect [{x, y, w, h}] (top-left
+// origin, 1 unit = 1 pt) of saved page `page` (1-based).
+export const textIn = (pdf, page, rects) => py(`import sys,json,pdfplumber
+with pdfplumber.open(sys.argv[1]) as q:
+  p=q.pages[int(sys.argv[2])-1]
+  out=[]
+  for r in json.loads(sys.argv[3]):
+    b=(max(0,r['x']),max(0,r['y']),min(p.width,r['x']+r['w']),min(p.height,r['y']+r['h']))
+    out.append(p.within_bbox(b).extract_text() or '')
+print(json.dumps(out))`, pdf, String(page), JSON.stringify(rects));

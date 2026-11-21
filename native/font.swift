@@ -115,7 +115,10 @@ func appKitWeight(_ bold: Bool) -> Int { bold ? 9 : 5 }
 
 func matchFamily(_ family: String, bold: Bool, italic: Bool) -> NSFont? {
     let fm = NSFontManager.shared
-    guard let fam = fm.availableFontFamilies.first(where: { $0.caseInsensitiveCompare(family) == .orderedSame }) else {
+    // (some system families, Times and Courier among them, are left out of the
+    // list but still have members)
+    let listed = fm.availableFontFamilies.first(where: { $0.caseInsensitiveCompare(family) == .orderedSame })
+    guard let fam = listed ?? ((fm.availableMembers(ofFontFamily: family)?.isEmpty == false) ? family : nil) else {
         // a PostScript name
         if let ps = fm.availableFonts.first(where: { $0.caseInsensitiveCompare(family) == .orderedSame }) {
             return NSFont(name: ps, size: 12)
