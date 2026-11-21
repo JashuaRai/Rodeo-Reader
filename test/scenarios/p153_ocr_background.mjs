@@ -63,20 +63,26 @@ export default async ({ launch }) => {
   console.log('second run:', JSON.stringify(again));
   // (plus page 1 when it was read before the erase: pixels changed since, so it's read again)
   if (again.ocred < res.failed.length || again.ocred > res.failed.length + 1 || again.failed) throw new Error('retry of failed pages');
-  // the longest main-thread gap, as the median of three runs (the one above and two
-  // redo runs of every page, scrolling while they work): one run on a loaded machine
-  // can stall once on its own
+  // the longest main-thread gap, as the median of three runs: the one above and two
+  // redo runs of every page that do the same (scroll while it works, then erase a
+  // block on page 1 during recognition; only the first kills a helper)
   const gaps = [res.gap];
-  for (let k = 0; k < 2; k++) gaps.push(await t.eval(async () => {
-    window.__gap = 0;
-    const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true });
+  for (let k = 0; k < 2; k++) {
+    await t.eval(() => { window.__gap = 0; window.__job = window.__lsOcr.start(window.__ls.doc.pages, { redo: true }); });
+    await t.eval(() => document.getElementById('viewport').scrollTo(0, 0));
     for (let i = 0; i < 6; i++) {
-      document.getElementById('viewport').scrollBy(0, i % 2 ? -500 : 500);
-      await new Promise((r) => setTimeout(r, 150));
+      await t.eval(() => document.getElementById('viewport').scrollBy(0, 500));
+      await t.win.waitForTimeout(150);
     }
-    await j.promise;
-    return window.__gap;
-  }));
+    await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
+    await t.idle(100);
+    await t.tool('lasso');
+    await t.lassoRect(0, 70, 380 + 60 * k, 300, 40);
+    await t.key('Backspace');
+    const r = await t.eval(async () => { const j = window.__job; const during = j.done < 40; await j.promise; return { gap: window.__gap, during, layers: window.__ls.doc.pages[0].layers.length }; });
+    if (!r.during || r.layers !== 2 + k) throw new Error(`redo run ${k + 1}: the erase did not land during recognition ${JSON.stringify(r)}`);
+    gaps.push(r.gap);
+  }
   const gap = [...gaps].sort((a, b) => a - b)[1];
   console.log(`longest main-thread gap per run: ${gaps.map((g) => g.toFixed(0)).join(', ')} ms, median ${gap.toFixed(0)} ms`);
   if (gap > 400) throw new Error(`the UI stalled ${gap.toFixed(0)} ms (median of three runs)`);
