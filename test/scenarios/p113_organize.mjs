@@ -164,7 +164,7 @@ export default async ({ launch }) => {
   await t.eval(() => (window.__ls.textDelay = 1200));
   const c8 = await t.pt(7, 120, 704 - 3 * 14.5 + 3);
   await t.win.mouse.click(c8.x, c8.y);
-  const asked = await t.eval(() => { const a = window.__ls; a.setPageSelection([a.doc.pages[7]]); a.run('extractPages'); a.run('page.goto'); return { tabs: a.tabs.length, open: a.editor.isOpen }; });
+  const asked = await t.eval(() => { const a = window.__ls; a.setPageSelection([a.doc.pages[7]]); a.run('extractPages'); a.run('page.prompt'); return { tabs: a.tabs.length, open: a.editor.isOpen }; });
   assert(asked.tabs === 1 && !asked.open, 'test setup: the text click should still be loading: ' + JSON.stringify(asked));
   await t.win.waitForSelector('#modal-root [data-in]', { timeout: 5000 });
   await t.win.waitForTimeout(2200);

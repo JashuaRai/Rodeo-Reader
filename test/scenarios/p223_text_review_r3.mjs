@@ -63,7 +63,7 @@ export default async ({ launch }) => {
   await clickAt(t, 0, 115, Y(R.justified[1].y));
   await t.win.keyboard.type('TYPEAHEAD');
   await t.win.waitForFunction(() => !document.getElementById('busy').hidden && /Matching/.test(document.getElementById('busy-text').textContent), null, { timeout: 5000 });
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForTimeout(1300);
   await t.eval(() => (window.__ls.textMatchDelay = 0));
   assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'nothing opened under the dialog');

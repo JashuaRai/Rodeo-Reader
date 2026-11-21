@@ -95,6 +95,10 @@ registerFeature({
         input.focus({ preventScroll: true });
         return input.select();
       }
+      return c.runCommand('page.prompt');
+    },
+    // the prompt (⌥⌘G before the title-bar box; also the dialog the registry tests use)
+    'page.prompt': async (c) => {
       const n = app.doc.pages.length;
       const answer = await c.askText(`Go to page (1–${n}):`, String(pageNo()));
       if (answer != null && app.doc) await jump(answer);

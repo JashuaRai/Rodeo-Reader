@@ -63,13 +63,21 @@ export default async ({ launch, OUT }) => {
     const win = which === 'doc' ? BrowserWindow.getAllWindows().find((w) => w !== globalThis.__fakeTutorial) : globalThis.__fakeTutorial;
     it.click(undefined, win);
   }, [top, label, which]);
+  // (w4-h: with a document open it puts the focus in the title-bar page box, selected)
   await clickMenu('View', 'Go to Page…');
+  await t.win.waitForFunction(() => document.activeElement?.id === 'tb-page-box', null, { timeout: 5000 });
+  await t.win.keyboard.type('3');
+  await t.win.keyboard.press('Enter');
+  await t.idle();
+  assert((await curIdx()) === 2, 'page.goto did not go to page 3: ' + (await curIdx()));
+  // the prompt itself (page.prompt) is the dialog the checks below use
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForSelector('#modal-root [data-in]', { timeout: 5000 });
   assert(await t.eval(() => document.activeElement?.matches('#modal-root [data-in]')), 'prompt input does not have focus');
   await t.win.fill('#modal-root [data-in]', '3');
   await t.win.click('#modal-root [data-ok]');
   await t.idle();
-  assert((await curIdx()) === 2, 'page.goto did not go to page 3: ' + (await curIdx()));
+  assert((await curIdx()) === 2, 'page.prompt did not go to page 3: ' + (await curIdx()));
 
   // 3. runCommand passes its argument: a number goes straight there, no prompt
   await t.eval(() => window.__ls.features.runCommand('page.goto', 2));
@@ -86,13 +94,13 @@ export default async ({ launch, OUT }) => {
   assert((await pending()) === 0, 'pending after page.goto 99');
 
   // 4. dialogs: a second prompt settles the first one as cancelled
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForSelector('#modal-root [data-in]');
-  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.goto'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
+  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.prompt'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
   await t.win.waitForTimeout(200);
   assert((await modalOpen()) === 1, 'two prompts on screen');
   // a command (menu, key) while a dialog is open is refused: the dialog stays, nothing queued
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.eval(() => window.__ls.run('blankPage'));
   await t.win.waitForTimeout(100);
   same([await modalOpen(), await pending(), await t.eval(() => window.__ls.doc.pages.length)], [1, 1, 3], 'commands while a dialog is open');
@@ -135,13 +143,13 @@ export default async ({ launch, OUT }) => {
   await t.win.waitForTimeout(100);
   same([await dialogTitle(), await pending()], ['New signature', 1], 'signature dialog open');
   assert(await t.eval(() => !!document.activeElement?.closest('#modal-root')), 'signature dialog did not take focus');
-  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.goto'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
+  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.prompt'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
   await t.win.waitForTimeout(100);
   same([await modalOpen(), await pending(), /Go to page/.test(await dialogTitle())], [1, 1, true], 'Go to Page replacing New Signature');
   await t.win.click('#modal-root [data-x]');
   await t.idle();
   same(await pending(), 0, 'pending after Go to Page replaced New Signature');
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForSelector('#modal-root [data-in]');
   await t.eval(() => { window.__ls.features.guard(window.__ls.newSignature)(); });
   await t.win.waitForTimeout(100);
@@ -149,12 +157,12 @@ export default async ({ launch, OUT }) => {
   await t.win.keyboard.press('Escape');
   await t.idle();
   same([await modalOpen(), await pending(), await t.eval(() => window.__ls.tool)], [0, 0, 'move'], 'Escape on the signature dialog');
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForSelector('#modal-root [data-in]');
   await t.eval(() => window.__ls.note('Saved. A test warning.'));
   await t.win.waitForTimeout(100);
   same([await dialogTitle(), await pending()], ['Saved. A test warning.', 0], 'a save warning replacing a prompt');
-  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.goto'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
+  await t.eval(() => { window.__ls.features.guard(window.__ls.commands['page.prompt'])(); }); // as a feature would open it (runCommand refuses while a dialog is open)
   await t.win.waitForSelector('#modal-root [data-in]');
   same(await modalOpen(), 1, 'prompt replacing the note');
   await t.win.click('#modal-root [data-x]');
@@ -1318,7 +1326,7 @@ export default async ({ launch, OUT }) => {
     const after = await st(dp);
     same([after.undo - before.undo, after.objs], [1, before.objs], 'the drag committed into its own document');
     // a Go to Page prompt open: the open waits until it closes
-    await t.eval(() => window.__ls.run('page.goto'));
+    await t.eval(() => window.__ls.run('page.prompt'));
     await t.win.waitForSelector('#modal-root [data-in]');
     await openExternal('rotated.pdf');
     await t.win.waitForTimeout(800);

@@ -3,4 +3,4 @@
 .eb-layer > div { position: absolute; box-sizing: border-box; pointer-events: none; }
 .eb-layer > .eb-text { border: 1px solid rgba(92, 116, 148, .5); }
 .eb-layer > .eb-object { border: 1px solid rgba(120, 138, 160, .28); }
-.eb-layer > .eb-refused { border: 1px dashed rgba(120, 128, 140, .4); }
+.eb-layer > .eb-picked { border: 0; outline: 1px solid rgba(47, 111, 224, .85); background: rgba(47, 111, 224, .06); }

@@ -68,7 +68,8 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   (`ctx.runCommand('page.goto', 2)` goes to page 2 without asking).
 - `noDoc: ['name']`. Commands that run with no document open. Every other
   command is dropped when no file is open.
-- `menu: [{ menu, label, accelerator, cmd, separatorBefore }]`. `menu` is a top-level
+- `menu: [{ menu, label, accelerator, cmd, separatorBefore, checked }]`. With a boolean `checked` the
+  item is a checkbox; `ctx.setMenuChecked(cmd, on)` changes its mark (main rebuilds the menu). `menu` is a top-level
   label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name,
   `Lasso Pro`). An unknown label makes a new top-level menu placed before `Window`.
   Items are appended at the end of the menu, except in the app menu, where they go in
@@ -222,6 +223,7 @@ await ctx.mutate(() => {
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
 | `zoom` | zoom | the zoom on screen changed: setting the same zoom again fires nothing, and a tab switch fires it only when the new tab shows another zoom than the old one |
 | `sidebar-tab` | id | a sidebar tab was shown |
+| `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
 break another. Check `t.errors()` in your scenario to catch them.

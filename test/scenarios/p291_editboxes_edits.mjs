@@ -1,5 +1,5 @@
-// Show Editable Boxes after edits: an erased line gets the dashed box and its tooltip, and
-// a click there starts a new text box; a committed edit's lines give way to its object's
+// Show Editable Boxes after edits: an erased line gets no box and no marker, and a click
+// there starts a new text box; a committed edit's lines give way to its object's
 // box; Undo and Redo bring each state's boxes back; the open block has no box while the
 // editor is open; zoom, rotate and reorder keep every box over its text.
 import { assert, near, boxesOf, showPage, clickOpens, boxesOnScreen } from './lib_editboxes.mjs';
@@ -42,20 +42,17 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(300);
 
-  // 3. erase a speck of a line (remove brush): a dashed box, a tooltip, a click starts a new box
+  // 3. erase a speck of a line (remove brush): that line gets no box and nothing else marks
+  // it (the user took something out: it stays off); a click there starts a new text box
   const target = lines.find((l) => l.w > 200 && l.y > para.y + para.h + 5) || lines.find((l) => l.w > 200);
   await t.tool('heal');
   await t.drag(P, [[target.x + 30, target.y + target.h / 2], [target.x + 34, target.y + target.h / 2]]);
   await t.tool('text');
   const erased = await boxesOf(t, P);
-  const ref = erased.filter((b) => b.kind === 'refused');
-  assert(ref.some((b) => near(b, target, 0.01)) && ref.length <= 2, 'the erased line has the dashed box (tight leading: the one under it too): ' + JSON.stringify(ref));
-  assert(!erased.some((b) => b.kind === 'text' && b.x <= target.x + 31 && target.x + 31 <= b.x + b.w && b.y <= target.y + 1 && target.y + target.h - 1 <= b.y + b.h), 'no editable box covers the erased line');
-  await t.move(P, target.x + target.w - 10, target.y + target.h / 2);
-  await t.idle(100);
-  const title = await t.eval((i) => window.__ls.views.get(window.__ls.doc.pages[i]).el.title, P);
-  assert(title === 'Part of this line was erased. Click to start a new text box.', 'tooltip over the dashed box: ' + title);
-  await t.move(P, 300, 20);
+  assert(!erased.some((b) => b.x <= target.x + 31 && target.x + 31 <= b.x + b.w && b.y <= target.y + target.h / 2 && target.y + target.h / 2 <= b.y + b.h), 'no box over the erased line: ' + JSON.stringify(erased));
+  assert(erased.every((b) => b.kind === 'text' || b.kind === 'object'), 'no other kind of mark');
+  const marks = await t.eval((i) => { const v = window.__ls.views.get(window.__ls.doc.pages[i]); return { title: v.el.title, layer: [...v.inner.querySelector('.eb-layer').children].map((e) => e.className) }; }, P);
+  assert(!marks.title && marks.layer.every((c) => c === 'eb-text' || c === 'eb-object'), 'no tooltip, no dashed or other marker: ' + JSON.stringify(marks));
   const r2 = await clickOpens(t, P, target.x + target.w - 10, target.y + target.h / 2);
   assert(r2.kind === 'new', 'a click on the erased line starts a new text box: ' + JSON.stringify(r2));
   await t.eval(() => window.__ls.run('undo'));

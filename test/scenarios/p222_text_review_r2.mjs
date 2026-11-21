@@ -45,7 +45,7 @@ export default async ({ launch }) => {
   await t.eval(() => (window.__ls.textDelay = 500));
   await clickAt(t, 0, 115, Y(R.ragged[2].y));
   await t.win.keyboard.type('X');
-  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => window.__ls.run('page.prompt'));
   await t.win.waitForTimeout(1200);
   assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'nothing opens under the dialog');
   await t.win.keyboard.press('Escape'); // dismisses the dialog

@@ -52,14 +52,13 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
     await t.idle(100);
   }
   const lines = (await t.eval((i) => window.__lsEditBoxes.lines(i), i)).filter((l) => !l.consumed);
-  const text = held.filter((b) => b.kind === 'text'), refused = held.filter((b) => b.kind === 'refused');
+  const text = held.filter((b) => b.kind === 'text');
   assert(text.length > 0, `${what}: no editable boxes`);
   let n = 0;
   const step = Math.max(1, Math.ceil(lines.length / max));
   for (let k = 0; k < lines.length; k += step) {
     const l = lines[k];
     const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
-    const inRefused = refused.find((b) => near(b, l, 0.01));
     const now = (await t.eval((i) => window.__lsEditBoxes.lines(i), i)).filter((x) => !x.consumed);
     const r = await clickOpens(t, i, cx, cy, mods);
     // (the run's box from the lines as they were before the click: an edit on recognized
@@ -70,10 +69,6 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
         const x0 = Math.min(...L.map((b) => b.x)), y0 = Math.min(...L.map((b) => b.y));
         r.box = { x: x0, y: y0, w: Math.max(...L.map((b) => b.x + b.w)) - x0, h: Math.max(...L.map((b) => b.y + b.h)) - y0 };
       }
-    }
-    if (inRefused) {
-      assert(r.kind === 'new', `${what}: a refused line's box opened ${JSON.stringify(r)}`);
-      continue;
     }
     if (r.kind === 'run') {
       const has = text.find((b) => near(b, r.box));
@@ -86,7 +81,7 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
     assert(JSON.stringify(again) === JSON.stringify(boxes), `${what}: boxes changed after a click and Escape`);
   }
   // each box was hit by at least one of the clicked lines
-  return { boxes: text.length, refused: refused.length, clicks: n, lines: lines.length };
+  return { boxes: text.length, clicks: n, lines: lines.length };
 }
 
 // Each box element of page i sits where its page-unit box is on screen (zoom, rotation,

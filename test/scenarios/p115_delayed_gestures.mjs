@@ -167,7 +167,7 @@ export default async ({ launch }) => {
     await t.tool('wand');
     await t.win.mouse.click(w0.x, w0.y);
     if (how === 'dialog') {
-      await t.eval(() => window.__ls.run('page.goto'));
+      await t.eval(() => window.__ls.run('page.prompt'));
       await t.win.waitForSelector('#modal-root [data-in]', { timeout: 5000 });
     } else {
       await t.key('l');
