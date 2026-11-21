@@ -7,9 +7,11 @@
 import { registerFeature } from '../features.js';
 import { textContent, baseViewport, Util, textOpBoxes, renderWithout } from '../pdfengine.js';
 import { FONT_CHOICES, familyStyle, measure } from '../fonts.js';
-import { withBox, drawObject, areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
+import { withBox, drawObject, areaRegion, drawLayers, rasterInfo, atSourceScale, objectBounds } from '../render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
+import { registerPageExportHook } from '../exporter.js';
+import { PDFName, PDFHexString } from '../../vendor/pdf-lib.mjs';
 
 export const SLOTS = ['tl', 'tc', 'tr', 'bl', 'bc', 'br'];
 const SLOT_NAMES = { tl: 'Top left', tc: 'Top center', tr: 'Top right', bl: 'Bottom left', bc: 'Bottom center', br: 'Bottom right' };
@@ -21,6 +23,8 @@ export const DEFAULTS = {
   margins: { top: 0.5, bottom: 0.5, left: 0.75, right: 0.75 }, // inches
 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// settings with every field (from a test, an older marker, a partial object)
+const norm = (s = {}) => ({ ...structuredClone(DEFAULTS), ...s, slots: { ...DEFAULTS.slots, ...Object.fromEntries(SLOTS.map((k) => [k, ''])), ...s.slots }, margins: { ...DEFAULTS.margins, ...s.margins } });
 const isHf = (o, set) => o.tag?.kind === 'hf' && (set == null || o.tag.set === set);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
@@ -80,42 +84,96 @@ export function buildSet(doc, s, set, only = null) {
   return out;
 }
 
+// Numbers saved by an earlier session (page text now, found again through
+// the file's marker), unless erased since: { slot, set, text, x, y, w, h }.
+const savedOf = (page, set) => (page._hfSaved || []).filter((e) => (set == null || e.set === set) && !covered(page, e));
+
 // Sets on the document's pages right now (undo can take one away).
 function liveSets(doc) {
   const found = new Map();
-  for (const p of doc.pages) for (const o of p.objects) if (isHf(o)) found.set(o.tag.set, (found.get(o.tag.set) || 0) + 1);
+  const add = (set) => found.set(set, (found.get(set) || 0) + 1);
+  for (const p of doc.pages) {
+    for (const o of p.objects) if (isHf(o)) add(o.tag.set);
+    for (const e of savedOf(p)) add(e.set);
+  }
   return found;
 }
 const settingsOf = (doc) => (doc._hfSettings ||= new Map()); // set id -> settings
 
+// Replace (or with s = null, remove) a set in one undo step: its objects
+// go, its saved page text is erased, the new objects come in.
 async function applySet(ctx, doc, s, set) {
   const t0 = performance.now();
-  await ctx.mutate(() => {
+  let ms = 0;
+  await ctx.mutate(async () => {
     if (ctx.app.doc !== doc) return;
-    const built = buildSet(doc, s, set);
+    const built = s ? buildSet(doc, s, set) : new Map();
     ctx.history().push();
-    for (const page of doc.pages) {
-      const had = page.objects.some((o) => isHf(o, set));
-      const add = built.get(page);
-      if (!had && !add) continue;
-      page.objects = [...(had ? page.objects.filter((o) => !isHf(o, set)) : page.objects), ...(add || [])];
-      if (ctx.app.views.has(page)) ctx.refresh(page);
+    try {
+      for (const page of doc.pages) {
+        const had = page.objects.some((o) => isHf(o, set));
+        const add = built.get(page);
+        const saved = savedOf(page, set);
+        if (saved.length) {
+          const { patches } = await erasePage(page, saved.map((e) => ({ ...e, src: 'text', part: true })));
+          if (patches.length) page.layers = [...page.layers, ...patches];
+        }
+        if (!had && !add && !saved.length) continue;
+        if (had || add) page.objects = [...(had ? page.objects.filter((o) => !isHf(o, set)) : page.objects), ...(add || [])];
+        if (ctx.app.views.has(page)) ctx.refresh(page);
+      }
+    } catch (err) {
+      ctx.history().revertLast();
+      throw err;
     }
-    settingsOf(doc).set(set, structuredClone(s));
+    if (s) settingsOf(doc).set(set, structuredClone(s));
+    ms = performance.now() - t0;
   });
-  return performance.now() - t0;
+  return ms;
+}
+const removeSet = (ctx, doc, set) => applySet(ctx, doc, null, set);
+
+// ---------- the private marker in saved files ----------
+// Info /LassoProHF: JSON { v: 1, n: page count, sets: { id: settings },
+// items: [[page index, slot, set, text, x, y, w, h]] } (boxes in page units,
+// rotated text by its bounding box). Written on every save, read on open.
+const MARKER = 'LassoProHF';
+function markerHook({ out, page, doc }) {
+  const i = doc.pages.indexOf(page);
+  if (i === 0) doc._hfOut = [];
+  const r1 = (v) => Math.round(v * 10) / 10;
+  for (const o of page.objects) if (isHf(o)) {
+    const b = objectBounds(o);
+    doc._hfOut.push([i, o.tag.slot, o.tag.set, o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' '), r1(b.x), r1(b.y), r1(b.w), r1(b.h)]);
+  }
+  for (const e of savedOf(page)) doc._hfOut.push([i, e.slot, e.set, e.text, e.x, e.y, e.w, e.h]);
+  if (i !== doc.pages.length - 1) return;
+  const items = doc._hfOut;
+  doc._hfOut = null;
+  const info = out.getInfoDict();
+  if (!items.length) return info.delete(PDFName.of(MARKER)); // and no stale copy from the source
+  const sets = Object.fromEntries([...new Set(items.map((it) => it[2]))].filter((id) => settingsOf(doc).has(id)).map((id) => [id, settingsOf(doc).get(id)]));
+  info.set(PDFName.of(MARKER), PDFHexString.fromText(JSON.stringify({ v: 1, n: doc.pages.length, sets, items })));
 }
 
-async function removeSet(ctx, doc, set) {
-  await ctx.mutate(() => {
-    if (ctx.app.doc !== doc) return;
-    ctx.history().push();
-    for (const page of doc.pages) {
-      if (!page.objects.some((o) => isHf(o, set))) continue;
-      page.objects = page.objects.filter((o) => !isHf(o, set));
-      if (ctx.app.views.has(page)) ctx.refresh(page);
-    }
-  });
+async function readMarker(doc) {
+  const src = doc.sources?.[0];
+  if (doc.sources?.length !== 1 || !src.pdf?.getMetadata) return;
+  const custom = (await src.pdf.getMetadata().catch(() => null))?.info?.Custom;
+  const raw = custom instanceof Map ? custom.get(MARKER) : custom?.[MARKER];
+  if (typeof raw !== 'string') return;
+  let m;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (m?.v !== 1 || m.n !== doc.pages.length || !Array.isArray(m.items)) return;
+  for (const [id, st] of Object.entries(m.sets || {})) settingsOf(doc).set(id, norm(st));
+  for (const [i, slot, set, text, x, y, w, h] of m.items) {
+    const page = doc.pages[i];
+    if (page && page.source.key === src.key && page.index === i) (page._hfSaved ||= []).push({ slot, set, text, x, y, w, h });
+  }
 }
 
 // ---------- the dialog ----------
@@ -185,7 +243,7 @@ async function hfDialog(ctx, chosen) {
   const doc = ctx.app.doc;
   const sets = liveSets(doc);
   const editing = chosen === undefined ? ([...sets.keys()].pop() ?? null) : chosen || null;
-  let s = structuredClone((editing && settingsOf(doc).get(editing)) || ctx._hfLast || DEFAULTS);
+  let s = norm((editing && settingsOf(doc).get(editing)) || ctx._hfLast || DEFAULTS);
   const box = form(doc, s, sets, editing);
   const pv = box.querySelector('[data-k="pv"]');
   const note = box.querySelector('[data-note]');
@@ -405,7 +463,8 @@ function candidates(page, lines, pageIndex) {
       if (add(tail.map((w) => w.text).join(' '), union(tail), ln.src, true) || add(head.map((w) => w.text).join(' '), union(head), ln.src, true)) break;
     }
   }
-  return out;
+  // the same text twice (a text layer drawn twice): keep the longer reading
+  return out.filter((c) => !out.some((d) => d !== c && d.text.length >= c.text.length && (d.text.length > c.text.length || out.indexOf(d) < out.indexOf(c)) && Math.abs(d.x + d.w / 2 - c.x - c.w / 2) < d.w / 2 && Math.abs(d.y + d.h / 2 - c.y - c.h / 2) < d.h / 2));
 }
 
 // Series: candidates of one format at one spot (top/bottom, left/center/
@@ -461,7 +520,7 @@ export function findSeries(cands) {
       run = [];
     };
     for (const c of list) {
-      if (taken.has(c) || c.value !== 1 || c.of != null) continue;
+      if (taken.has(c) || c.value !== 1 || c.of != null || !/^(page )?n$/.test(c.fam)) continue;
       const l = run.at(-1);
       if (l && (c.page - l.page > 2 || c.page === l.page || Math.abs(c.edge - l.edge) > 18 || Math.abs(c.cx - l.cx) > 0.12)) flush();
       if (!run.length || run.at(-1).page !== c.page) run.push(c);
@@ -785,9 +844,11 @@ registerFeature({
     'hf.dialog': (ctx) => hfDialog(ctx),
     'hf.removeNumbers': (ctx) => removeDialog(ctx),
   },
+  on: { 'doc-open': (ctx, doc) => readMarker(doc).catch((e) => console.warn('page-number marker', e)) },
   init(ctx) {
+    registerPageExportHook(markerHook);
     ctx.addOverlayPainter((g, page, view) => paint(ctx, g, page, view));
     // test hooks
-    ctx.pagenumbers = { buildSet, applySet: (s, set) => applySet(ctx, ctx.app.doc, { ...structuredClone(DEFAULTS), ...s }, set || 'hf' + uid()), detect: (o) => detect(ctx, ctx.app.doc, o), removeNumbers: (c) => removeNumbers(ctx, ctx.app.doc, c), parseNumbering, findSeries };
+    ctx.pagenumbers = { buildSet, applySet: (s, set) => applySet(ctx, ctx.app.doc, norm({ slots: {}, ...s }), set || 'hf' + uid()), detect: (o) => detect(ctx, ctx.app.doc, o), removeNumbers: (c) => removeNumbers(ctx, ctx.app.doc, c), parseNumbering, findSeries };
   },
 });
