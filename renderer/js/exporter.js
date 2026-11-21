@@ -157,6 +157,16 @@ function rotateCanvas(src, deg) {
   return c;
 }
 
+// A flattened page's text objects stay searchable: their invisible layer
+// over the picture, where the page shows them (glyphless font). Returns pg.
+function flatTextLayer(out, st, pg, page) {
+  const texts = page.objects.filter((o) => o.kind === 'text');
+  if (!texts.length) return pg;
+  const font = glyphlessFont(out, st.fontCache);
+  const name = String(pg.node.newFontDictionary('LsText', font.ref));
+  addContent(out, pg, 'q\n' + texts.map((o) => textLayer(page, o, flatToPdf(page), font, name)).join('') + 'Q\n');
+  return pg;
+}
 // page units -> PDF space of a page flatPage made (its own size, origin bottom left)
 const flatToPdf = (page) => (x, y) => [x * page.ptPerUnit, (page.height - y) * page.ptPerUnit];
 async function flatPage(out, page, dpi) {
@@ -1835,7 +1845,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     if (performance.now() - st.breath > 25) await new Promise((r) => setTimeout(r, 0)), (st.breath = performance.now());
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
-      st.outPages.push({ pg: await flatPage(out, page, dpi), page, kept: false, toPdf: flatToPdf(page) });
+      st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, dpi), page), page, kept: false, toPdf: flatToPdf(page) });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -1843,7 +1853,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       src = await sourceFor(st, doc, page.source.key);
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
-        st.outPages.push({ pg: await flatPage(out, page, 300), page, kept: false, toPdf: flatToPdf(page) });
+        st.outPages.push({ pg: flatTextLayer(out, st, await flatPage(out, page, 300), page), page, kept: false, toPdf: flatToPdf(page) });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
