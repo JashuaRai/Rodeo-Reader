@@ -71,6 +71,12 @@ export default async ({ launch, OUT }) => {
   assert(tn.includes('Harborview'), 'normal save: a placed image removed the text under it');
   assert(tf.includes('Margaret'), 'flattened: the retyped word is not searchable');
   assert(!tf.includes('Harborview') && !tf.includes('Eleanor'), 'flattened: covered or replaced text is still searchable');
+  // the whole edited address block, once, and nothing of the old one beside it
+  const lay = execFileSync('pdftotext', ['-f', '1', '-l', '1', '-layout', flat, '-']).toString().split('\n').map((l) => l.trim());
+  const block = ['Ms. Margaret Whitfield', 'Director of Procurement', 'Marston Medical Supply, Inc.', '882 Riverside Drive', 'Richmond, VA 23219'];
+  const at0 = lay.indexOf(block[0]);
+  assert(at0 >= 0 && block.every((l, k) => lay[at0 + k] === l), 'flattened: the edited address block: ' + JSON.stringify(lay.slice(Math.max(0, at0 - 1), at0 + 8)));
+  for (const w of ['Director', 'Procurement', 'Marston', 'Riverside', 'Margaret']) assert(lay.join('\n').split(w).length - 1 === 1, `flattened: "${w}" ${lay.join('\n').split(w).length - 1} times`);
   assert(!tf.includes('COVEREDTYPED') && !tf.includes('HALFTYPED') && tf.includes('KEEPTYPED'), 'flattened: typed text under an image: ' + JSON.stringify(tf));
   assert(tn.includes('COVEREDTYPED') && tn.includes('HALFTYPED KEEPTYPED'), 'normal save: typed text under an image must stay: ' + JSON.stringify(tn));
   // where the page shows it

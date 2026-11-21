@@ -1,0 +1,22 @@
+/* Header & Footer and Remove Page Numbers dialogs: docked right, light
+   backdrop, so the page preview / highlights stay visible beside them. */
+.modal-bg:has(.pn-dialog) { background: rgba(0,0,0,.12); justify-content: flex-end; padding-right: 24px; }
+.pn-dialog { font-size: 12px; max-height: 72vh; overflow: auto; }
+.pn-dialog .pn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; margin-bottom: 8px; }
+.pn-dialog .pn-grid label { display: flex; flex-direction: column; gap: 2px; color: var(--muted, #999); }
+.pn-dialog .pn-grid input { width: 100%; box-sizing: border-box; }
+.pn-dialog .pn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; }
+.pn-dialog .pn-row label { display: inline-flex; align-items: center; gap: 4px; }
+.pn-dialog input[type=number] { width: 58px; }
+.pn-dialog .pn-row input[type=text] { width: 90px; }
+.pn-dialog .pn-tokens .btn, .pn-dialog .pn-step .btn { padding: 2px 8px; }
+.pn-dialog .pn-note { color: var(--muted, #999); }
+.pn-dialog .pn-series { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.pn-dialog .pn-count { margin: 0 0 6px; }
+.pn-dialog .pn-serie { border-top: 1px solid var(--line, #444); padding: 4px 0; }
+.pn-dialog .pn-serie.maybe .pn-tag { color: #d9a400; }
+.pn-dialog .pn-serie .pn-tag { color: var(--muted, #999); }
+.pn-dialog details summary { cursor: pointer; color: var(--muted, #999); margin: 2px 0 2px 20px; }
+.pn-dialog .pn-items { display: flex; flex-direction: column; gap: 1px; margin-left: 24px; max-height: 160px; overflow: auto; }
+.pn-dialog .pn-errors { color: #e0664a; margin-top: 6px; }
+.pn-dialog h3.pn-group { font-size: 12px; margin: 10px 0 2px; color: var(--muted, #999); font-weight: 600; }

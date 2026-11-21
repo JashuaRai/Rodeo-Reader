@@ -11,13 +11,15 @@
 // it, #xx escapes, full key names, nested decode parameters). Image data that
 // can't be read to its own end (damaged or truncated) is never guessed at:
 // that page's content is left as it is (its text too, and said once), and
-// the hook's text still lands where the hook put it.
+// the hook's text lands where the hook put it, or, where adding it would
+// change how pdf.js shows the page, is left out (and said). Every page looks
+// in pdf.js as the source does, outside the erase and the hook's text.
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
-import { qpdfCheck, addPatches, gsRender, diffShare, pdftext } from '../pdfcheck.mjs';
+import { qpdfCheck, addPatches, gsRender, diffShare, pdftext, appRender } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const root = new URL('../..', import.meta.url).pathname;
 const py = (code, ...a) => execFileSync(root + 'test/.venv/bin/python', ['-c', code, ...a]);
@@ -114,6 +116,14 @@ export default async ({ launch, OUT }) => {
     for (let i = 1; i <= pdf.numPages; i++) xs.push(Math.round((await (await pdf.getPage(i)).getTextContent()).items.find((it) => it.str === 'Hook')?.transform[4] ?? -1));
     return xs;
   }, readFileSync(out).toString('base64'));
+  // pdf.js renders of the source and the saved file
+  const vs = await launch(src), vo = await launch(out);
+  const pjs = [];
+  for (let i = 0; i < variants.length; i++) pjs.push([await appRender(vs, i, 1, `${TMP}p154_ps${i}.png`), await appRender(vo, i, 1, `${TMP}p154_po${i}.png`)]);
+  await vs.close();
+  await vo.close();
+  const leftOut = +(warnings.find((w) => /additions were left out of (\d+)/.test(w))?.match(/left out of (\d+)/)[1] ?? 0);
+  let noHook = 0;
   const bad = [];
   for (const [i, [name]] of variants.entries()) {
     const a = gsRender(src, i + 1, 72, `${TMP}p154_a${i}.png`), b = gsRender(out, i + 1, 72, `${TMP}p154_b${i}.png`);
@@ -123,14 +133,18 @@ export default async ({ launch, OUT }) => {
     const pop = Math.round(+(execFileSync('pdftotext', ['-f', String(i + 1), '-l', String(i + 1), '-bbox', out, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().match(/xMin="([\d.]+)"[^>]*>Hook</)?.[1] ?? -1));
     // (damaged: the page's own text left as it was)
     const broken = name.startsWith('damaged');
-    const ok = moved < 0.001 && hooks[i] === 8 && pop === 8 && text.includes('LEFTEND') === broken && (broken || text.includes('UNCHANGED'));
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: changed ${(moved * 100).toFixed(3)}% outside the erase, hook at x=${hooks[i]} (pdf.js), ${pop} (Poppler), text ${JSON.stringify(text.trim())}`);
+    const [pmoved] = diffShare(pjs[i][0], pjs[i][1], 40, [[patch.x - 2, patch.y - 2, patch.w + 4, patch.h + 4], [0, 0, 60, 30]]);
+    // (damaged: the hook's text where the hook put it, or left out of the page)
+    const hookOk = (hooks[i] === 8 && pop === 8) || (broken && hooks[i] === -1 && pop === -1 && ++noHook);
+    const ok = moved < 0.001 && pmoved < 0.001 && hookOk && text.includes('LEFTEND') === broken && (broken || text.includes('UNCHANGED'));
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: changed ${(moved * 100).toFixed(3)}% (Ghostscript), ${(pmoved * 100).toFixed(3)}% (pdf.js) outside the erase, hook at x=${hooks[i]} (pdf.js), ${pop} (Poppler), text ${JSON.stringify(text.trim())}`);
     if (!ok) bad.push(name);
   }
   assert(!bad.length, 'inline images misread: ' + bad.join(', '));
+  assert(noHook === leftOut, `${noHook} page(s) without the hook's text, the warning says ${leftOut}: ` + JSON.stringify(warnings));
   assert(warnings.some((w) => w.startsWith(`${damaged.length} pages have image data that couldn't be read`)), 'no warning for the damaged images: ' + JSON.stringify(warnings));
 
   // (pdf.js says what it makes of the damaged images in the source)
-  const errs = t.errors().filter((e) => !/inline|image|EOD|EI/i.test(e));
+  const errs = t.errors().filter((e) => !/inline|image|EOD|EI|getOperatorList - ignoring errors/i.test(e));
   assert(!errs.length, errs.join('\n'));
 };

@@ -449,19 +449,21 @@ Every path that changes the active tab, the tab or page list, or a history:
 
 Closing and quitting:
 
-- The renderer reports `busy` (with a sequence number) while its edit queue is not
-  empty. A window close or quit that arrives while busy is deferred. It belongs to the
-  quit attempt that asked for it, or is a plain close. Main asks the renderer to report
-  when it is done, with a numbered question.
+- The renderer reports `busy` (with a sequence number) while its edit queue or its
+  tab-request chain has work. A window close or quit that arrives while busy is deferred.
+  It belongs to the quit attempt that asked for it, or is a plain close. Main asks the
+  renderer to report when it is done, with a numbered question.
 - The renderer answers only when the edit queue and the tab-request chain are both
   empty, checked again a macrotask later (finishing one item can queue another), with the
   edited state they leave. Main ignores an answer to an older question, and asks again if
   busy was reported after the answer.
+- While it waits the window shows "Finishing edits… (Esc to cancel)". That is the whole
+  wait: there is no timeout and no way to close with an edit still running. Escape
+  cancels the close or quit and keeps everything open.
 - Cancelling a quit attempt anywhere (a prompt's Cancel, a failed Save, Escape while
-  waiting) drops every close that attempt deferred.
-- While "Finishing edits…" shows, Escape cancels the close or quit and keeps everything
-  open. After 30 seconds a dialog offers Keep waiting or Close anyway; Close anyway goes
-  on to the usual unsaved-changes prompt for what is already in the document.
+  waiting) ends it completely: nothing of it stays in progress, so a later plain Close
+  only closes that window. Every close it deferred is dropped, and main tells those
+  windows to dismiss their wait (`wait-cancel`).
 - Edited state is per document: every tab's Edited mark and the window's flag are
   recomputed after any edit to any document, also with an empty tab in front.
 
