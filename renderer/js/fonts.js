@@ -1,7 +1,7 @@
 // Font matching: rebuild embedded PDF fonts with real Unicode cmaps, find
 // installed equivalents, and match scanned text against candidate fonts.
 import * as opentype from '../vendor/opentype.mjs';
-import { fontObject, glyphMaps, OPS } from './pdfengine.js';
+import { fontObject, glyphMaps, OPS, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { loadShared } from './pdfsource.js';
@@ -99,7 +99,7 @@ async function fontResources(page) {
       ours.length = 0;
     }
     // pdf.js's shows, numbered the same way
-    const ol = await page.pdfPage.getOperatorList();
+    const ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList());
     const theirs = [[]];
     {
       let font = null, form = -1, depth = 0;

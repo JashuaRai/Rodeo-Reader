@@ -82,7 +82,13 @@ export function baseViewport(pdfPage) {
 
 // Render a rectangle (in units) of a page at `scale` px/unit.
 // `filter(i, opList)` may veto individual drawing operations.
-export async function renderRegion(pdfPage, { scale, rect, filter, record = false }) {
+// The page is held while it renders (an off-screen read, an export or OCR
+// frees its decoded images when done); edit-copy pages manage their own.
+export async function renderRegion(pdfPage, opts) {
+  if (editPages.has(pdfPage)) return renderRegionNow(pdfPage, opts);
+  return withPage(pdfPage, () => renderRegionNow(pdfPage, opts));
+}
+async function renderRegionNow(pdfPage, { scale, rect, filter, record = false }) {
   const vp = pdfPage.getViewport({ scale });
   const r = rect || { x: 0, y: 0, w: vp.width / scale, h: vp.height / scale };
   const canvas = document.createElement('canvas');
@@ -108,6 +114,7 @@ export async function renderRegion(pdfPage, { scale, rect, filter, record = fals
 // Edits render from a private second copy of the document so swapping an op's
 // arguments can never race with on-screen rendering. Renders run one at a time.
 const editDocs = new WeakMap(); // pdf -> { doc: Promise, users, drop }
+const editPages = new WeakSet(); // pages of edit copies (not held: cleanEditDoc frees them)
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
@@ -127,7 +134,9 @@ export async function acquireEdit(page) {
     if (--e.users === 0 && e.drop) closeEdit(pdf, e);
   };
   try {
-    return { p2: await (await e.doc).getPage(page.index + 1), release };
+    const p2 = await (await e.doc).getPage(page.index + 1);
+    editPages.add(p2);
+    return { p2, release };
   } catch (err) {
     release();
     throw err;
@@ -378,7 +387,7 @@ function renderWithoutOn(p2, { scale, rect, skip }) {
 // Per-font map of unicode -> { fontChar, width } built from the operator list.
 export async function glyphMaps(pdfPage) {
   if (pdfPage._lsGlyphs) return pdfPage._lsGlyphs;
-  const ol = await pdfPage.getOperatorList();
+  const ol = editPages.has(pdfPage) ? await pdfPage.getOperatorList() : await withPage(pdfPage, () => pdfPage.getOperatorList());
   const maps = new Map();
   let font = null;
   const stack = [];
