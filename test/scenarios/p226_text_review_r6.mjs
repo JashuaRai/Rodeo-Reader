@@ -26,7 +26,7 @@ const inkIn = (t, p, r, light = false) => t.eval(async ([p, r, light]) => {
 
 // erase rect r on page p with the marquee; click the line at (cx, cy) with
 // Text, type, Escape; the erased ink must stay gone
-async function eraseAndRetype(t, p, r, cx, cy, what, light = false) {
+async function eraseAndRetype(t, p, r, cx, cy, what, light = false, marker = null) {
   await t.eval(([p, x, y]) => { const a = window.__ls; a.features.scrollToPage(a.doc.pages[p], false); const c = a.toClient(p, x, y); document.querySelector('#viewport').scrollBy(c.x - 500, c.y - 320); }, [p, r[0], r[1]]);
   await t.idle(100);
   const before = await inkIn(t, p, r, light);
@@ -46,6 +46,9 @@ async function eraseAndRetype(t, p, r, cx, cy, what, light = false) {
   }
   const after = await inkIn(t, p, r, light);
   assert(after <= erased + 2, `${what}: nothing came back (${erased} -> ${after})` + (s ? ' (the line opened: ' + JSON.stringify(s.lines.map((l) => l.text)) + ')' : ''));
+  // (retyped in another colour it would escape the count: the text itself)
+  const texts = await t.eval((p) => window.__ls.doc.pages[p].objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' ')), p);
+  if (marker) assert(!texts.some((x) => x.includes(marker)), `${what}: not retyped: ` + JSON.stringify(texts));
 }
 
 export default async ({ launch }) => {
@@ -93,7 +96,7 @@ export default async ({ launch }) => {
   for (const [i, c] of cases.entries()) if (c.name.startsWith('in a form')) d.getPage(i).drawPage(form, { x: 0, y: 0 });
   writeFileSync(file, await d.save());
   let t = await launch(file);
-  for (const [i, c] of cases.entries()) await eraseAndRetype(t, i, c.rect, 125, 270 - Y - 4, c.name, c.light);
+  for (const [i, c] of cases.entries()) await eraseAndRetype(t, i, c.rect, 125, 270 - Y - 4, c.name, c.light, c.name.startsWith('negative') ? 'A . FOR' : c.name.startsWith('word spacing') ? 'DR AFT' : 'DRAFT');
   await t.close();
 
   // --- 3. a recognized word whose ink sits in a gap ---
@@ -117,11 +120,52 @@ export default async ({ launch }) => {
   {
     const v = await PDFDocument.create(), b = await v.embedFont(StandardFonts.HelveticaBold), bw = (s) => b.widthOfTextAtSize(s, 20);
     const ix = 55 + bw('WOW') + 9;
-    await eraseAndRetype(t, 0, [ix - 0.6, 41, ix + bw('I') + 0.6, 64], 69, 54, 'recognized word in a gap');
+    await eraseAndRetype(t, 0, [ix - 0.6, 41, ix + bw('I') + 0.6, 64], 69, 54, 'recognized word in a gap', false, 'WOW I');
   }
   const o = await t.eval(() => window.__ls.doc.pages[0].objects.map((x) => x.lines.map((l) => l.runs.map((r) => r.text).join('')).join('|')));
   assert(!o.some((s) => /WOW I WON/.test(s)), 'the recognized line did not bring "I" back: ' + JSON.stringify(o));
   await t.close();
+
+  // --- the review's own constructions (kerned positions, its gaps), which
+  // fail on the code before this round ---
+  {
+    const rf = TMP + 'p226_review_geometry.pdf', rd = await PDFDocument.create(), hf = await rd.embedFont(StandardFonts.Helvetica);
+    const left = 100, y = 155, z = 18, prefix2 = 'THIS IS A ', kw = (s) => hf.widthOfTextAtSize(s, z);
+    const rc = [['fill-and-clip word', 'DRAFT', TextRenderingMode.FillAndClip, 0], ['negative character spacing on a period', '.', TextRenderingMode.Fill, -5]];
+    for (const [, text, mode, tc] of rc) {
+      const pg = rd.addPage([500, 270]), x = left + kw(prefix2);
+      pg.drawText(prefix2, { x: left, y, size: z, font: hf });
+      const key = pg.node.newFontDictionary(hf.name, hf.ref);
+      pg.pushOperators(pushGraphicsState(), beginText(), setFontAndSize(key, z), setTextRenderingMode(mode), setCharacterSpacing(tc), moveText(x, y), setFillingRgbColor(0, 0.25, 0.8), showText(hf.encodeText(text)), endText(), popGraphicsState());
+      pg.drawText(' FOR FILING', { x: x + kw(text), y, size: z, font: hf });
+    }
+    writeFileSync(rf, await rd.save());
+    t = await launch(rf);
+    for (const [i, [name, text]] of rc.entries()) await eraseAndRetype(t, i, [left + kw(prefix2) - 0.1, 98, left + kw(prefix2 + text) + 0.15, 117], 125, 111, 'review: ' + name, false, text === '.' ? 'A . FOR' : text);
+    const back = await t.eval(() => window.__ls.doc.pages.flatMap((p) => p.objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(''))));
+    assert(!back.some((s) => /DRAFT|A \. FOR/.test(s)), 'review: nothing retyped the erased text: ' + JSON.stringify(back));
+    await t.close();
+    const rv = TMP + 'p226_review_ocr_vec.pdf', rs = TMP + 'p226_review_ocr.pdf', rp = TMP + 'p226_review_ocr';
+    const v = await PDFDocument.create(), b = await v.embedFont(StandardFonts.HelveticaBold), bw = (s) => b.widthOfTextAtSize(s, 20);
+    const pg = v.addPage([450, 215]);
+    pg.drawText('WOW', { x: 55, y: 155, size: 20, font: b });
+    pg.drawText('I', { x: 55 + bw('WOW') + 6, y: 155, size: 20, font: b, color: rgb(0, 0, 0.6) });
+    pg.drawText('WON', { x: 55 + bw('WOW') + 6 + bw('I') + 32, y: 155, size: 20, font: b });
+    writeFileSync(rv, await v.save());
+    execFileSync('pdftoppm', ['-r', '216', '-png', '-singlefile', rv, rp]);
+    const sd = await PDFDocument.create();
+    sd.addPage([450, 215]).drawImage(await sd.embedPng(readFileSync(rp + '.png')), { x: 0, y: 0, width: 450, height: 215 });
+    writeFileSync(rs, await sd.save());
+    t = await launch(rs);
+    await t.tool('text');
+    await t.click(0, 69, 54);
+    await t.key('Escape');
+    const wx = 55 + bw('WOW') + 6;
+    await eraseAndRetype(t, 0, [wx - 0.3, 41, wx + bw('I') + 0.3, 64], 69, 54, 'review: recognized word in a gap', false, 'WOW I');
+    const ocr = await t.eval(() => window.__ls.doc.pages[0].objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('')));
+    assert(!ocr.some((s) => /WOW I WON/.test(s)), 'review: "I" not retyped: ' + JSON.stringify(ocr));
+    await t.close();
+  }
 
   // --- 4, 5, 6: clicks on blank paper ---
   t = await launch('test/fixtures/text_reflow.pdf');
