@@ -165,25 +165,6 @@ function consumedTest(page) {
   };
 }
 
-// Is anything on top of, or taken out of, text-model line `ln`? An edit
-// already made from it (srcLines), any opaque patch pixel over it (erase,
-// remove brush, a lifted piece's hole), or any object over it (a moved
-// piece, another text box). Replace refuses such a block: rebuilding it from
-// the PDF's text would bring back what is gone or slide under what is there.
-export function lineTouched(page, ln) {
-  if (page.layers.some((l) => l.srcLines?.includes(ln.id))) return true;
-  const r = ln.angle ? null : { x: ln.x, y: ln.top, w: ln.w, h: ln.bottom - ln.top };
-  const box = r || (() => {
-    const c = [[ln.x, ln.top], [ln.x + ln.w, ln.top], [ln.x, ln.bottom], [ln.x + ln.w, ln.bottom]].map(([u, v]) => deskew(u, v, -ln.angle));
-    const xs = c.map((p) => p.x), ys = c.map((p) => p.y), x = Math.min(...xs), y = Math.min(...ys);
-    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
-  })();
-  const { lines, rects } = srcLinesOf(page);
-  if (lines.includes(ln) || rects.some((l) => l.x < box.x + box.w && box.x < l.x + l.w && l.y < box.y + box.h && box.y < l.y + l.h)) return true;
-  if (page.layers.some((l) => !l.srcLines && opaqueIn(l, box) > 0)) return true;
-  return page.objects.some((o) => o.w > 0 && o.h > 0 && o.x < box.x + box.w && box.x < o.x + o.w && o.y < box.y + box.h && box.y < o.y + o.h);
-}
-
 // Character ranges [a, b) of item i that are consumed, word by word.
 function consumedRanges(raw, i, test) {
   const s = raw.str[i];
@@ -344,12 +325,10 @@ export function entryBytes(e) {
 // Quads (page units) for normalized characters [s, e) of an entry, one per
 // source segment, and whether they are exact. A part of a PDF item that
 // can't be positioned exactly (itemAdvances) highlights the whole item; a
-// part of an OCR word or text span highlights the whole word. `editable`:
-// Replace may be offered (PDF text or a text object, whole source glyphs,
-// exact positions).
+// part of an OCR word or text span highlights the whole word.
 export function matchGeometry(entry, s, e, maps, pdfPage) {
   const quads = [];
-  let exact = wholeSpans(entry, s, e), editable = exact;
+  let exact = wholeSpans(entry, s, e);
   const raw = entry.raw;
   for (const { seg: sg, a, b } of sourceRanges(entry, s, e)) {
     if (sg < entry.nItems) {
@@ -358,9 +337,8 @@ export function matchGeometry(entry, s, e, maps, pdfPage) {
       if (adv) quads.push(itemQuad(raw, sg, adv[a], adv[b]));
       else {
         quads.push(itemQuad(raw, sg));
-        if (!(a === 0 && b === len) || raw.flags[sg] & 1) exact = editable = false;
+        if (!(a === 0 && b === len) || raw.flags[sg] & 1) exact = false;
       }
-      if (raw.flags[sg] & 3) editable = false; // vertical and right-to-left runs: not for Replace
       continue;
     }
     const x = entry.extra[sg - entry.nItems];
@@ -371,10 +349,9 @@ export function matchGeometry(entry, s, e, maps, pdfPage) {
     } else {
       quads.push(x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad);
       if (!(a === 0 && b === x.text.length)) exact = false;
-      editable = false; // recognized text isn't the text tool's to edit yet
     }
   }
-  return { quads, exact, editable };
+  return { quads, exact };
 }
 
 // Glyph widths for a page's highlight boxes: cached by pdfengine, loaded on demand.

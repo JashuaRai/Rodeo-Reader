@@ -1,10 +1,10 @@
 // Find (⌘F): search the whole document as you type, step through matches,
-// highlight them on the visible pages, list them in a sidebar tab, replace.
-// The index (search-index.js) is built in the background, nearest pages
-// first; replacing is search-replace.js.
+// highlight them on the visible pages, list them in a sidebar tab.
+// The index (search-index.js) is built in the background, nearest pages first.
+// (Replace is parked on branch parked/search-replace: it comes back inside
+// the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
 import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pageGlyphs, entryBytes, wholeSpans } from './search-index.js';
-import { freezeTarget, runReplace, summary } from './search-replace.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -136,7 +136,6 @@ const S = {
   gen: 0,
   paths: new Map(), // page -> painted geometry cache
   last: { ms: 0 }, // main-thread time of the last search (test hook)
-  busy: false, // a replace is running
   ui: {},
   prevFocus: null,
 };
@@ -450,17 +449,12 @@ function buildBar() {
       <button class="fb opt" data-f="case" title="Match case">Aa</button>
       <button class="fb opt" data-f="word" title="Whole words"><u>ab</u></button>
       <button class="fb" data-f="list" title="Results list">☰</button>
-      <button class="fb" data-f="rep" title="Replace">⇄</button>
       <button class="fb" data-f="close" title="Close (Esc)">✕</button>
     </div>
-    <div class="find-row" id="find-rep" hidden>
-      <input id="find-r" type="text" placeholder="Replace with" spellcheck="false" autocomplete="off">
-      <button class="fb text" data-f="replace">Replace</button>
-      <button class="fb text" data-f="all">Replace All</button>
-    </div>`;
+`;
   (document.getElementById('main') || document.body).appendChild(bar);
   const input = bar.querySelector('#find-q');
-  Object.assign(S.ui, { bar, input, count: bar.querySelector('#find-count'), status: bar.querySelector('#find-status'), rep: bar.querySelector('#find-rep'), repInput: bar.querySelector('#find-r') });
+  Object.assign(S.ui, { bar, input, count: bar.querySelector('#find-count'), status: bar.querySelector('#find-status') });
   input.addEventListener('input', () => {
     clearTimeout(inputTimer);
     inputTimer = setTimeout(runSearch, DEBOUNCE);
@@ -473,9 +467,6 @@ function buildBar() {
     } else if (e.key === 'Enter' && e.target === input) {
       e.preventDefault();
       ctx.runCommand(e.shiftKey ? 'search.prev' : 'search.next');
-    } else if (e.key === 'Enter' && e.target === S.ui.repInput) {
-      e.preventDefault();
-      ctx.runCommand('search.replace');
     }
   });
   bar.addEventListener('click', (e) => {
@@ -485,9 +476,6 @@ function buildBar() {
     if (f === 'prev' || f === 'next') ctx.runCommand(f === 'next' ? 'search.next' : 'search.prev');
     else if (f === 'close') closeBar();
     else if (f === 'list') ctx.runCommand('search.results');
-    else if (f === 'rep') toggleReplace();
-    else if (f === 'replace') ctx.runCommand('search.replace');
-    else if (f === 'all') ctx.runCommand('search.replaceAll');
     else if (f === 'case' || f === 'word') {
       const k = f === 'case' ? 'matchCase' : 'wholeWord';
       S.opts[k] = !S.opts[k];
@@ -501,7 +489,7 @@ function place() {
   S.ui.bar.style.right = (panel && !panel.hidden ? panel.offsetWidth : 0) + 24 + 'px';
 }
 let removePainter = null;
-function openBar({ replace = false } = {}) {
+function openBar() {
   if (!ctx.app.doc || dialogOpen()) return;
   if (!S.ui.bar) buildBar();
   place();
@@ -515,7 +503,6 @@ function openBar({ replace = false } = {}) {
   // only while the bar is open: with any painter registered, every visible page keeps an overlay canvas
   removePainter ||= ctx.addOverlayPainter(paint);
   S.ui.bar.hidden = false;
-  if (replace) S.ui.rep.hidden = false;
   const input = S.ui.input;
   input.focus({ preventScroll: true });
   input.select();
@@ -535,10 +522,6 @@ function closeBar() {
   S.prevFocus = null;
   if (p?.isConnected && !p.closest('[inert]') && !p.disabled) p.focus({ preventScroll: true });
   else document.getElementById('viewport')?.focus({ preventScroll: true });
-}
-function toggleReplace() {
-  S.ui.rep.hidden = !S.ui.rep.hidden;
-  if (!S.ui.rep.hidden) S.ui.repInput.focus({ preventScroll: true });
 }
 
 // ---------- results list (sidebar tab) ----------
@@ -621,98 +604,6 @@ function drawRows() {
   space.replaceChildren(frag);
 }
 
-// ---------- replace ----------
-// Frozen when the command starts: document, query, options, replacement and
-// the matches with their source characters (search-replace.js checks them
-// again in the edit queue).
-const frozen = () => ({ doc: S.doc, idx: indexFor(S.doc), q: S.q, key: S.key, cq: S.cq, wholeWord: S.opts.wholeWord, rep: S.ui.repInput.value });
-async function freezeOp(params, targets) {
-  const op = { ...params, targets: [] };
-  for (const t of targets) {
-    const entry = op.idx.entries.get(t.page);
-    if (entry) op.targets.push(await freezeTarget(t.page, entry, t.s, t.e, op.key));
-  }
-  return op;
-}
-async function replaceOne() {
-  if (!S.open) return openBar({ replace: true });
-  if (S.busy || flushQuery() || !sameDoc()) return; // a new query: the first click finds
-  sweepNow();
-  if (!S.q) return;
-  if (!S.cur) return step(1);
-  const cur = S.cur;
-  S.busy = true;
-  let r;
-  try {
-    const op = await freezeOp(frozen(), [cur]);
-    const q = op.targets[0]?.quads?.[0];
-    const at = q ? centerOf(q) : { x: 0, y: 0 };
-    r = await runReplace(ctx, op);
-    sweepNow();
-    if (r.cancelled || !r.done) ctx.toast(summary(r, 1), 3600);
-    // on to the next match after where this one was (text order changes when text becomes an object)
-    if (!r.cancelled && S.doc === op.doc) {
-      S.pick = false;
-      setCur(r.done ? nextAfter(cur.page, at) : S.cur, true);
-    }
-  } finally {
-    S.busy = false;
-  }
-  return r;
-}
-function nextAfter(page, at) {
-  const pages = S.doc.pages, a = pages.indexOf(page);
-  const m = S.res.get(page), e = indexFor(S.doc).entries.get(page);
-  if (m && e) {
-    let best = -1, bk = null;
-    for (let j = 0; j < m.length; j += 2) {
-      const q = matchGeometry(e, m[j], m[j + 1], null, page.pdfPage).quads[0];
-      if (!q) continue;
-      const c = centerOf(q);
-      if (c.y > at.y + 2 || (Math.abs(c.y - at.y) <= 2 && c.x > at.x + 1)) {
-        if (!bk || c.y < bk.y - 2 || (Math.abs(c.y - bk.y) <= 2 && c.x < bk.x)) (best = j), (bk = c);
-      }
-    }
-    if (best >= 0) return { page, s: m[best], e: m[best + 1] };
-  }
-  for (let d = 1; d <= pages.length; d++) {
-    const p = pages[(a + d) % pages.length], pm = S.res.get(p);
-    if (pm) return { page: p, s: pm[0], e: pm[1] };
-  }
-  return null;
-}
-async function replaceAll() {
-  if (!S.open) return openBar({ replace: true });
-  if (S.busy) return;
-  flushQuery();
-  if (!sameDoc() || !S.q) return;
-  S.busy = true;
-  try {
-    // frozen now: what the field says, in this document, and the replacement
-    const params = frozen();
-    const { doc, q, key, cq, wholeWord: ww, idx } = params;
-    if (!idx.done) {
-      // every match means every page: finish the index first
-      await ctx.busy('Searching…', () => new Promise((r) => { const c = () => (idx.done || idx.dead ? r() : setTimeout(c, 50)); c(); }));
-    }
-    if (ctx.app.doc !== doc || idx.dead) return ctx.toast('Replace All cancelled: another document is in front.', 3600), { cancelled: true };
-    idx.sweep();
-    const targets = [];
-    for (const p of doc.pages) {
-      const e = idx.entries.get(p), m = e ? matchEntry(e, cq, key, ww) : null;
-      if (m) for (let j = 0; j < m.length; j += 2) targets.push({ page: p, s: m[j], e: m[j + 1] });
-    }
-    if (!targets.length) return ctx.toast(`No matches for “${q.text}”.`), { done: 0, skipped: {} };
-    const op = await freezeOp(params, targets);
-    const r = await runReplace(ctx, op);
-    ctx.toast(summary(r, targets.length), 4800);
-    if (ctx.app.doc === doc) runSearch();
-    return r;
-  } finally {
-    S.busy = false;
-  }
-}
-
 // ---------- feature ----------
 registerFeature({
   id: 'search',
@@ -721,17 +612,13 @@ registerFeature({
     { menu: 'Edit', label: 'Find…', accelerator: 'CmdOrCtrl+F', cmd: 'search.find', separatorBefore: true },
     { menu: 'Edit', label: 'Find Next', accelerator: 'CmdOrCtrl+G', cmd: 'search.next' },
     { menu: 'Edit', label: 'Find Previous', accelerator: 'CmdOrCtrl+Shift+G', cmd: 'search.prev' },
-    { menu: 'Edit', label: 'Find and Replace…', accelerator: 'CmdOrCtrl+Alt+F', cmd: 'search.findReplace' },
   ],
   commands: {
     'search.find': () => openBar(),
-    'search.findReplace': () => openBar({ replace: true }),
     'search.next': () => step(1),
     'search.prev': () => step(-1),
     'search.close': () => closeBar(),
     'search.results': () => (S.open || openBar(), showList()),
-    'search.replace': () => replaceOne(),
-    'search.replaceAll': () => replaceAll(),
   },
   init(c) {
     ctx = c;
@@ -788,7 +675,7 @@ registerFeature({
       }),
       bytes: () => (ctx.app.doc ? indexFor(ctx.app.doc).bytes() : 0),
       entry: (i) => indexes.get(ctx.app.doc)?.entries.get(ctx.app.doc.pages[i]) || null,
-      // highlight quads of page i's matches (as painted), and whether each is exact / editable
+      // highlight quads of page i's matches (as painted)
       quads: (i) => {
         const p = ctx.app.doc.pages[i], m = S.res.get(p), e = indexes.get(ctx.app.doc)?.entries.get(p);
         return m && e ? pathsFor(p, e, m).list : [];
@@ -818,8 +705,6 @@ registerFeature({
       sweep: () => sweepNow(),
       step: (dir = 1) => step(dir),
       showList: () => showList(),
-      replace: (rep) => ((S.ui.repInput.value = rep), replaceOne()),
-      replaceAll: (rep) => ((S.ui.repInput.value = rep), replaceAll()),
       // drop the active document's index (tests time a fresh build)
       reset: () => {
         const idx = indexes.get(ctx.app.doc);

@@ -331,4 +331,4 @@ export class TextEditor {
   }
 }
 
-export { quote, styleCss, readStyle }; // styleCss, readStyle: search replaces text the way the editor round-trips it
+export { quote };

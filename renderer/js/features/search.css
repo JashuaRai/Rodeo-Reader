@@ -13,8 +13,6 @@
 .fb { height: 26px; min-width: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; padding: 0 6px; }
 .fb:hover { background: var(--panel-2); color: var(--text); }
 .fb.on { background: var(--accent-2); color: #fff; }
-.fb.text { background: var(--panel-2); color: var(--text); font-size: 12px; padding: 0 10px; }
-#find-r { flex: 1; }
 
 /* results list (sidebar tab). ponytail: the sidebar widens itself while this tab shows */
 #sidebar:has(> .side-pane[data-side="search"]:not([hidden])) { width: 280px; }
