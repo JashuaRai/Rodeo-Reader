@@ -3,6 +3,56 @@
 import * as opentype from '../vendor/opentype.mjs';
 import { fontObject, glyphMaps } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
+import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { loadShared } from './pdfsource.js';
+
+// The embedding flags and name records of a PDF's own embedded font, read from
+// the font program in the file (pdf.js rebuilds embedded fonts and zeroes
+// those). Per source: BaseFont -> its FontFile2 / FontFile3 stream, found once.
+const N = (k) => PDFName.of(k);
+const sourceFonts = new WeakMap();
+export async function originalFontInfo(page, baseFont) {
+  const bytes = page.source?.bytes;
+  if (!bytes || !baseFont) return null;
+  if (!sourceFonts.has(bytes)) {
+    sourceFonts.set(bytes, (async () => {
+      const doc = await loadShared(bytes);
+      const files = new Map();
+      for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+        if (!(obj instanceof PDFDict) || obj.get(N('Type')) !== N('Font')) continue;
+        const name = String(obj.get(N('BaseFont')) ?? '').replace(/^\//, '');
+        const desc = obj.lookupMaybe(N('DescendantFonts'), PDFArray);
+        const fd = (desc ? doc.context.lookup(desc.get(0)) : obj)?.lookupMaybe?.(N('FontDescriptor'), PDFDict);
+        if (!name || !fd) continue;
+        const file = fd.lookupMaybe(N('FontFile2'), PDFStream) || fd.lookupMaybe(N('FontFile3'), PDFStream) || fd.lookupMaybe(N('FontFile'), PDFStream);
+        if (file && !files.has(name)) files.set(name, file);
+      }
+      return files;
+    })().catch(() => new Map()));
+  }
+  const file = (await sourceFonts.get(bytes)).get(baseFont);
+  if (!file) return null;
+  try {
+    const b = decodePDFRawStream(file).decode();
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const tag = String.fromCharCode(b[0], b[1], b[2], b[3]);
+    // an sfnt (TrueType / OpenType): its OS/2 fsType and its names; bare CFF
+    // and Type 1 programs carry no embedding flags
+    if (!['\0\x01\0\0', 'OTTO', 'true'].includes(tag)) return { fsType: 0, names: null };
+    let fsType = 0;
+    for (let i = 0, n = v.getUint16(4); i < n; i++) {
+      const r = 12 + 16 * i;
+      if (String.fromCharCode(b[r], b[r + 1], b[r + 2], b[r + 3]) === 'OS/2') fsType = v.getUint16(v.getUint32(r + 8) + 8);
+    }
+    let names = null;
+    try {
+      names = opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).names;
+    } catch {}
+    return { fsType, names };
+  } catch {
+    return null;
+  }
+}
 
 // Families the user can pick, and that scanned text is matched against.
 export const FONT_CHOICES = [
@@ -174,8 +224,14 @@ export async function pdfFontStyle(page, loadedName) {
     // the installed face (then the substitute) only for the others
     if (fo?.data && !fo.isType3Font && glyphMap.size) {
       rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}`, bold, italic);
-      // (saved text in it carries the original name, so it matches again on reopen)
-      if (rebuilt) appFamilies.get(rebuilt.family).ps = info.name;
+      if (rebuilt) {
+        const own = appFamilies.get(rebuilt.family);
+        // (saved text in it carries the original name, so it matches again on reopen)
+        own.ps = info.name;
+        // the flags and names of the font as embedded in the file
+        const orig = await originalFontInfo(page, fo.name);
+        if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
+      }
     }
     const stack = [rebuilt?.family, exact, subst, generic].filter(Boolean);
     return {

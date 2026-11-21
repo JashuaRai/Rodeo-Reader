@@ -11,6 +11,7 @@ import { makeCanvas } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
 import { textWriter } from './textpdf.js';
+import { loadShared } from './pdfsource.js';
 
 // `dpi`: physical resolution written into the file (PNG pHYs, JPEG JFIF).
 export async function canvasBytes(c, type = 'image/png', quality = 0.92, dpi = 0) {
@@ -1057,12 +1058,6 @@ async function tagProfile(out, img, icc) {
 // again when it copies a page, so a big file would be held three times over.
 // Here a source's streams are views into the file's bytes (which the document
 // keeps anyway; nothing writes stream bytes in place) and copies share them.
-async function loadShared(bytes) {
-  const parser = PDFParser.forBytesWithOptions(bytes, ParseSpeeds.Slow, false, false);
-  const bs = parser.bytes; // ByteStream: its slice() copies
-  bs.slice = (start, end) => bs.bytes.subarray(start, end);
-  return new PDFDocument(await parser.parseDocument(), true, false);
-}
 const copyClone = PDFRawStream.prototype.clone;
 let sharing = 0; // exports running (they may overlap across tabs)
 function shareStreams(on) {
