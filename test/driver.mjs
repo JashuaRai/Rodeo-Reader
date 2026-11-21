@@ -47,11 +47,21 @@ function makeHelpers(app, win, logs, proc) {
       await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000 });
       await win.waitForTimeout(ms);
     },
-    // page views outside the render window have no layers: bring the page there first
+    // page views outside the render window have no layers: bring the page there first;
+    // a point of a page in the render window but outside the viewport (a tall
+    // page, zoomed in) is scrolled into view too, or the mouse would miss it
     pt: (page, x, y) => win.evaluate(async ([p, x, y]) => {
-      const a = window.__ls, pg = a.doc.pages[p], v = a.views.get(pg);
-      if (v && !v.visible) {
-        a.scrollToPage(pg, false);
+      const a = window.__ls, pg = a.doc.pages[p], v = a.views.get(pg), vp = document.getElementById('viewport');
+      const off = () => {
+        const c = a.toClient(p, x, y), r = vp.getBoundingClientRect();
+        const dx = c.x < r.left || c.x >= r.left + vp.clientWidth ? c.x - (r.left + vp.clientWidth / 2) : 0;
+        const dy = c.y < r.top || c.y >= r.top + vp.clientHeight ? c.y - (r.top + vp.clientHeight / 2) : 0;
+        return dx || dy ? [dx, dy] : null;
+      };
+      if (v && (!v.visible || off())) {
+        if (!v.visible) a.scrollToPage(pg, false);
+        const d = off();
+        if (d) vp.scrollBy(d[0], d[1]);
         for (let i = 0; i < 500 && !(v.visible && v.paintedAt); i++) await new Promise((r) => setTimeout(r, 10));
       }
       return a.toClient(p, x, y);
