@@ -1,0 +1,556 @@
+[
+ {
+  "name": "medication table, narrow ruled gutters",
+  "find": [
+   [
+    "mouth with food",
+    1
+   ],
+   [
+    "chloride extended release",
+    1
+   ],
+   [
+    "daily after bath",
+    1
+   ],
+   [
+    "cream external use",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "two-column form",
+  "find": [
+   [
+    "John Smith",
+    1
+   ],
+   [
+    "Name: John Smith",
+    1
+   ],
+   [
+    "DOB: 01/02/1950",
+    1
+   ],
+   [
+    "City: Albany",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "justified progress note and hanging indent",
+  "find": [
+   [
+    "poor appetite overnight",
+    1
+   ],
+   [
+    "fluids were encouraged",
+    1
+   ],
+   [
+    "reported poor appetite",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "numbered and bulleted list",
+  "find": [
+   [
+    "walking with a walker",
+    1
+   ],
+   [
+    "therapy twice daily",
+    1
+   ],
+   [
+    "diet as ordered",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "header and footer at body leading",
+  "find": [
+   [
+    "the scheduled assessment",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "signature block and scattered short lines",
+  "find": [
+   [
+    "Clinical reviewer",
+    1
+   ],
+   [
+    "Date 11/20",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "rotated medication table",
+  "find": [
+   [
+    "mouth with food",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "superscripts, subscripts and mixed font size",
+  "find": [
+   [
+    "area 4 cm2 total",
+    1
+   ],
+   [
+    "cm2",
+    1
+   ],
+   [
+    "SpO2 96%",
+    1
+   ],
+   [
+    "Dosage Aspirin 20 mg",
+    1
+   ],
+   [
+    "20 mg",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "wide letter spacing and fragmented text",
+  "find": [
+   [
+    "RESPIRATORY",
+    1
+   ],
+   [
+    "Fall precautions",
+    1
+   ],
+   [
+    "BLOOD PRESSURE",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "translated nested Form XObject",
+  "find": [
+   [
+    "NARWHAL",
+    2
+   ]
+  ]
+ },
+ {
+  "name": "omitted clipping operator close to same text on next baseline",
+  "find": [
+   [
+    "EPE",
+    2
+   ]
+  ]
+ },
+ {
+  "name": "round-2 columns, indent, table, wide gap",
+  "find": [
+   [
+    "Left column concludes with a useful result",
+    1
+   ],
+   [
+    "Right column concludes with a distinct result",
+    1
+   ],
+   [
+    "contains a phrase",
+    1
+   ],
+   [
+    "heavily justified",
+    1
+   ],
+   [
+    "IJK",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "lab table, right-aligned column with ragged starts",
+  "find": [
+   [
+    "was collected",
+    1
+   ],
+   [
+    "stayed within",
+    1
+   ],
+   [
+    "increased after",
+    1
+   ],
+   [
+    "unchanged compared",
+    1
+   ],
+   [
+    "dropped with",
+    1
+   ],
+   [
+    "result repeat",
+    1
+   ],
+   [
+    "sample showed",
+    1
+   ],
+   [
+    "pending review",
+    1
+   ],
+   [
+    "arm after",
+    1
+   ],
+   [
+    "called to the charge nurse",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "sidebar line inside a body drawn in order",
+  "find": [
+   [
+    "patient walks",
+    1
+   ],
+   [
+    "morning with a therapist",
+    1
+   ],
+   [
+    "focuses on balance and safe transfers",
+    1
+   ],
+   [
+    "chairs. Until he can use",
+    1
+   ],
+   [
+    "help the nurse must observe",
+    1
+   ],
+   [
+    "evening team checks the call bell and places",
+    1
+   ],
+   [
+    "Contact the ward desk",
+    1
+   ],
+   [
+    "Additional instructions",
+    1
+   ],
+   [
+    "family plans to visit",
+    1
+   ],
+   [
+    "chairs. Until he can use the walker without help the nurse must observe each transfer. The evening team checks the call bell",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "values drawn before labels",
+  "find": [
+   [
+    "Ana Luz",
+    1
+   ],
+   [
+    "First name: Ana Luz",
+    1
+   ],
+   [
+    "Gomez Blake",
+    1
+   ],
+   [
+    "Last name: Gomez Blake",
+    1
+   ],
+   [
+    "North Ward",
+    1
+   ],
+   [
+    "Medical unit: North Ward",
+    1
+   ],
+   [
+    "Morgan Carter",
+    1
+   ],
+   [
+    "Care manager: Morgan Carter",
+    1
+   ],
+   [
+    "Soft solids",
+    1
+   ],
+   [
+    "Diet order: Soft solids",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "stepping: a wrap-only hit between two row-order hits",
+  "find": [
+   [
+    "alpha beta",
+    3
+   ]
+  ]
+ },
+ {
+  "name": "a letter-spaced word inside a sentence",
+  "find": [
+   [
+    "respiratory status",
+    1
+   ],
+   [
+    "check respiratory status",
+    1
+   ],
+   [
+    "RESPIRATORY",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "right-aligned and centred columns with wrapped cells",
+  "find": [
+   [
+    "heart rate steady",
+    1
+   ],
+   [
+    "pressure trending down",
+    1
+   ],
+   [
+    "mild swelling noted",
+    1
+   ],
+   [
+    "oxygen weaned off",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "a long passage crossing two joins",
+  "find": [
+   [
+    "The resident walked twice in the hallway this morning with standby assistance and a front wheeled walker, rested in the lounge for twenty minutes, then returned to the room without shortness of breath and asked for a second blanket before lunch was served at noon in the dining room near the nurses",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "mixed font sizes on one baseline",
+  "find": [
+   [
+    "FINDME",
+    6
+   ]
+  ]
+ },
+ {
+  "name": "table cells with lines 24 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "table cells with lines 42 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "table cells with lines 54 pt apart",
+  "find": [
+   [
+    "column 0 row 0 first wrap 0 row 0",
+    1
+   ],
+   [
+    "column 1 row 0 first wrap 1 row 0",
+    1
+   ],
+   [
+    "column 0 row 1 first wrap 0 row 1",
+    1
+   ],
+   [
+    "column 1 row 1 first wrap 1 row 1",
+    1
+   ],
+   [
+    "column 0 row 2 first wrap 0 row 2",
+    1
+   ],
+   [
+    "column 1 row 2 first wrap 1 row 2",
+    1
+   ],
+   [
+    "column 0 row 3 first wrap 0 row 3",
+    1
+   ],
+   [
+    "column 1 row 3 first wrap 1 row 3",
+    1
+   ],
+   [
+    "column 0 row 4 first wrap 0 row 4",
+    1
+   ],
+   [
+    "column 1 row 4 first wrap 1 row 4",
+    1
+   ]
+  ]
+ },
+ {
+  "name": "two baselines, a tall hit on the lower one (left)",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
+ },
+ {
+  "name": "two baselines, a tall hit on the lower one (right column)",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
+ },
+ {
+  "name": "adjacent baselines, a big hit on each",
+  "find": [
+   [
+    "FINDME",
+    3
+   ]
+  ]
+ }
+]

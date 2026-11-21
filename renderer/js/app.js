@@ -87,14 +87,14 @@ function fail(e) {
 app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
-let editsQueued = 0; // edits not finished yet (a provisional drag or a tab switch waits for 0)
+let editsQueued = 0, busySeq = 0; // edits not finished yet (a provisional drag or a tab switch waits for 0)
 // The edit queue is the only place the document, its pages or the active tab change. Each
 // edit belongs to the tab (and page) the user acted in, captured when it is queued
 // (`here(page)`; null for the queue's own tab bookkeeping). When its turn comes and that
 // tab is closed or that page is no longer in its document, it is skipped: no checkpoint.
 const here = (page) => ({ tab: activeTab, doc: app.doc, page });
 function mutate(fn, owner = here()) {
-  if (editsQueued++ === 0) host.setState({ busy: true }); // a close or quit waits for it (main.js)
+  if (editsQueued++ === 0) host.setState({ busy: true, busySeq: ++busySeq }); // a close or quit waits for it (main.js)
   const run = queue.then(() => {
     const gone = owner && ownerGone(owner);
     if (!gone) return fn();
@@ -104,7 +104,7 @@ function mutate(fn, owner = here()) {
   queue = run.catch(() => {});
   queue.then(() => {
     if (--editsQueued) return;
-    host.setState({ busy: false });
+    host.setState({ busy: false, busySeq: ++busySeq });
     wake();
   });
   return run;
@@ -1166,12 +1166,26 @@ function viewFromPoint(x, y) {
 }
 // Smooth only for short hops: a smooth scroll across 900 pages would mount and
 // render every page on the way.
-function scrollToPage(p, smooth = true) {
+// `at` (d-search): a point on the page (units) to bring a third of the way down
+// the view, scrolling sideways only when it is out of view. From the layout
+// model: a far page's box may be a spacer or out of the DOM.
+function scrollToPage(p, smooth = true, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  const top = layoutOf(uiOf(app.doc)).tops[layoutOf(uiOf(app.doc)).index.get(p)] - 24;
+  const target = () => {
+    const g = layoutOf(uiOf(app.doc));
+    let top = g.tops[g.index.get(p)] - 24, left = viewport.scrollLeft;
+    if (at) {
+      const c = unitsToClient(v, at.x, at.y, { left: 0, top: 0 }); // (from the page's corner, its rotation applied)
+      top += 24 + c.y - viewport.clientHeight / 3;
+      const x = modelRect(v).left - viewport.getBoundingClientRect().left - viewport.clientLeft + viewport.scrollLeft + c.x;
+      if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+    }
+    return { top, left };
+  };
+  const { top, left } = target();
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
-  viewport.scrollTo({ top, behavior: smooth && !far ? 'smooth' : 'instant' });
+  viewport.scrollTo({ top, left, behavior: smooth && !far ? 'smooth' : 'instant' });
   windowChunks();
   app.current = p;
   // p stays current until the user scrolls (the last pages can't reach the
@@ -1180,8 +1194,8 @@ function scrollToPage(p, smooth = true) {
   updateCurrentPage(true);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (jumpPage !== p || !app.doc?.pages.includes(p) || smooth) return;
-    const g = layoutOf(uiOf(app.doc)), want = Math.min(g.tops[g.index.get(p)] - 24, viewport.scrollHeight - viewport.clientHeight);
-    if (Math.abs(viewport.scrollTop - want) > 1) viewport.scrollTo({ top: want, behavior: 'instant' });
+    const t = target(), want = Math.max(0, Math.min(t.top, viewport.scrollHeight - viewport.clientHeight));
+    if (Math.abs(viewport.scrollTop - want) > 1) viewport.scrollTo({ top: want, left: t.left, behavior: 'instant' });
   }));
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
@@ -1378,19 +1392,21 @@ async function loadDocument(f) {
   const history = new History(doc, onHistory);
   // any new checkpoint while text is open finishes that edit first, so a later
   // "no change" rollback can't take other actions with it
-  history.beforePush = () => editor.isOpen && commitText();
+  // (only the open editor of this document: the editor is only ever open in the front tab)
+  history.beforePush = () => editor.isOpen && app.doc === doc && commitText();
   const t = { doc, history, savedTop: 0, savedSnap: null, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
   // it comes forward only when no drag is live and no dialog is open, checked again at the
   // moment of the switch (one can start while the file loads)
-  await untilFree();
-  // an empty tab that's showing takes the file; otherwise it gets a new tab (in the queue)
-  await mutate(() => {
-    const blank = activeTab && !activeTab.doc ? activeTab : null;
-    if (blank) tabs[tabs.indexOf(blank)] = t;
-    else tabs.push(t);
-    renderTabs();
-  }, null);
+  // one ordered tab request: inserted (an empty tab that's showing takes the file, else a new
+  // tab, in the queue) and brought forward, after the tab requests made before it
   await tabRequest(async () => {
+    await untilFree();
+    await mutate(() => {
+      const blank = activeTab && !activeTab.doc ? activeTab : null;
+      if (blank) tabs[tabs.indexOf(blank)] = t;
+      else tabs.push(t);
+      renderTabs();
+    }, null);
     await activate(t, isFree);
     while (activeTab !== t && tabs.includes(t)) {
       await untilFree();
@@ -1488,10 +1504,15 @@ async function activate(t, ok = () => true) {
 // Tab requests (a tab click, next/previous, close, new tab, an opened file coming forward)
 // take their turn in the order they were made; next/previous is resolved when its turn
 // comes, so two presses move two tabs.
-let tabChain = Promise.resolve();
+let tabChain = Promise.resolve(), tabsPending = 0;
 function tabRequest(fn) {
+  tabsPending++;
   const run = tabChain.then(fn);
   tabChain = run.catch(() => {});
+  tabChain.then(() => {
+    tabsPending--;
+    wake();
+  });
   return run;
 }
 const switchTab = (t) => tabRequest(() => activate(t));
@@ -1732,12 +1753,11 @@ function markClean(top, snap) {
   app.savedSnap = snap;
   updateTitle();
 }
+// the window's edited flag and every tab's mark come from all documents, whatever is in front
 function updateTitle() {
   const d = app.doc;
-  if (!d) return;
-  const dirty = stateDirty(app);
-  $('#doc-title').innerHTML = `${escapeHtml(d.name)}${dirty ? ' <span class="dim">— Edited</span>' : ''}`;
-  host.setState({ dirty: tabs.some(tabDirty), title: d.name, representedFilename: d.path || '' });
+  if (d) $('#doc-title').innerHTML = `${escapeHtml(d.name)}${stateDirty(app) ? ' <span class="dim">— Edited</span>' : ''}`;
+  host.setState({ dirty: tabs.some(tabDirty), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
   renderTabs();
 }
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -2999,7 +3019,7 @@ function rawPasteTarget(w, h) {
 
 const pasteAnchor = () => app.doc && rawPasteTarget(0, 0);
 // Runs inside the edit queue (its slot taken at the paste event), at the anchor read then.
-async function pasteFrom({ imageBlob, text }, at) {
+async function pasteFrom({ imageBlob, text }, at, clip) {
   if (!app.doc || !at) return;
   let canvas = null;
   if (imageBlob) {
@@ -3007,7 +3027,6 @@ async function pasteFrom({ imageBlob, text }, at) {
     canvas = makeCanvas(bmp.width, bmp.height);
     canvas.getContext('2d').drawImage(bmp, 0, 0);
   }
-  const clip = app.clip;
   const ours = clip && (canvas ? canvas.width === clip.clipW && canvas.height === clip.clipH && sameSig(pixelSig(canvas), clip.sig) : !text);
   if (ours) {
     if (clip.kind === 'object') {
@@ -3044,9 +3063,9 @@ async function pasteFrom({ imageBlob, text }, at) {
 }
 // a paste: where it goes is read now, its place in the edit queue taken now
 function pasteNow(data) {
-  const at = pasteAnchor();
+  const at = pasteAnchor(), clip = app.clip; // a copy made before the paste runs can't change it
   if (!at) return Promise.resolve();
-  return mutate(() => withTabLock(() => pasteFrom(data, at)), here(at.page));
+  return mutate(() => withTabLock(() => pasteFrom(data, at, clip)), here(at.page));
 }
 app.pasteFrom = pasteNow;
 
@@ -3079,7 +3098,7 @@ function setKnockout(on, tol = app.opts.knockTol) {
     replaceObj(page, { ...cur, knock: on, canvas });
     refresh(page);
     renderPanel();
-  });
+  }, here(page));
 }
 // resolves the new object (or undefined if its page went away first)
 function addImageObject(canvas, w, h, at, extra = {}) {
@@ -3829,17 +3848,46 @@ function afterHistory() {
   }
   renderPanel();
 }
+// A close or quit asked (main.js, question `ask`) while edits run: answer once the edit queue
+// and the tab requests are both done, checked again a macrotask later (finishing one can
+// queue another), with the edited state they leave. Escape cancels the close or quit; after
+// CLOSE_WAIT_MS a dialog offers to close anyway.
+let closeWait = null;
+app._closeWaitMs = 30000; // (tests shorten it)
+async function waitIdleForClose(ask) {
+  if (closeWait) closeWait.cancelled = 'replaced';
+  const w = (closeWait = { cancelled: false, force: false });
+  const settled = () => !editsQueued && !tabsPending;
+  const offer = () => setTimeout(async () => {
+    if (closeWait !== w || w.cancelled) return;
+    const v = await featureCtx.modal({ title: 'Edits are still running', body: '<p>Close anyway? Edits that have not finished are lost.</p>', buttons: [{ label: 'Keep waiting', value: false }, { label: 'Close anyway', value: true, primary: true }] });
+    if (closeWait !== w || w.cancelled) return;
+    if (v) w.force = true;
+    else w.timer = offer();
+    wake();
+  }, app._closeWaitMs);
+  w.timer = offer();
+  await busy('Finishing edits… (Esc to cancel)', async () => {
+    for (;;) {
+      await whenP(() => w.cancelled || w.force || settled());
+      if (w.cancelled || w.force) return;
+      await new Promise((r) => setTimeout(r, 0));
+      if (settled()) return;
+    }
+  });
+  clearTimeout(w.timer);
+  if (closeWait !== w) return; // a newer question took over
+  closeWait = null;
+  if (w.cancelled) return host.cancelClose();
+  updateTitle(); // the edited state the close decides on
+  host.idleForClose(ask, busySeq, w.force);
+}
 // commands that run with no file open (features add theirs with `noDoc`)
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
 let lastCmd = { cmd: '', at: 0 };
 function runCommand(cmd, arg) {
   // a close or quit is waiting for pending edits (main.js): finish them, then report back
-  if (cmd === 'wait-idle') {
-    return void busy('Finishing edits…', () => whenP(() => !editsQueued)).then(() => {
-      updateTitle(); // the edited state the close decides on
-      host.idleForClose();
-    });
-  }
+  if (cmd.startsWith('wait-idle')) return void waitIdleForClose(+cmd.split(':')[1]);
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -3891,6 +3939,10 @@ window.addEventListener('keydown', (e) => {
   // keys that scroll end a jump's hold on the current page (navigation keys jump again)
   if (/^(Arrow|Page|Home$|End$| $)/.test(e.key) && !isTyping(e.target)) userScrolls();
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
+  if (e.key === 'Escape' && closeWait && !dialogOpen()) {
+    closeWait.cancelled = true; // the close or quit waiting for edits: cancelled
+    return wake();
+  }
   if (e.key === 'Escape' && waitingDrag) return cancelDrag();
   if (app.drag) {
     // during a drag: Escape (and ⌘Z / ⇧⌘Z, via runCommand) cancel it, every other key waits
@@ -4313,7 +4365,8 @@ setTool('move');
 let editHistory = null;
 function featureMutate(fn, o) {
   const tab = o?.doc ? tabs.find((t) => t.doc === o.doc) : activeTab;
-  if (!o?.doc || o.doc === app.doc || app.drag?.carry) cancelDrag(true);
+  // a live drag is cancelled only by an edit to its source or its current (front) document
+  if (!o?.doc || o.doc === app.doc || o.doc === app.drag?.start?.doc) cancelDrag(true);
   const owner = o?.doc ? { tab, doc: o.doc, page: o.page, any: true } : here(o?.page);
   return mutate(async () => {
     const history = owner.tab?.history || app.history;
@@ -4350,6 +4403,7 @@ const featureCtx = {
     else renderTabs();
     host.setState({ dirty: tabs.some(tabDirty) }); // the window's flag, which closing reads, for any tab
   },
+  interactionBusy: (editorToo = true) => !!(app.drag || waitingDrag || dialogOpen() || (editorToo && editor.isOpen)), // a drag (live, or waiting for the edit queue), a dialog or (editorToo) the text editor owns the interaction
   redrawOverlays(page) {
     for (const v of page ? [app.views.get(page)].filter(Boolean) : shown) v.drawOverlay();
   },

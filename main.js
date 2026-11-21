@@ -88,6 +88,23 @@ const ocrBinary = () => resourcePath('lsocr');
 // ---------- windows ----------
 const windows = new Set();
 let quitting = false; // ⌘Q in progress
+let quitAttempt = 0; // counts quit attempts; a deferred close remembers which one it is part of
+let resumingQuit = 0; // a deferred window resuming its quit: that attempt, not a new one
+let quitPass = 0; // the quit attempt whose windows Electron is closing right now (0 otherwise)
+const cancelledQuits = new Set();
+// the current quit attempt is over (Cancel, a failed save, Escape while waiting): every close
+// it deferred is dropped
+function cancelQuit() {
+  quitPending = false;
+  cancelledQuits.add(quitAttempt);
+  for (const w of windows) if (w.lasso.deferred === quitAttempt) w.lasso.deferred = null;
+}
+// ask a busy window's renderer to report when its edits and tab requests are done; each
+// question has a number, so an answer to an older one is ignored
+function askIdle(win) {
+  win.lasso.askSeq = (win.lasso.askSeq || 0) + 1;
+  win.webContents.send('menu', 'wait-idle:' + win.lasso.askSeq);
+}
 let quitPending = false; // a ⌘Q stopped by a save prompt: finish it once the prompted windows close
 // Automated tests run with LS_HIDDEN=1: no visible window, no dock icon, never
 // takes focus, so the real mouse and keyboard can't interfere (or be disturbed).
@@ -123,16 +140,14 @@ function createWindow(paths = []) {
     if (win.lasso.forceClose) return;
     // an edit still queued or running counts as edited: let it finish (the renderer shows
     // its busy indicator), then decide with the state it leaves (idle-for-close)
+    // A close deferred this way belongs to the quit attempt that asked for it (or is a plain
+    // close); cancelling that attempt anywhere drops it (cancelQuit).
     if (win.lasso.busy) {
       e.preventDefault();
-      if (quitting) {
-        quitting = false;
-        win.lasso.quitAfterIdle = true;
-      }
-      if (!win.lasso.waitingIdle) {
-        win.lasso.waitingIdle = true;
-        win.webContents.send('menu', 'wait-idle');
-      }
+      const q = quitPass; // the quit whose windows are being closed in this pass, if any
+      if (q && cancelledQuits.has(q)) return; // cancelled in another window already: stays open
+      win.lasso.deferred = q || 'close';
+      askIdle(win);
       return;
     }
     if (!win.lasso.dirty) return;
@@ -161,7 +176,7 @@ function createWindow(paths = []) {
     } else if (choice === 1) {
       win.lasso.forceClose = true;
       win.close();
-    } else quitPending = false; // Cancel in any window ends the whole quit
+    } else cancelQuit(); // Cancel in any window ends the whole quit
   });
   win.on('closed', () => {
     windows.delete(win);
@@ -448,19 +463,32 @@ ipcMain.on('force-close', (e) => {
 ipcMain.on('save-close-failed', (e) => {
   const win = fromWin(e);
   if (win) win.lasso.saveClosing = false;
-  quitPending = false;
+  cancelQuit();
 });
 ipcMain.on('open-tutorial', openTutorial);
 // the renderer's edit queue went idle after a close or quit had to wait for it: try again
-ipcMain.on('idle-for-close', (e) => {
+// (`force`: the user chose "Close anyway" with an edit still running)
+ipcMain.on('idle-for-close', (e, ask, busySeq, force) => {
+  const win = fromWin(e);
+  if (!win || ask !== win.lasso.askSeq || win.lasso.deferred == null) return; // a stale answer
+  // busy was reported again after the renderer answered: ask again
+  if (!force && (busySeq !== win.lasso.busySeq || win.lasso.busy)) return askIdle(win);
+  const d = win.lasso.deferred;
+  win.lasso.deferred = null;
+  win.lasso.busy = false;
+  if (d === 'close') win.close();
+  else if (!cancelledQuits.has(d)) {
+    resumingQuit = d; // the same quit going on, not a new attempt
+    app.quit();
+  }
+});
+// Escape while "Finishing edits…": the close or quit waiting for them is cancelled
+ipcMain.on('cancel-close', (e) => {
   const win = fromWin(e);
   if (!win) return;
-  win.lasso.waitingIdle = false;
-  win.lasso.busy = false;
-  if (win.lasso.quitAfterIdle) {
-    win.lasso.quitAfterIdle = false;
-    app.quit();
-  } else win.close();
+  const d = win.lasso.deferred;
+  win.lasso.deferred = null;
+  if (typeof d === 'number') cancelQuit();
 });
 // every window sends the same list at startup; rebuilding is idempotent. The list is
 // kept only once a menu built from it is in place.
@@ -525,6 +553,11 @@ app.on('activate', () => {
 });
 app.on('before-quit', () => {
   quitting = true;
+  if (resumingQuit) quitAttempt = resumingQuit;
+  else quitAttempt++;
+  resumingQuit = 0;
+  quitPass = quitAttempt;
+  setImmediate(() => (quitPass = 0)); // every window's close event of this quit comes before it
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
