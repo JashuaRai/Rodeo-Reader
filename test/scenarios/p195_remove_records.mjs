@@ -1,0 +1,53 @@
+// Remove Page Numbers next to record fields in the margins: sequential room
+// numbers, IDs (zero-padded, on half the pages), years, phone extensions,
+// "1 of 1" form fields, dates, dosages, a table row and line numbers. Only
+// the real "Page N of 10" is checked by default; anything that chains is a
+// "maybe" showing its matched text; after Remove every record field is
+// still in the saved file's text.
+import { pdftext } from '../pdfcheck.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+
+export default async ({ launch, OUT }) => {
+  const t = await launch('test/fixtures/pn_records.pdf');
+  await t.app.evaluate(({ Menu, BrowserWindow }) => {
+    const m = Menu.getApplicationMenu().items.find((x) => x.label === 'Document');
+    m.submenu.items.find((i) => i.label === 'Remove Page Numbers…').click(undefined, BrowserWindow.getAllWindows()[0]);
+  });
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
+  const rv = await t.eval(() => {
+    const r = window.__ls.pnReview;
+    return {
+      series: r.series.map((s) => ({ slot: s.slot, sure: s.sure, checked: r.chosenSeries.has(s.id), texts: s.items.map((c) => c.text) })),
+      selected: r.selected().map((c) => c.text),
+      rows: [...document.querySelectorAll('#modal-root [data-serie]')].map((e) => e.textContent),
+      count: document.querySelector('#modal-root .pn-count').textContent,
+    };
+  });
+  console.log(rv.series.map((s) => `${s.slot} ${s.sure ? 'SURE' : 'maybe'} ${s.checked ? '[x]' : '[ ]'} ${s.texts.slice(0, 3).join(', ')}`).join('\n'));
+  const sure = rv.series.filter((s) => s.sure || s.checked);
+  assert(sure.length === 1 && sure[0].texts.join('|') === Array.from({ length: 10 }, (_, i) => `Page ${i + 1} of 10`).join('|'), 'only "Page N of 10" may be sure/checked: ' + JSON.stringify(sure));
+  assert(rv.selected.length === 10 && rv.selected.every((x) => /^Page \d+ of 10$/.test(x)), 'pre-selected: ' + rv.selected);
+  const record = /^(Room \d+|ID \d+|20\d\d|Ext\. \d+|1 of 1|\d+\/\d+\/2026|\d+ mg|Units|\d+)$/;
+  for (const s of rv.series.filter((s) => !s.sure)) assert(s.texts.every((x) => record.test(x)), 'odd maybe: ' + s.texts);
+  // the maybes the user sees, with their matched text
+  for (const re of [/Room 101, Room 102, Room 103/, /ID 000201, ID 000202/, /2017, 2018, 2019/, /Ext\. 201, Ext\. 202/, /1 of 1, 1 of 1/]) assert(rv.rows.some((r) => re.test(r) && /maybe/.test(r)), `no maybe row matching ${re}: ${rv.rows.join(' / ')}`);
+  assert(/Will remove 10 numbers on 10 pages/.test(rv.count), rv.count);
+  await t.win.click('#modal-root .modal-actions .btn.primary');
+  await t.idle();
+  const r = await t.eval(() => window.__ls.pnLastRemove);
+  assert(r.removed === 10 && !r.refused && !r.textStays, 'removed: ' + JSON.stringify(r));
+
+  const out = OUT + 'p195.pdf';
+  await t.save(out);
+  const pages = pdftext(out).split('\f');
+  for (let p = 1; p <= 10; p++) {
+    const x = pages[p - 1];
+    const need = [`Room ${100 + p}`, `${2016 + p}`, '1 of 1', `11/${String(p).padStart(2, '0')}/2026`, `Ext. ${200 + p}`, `${5 * p} mg`, 'Units', `${12 + p}`, `${15 + p}`, `${18 + p}`, 'Line 1 of the record', 'Line 40 of the record'];
+    if (p <= 5) need.push(`ID ${String(200 + p).padStart(6, '0')}`);
+    for (const s of need) assert(x.includes(s), `page ${p} lost "${s}"`);
+    assert(/^\s*1\s+Line 1 /m.test(x) && /^\s*40\s+Line 40 /m.test(x), `page ${p} lost its line numbers`);
+    assert(!x.includes(`Page ${p} of 10`), `page ${p} still has its page number`);
+  }
+  assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+  console.log('p195 ok');
+};

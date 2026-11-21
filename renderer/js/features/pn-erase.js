@@ -54,15 +54,17 @@ export function vectorPlan(page, c, all) {
 export async function rasterPlan(page, c) {
   await rasterInfo(page);
   const s = page.workScale;
+  // glyph boxes of an OCR text layer stop at the baseline: room for descenders
+  if (c.glyphs?.length) c = { ...c, h: c.h + 0.3 * Math.max(...c.glyphs.map((g) => g.size)) };
   const h0 = c.h;
   const { px, u } = snap(page, { x: c.x - h0, y: c.y - h0, w: c.w + 2 * h0, h: c.h + 2 * h0 }, s);
   const region = await areaRegion(page, u, s);
   const img = ctxOf(region).getImageData(0, 0, region.width, region.height);
   const { width: w, height: h, data: d } = img;
   const luma = (i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-  // the box (OCR boxes can clip a stroke: a little past it), and how far the
-  // number's own strokes may reach before they count as touching something
-  const m = Math.round(0.12 * h0 * s), tol = Math.round(0.3 * h0 * s);
+  // the box (OCR boxes can clip a stroke: a little past it); the number's own
+  // strokes may not reach further, or they touch something else
+  const m = Math.max(2, Math.round(0.12 * h0 * s)), tol = 1;
   const bx0 = clamp(Math.round(c.x * s - px.x) - m, 0, w), bx1 = clamp(Math.round((c.x + c.w) * s - px.x) + m, 0, w);
   const by0 = clamp(Math.round(c.y * s - px.y) - m, 0, h), by1 = clamp(Math.round((c.y + c.h) * s - px.y) + m, 0, h);
   const hist = new Uint32Array(256);
@@ -135,8 +137,8 @@ export async function patchFor(page, plan) {
   if (region.width !== plan.px.w || region.height !== plan.px.h) return null;
   const img = ctxOf(region).getImageData(0, 0, region.width, region.height);
   const out = fillHole(img, plan.fill).image;
-  // pixels outside the mask stay exactly as they were
-  for (let i = 0; i < plan.fill.length; i++) if (plan.fill[i] <= 4) for (let k = 0; k < 4; k++) out.data[i * 4 + k] = img.data[i * 4 + k];
+  // outside the mask the patch is transparent: the page shows through untouched
+  for (let i = 0; i < plan.fill.length; i++) if (plan.fill[i] <= 4) out.data[i * 4 + 3] = 0;
   const c = makeCanvas(region.width, region.height);
   ctxOf(c).putImageData(out, 0, 0);
   return atSourceScale(page, { kind: 'patch', id: uid(), ...plan.u, canvas: c });

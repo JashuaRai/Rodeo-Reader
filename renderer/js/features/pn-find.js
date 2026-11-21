@@ -216,7 +216,8 @@ export function parseNumbering(raw, ocr = false) {
 // segment, else the longest run of words at either end that reads as one.
 export function candidates(page, segs, pageIndex) {
   const out = [];
-  const W = page.width, H = page.height, u = page.ptPerUnit || 1;
+  // distance from the edge in the file's own space (a /UserUnit page is drawn bigger)
+  const W = page.width, H = page.height, u = (page.ptPerUnit || 1) / (page.pdfPage?.userUnit || 1);
   const add = (text, box, extra) => {
     const p = parseNumbering(text, extra.src === 'ocr');
     if (!p) return false;
@@ -389,8 +390,8 @@ async function ocrSegments(ctx, page, glyphs, signal) {
     if (signal?.aborted) return out;
     const r = { x: 0, y: y0, w: W, h: sh };
     // a quick look first: is there ink that isn't text?
-    const ls = Math.min(1.5 * (page.ptPerUnit || 1), 1200 / W);
-    if (inkOutside(await areaRegion(page, r, ls), r, ls, textBoxes) < 25) continue;
+    const ls = Math.min(2.5 * (page.ptPerUnit || 1), 1600 / W);
+    if (inkOutside(await areaRegion(page, r, ls), r, ls, textBoxes) < 12) continue;
     const s = Math.min((300 / 72) * (page.ptPerUnit || 1), 3200 / W);
     const res = await ctx.host.ocr(await toPng(await areaRegion(page, r, s)));
     for (const l of res?.lines || []) {

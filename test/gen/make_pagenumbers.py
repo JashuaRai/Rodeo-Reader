@@ -22,8 +22,8 @@ pn_shared.pdf  3 pages, Courier: "DOSE 5MG Page: N of 3" in one text op (only
                the number may go); page 2 has /UserUnit 2.
 pn_nested.pdf  3 pages, "Page N of 3" drawn inside a form inside a form (Save
                can't drop that text: it must be reported, not called removed).
-pn_touch.pdf   3 image pages, "- N -" bottom center; on page 2 a ruled line
-               runs into the number (refused), a mark 2 px beside it on page 3.
+pn_touch.pdf   3 image pages, "Page N" bottom center; on page 2 a ruled line
+               runs down from the number (refused), a bar 6 px under it on page 3.
 pn_scan_mixed.pdf the pn_scan images plus one vector body line per page.
 pn_forged.pdf  3 pages with "ID 987" where its marker says a stamp
                "Page N of 3" was (nothing may be erased), and a slot text with
@@ -234,12 +234,12 @@ def save_images(name, pages, extra=None):
 
 def pn_touch():
     def draw(p, d):
-        d.text((637, 1555), f"- {p} -", font=font(26), fill=(25, 25, 30), anchor="ma")
-        l, t, r, b = d.textbbox((637, 1555), f"- {p} -", font=font(26), anchor="ma")
-        if p == 2:  # a ruled line running into the number
-            d.line([(r - 4, t - 40), (r - 4, b + 60)], fill=(25, 25, 30), width=3)
-        if p == 3:  # a mark just beside it, not touching
-            d.rectangle([r + 3, t + 4, r + 9, b - 4], fill=(25, 25, 30))
+        d.text((637, 1555), f"Page {p}", font=font(26), fill=(25, 25, 30), anchor="ma")
+        l, t, r, b = d.textbbox((637, 1555), f"Page {p}", font=font(26), anchor="ma")
+        if p == 2:  # a ruled line running down from the digit
+            d.line([(r - 6, b - 3), (r - 6, b + 60)], fill=(25, 25, 30), width=3)
+        if p == 3:  # a bar 6 px under it, not touching
+            d.rectangle([l, b + 6, r, b + 8], fill=(25, 25, 30))
     save_images("pn_touch.pdf", image_pages(3, draw))
 
 

@@ -318,7 +318,8 @@ async function removeDialog(ctx) {
   const stop = el('button', { className: 'btn', textContent: 'Stop' });
   const body = el('div');
   box.append(el('div', { className: 'pn-row' }, status, stop), body);
-  const ctl = new AbortController();
+  const ctl = new AbortController(), stopCtl = new AbortController(); // closed / Stop (ends the search only)
+  ctl.signal.addEventListener('abort', () => stopCtl.abort());
   // review state, all local to this dialog
   let series = [], excluded = new Set(), dropped = 0, from = 1, to = doc.pages.length, ready = false;
   const idx = (c) => doc.pages.indexOf(c.pg);
@@ -436,11 +437,11 @@ async function removeDialog(ctx) {
   bg.addEventListener('wheel', (e) => e.target === bg && document.getElementById('viewport')?.scrollBy(e.deltaX, e.deltaY), { passive: true });
 
   // the search, in the background: Stop keeps what it found so far
-  stop.onclick = () => ctl.abort();
+  stop.onclick = () => stopCtl.abort();
   const t0 = performance.now();
   let scan = null;
   const job = (async () => {
-    scan = await scanDoc(ctx, doc, { signal: ctl.signal, onProgress: (i, n) => (status.textContent = `Looking for page numbers: page ${i} of ${n}…`) });
+    scan = await scanDoc(ctx, doc, { signal: stopCtl.signal, onProgress: (i, n) => (status.textContent = `Looking for page numbers: page ${i} of ${n}…`) });
     series = findSeries(scan.cands, doc.pages.length);
     for (const s of series) if (s.sure) chosenSeries.add(s.id);
     status.textContent = 'Checking what was found…';
