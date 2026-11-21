@@ -1160,6 +1160,7 @@ function setPageSel(pages, anchor) {
   if (anchor !== undefined) u.anchor = anchor;
 }
 app.setPageSelection = (pages) => setPageSel(pages, pages.at(-1) || null);
+app.selectedPages = () => (app.doc ? app.doc.pages.filter((p) => uiOf(app.doc).sel.has(p)) : []); // the sidebar's selection itself (none: [])
 function thumbClick(e, p) {
   if (!app.doc?.pages.includes(p)) return;
   const u = uiOf(app.doc);
