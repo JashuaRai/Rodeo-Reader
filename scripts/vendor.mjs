@@ -13,3 +13,7 @@ copy('pdf-lib/dist/pdf-lib.esm.min.js', 'pdf-lib.mjs');
 copy('opentype.js/dist/opentype.mjs', 'opentype.mjs');
 copy('acorn/dist/acorn.mjs', 'acorn.mjs');
 copy('acorn-walk/dist/walk.mjs', 'acorn-walk.mjs');
+// HarfBuzz (the shaper Chromium uses): the text writer shapes runs the way the screen does
+copy('harfbuzzjs/dist/index.mjs', 'harfbuzz/index.mjs');
+copy('harfbuzzjs/dist/harfbuzz.js', 'harfbuzz/harfbuzz.js');
+copy('harfbuzzjs/dist/harfbuzz.wasm', 'harfbuzz/harfbuzz.wasm');

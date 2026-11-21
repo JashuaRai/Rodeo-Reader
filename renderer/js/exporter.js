@@ -1576,6 +1576,33 @@ function renameInScripts(ctx, refs, renamed, own, fns = new Map(), resetAll = nu
   return issues;
 }
 
+// The page's edits in stacking order, in one content stream: real text as its
+// operators (unless one of its fonts failed), everything else as images, and
+// an invisible Helvetica text layer over text drawn as a picture.
+async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed) {
+  let draw = '';
+  const pictured = [];
+  for (const ov of overlays) {
+    if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
+    const { canvas, rect: r } = ov.real ? objectRaster(ov.obj, page) : ov;
+    if (ov.obj?.kind === 'text') pictured.push(ov.obj);
+    const emb = await out.embedPng(await canvasBytes(canvas));
+    const name = String(pg.node.newXObject('LsImg', emb.ref));
+    // size from transformed corners too, so /UserUnit and rotation scale right
+    const [px, py] = toPdf(r.x, r.y + r.h);
+    const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
+    const [tx, ty] = toPdf(r.x, r.y);
+    const a = (rot0 * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+    draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${name} Do Q\n`;
+  }
+  if (pictured.length) {
+    st.helv ||= await out.embedFont(StandardFonts.Helvetica);
+    const name = String(pg.node.newFontDictionary('LsText', st.helv.ref)); // '/LsText-…'
+    draw += pictured.map((o) => textLayer(page, o, toPdf, st.helv, name)).join('');
+  }
+  addContent(out, pg, draw);
+}
+
 export async function exportPdf(doc, opts = {}) {
   shareStreams(true);
   try {
@@ -1586,7 +1613,7 @@ export async function exportPdf(doc, opts = {}) {
 }
 async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
   const out = await PDFDocument.create();
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [] };
+  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings: [], fontCache: new Map(), outPages: [], deferred: [] };
   // output page refs for every source page, before anything is copied
   if (!flatten) {
     for (const page of doc.pages) {
@@ -1600,7 +1627,6 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     }
     await radioGroupsToBake(st, doc);
   }
-  let textFont = null;
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
     onProgress?.(i, doc.pages.length);
@@ -1681,7 +1707,7 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
     if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
       ...layers.map((l) => ({ rect: l, canvas: l.canvas })),
-      ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), ops: texts.get(o) } : objectRaster(o, page))),
+      ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), obj: o, real: texts.get(o) } : { ...objectRaster(o, page), obj: o })),
     ];
     if (src) {
       const hits = overlays.map(({ rect: r }) => {
@@ -1691,31 +1717,16 @@ async function writePdf(doc, { flatten = false, dpi = 220, onProgress } = {}) {
       });
       await flattenAnnots(out, pg, hits, st, src);
     }
-    // in stacking order, in one stream
-    let draw = '';
-    for (const ov of overlays) {
-      if (ov.ops) { draw += ov.ops; continue; }
-      const emb = await out.embedPng(await canvasBytes(ov.canvas));
-      const name = String(pg.node.newXObject('LsImg', emb.ref));
-      // size from transformed corners too, so /UserUnit and rotation scale right
-      const r = ov.rect;
-      const [px, py] = toPdf(r.x, r.y + r.h);
-      const [qx, qy] = toPdf(r.x + r.w, r.y + r.h);
-      const [tx, ty] = toPdf(r.x, r.y);
-      const a = (rot0 * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
-      draw += `q 1 0 0 1 ${num(px)} ${num(py)} cm ${[c, s, -s, c].map(num).join(' ')} 0 0 cm ${num(Math.hypot(qx - px, qy - py))} 0 0 ${num(Math.hypot(tx - px, ty - py))} 0 0 cm ${name} Do Q\n`;
-    }
-    const pictured = page.objects.filter((o) => o.kind === 'text' && !texts.get(o));
-    if (pictured.length) {
-      textFont ||= st.helv ||= await out.embedFont(StandardFonts.Helvetica);
-      const name = String(pg.node.newFontDictionary('LsText', textFont.ref)); // '/LsText-…'
-      draw += pictured.map((o) => textLayer(page, o, toPdf, textFont, name)).join('');
-    }
-    addContent(out, pg, draw);
+    // a page with real text is drawn once its fonts have been built and
+    // checked (a font that fails turns its objects into pictures)
+    const job = { pg, page, toPdf, rot0, overlays };
+    if (overlays.some((ov) => ov.real)) st.deferred.push(job);
+    else await drawOverlays(out, st, job, null);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
     st.outPages.push({ pg, page, kept: !!src });
   }
-  st.text?.finish();
+  const failed = st.text?.finish() || new Set();
+  for (const job of st.deferred) await drawOverlays(out, st, job, failed);
   await finishCatalog(st, doc, flatten);
   // the one place hooks run: everything else about the file is final
   if (pageHooks.length) {

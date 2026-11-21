@@ -1,11 +1,15 @@
 // Text objects written as real PDF text: the glyphs the screen draws, from the
-// same font files, at the positions layoutText and the canvas give them, in
-// embedded subset fonts (Type0, Identity-H, CFF in OpenType) with a ToUnicode
-// map, so the saved page is crisp, small, and copy/search return what was typed.
+// same font files, shaped the way the browser shapes them (HarfBuzz: the
+// shaper Chromium uses, so ligatures, kerning and contextual forms come out
+// the same), at the positions layoutText gives each run, in embedded subset
+// fonts (Type0, Identity-H, CFF in OpenType) with a ToUnicode map, so the
+// saved page is crisp, small, and copy/search return what was typed.
 //
 // Which font file each character uses is resolved the way Chromium resolves
-// the run's CSS font stack: the first family that has a glyph for it.
-//   'lsr-…'  the document's own embedded font, rebuilt by fonts.js (same glyphs)
+// the run's CSS font stack (fonts.js builds that stack: the document's own
+// embedded font first, then the installed face, then a substitute, then the
+// generic family): the first family that has a glyph for it.
+//   'lsr-…'  the document's own embedded font, rebuilt by fonts.js (its bytes)
 //   'lsx-…'  an installed face by PostScript/full name (main/fonts.js, lsfont)
 //   Carlito / Caladea: the bundled files in renderer/fonts
 //   any other family: the installed face CoreText picks for it; serif,
@@ -14,23 +18,34 @@
 // A missing bold or italic face is synthesized like the browser does it
 // (stroke the outline; shear by 1/4).
 //
-// textObjectOps returns null when the object has to stay a picture: scan text
-// (grain, blur, 1-bit), complex scripts or combining marks (the browser shapes
-// them; this writer places one glyph per character), and fonts that can't be
-// embedded (fsType restricted / bitmap-only / no-subsetting, or no outline
-// for a visible character, e.g. color emoji).
+// Every run is checked before it is written: its shaped width must equal the
+// canvas measurement layoutText uses, and its glyphs, drawn from their
+// outlines at the computed positions, must match the canvas drawing the run
+// the way the screen does, window by window. Anything else (bidi reordering,
+// shaping this can't reproduce, a fallback the browser resolves differently)
+// sends the object to the picture path. So do objects placed over raster
+// content (scans, photos), scan-look text, blurred text, and fonts that may
+// not be embedded (restricted license without preview/edit rights,
+// no-subsetting, bitmap-only, color glyphs).
+//
+// Fonts are built at the end (finish), split so no subset exceeds
+// MAX_GLYPHS, and each is parsed back and checked before any page uses it;
+// objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
-import { PDFName, PDFString } from '../vendor/pdf-lib.mjs';
-import { layoutText } from './render.js';
-import { measure, appFamilies } from './fonts.js';
+import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
+import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth } from './render.js';
+import { appFamilies, cssFont, measure } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
 const num = (v) => String(+(+v).toFixed(4));
 const GENERIC = { serif: 'Times', 'sans-serif': 'Helvetica', monospace: 'Courier' };
 const BUNDLED = new Set(['Carlito', 'Caladea']);
-// scripts the browser shapes (joining, reordering, marks): left as pictures
-const COMPLEX = /[\p{M}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Thai}\p{Script=Lao}\p{Script=Tibetan}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Mongolian}‌‍]/u;
 const INK = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const WORD_SEP = /[  ፡\u{10100}\u{10101}\u{1039f}\u{1091f}]/gu;
+export const MAX_GLYPHS = 3000; // per subset font (well inside opentype.js's cmap and CFF limits)
+
+let hbModule = null;
+const hb = () => (hbModule ||= import('../vendor/harfbuzz/index.mjs'));
 
 // '"lsr-p1-F1", "Times New Roman", serif' -> ['lsr-p1-F1', 'Times New Roman', 'serif']
 export function cssFamilies(css) {
@@ -38,117 +53,258 @@ export function cssFamilies(css) {
 }
 
 const toAB = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-const parsed = new Map(); // ps -> opentype.Font
-// (font.bitmap: the face draws color or bitmap glyphs, which the outlines
-// opentype.js sees are only placeholders for)
-function parseOnce(ps, bytes) {
-  if (!parsed.has(ps)) {
-    const font = opentype.parse(toAB(bytes));
-    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const n = v.getUint16(4), tags = new Set();
-    for (let i = 0; i < n; i++) tags.add(String.fromCharCode(...bytes.subarray(12 + 16 * i, 16 + 16 * i)));
-    // color glyphs, or bitmaps without outlines (strikes next to outlines are fine)
-    font.bitmap = ['sbix', 'CBDT', 'COLR', 'SVG '].some((k) => tags.has(k)) || !['glyf', 'CFF ', 'CFF2'].some((k) => tags.has(k));
-    parsed.set(ps, font);
-  }
-  return parsed.get(ps);
+function sfntTags(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const n = v.getUint16(4), tags = new Set();
+  for (let i = 0; i < n; i++) tags.add(String.fromCharCode(...bytes.subarray(12 + 16 * i, 16 + 16 * i)));
+  return tags;
 }
 
-// face: { key, font, ps, bold, italic (the face's own), fsType, system }
+// face: { key, ps, bytes, font (opentype.js, from those bytes), bold, italic
+// (the face's own), fsType, names, bitmap, system }
 const faces = new Map();
 function face(fam, bold, italic) {
   const k = `${fam}|${bold}|${italic}`;
-  if (!faces.has(k)) faces.set(k, loadFace(fam, bold, italic).catch((e) => (console.debug('font load failed', fam, e), null)));
+  if (!faces.has(k)) {
+    const p = loadFace(fam, bold, italic).catch((e) => (console.debug('font load failed', fam, e), null));
+    faces.set(k, p);
+    // a failed lookup is retried next time (the helper may have been busy)
+    p.then((f) => f || faces.delete(k));
+  }
   return faces.get(k);
+}
+function makeFace(key, ps, bytes, bold, italic, extra = {}) {
+  const font = opentype.parse(toAB(bytes));
+  const tags = sfntTags(bytes);
+  // color glyphs, or bitmaps without outlines (strikes next to outlines are fine)
+  const bitmap = ['sbix', 'CBDT', 'COLR', 'SVG '].some((t) => tags.has(t)) || !['glyf', 'CFF ', 'CFF2'].some((t) => tags.has(t));
+  return { key, ps, bytes, font, bold, italic, fsType: font.tables.os2?.fsType ?? 0, names: font.names, bitmap, ...extra };
 }
 async function loadFace(fam, bold, italic) {
   if (fam.startsWith('\u0000')) {
     const info = await window.host.feat('font-name', fam.slice(1));
-    if (!info?.bytes) return null;
-    const font = parseOnce(info.ps, info.bytes);
-    return { key: info.ps, font, ps: info.ps, bold: info.bold, italic: info.italic, fsType: font.tables.os2?.fsType ?? 0, system: true };
+    return info?.bytes ? makeFace(info.ps, info.ps, info.bytes, info.bold, info.italic, { system: true }) : null;
   }
   const own = appFamilies.get(fam);
-  if (own?.font) {
-    const ps = own.ps || own.font.getEnglishName('postScriptName') || fam;
-    return { key: fam, font: own.font, ps, bold: own.bold, italic: own.italic, fsType: own.fsType || 0 };
+  if (own?.bytes) {
+    // the embedding flags and names are the original font's
+    const f = makeFace(fam, own.ps || fam, own.bytes, own.bold, own.italic);
+    return { ...f, fsType: own.fsType ?? f.fsType, names: own.names || f.names };
   }
   if (BUNDLED.has(fam)) {
     const style = bold ? (italic ? 'BoldItalic' : 'Bold') : italic ? 'Italic' : 'Regular';
     const res = await fetch(`fonts/${fam}-${style}.ttf`);
     if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
     const ps = `${fam}-${style}`;
-    const font = parseOnce(ps, bytes);
-    return { key: ps, font, ps, bold, italic, fsType: font.tables.os2?.fsType ?? 0 };
+    return makeFace(ps, ps, new Uint8Array(await res.arrayBuffer()), bold, italic);
   }
   if (fam.startsWith('lsx-') && !own) return null; // never registered: the browser skips it too
   const info = own ? await window.host.feat('font-name', own.name) : await window.host.feat('font-face', GENERIC[fam] || fam, bold, italic);
   if (!info?.bytes) return null;
-  const font = parseOnce(info.ps, info.bytes);
   // a registered face's style is what it was registered as
-  return { key: info.ps, font, ps: info.ps, bold: own ? own.bold : info.bold, italic: own ? own.italic : info.italic, fsType: font.tables.os2?.fsType ?? 0, system: true };
+  return makeFace(info.ps, info.ps, info.bytes, own ? own.bold : info.bold, own ? own.italic : info.italic, { system: true });
 }
 // the system fallback font, by PostScript name; base font + character -> its name
 const fallbackPs = new Map();
 const faceByName = (ps) => face('\u0000' + ps, false, false);
 
-const embeddable = (f) => (f.fsType & 0x0f) !== 2 && !(f.fsType & 0x0300) && !f.font.bitmap;
+// Embedding allowed: installable (0), preview & print (4), editable (8).
+// Not: restricted license (2 without 4 or 8), no subsetting (0x100),
+// bitmap only (0x200), or a face whose glyphs are color/bitmaps.
+export const embeddable = (f) => !((f.fsType & 2) && !(f.fsType & 12)) && !(f.fsType & 0x300) && !f.bitmap;
 const glyphOf = (f, ch) => f.font.charToGlyphIndex(ch) || 0;
 
-// The run's characters, each with the face and glyph the browser draws it with.
-async function resolveRun(r) {
-  const st = r.style;
+// HarfBuzz font for a face, made once (kept on the face so it isn't collected).
+async function hbFont(f) {
+  if (!f.hb) {
+    const H = await hb();
+    const blob = new H.Blob(toAB(f.bytes));
+    const hface = new H.Face(blob, 0);
+    const font = new H.Font(hface);
+    font.setScale(hface.upem, hface.upem);
+    f.hb = { H, blob, hface, font, upem: hface.upem };
+  }
+  return f.hb;
+}
+
+// The run shaped: glyphs { f, gid, x, y, adv, text, synthBold, synthItalic }
+// with x/y in the run's units from its pen start (y up), or null when it can't
+// be written as the screen draws it.
+async function shapeRun(r) {
+  const st = r.style, size = st.size;
+  if (!(size > 0)) return null;
   const bold = (st.weight || 400) >= 600, italic = !!st.italic;
-  const fams = cssFamilies(st.family);
+  // canvas draws ASCII whitespace as spaces
+  const text = r.text.replace(/[\t\n\f\r]/g, ' ');
+  if (/\p{Bidi_Control}/u.test(text)) return null; // explicit reordering
   const stack = [];
-  for (const fam of fams) {
+  for (const fam of cssFamilies(st.family)) {
     const f = await face(fam, bold, italic);
     if (f) stack.push(f);
   }
-  const chars = [...r.text];
-  // canvas draws ASCII whitespace as spaces
-  const norm = chars.map((c) => (/^[\t\n\f\r]$/.test(c) ? ' ' : c));
+  const cps = [...text];
   // what nothing in the stack has: the system fallback, one lsfont call per run
   const base = stack.find((s) => s.system)?.ps || 'Helvetica';
-  const missing = [...new Set(norm.filter((ch) => !stack.some((s) => glyphOf(s, ch)) && !fallbackPs.has(base + ch)))];
+  const missing = [...new Set(cps.filter((ch) => !stack.some((s) => glyphOf(s, ch)) && !fallbackPs.has(base + ch)))];
   if (missing.length) {
     const ps = (await window.host.feat('font-fallback', base, missing.join(''))) || [];
     let u = 0;
-    for (const ch of missing) (fallbackPs.set(base + ch, ps[u] || null), (u += ch.length));
+    for (const ch of missing) fallbackPs.set(base + ch, ps[u] || null), (u += ch.length);
   }
-  const out = [];
-  for (const [i, c] of chars.entries()) {
-    const ch = norm[i];
+  // segments of consecutive characters drawn with one face (UTF-16 offsets)
+  const segs = [];
+  let off = 0;
+  for (const ch of cps) {
     let f = stack.find((s) => glyphOf(s, ch));
     if (!f) {
       const ps = fallbackPs.get(base + ch);
       f = ps ? await faceByName(ps) : null;
       if (!f || !glyphOf(f, ch)) {
         if (INK.test(ch)) return null;
-        out.push({ c, ch, f: null });
-        continue;
+        f = stack[0];
+        if (!f) return null;
       }
     }
-    out.push({ c, ch, f, gid: glyphOf(f, ch), synthBold: bold && !f.bold, synthItalic: italic && !f.italic });
+    const last = segs[segs.length - 1];
+    if (last && last.f === f) last.len += ch.length;
+    else segs.push({ f, start: off, len: ch.length });
+    off += ch.length;
   }
-  return out;
+  // the browser turns optional ligatures off when letters are spaced out
+  const spacing = st.spacing || 0, wordSpacing = st.wordSpacing || 0;
+  const glyphs = [];
+  let pen = 0;
+  for (const sg of segs) {
+    const { H, font, upem } = await hbFont(sg.f);
+    const k = size / upem;
+    const buf = new H.Buffer();
+    buf.addText(text, sg.start, sg.len);
+    buf.setDirection(H.Direction.LTR);
+    buf.guessSegmentProperties();
+    const feats = spacing ? ['liga', 'clig', 'dlig', 'hlig', 'calt'].map((t) => new H.Feature(t, 0)) : undefined;
+    H.shape(font, buf, feats);
+    const infos = buf.getGlyphInfos(), pos = buf.getGlyphPositions();
+    const end = sg.start + sg.len;
+    for (let i = 0; i < infos.length; i++) {
+      const gid = infos[i].codepoint, cl = infos[i].cluster;
+      if (!gid) return null; // .notdef: the browser would have fallen back
+      // the characters of this glyph's cluster go with its first glyph
+      const first = i === 0 || infos[i - 1].cluster !== cl;
+      let next = end;
+      for (let j = i + 1; j < infos.length; j++) if (infos[j].cluster !== cl) { next = infos[j].cluster; break; }
+      if (next < cl) return null; // not left to right
+      const chars = first ? r.text.slice(cl, next) : '';
+      glyphs.push({
+        f: sg.f, gid, x: pen + pos[i].xOffset * k, y: pos[i].yOffset * k, adv: (sg.f.font.glyphs.get(gid)?.advanceWidth ?? 0) / (sg.f.font.unitsPerEm || upem),
+        text: chars, cl, first, synthBold: bold && !sg.f.bold, synthItalic: italic && !sg.f.italic, hb: font, upem,
+      });
+      pen += pos[i].xAdvance * k + (first ? spacing * [...chars].length + wordSpacing * (chars.replace(/[\t\n\f\r]/g, ' ').match(WORD_SEP) || []).length : 0);
+    }
+  }
+  // The canvas measurement layoutText uses decides where clusters go. When
+  // HarfBuzz's advances add up to it, they are used; otherwise (kerning from a
+  // legacy 'kern' table or AAT, which this HarfBuzz build doesn't apply but
+  // the browser does) each cluster goes where the canvas puts it: the width of
+  // the text through it, less its own width. runMatches then checks the glyphs.
+  const tol = Math.max(0.02, 0.003 * size);
+  if (Math.abs(pen - runWidth(r)) > tol) {
+    let dx = 0, spaces = 0, cps = 0;
+    for (const g of glyphs) {
+      if (g.first) {
+        const before = r.text.slice(0, g.cl);
+        cps = [...before].length;
+        spaces = (before.replace(/[\t\n\f\r]/g, ' ').match(WORD_SEP) || []).length;
+        const nx = measure(r.text.slice(0, g.cl + g.text.length), st) - measure(g.text, st) + spacing * cps + wordSpacing * spaces;
+        dx = nx - g.x;
+      }
+      g.x += dx;
+    }
+  }
+  return glyphs;
 }
 
-// Pen position of each character, from the canvas measurements layoutText uses
-// (kerning included), plus letter and word spacing as the canvas adds them.
-// ponytail: measures every prefix (O(n²) per run); runs are one line long
-function penPositions(r) {
-  const chars = [...r.text], st = r.style;
-  const xs = [];
-  let spaces = 0, prefix = '';
-  for (let i = 0; i < chars.length; i++) {
-    prefix += chars[i];
-    const x = i ? measure(prefix, st) - measure(chars[i], st) : 0;
-    xs.push(x + (st.spacing || 0) * i + (st.wordSpacing || 0) * spaces);
-    if (chars[i] === ' ') spaces++;
+// Skia's fake bold: the outline grows by an interpolated share of the size
+// (1/24 at 9 px and below, 1/32 at 36 and above), stroked and filled.
+const fakeBoldWidth = (size) => size * (size <= 9 ? 1 / 24 : size >= 36 ? 1 / 32 : 1 / 24 + ((size - 9) / 27) * (1 / 32 - 1 / 24));
+
+// Does the run, drawn from the shaped glyphs' outlines, look like the canvas
+// drawing it the way drawObject does? Compared in windows about one em wide,
+// at about 32 px per em, after a 3x3 blur, at the best vertical shift of up to
+// one pixel (the canvas snaps baselines to pixels).
+const pathCache = new WeakMap();
+function glyphPath(g) {
+  let m = pathCache.get(g.hb);
+  if (!m) pathCache.set(g.hb, (m = new Map()));
+  if (!m.has(g.gid)) m.set(g.gid, new Path2D(g.hb.glyphToPath(g.gid)));
+  return m.get(g.gid);
+}
+export function runMatches(r, glyphs) {
+  const st = r.style, size = st.size;
+  const S = Math.max(1, Math.min(8, 32 / size));
+  const w = runWidth(r);
+  const pad = Math.ceil(size * S * 0.6);
+  const W = Math.ceil(w * S) + 2 * pad, H = Math.ceil(size * 2.2 * S);
+  if (W * H > 16e6) return false;
+  const base = size * 1.5; // baseline, in units from the top
+  const draw = (fn) => {
+    const c = new OffscreenCanvas(W, H);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    fn(g);
+    return g.getImageData(0, 0, W, H).data;
+  };
+  const shown = draw((g) => {
+    g.setTransform(S, 0, 0, S, pad, 0);
+    g.font = cssFont(st, size);
+    g.letterSpacing = `${st.spacing || 0}px`;
+    g.wordSpacing = `${st.wordSpacing || 0}px`;
+    g.fillStyle = '#000';
+    g.textBaseline = 'alphabetic';
+    g.fillText(r.text, 0, base);
+  });
+  const ours = draw((g) => {
+    g.fillStyle = '#000';
+    g.strokeStyle = '#000';
+    for (const gl of glyphs) {
+      const k = size / gl.upem;
+      g.setTransform(S, 0, 0, S, pad, 0);
+      g.translate(gl.x, base - gl.y);
+      g.transform(k, 0, gl.synthItalic ? 0.25 * k : 0, -k, 0, 0); // (glyph space is y up)
+      const p = glyphPath(gl);
+      g.fill(p);
+      if (gl.synthBold) {
+        g.lineWidth = fakeBoldWidth(size) / k;
+        g.lineJoin = 'miter';
+        g.stroke(p);
+      }
+    }
+  });
+  const blur = (d) => {
+    const o = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (X >= 0 && Y >= 0 && X < W && Y < H) (s += d[(Y * W + X) * 4 + 3]), n++;
+      }
+      o[y * W + x] = s / n;
+    }
+    return o;
+  };
+  const a = blur(shown), b = blur(ours);
+  const win = Math.max(8, Math.round(size * S));
+  const nwin = Math.ceil(W / win);
+  for (const dy of [0, 1, -1]) {
+    const bad = new Float64Array(nwin), ink = new Float64Array(nwin);
+    for (let y = 1; y < H - 1; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x, q = (y + dy) * W + x, wi = (x / win) | 0;
+      if (Math.abs(a[p] - b[q]) > 64) bad[wi]++;
+      if (a[p] > 64 || b[q] > 64) ink[wi]++;
+    }
+    let ok = true;
+    for (let i = 0; i < nwin && ok; i++) if (bad[i] > 0.06 * ink[i] + 3) ok = false;
+    if (ok) return true;
   }
-  return xs;
+  return false;
 }
 
 function rgb(color) {
@@ -162,10 +318,6 @@ function rgb(color) {
   return [0, 0, 0];
 }
 
-// Skia's fake bold: the outline grows by an interpolated share of the size
-// (1/24 at 9 px and below, 1/32 at 36 and above), stroked and filled.
-const fakeBoldWidth = (size) => size * (size <= 9 ? 1 / 24 : size >= 36 ? 1 / 32 : 1 / 24 + ((size - 9) / 27) * (1 / 32 - 1 / 24));
-
 const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, '0');
 const utf16hex = (s) => {
   let h = '';
@@ -173,45 +325,113 @@ const utf16hex = (s) => {
   return h;
 };
 
+// A name record in English from any platform (opentype.js's getEnglishName
+// stops at the first platform, which may lack it).
+const nameOf = (names, key) => {
+  for (const plat of ['windows', 'macintosh', 'unicode']) {
+    const v = names?.[plat]?.[key];
+    if (v && (v.en ?? Object.values(v)[0])) return v.en ?? Object.values(v)[0];
+  }
+  return null;
+};
+
+// A built font, parsed back: table directory, checksums, glyph count, advance
+// widths, outlines' extent, cmap round trip, embedding flags and copyright.
+// Returns '' when it is sound, else what is wrong.
+export function checkFont(bytes, want, fsType, copyright) {
+  try {
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const n = v.getUint16(4);
+    if (12 + 16 * n > bytes.length) return 'table directory';
+    const sum = (o, len, head) => {
+      let s = 0;
+      for (let i = 0; i < len; i += 4) {
+        let w = 0;
+        for (let j = 0; j < 4; j++) w = (w << 8) | (i + j < len ? bytes[o + i + j] : 0);
+        if (head && i === 8) w = 0;
+        s = (s + (w >>> 0)) >>> 0;
+      }
+      return s;
+    };
+    const tags = new Set();
+    for (let i = 0; i < n; i++) {
+      const r = 12 + 16 * i;
+      const tag = String.fromCharCode(...bytes.subarray(r, r + 4));
+      const cs = v.getUint32(r + 4), o = v.getUint32(r + 8), len = v.getUint32(r + 12);
+      if (o % 4 || o + len > bytes.length) return `table ${tag} outside the file`;
+      if (sum(o, len, tag === 'head') !== cs) return `table ${tag} checksum`;
+      tags.add(tag);
+    }
+    for (const t of ['head', 'hhea', 'maxp', 'hmtx', 'cmap', 'name', 'post', 'OS/2']) if (!tags.has(t)) return 'no ' + t;
+    if (!tags.has('CFF ') && !tags.has('glyf')) return 'no outlines';
+    const f = opentype.parse(toAB(bytes));
+    if (f.glyphs.length !== want.length) return `glyph count ${f.glyphs.length} != ${want.length}`;
+    const seen = new Map();
+    for (const w of want) if (w.uni != null) seen.set(w.uni, (seen.get(w.uni) || 0) + 1);
+    for (let k = 0; k < want.length; k++) {
+      const g = f.glyphs.get(k), w = want[k];
+      if (Math.abs((g.advanceWidth ?? 0) - w.adv) > 0.5) return `glyph ${k} advance`;
+      const a = g.getBoundingBox(), b = w.box;
+      if (b && Math.max(Math.abs(a.x1 - b.x1), Math.abs(a.y1 - b.y1), Math.abs(a.x2 - b.x2), Math.abs(a.y2 - b.y2)) > 2) return `glyph ${k} outline`;
+      if (w.uni != null && seen.get(w.uni) === 1 && f.charToGlyphIndex(String.fromCodePoint(w.uni)) !== k) return `cmap for glyph ${k}`;
+    }
+    if ((f.tables.os2?.fsType ?? 0) !== fsType) return 'fsType';
+    if (copyright && nameOf(f.names, 'copyright') !== copyright) return 'copyright';
+    return '';
+  } catch (e) {
+    return 'unreadable: ' + e.message;
+  }
+}
+
 // One writer per export: fonts are shared by every page and embedded, as
 // subsets, at the end (finish).
 export function textWriter(out) {
-  const fonts = new Map(); // face key -> { face, ref, codes: Map, list: [{ gid, uni }] }
-  const pageNames = new WeakMap(); // page node -> Map(font entry | 'gs'+a -> resource name)
+  const entries = new Map(); // face key -> [{ face, ref, codes: Map, list: [{ gid, text }], widths }]
+  const pageNames = new WeakMap(); // page node -> Map(entry | 'gs'+a -> resource name)
   const resName = (pg, key, make) => {
     let m = pageNames.get(pg.node);
     if (!m) pageNames.set(pg.node, (m = new Map()));
     if (!m.has(key)) m.set(key, make());
     return m.get(key);
   };
-  const fontEntry = (f) => {
-    if (!fonts.has(f.key)) fonts.set(f.key, { face: f, ref: out.context.nextRef(), codes: new Map(), list: [] });
-    return fonts.get(f.key);
+  // the face's subset with room for these (gid, text) pairs
+  const entryFor = (f, pairs) => {
+    let list = entries.get(f.key);
+    if (!list) entries.set(f.key, (list = []));
+    let e = list[list.length - 1];
+    const fresh = e ? new Set(pairs.filter((p) => !e.codes.has(p))).size : Infinity;
+    if (!e || e.list.length + fresh > MAX_GLYPHS) list.push((e = { face: f, ref: out.context.nextRef(), codes: new Map(), list: [], widths: [] }));
+    return e;
   };
-  const codeFor = (e, gid, uni) => {
-    const k = gid + '|' + uni;
+  const codeFor = (e, gid, text, adv) => {
+    const k = gid + '|' + text;
     if (!e.codes.has(k)) {
-      e.list.push({ gid, uni });
+      e.list.push({ gid, text });
+      e.widths.push(adv * 1000);
       e.codes.set(k, e.list.length); // code = glyph index in the subset (0 is .notdef)
     }
     return e.codes.get(k);
   };
 
   // Content-stream operators that draw text object `o` on output page `pg`
-  // (page units -> PDF by `toPdf`), or null if it must be saved as a picture.
+  // (page units -> PDF by `toPdf`), as { ops, entries } (the fonts they use),
+  // or null if it must be saved as a picture.
   async function textObjectOps(pg, page, o, toPdf) {
     if (o.kind !== 'text' || o.rasterScale || o.texture || o.bilevel || o.softness > 0) return null;
+    // where it is now: over a scan or photo it is drawn like scan text
+    await rasterInfo(page);
+    if (rasterAt(page, objectBounds(o))) return null;
     const lay = layoutText(o);
     const lines = [];
     for (const ln of lay.lines) {
       const runs = [];
       for (const r of ln.runs) {
-        if (!r.text) continue;
-        if (COMPLEX.test(r.text)) return null;
-        const chars = await resolveRun(r);
-        if (!chars) return null;
-        for (const c of chars) if (c.f && (!embeddable(c.f) || (INK.test(c.ch) && !c.f.font.glyphs.get(c.gid)?.path?.commands?.length))) return null;
-        runs.push({ r, chars, xs: penPositions(r) });
+        if (!r.text || (!r.text.trim() && !r.style.underline)) continue;
+        const glyphs = await shapeRun(r);
+        if (!glyphs) return null;
+        for (const g of glyphs) if (!embeddable(g.f) || (INK.test(g.text) && !g.f.font.glyphs.get(g.gid)?.path?.commands?.length)) return null;
+        if (!runMatches(r, glyphs)) return null;
+        runs.push({ r, glyphs });
       }
       lines.push({ ln, runs });
     }
@@ -226,42 +446,36 @@ export function textWriter(out) {
       const gs = resName(pg, 'gs' + alpha, () => String(pg.node.newExtGState('LsGS', out.context.obj({ Type: 'ExtGState', ca: alpha, CA: alpha }))));
       ops += `${gs} gs\n`;
     }
+    const used = new Set();
     for (const { ln, runs } of lines) {
-      for (const { r, chars, xs } of runs) {
+      for (const { r, glyphs } of runs) {
         const st = r.style, size = st.size;
         const col = rgb(st.color).map(num).join(' ');
         const x0 = ln.x + r.x, base = ln.baseline;
-        // runs of characters sharing a face (and its synthesized style)
-        const segs = [];
-        chars.forEach((c, i) => {
-          if (!c.f) return;
-          const last = segs[segs.length - 1];
-          if (last && last.f === c.f && last.synthBold === c.synthBold && last.synthItalic === c.synthItalic && last.end === i) last.end = i + 1, last.items.push(i);
-          else segs.push({ f: c.f, synthBold: c.synthBold, synthItalic: c.synthItalic, start: i, end: i + 1, items: [i] });
-        });
+        // pieces of glyphs sharing a face, synthesized style and baseline offset
+        const pieces = [];
+        for (const g of glyphs) {
+          const last = pieces[pieces.length - 1];
+          if (last && last.f === g.f && last.synthBold === g.synthBold && last.synthItalic === g.synthItalic && last.y === g.y) last.glyphs.push(g);
+          else pieces.push({ f: g.f, synthBold: g.synthBold, synthItalic: g.synthItalic, y: g.y, glyphs: [g] });
+        }
         let body = '';
-        for (const sg of segs) {
-          const e = fontEntry(sg.f);
+        for (const pc of pieces) {
+          const e = entryFor(pc.f, pc.glyphs.map((g) => g.gid + '|' + g.text));
+          used.add(e);
           const name = resName(pg, e, () => String(pg.node.newFontDictionary('LsF', e.ref)));
-          const upm = sg.f.font.unitsPerEm || 1000;
-          const stroke = (st.stroke > 0 ? st.stroke : 0) + (sg.synthBold ? fakeBoldWidth(size) : 0);
+          const stroke = (st.stroke > 0 ? st.stroke : 0) + (pc.synthBold ? fakeBoldWidth(size) : 0);
           body += `BT ${name} ${num(size)} Tf ${stroke ? `2 Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
-          body += `1 0 ${sg.synthItalic ? '0.25' : '0'} 1 ${num(x0 + xs[sg.start])} ${num(-base)} Tm [`;
-          for (const [k, i] of sg.items.entries()) {
-            const c = chars[i];
-            const code = codeFor(e, c.gid, c.c);
-            const adv = (sg.f.font.glyphs.get(c.gid)?.advanceWidth ?? 0) / upm;
-            body += `<${hex4(code)}>`;
-            const next = sg.items[k + 1];
-            if (next != null) {
-              const gap = xs[next] - xs[i] - adv * size;
-              const tj = (-gap / size) * 1000;
+          body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + pc.glyphs[0].x)} ${num(pc.y - base)} Tm [`;
+          pc.glyphs.forEach((g, k) => {
+            body += `<${hex4(codeFor(e, g.gid, g.text, g.adv))}>`;
+            const nx = pc.glyphs[k + 1];
+            if (nx) {
+              const tj = (-(nx.x - g.x - g.adv * size) / size) * 1000;
               if (Math.abs(tj) > 0.0005) body += num(tj);
             }
-          }
+          });
           body += '] TJ ET\n';
-          e.widths ||= new Map();
-          for (const i of sg.items) e.widths.set(codeFor(e, chars[i].gid, chars[i].c), (sg.f.font.glyphs.get(chars[i].gid)?.advanceWidth ?? 0) * 1000 / upm);
         }
         if (body) ops += `${col} rg ${col} RG\n${body}`;
         if (st.underline) {
@@ -270,43 +484,83 @@ export function textWriter(out) {
         }
       }
     }
-    return ops + 'Q\n';
+    return { ops: ops + 'Q\n', entries: used };
   }
 
-  // Embed every font used, each as a subset of the glyphs the pages show.
+  // Embed every font used, as subsets of the glyphs the pages show, each
+  // checked after it is built. Returns the entries that failed (their objects
+  // must be drawn as pictures instead).
   function finish() {
     const ctx = out.context;
-    for (const e of fonts.values()) {
+    const failed = new Set();
+    // subset tags already in the file (copied fonts), so ours are unique
+    const tags = new Set();
+    for (const [, obj] of ctx.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFDict)) continue;
+      for (const key of ['BaseFont', 'FontName']) {
+        const m = String(obj.get(N(key)) ?? '').match(/^\/([A-Z]{6})\+/);
+        if (m) tags.add(m[1]);
+      }
+    }
+    for (const list of entries.values()) for (const e of list) {
       if (!e.list.length) continue;
-      const src = e.face.font, upm = src.unitsPerEm || 1000;
+      const f = e.face, src = f.font, upm = src.unitsPerEm || 1000;
       const g0 = src.glyphs.get(0);
       const glyphs = [new opentype.Glyph({ name: '.notdef', advanceWidth: g0?.advanceWidth ?? upm / 2, path: g0?.path || new opentype.Path() })];
-      e.list.forEach(({ gid, uni }, k) => {
+      const want = [{ adv: glyphs[0].advanceWidth, box: null, uni: null }];
+      e.list.forEach(({ gid, text }, k) => {
         const g = src.glyphs.get(gid);
-        glyphs.push(new opentype.Glyph({ name: 'g' + (k + 1), unicode: uni.codePointAt(0), advanceWidth: g.advanceWidth, path: g.path }));
+        const uni = text ? text.codePointAt(0) : undefined;
+        glyphs.push(new opentype.Glyph({ name: 'g' + (k + 1), unicode: uni, advanceWidth: g.advanceWidth, path: g.path }));
+        want.push({ adv: g.advanceWidth ?? 0, box: g.path.commands.length ? g.path.getBoundingBox() : null, uni: uni ?? null });
       });
-      const ps = (e.face.ps || 'Font').replace(/[^\x21-\x7e]|[[\]()<>{}/%]/g, '');
+      const ps = (f.ps || 'Font').replace(/[^\x21-\x7e]|[[\]()<>{}/%]/g, '') || 'Font';
       let asc = src.ascender, desc = src.descender;
       if (!(asc > 0)) asc = upm * 0.8;
       if (!(desc < 0)) desc = -upm * 0.2;
       const sub = new opentype.Font({ familyName: ps, styleName: 'Regular', postScriptName: ps, unitsPerEm: upm, ascender: asc, descender: desc, glyphs });
-      const bytes = new Uint8Array(sub.toArrayBuffer());
-      // subset tag from the glyph list, so the same subset gets the same name
+      // the source's embedding flags and name records, unchanged (only the
+      // PostScript name is the one the PDF uses)
+      if (f.names) {
+        const names = structuredClone(f.names);
+        for (const plat of Object.values(names)) if (plat && typeof plat === 'object' && plat.postScriptName) plat.postScriptName = { en: ps };
+        sub.names = names;
+      }
+      sub.tables.os2 = { ...(sub.tables.os2 || {}), fsType: f.fsType };
+      let bytes;
+      try {
+        bytes = new Uint8Array(sub.toArrayBuffer());
+      } catch (err) {
+        console.warn('font build failed', ps, err);
+        failed.add(e);
+        continue;
+      }
+      const copyright = f.names ? nameOf(f.names, 'copyright') : null;
+      const problem = checkFont(bytes, want, f.fsType, copyright);
+      if (problem) {
+        console.warn(`font ${ps} failed its check (${problem}); its text is saved as pictures`);
+        failed.add(e);
+        continue;
+      }
+      // a subset tag of its own: from its content, moved on until unused
       let h = 2166136261;
-      for (const { gid, uni } of e.list) for (const v of [gid, ...[...uni].map((c) => c.codePointAt(0))]) h = Math.imul(h ^ v, 16777619);
-      let tag = '';
-      for (let i = 0; i < 6; i++) tag += String.fromCharCode(65 + ((h >>> (i * 5)) & 31) % 26);
+      for (const c of ps) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+      for (const { gid, text } of e.list) for (const v of [gid, ...[...text].map((c) => c.codePointAt(0))]) h = Math.imul(h ^ v, 16777619);
+      let tag;
+      for (let bump = 0; ; bump++) {
+        let x = (h ^ Math.imul(bump, 2654435761)) >>> 0;
+        tag = '';
+        for (let i = 0; i < 6; i++) (tag += String.fromCharCode(65 + (x % 26))), (x = Math.floor(x / 26) + bump * 31);
+        if (!tags.has(tag)) break;
+      }
+      tags.add(tag);
       const name = `${tag}+${ps}`;
       const k = 1000 / upm;
       let bb = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const g of glyphs) {
-        const b = g.path.getBoundingBox();
-        if (!g.path.commands.length) continue;
-        bb = [Math.min(bb[0], b.x1), Math.min(bb[1], b.y1), Math.max(bb[2], b.x2), Math.max(bb[3], b.y2)];
-      }
+      for (const w of want) if (w.box) bb = [Math.min(bb[0], w.box.x1), Math.min(bb[1], w.box.y1), Math.max(bb[2], w.box.x2), Math.max(bb[3], w.box.y2)];
       if (!isFinite(bb[0])) bb = [0, desc, upm, asc];
       const os2 = src.tables.os2 || {};
-      const italic = e.face.italic || (src.tables.post?.italicAngle ?? 0) !== 0;
+      const italic = f.italic || (src.tables.post?.italicAngle ?? 0) !== 0;
       const serif = /Times|Georgia|Caladea|Palatino|Baskerville|Didot|Hoefler|Garamond|Serif|Roman|Cambria|Minion/i.test(ps) && !/Sans/i.test(ps);
       const fixed = !!src.tables.post?.isFixedPitch;
       const file = ctx.flateStream(bytes, { Subtype: 'OpenType' });
@@ -317,23 +571,23 @@ export function textWriter(out) {
         ItalicAngle: src.tables.post?.italicAngle ?? 0,
         Ascent: Math.round(asc * k), Descent: Math.round(desc * k),
         CapHeight: Math.round((os2.sCapHeight || asc * 0.7) * k),
-        StemV: e.face.bold ? 120 : 80,
-        ...(e.face.bold ? { FontWeight: 700 } : {}),
+        StemV: f.bold ? 120 : 80,
+        ...(f.bold ? { FontWeight: 700 } : {}),
         FontFile3: ctx.register(file),
       });
-      const widths = [];
-      for (let c = 1; c <= e.list.length; c++) widths.push(+(e.widths?.get(c) ?? 0).toFixed(3));
       const cid = ctx.obj({
         Type: 'Font', Subtype: 'CIDFontType0', BaseFont: name,
         CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 },
         FontDescriptor: ctx.register(desc0),
         DW: 0,
-        W: [1, widths],
+        W: [1, e.widths.map((w) => +w.toFixed(3))],
       });
       let cmap = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n';
-      for (let i = 0; i < e.list.length; i += 100) {
-        const part = e.list.slice(i, i + 100);
-        cmap += `${part.length} beginbfchar\n` + part.map(({ uni }, j) => `<${hex4(i + j + 1)}> <${utf16hex(uni === '\t' || uni === '\n' ? ' ' : uni)}>`).join('\n') + '\nendbfchar\n';
+      // (glyphs after the first of a cluster carry no text of their own)
+      const mapped = e.list.map(({ text }, j) => [j + 1, text.replace(/[\t\n\f\r]/g, ' ')]).filter(([, t]) => t);
+      for (let i = 0; i < mapped.length; i += 100) {
+        const part = mapped.slice(i, i + 100);
+        cmap += `${part.length} beginbfchar\n` + part.map(([c, t]) => `<${hex4(c)}> <${utf16hex(t)}>`).join('\n') + '\nendbfchar\n';
       }
       cmap += 'endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n';
       ctx.assign(e.ref, ctx.obj({
@@ -342,8 +596,12 @@ export function textWriter(out) {
         ToUnicode: ctx.register(ctx.flateStream(cmap)),
       }));
     }
+    // (a failed font's name may already be in page resources: a plain
+    // stand-in keeps the file valid; nothing draws with it)
+    for (const e of failed) ctx.assign(e.ref, ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+    return failed;
   }
   return { textObjectOps, finish };
 }
 
-export const _test = { cssFamilies, resolveRun, penPositions };
+export const _test = { cssFamilies, shapeRun, runMatches, checkFont, embeddable };

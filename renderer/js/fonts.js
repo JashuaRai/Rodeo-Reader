@@ -107,10 +107,13 @@ async function rebuildFont(fo, glyphMap, family, bold, italic) {
     if (!(asc > 0) || asc > upm * 1.5) asc = upm * 0.8;
     if (!(desc < 0) || desc < -upm) desc = -upm * 0.2;
     const nf = new opentype.Font({ familyName: family, styleName: 'Regular', unitsPerEm: upm, ascender: asc, descender: desc, glyphs });
-    const face = new FontFace(family, nf.toArrayBuffer(), { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
+    const bytes = new Uint8Array(nf.toArrayBuffer());
+    const face = new FontFace(family, bytes, { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' });
     await face.load();
     document.fonts.add(face);
-    appFamilies.set(family, { font: nf, bold, italic, fsType: f.tables.os2?.fsType ?? 0 });
+    // the exact bytes the browser draws with (the text writer shapes and
+    // subsets those), and the original's embedding flags and name records
+    appFamilies.set(family, { bytes, bold, italic, fsType: f.tables.os2?.fsType ?? 0, names: f.names });
     return { family, chars: seen };
   } catch (e) {
     console.warn('font rebuild failed', e);
@@ -167,18 +170,20 @@ export async function pdfFontStyle(page, loadedName) {
     const exact = info.name ? await localFace(info.name, bold, italic) : null;
     const subst = SUBST[info.key] || widthMatch(glyphMap, generic, bold, italic);
     let rebuilt = null;
-    if (!exact && fo?.data && !fo.isType3Font && glyphMap.size) {
+    // the document's own glyphs come first, for every character they have;
+    // the installed face (then the substitute) only for the others
+    if (fo?.data && !fo.isType3Font && glyphMap.size) {
       rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}`, bold, italic);
       // (saved text in it carries the original name, so it matches again on reopen)
       if (rebuilt) appFamilies.get(rebuilt.family).ps = info.name;
     }
-    const stack = [exact || rebuilt?.family, subst, generic].filter(Boolean);
+    const stack = [rebuilt?.family, exact, subst, generic].filter(Boolean);
     return {
       family: [...new Set(stack)].map(quote).join(', '),
       weight: bold ? 700 : 400,
       italic,
       label: (info.family || subst) + (bold ? ' Bold' : '') + (italic ? ' Italic' : ''),
-      source: exact ? 'installed' : rebuilt ? 'embedded' : 'substitute',
+      source: rebuilt ? 'embedded' : exact ? 'installed' : 'substitute',
     };
   })();
   page._fontStyles.set(loadedName, p);

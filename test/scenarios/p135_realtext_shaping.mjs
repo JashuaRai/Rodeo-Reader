@@ -1,0 +1,67 @@
+// Runs are written as the browser shapes them: OpenType ligatures become the
+// ligature glyph (ToUnicode gives its letters back), kerning from GPOS, legacy
+// 'kern' tables and AAT lands where the canvas puts it, and runs this can't
+// reproduce (AAT ligatures, right-to-left text, bidi overrides) stay pictures.
+// The run checker itself must reject a misplaced or wrong glyph.
+import { qpdfCheck, py } from '../pdfcheck.mjs';
+import { parity, textBounds, pageInfo, textIn } from '../realtext.mjs';
+import { addObjects } from './p132_realtext_styles.mjs';
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const CASES = [
+  { text: 'office affine official ffi ffl', fam: 'Carlito', real: true, liga: true },
+  { text: 'AV To Waffle Yo', fam: 'Times New Roman', real: true },
+  { text: 'office first AV To', fam: 'Helvetica Neue', real: true },
+  { text: 'office affine official ffi ffl', fam: 'Apple Chancery', real: false },
+  { text: 'abc ‮def ghi', fam: 'Arial', real: false },
+  { text: 'abc שלום def', fam: 'Arial', real: false },
+];
+export default async ({ launch, OUT }) => {
+  const t = await launch('test/fixtures/word_letter.pdf');
+  await t.eval(() => window.__ls.run('blankPage'));
+  await t.idle();
+  await addObjects(t, CASES, 1, 60, 60);
+  await t.idle();
+
+  // the checker: true for the shaped run, false once a glyph moves or changes
+  const self = await t.eval(async () => {
+    const { _test } = await import('./js/textpdf.js');
+    if (!_test.shapeRun) return null; // (a build without the checker)
+    const r = window.__ls.doc.pages[1].objects[0].lines[0].runs[0];
+    const g = await _test.shapeRun(r);
+    const moved = g.map((x, i) => (i === 3 ? { ...x, x: x.x + 0.3 * r.style.size } : x));
+    const swapped = g.map((x, i) => (i === 1 ? { ...x, gid: g[2].gid } : i === 2 ? { ...x, gid: g[1].gid } : x));
+    return { n: g.length, chars: [...r.text].length, ok: _test.runMatches(r, g), moved: _test.runMatches(r, moved), swapped: _test.runMatches(r, swapped) };
+  });
+  const out = OUT + 'p135_shaping.pdf';
+  await t.save(out);
+  qpdfCheck(out);
+  const info = pageInfo(out, 2);
+  const pictures = CASES.filter((c) => !c.real).length;
+  assert(info.images === pictures, `expected ${pictures} pictures, got ${info.images}`);
+  // ligature glyphs map back to their letters
+  const multi = py(`import sys,json,pikepdf,re
+p=pikepdf.open(sys.argv[1]);out=[]
+for k,f in p.pages[1].Resources.Font.items():
+  if '/ToUnicode' not in f or '/DescendantFonts' not in f: continue
+  for a,b in re.findall(rb'<([0-9A-F]{4})> <([0-9A-F]+)>', f.ToUnicode.read_bytes()):
+    s=bytes.fromhex(b.decode()).decode('utf-16-be')
+    if len(s)>1: out.append(s)
+print(json.dumps(out))`, out);
+  console.log('ligatures', JSON.stringify(multi));
+  assert(multi.some((s) => /^f+[il]$/.test(s)), 'no ligature glyph mapped to its letters');
+  const bounds = await textBounds(t, 1);
+  const found = textIn(out, 2, bounds);
+  CASES.forEach((c, k) => {
+    if (c.real) assert(found[k].replace(/\s+/g, '') === c.text.replace(/\s+/g, ''), `extraction of "${c.text}": "${found[k]}"`);
+  });
+  for (const [k, r] of bounds.entries()) {
+    const p = await parity(t, out, 1, r, 4, 60, OUT + 'p135_' + k);
+    console.log(k, CASES[k].fam, CASES[k].real ? 'text' : 'picture', JSON.stringify(p));
+    assert(p.share < (CASES[k].real ? 0.002 : 0.01), `object ${k} differs from the screen: ${JSON.stringify(p)}`);
+  }
+  console.log('checker', JSON.stringify(self));
+  assert(self, 'no run checker');
+  assert(self.ok && !self.moved && !self.swapped, 'run checker: ' + JSON.stringify(self));
+  assert(self.n < self.chars, 'Carlito run was not shaped with its ligatures: ' + JSON.stringify(self));
+  assert(!t.errors().length, t.errors().join('\n'));
+};
