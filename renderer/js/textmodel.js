@@ -1,7 +1,7 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
-import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts } from './fonts.js';
+import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
@@ -613,56 +613,68 @@ export function linesBox(lines) {
 
 // Has the user erased or covered a word of this line (a pixel edit's patch,
 // by its own pixels, or a placed image over it)? Retyping the line would
-// bring that word back. Words are placed evenly along each run (close enough
-// to tell which words a patch took).
-// Two tests, either refuses: each glyph's own ink (where the content stream
-// puts it), and, as a backstop that needs no glyph positions at all, each
-// connected group of ink in the line's box (see readInk).
-// Three tests, any one refuses. The first needs no page pixels at all, so no
-// ink it can't see can slip past it: the user edited inside the line's core
-// band. The other two look at the original ink for what lies outside that
-// band (ascenders, descenders, accents, a comma's tail): each glyph's own ink
-// (where the content stream puts it), and each connected group of ink in the
-// line's box, which needs no glyph positions (see readInk).
+// bring that word back. Three tests, any one refuses. The first needs no
+// page pixels at all, so no ink it can't see slips past it: the user edited
+// inside the line's core band or inside any of its glyphs' own boxes. The
+// other two look at the original ink, for whatever is left: each glyph's own
+// ink (where the content stream puts it), and each connected group of ink
+// around the line, which needs no glyph positions (see readInk).
 export function erasedPart(page, ln) {
   if (coreEdited(page, ln)) return true;
   if (!ln._ink) return false; // (read with the model: textModelFor)
   return ln._ink.some((g) => wordErased(page, g.box, g.ink)) || (ln._groups || []).some((g) => wordErased(page, g.box, g.ink));
 }
 
-// The line's core band: over its whole length (first word to last, gaps
-// included: recognized words too), from 0.1 of its size below the baseline
-// to 0.55 above it (about the x-height zone), in the line's own frame. True
+// Is point (x, y) inside convex quad q (either winding)?
+function inQuad(q, x, y) {
+  let pos = true, neg = true;
+  for (let i = 0; i < q.length; i++) {
+    const p = q[i], n = q[(i + 1) % q.length], c = (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]);
+    if (c < 0) pos = false;
+    if (c > 0) neg = false;
+  }
+  return pos || neg;
+}
+const quadBox = (q) => {
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+};
+
+// The areas no edit may touch: the line's core band, over its whole length
+// (first word to last, gaps included: recognized words too), from 0.1 of its
+// size below the baseline to 0.55 above it, in the line's own frame; and each
+// glyph's own box (its outline's bounds in its own frame: capitals' tops,
+// ascenders, descenders, accents, attached marks), or where the outline isn't
+// known its advance at full height (recognized text: the line's box). True
 // when any pixel the user edited there has a combined alpha of at least 0.5
 // (their patches, and placed images; a 40% highlight doesn't count).
 export function coreEdited(page, ln) {
-  const y0 = ln.baseline - 0.55 * ln.size, y1 = ln.baseline + 0.1 * ln.size, x0 = ln.x, x1 = ln.x + ln.w;
-  const band = pageRect(x0, y0, x1 - x0, y1 - y0, ln.angle);
-  const inBand = (px, py) => {
-    const f = deskew(px, py, ln.angle);
-    return f.x >= x0 && f.x <= x1 && f.y >= y0 && f.y <= y1;
-  };
+  const band = [[ln.x, ln.baseline - 0.55 * ln.size], [ln.x + ln.w, ln.baseline - 0.55 * ln.size], [ln.x + ln.w, ln.baseline + 0.1 * ln.size], [ln.x, ln.baseline + 0.1 * ln.size]]
+    .map(([u, v]) => { const p = reskew(u, v, ln.angle); return [p.x, p.y]; });
+  const quads = [band, ...(ln._bounds || [])].map((q) => ({ q, b: quadBox(q) }));
+  const hits = (c) => quads.filter(({ b }) => c.x < b.x + b.w && b.x < c.x + c.w && c.y < b.y + b.h && b.y < c.y + c.h);
   for (const o of page.objects) if (o.kind === 'image') {
-    const b = { x: Math.max(o.x, band.x), y: Math.max(o.y, band.y) };
-    b.x1 = Math.min(o.x + o.w, band.x + band.w);
-    b.y1 = Math.min(o.y + o.h, band.y + band.h);
-    if (b.x1 <= b.x || b.y1 <= b.y) continue;
-    for (let y = b.y; y <= b.y1; y += 0.5) for (let x = b.x; x <= b.x1; x += 0.5) if (inBand(x, y)) return true;
+    for (const { q, b } of hits(o)) {
+      const x0 = Math.max(o.x, b.x), x1 = Math.min(o.x + o.w, b.x + b.w), y0 = Math.max(o.y, b.y), y1 = Math.min(o.y + o.h, b.y + b.h);
+      for (let y = y0; y <= y1; y += 0.25) for (let x = x0; x <= x1; x += 0.25) if (inQuad(q, x, y)) return true;
+    }
   }
-  const patches = page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas && l.x < band.x + band.w && band.x < l.x + l.w && l.y < band.y + band.h && band.y < l.y + l.h);
+  const patches = page.layers.filter((l) => l.kind === 'patch' && !l.srcLines && l.canvas && hits(l).length);
   for (const l of patches) {
     const c = l.canvas, sx = c.width / l.w, sy = c.height / l.h;
     let d = patchPixels.get(c);
     if (!d) patchPixels.set(c, (d = ctxOf(c).getImageData(0, 0, c.width, c.height).data));
-    const X0 = Math.max(0, Math.floor((band.x - l.x) * sx)), X1 = Math.min(c.width, Math.ceil((band.x + band.w - l.x) * sx));
-    const Y0 = Math.max(0, Math.floor((band.y - l.y) * sy)), Y1 = Math.min(c.height, Math.ceil((band.y + band.h - l.y) * sy));
-    for (let Y = Y0; Y < Y1; Y++) for (let X = X0; X < X1; X++) {
-      const a = d[(Y * c.width + X) * 4 + 3];
-      if (!a) continue;
-      const px = l.x + (X + 0.5) / sx, py = l.y + (Y + 0.5) / sy;
-      if (!inBand(px, py)) continue;
-      // (two weak edits can add up: their combined alpha decides)
-      if (a >= 128 || (patches.length > 1 && 1 - patches.reduce((k, o) => k * (1 - alphaOf(o, px, py)), 1) >= 0.5)) return true;
+    for (const { q, b } of hits(l)) {
+      const X0 = Math.max(0, Math.floor((b.x - l.x) * sx)), X1 = Math.min(c.width, Math.ceil((b.x + b.w - l.x) * sx));
+      const Y0 = Math.max(0, Math.floor((b.y - l.y) * sy)), Y1 = Math.min(c.height, Math.ceil((b.y + b.h - l.y) * sy));
+      for (let Y = Y0; Y < Y1; Y++) for (let X = X0; X < X1; X++) {
+        const a = d[(Y * c.width + X) * 4 + 3];
+        if (!a) continue;
+        const px = l.x + (X + 0.5) / sx, py = l.y + (Y + 0.5) / sy;
+        if (!inQuad(q, px, py)) continue;
+        // (two weak edits can add up: their combined alpha decides)
+        if (a >= 128 || (patches.length > 1 && 1 - patches.reduce((k, o) => k * (1 - alphaOf(o, px, py)), 1) >= 0.5)) return true;
+      }
     }
   }
   return false;
@@ -733,29 +745,33 @@ function ringBackground(g, W, H, s, ln) {
 }
 
 // The connected groups of ink (8-connected pixels differing from the
-// background by 60) in a line's box grown by 0.3 of its size, from the page as
-// the PDF draws it at 2 px a unit. Not text, so left out: a group reaching
-// more than 0.3 of the size past the line's box (a rule, a border, a glyph of
-// the next line), one wider than 2 sizes or taller than 1.6 sizes (no glyph is
-// that big), and one under 6 pixels (noise).
+// background by 60) around a line, from the page as the PDF draws it at 2 px
+// a unit, measured in the line's own frame. Not text, so left out: a group
+// reaching more than 0.3 of the size past the line's box (a rule, a border, a
+// glyph of the next line), one wider than 2 sizes or taller than 1.6 sizes
+// (no glyph is that big), one under 6 pixels (noise), one not touching the
+// line's box.
 function inkGroups(g, W, H, s, ln) {
-  const b = pageBox(ln), m = 0.3 * ln.size, big = 0.6 * ln.size; // (the box is searched a little wider than allowed)
-  const X0 = Math.max(0, Math.floor((b.x - m - big) * s)), X1 = Math.min(W, Math.ceil((b.x + b.w + m + big) * s));
-  const Y0 = Math.max(0, Math.floor((b.y - m - big) * s)), Y1 = Math.min(H, Math.ceil((b.y + b.h + m + big) * s));
+  const m = 0.3 * ln.size, big = 0.6 * ln.size; // (searched a little wider than allowed)
+  const b = pageRect(ln.x - m - big, ln.top - m - big, ln.w + 2 * (m + big), ln.bottom - ln.top + 2 * (m + big), ln.angle);
+  const X0 = Math.max(0, Math.floor(b.x * s)), X1 = Math.min(W, Math.ceil((b.x + b.w) * s));
+  const Y0 = Math.max(0, Math.floor(b.y * s)), Y1 = Math.min(H, Math.ceil((b.y + b.h) * s));
   if (X1 <= X0 || Y1 <= Y0) return [];
   const w = X1 - X0, h = Y1 - Y0, d = g.getImageData(X0, Y0, w, h).data, lum = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
   const bg = ln._bg ?? background(lum), seen = new Uint8Array(w * h), out = [];
-  const lim = { x0: b.x - m, x1: b.x + b.w + m, y0: b.y - m, y1: b.y + b.h + m };
   for (let start = 0; start < w * h; start++) {
     if (seen[start] || Math.abs(lum[start] - bg) < 60) continue;
     const stack = [start], pix = [];
     seen[start] = 1;
-    let gx0 = Infinity, gx1 = -Infinity, gy0 = Infinity, gy1 = -Infinity;
+    // (its extent in the line's frame, and on the page)
+    let fx0 = Infinity, fx1 = -Infinity, fy0 = Infinity, fy1 = -Infinity, px0 = Infinity, px1 = -Infinity, py0 = Infinity, py1 = -Infinity;
     while (stack.length) {
       const i = stack.pop(), x = i % w, y = (i / w) | 0;
       pix.push(i);
-      gx0 = Math.min(gx0, x); gx1 = Math.max(gx1, x); gy0 = Math.min(gy0, y); gy1 = Math.max(gy1, y);
+      const ux = (X0 + x + 0.5) / s, uy = (Y0 + y + 0.5) / s, f = deskew(ux, uy, ln.angle);
+      fx0 = Math.min(fx0, f.x); fx1 = Math.max(fx1, f.x); fy0 = Math.min(fy0, f.y); fy1 = Math.max(fy1, f.y);
+      px0 = Math.min(px0, ux); px1 = Math.max(px1, ux); py0 = Math.min(py0, uy); py1 = Math.max(py1, uy);
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy, j = ny * w + nx;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[j] || Math.abs(lum[j] - bg) < 60) continue;
@@ -763,90 +779,100 @@ function inkGroups(g, W, H, s, ln) {
         stack.push(j);
       }
     }
-    const ux0 = (X0 + gx0) / s, ux1 = (X0 + gx1 + 1) / s, uy0 = (Y0 + gy0) / s, uy1 = (Y0 + gy1 + 1) / s;
-    if (pix.length < 6 || ux1 - ux0 > 2 * ln.size || uy1 - uy0 > 1.6 * ln.size) continue;
-    if (ux0 < lim.x0 || ux1 > lim.x1 || uy0 < lim.y0 || uy1 > lim.y1) continue;
+    const e = 0.5 / s; // (pixel centres to pixel edges)
+    fx0 -= e; fx1 += e; fy0 -= e; fy1 += e;
+    if (pix.length < 6 || fx1 - fx0 > 2 * ln.size || fy1 - fy0 > 1.6 * ln.size) continue;
+    if (fx0 < ln.x - m || fx1 > ln.x + ln.w + m || fy0 < ln.top - m || fy1 > ln.bottom + m) continue;
     // (it must touch the line's own box: the middle of the line's band)
-    if (ux1 < b.x || ux0 > b.x + b.w || uy1 < b.y || uy0 > b.y + b.h) continue;
+    if (fx1 < ln.x || fx0 > ln.x + ln.w || fy1 < ln.top || fy0 > ln.bottom) continue;
     const ink = new Float32Array(pix.length * 2);
     pix.forEach((i, k) => ((ink[2 * k] = (X0 + (i % w) + 0.5) / s), (ink[2 * k + 1] = (Y0 + ((i / w) | 0) + 0.5) / s)));
-    out.push({ box: { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 }, ink });
+    out.push({ box: { x: px0 - e, y: py0 - e, w: px1 - px0 + 2 * e, h: py1 - py0 + 2 * e }, ink });
   }
   return out;
 }
 
 // Each glyph's box and original ink (the page as the PDF draws it, at 2 px a
-// unit), kept on its line for wordErased. A PDF's own glyphs come with their
-// real quads from the content stream (the text matrix and each glyph's
-// advance: turned text, /Rotate pages and narrow glyphs alike); recognized
-// text (OCR) has no glyphs, its characters are spread evenly over the line.
+// unit), kept on its line for wordErased, and each glyph's own bounds
+// (`_bounds`, quads) for coreEdited. A PDF's own glyphs come with their real
+// quads from the content stream (the text matrix and each glyph's advance:
+// turned text, /Rotate pages and narrow glyphs alike) and their outline's
+// bounds from the font program; recognized text (OCR) has no glyphs, its
+// characters are spread evenly over the line and its bounds are its box.
 async function readInk(page, lines) {
   const todo = lines.filter((l) => !l._ink);
   if (!todo.length) return;
   const s = 2, c = await renderPristine(page, s), W = c.width, H = c.height, g = ctxOf(c);
-  // the dark pixels inside a convex quad (page units), darker than its own paper by 60
   for (const ln of todo) ln._bg = ringBackground(g, W, H, s, ln);
-  const inkIn = (q, bg) => {
-    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
-    const X0 = Math.max(0, Math.floor(Math.min(...xs) * s)), X1 = Math.min(W, Math.ceil(Math.max(...xs) * s));
-    const Y0 = Math.max(0, Math.floor(Math.min(...ys) * s)), Y1 = Math.min(H, Math.ceil(Math.max(...ys) * s));
+  // the ink inside a convex quad (page units): pixels 60 away from its paper,
+  // which is the brightness around the glyph inside its own cell (outside
+  // its outline's bounds `tight`: a local fill), or else the line's ring
+  const inkIn = (q, bg, tight) => {
+    const r = quadBox(q);
+    const X0 = Math.max(0, Math.floor(r.x * s)), X1 = Math.min(W, Math.ceil((r.x + r.w) * s));
+    const Y0 = Math.max(0, Math.floor(r.y * s)), Y1 = Math.min(H, Math.ceil((r.y + r.h) * s));
     if (X1 <= X0 || Y1 <= Y0) return [];
-    const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0, lum = [];
+    const d = g.getImageData(X0, Y0, X1 - X0, Y1 - Y0).data, rw = X1 - X0, lum = [], around = [];
     for (let i = 0; i < d.length; i += 4) lum.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    const paper = bg ?? background(lum);
-    const inside = (x, y) => q.every((p, i) => {
-      const n = q[(i + 1) % q.length];
-      return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) >= 0;
-    }) || q.every((p, i) => {
-      const n = q[(i + 1) % q.length];
-      return (n[0] - p[0]) * (y - p[1]) - (n[1] - p[1]) * (x - p[0]) <= 0;
-    });
-    const ink = [];
+    const ink = [], cand = [];
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
       const ux = (x + 0.5) / s, uy = (y + 0.5) / s;
-      if (Math.abs(lum[(y - Y0) * rw + (x - X0)] - paper) >= 60 && inside(ux, uy)) ink.push(ux, uy);
+      if (!inQuad(q, ux, uy)) continue;
+      const v = lum[(y - Y0) * rw + (x - X0)];
+      cand.push(ux, uy, v);
+      if (tight && !inQuad(tight, ux, uy)) around.push(v);
     }
+    const paper = around.length >= 8 ? background(around) : bg ?? background(lum);
+    for (let i = 0; i < cand.length; i += 3) if (Math.abs(cand[i + 2] - paper) >= 60) ink.push(cand[i], cand[i + 1]);
     return ink;
-  };
-  const box = (q) => {
-    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
-    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
   };
   // the PDF's glyphs, each to the line whose frame holds its middle
   const vector = todo.filter((l) => l.source === 'vector');
   if (vector.length) {
-    for (const ln of vector) ln._ink = [];
+    for (const ln of vector) (ln._ink = []), (ln._bounds = []);
     for (const b of await textOpBoxes(page)) {
-      if (!b.parts || !b.glyph || !b.geo) continue;
-      const { m, x, y, fs, th, asc } = b.geo;
+      if (!b.gl || !b.geo) continue;
+      const { m, x, y, fs, th, asc } = b.geo, { parts, chars, font } = b.gl;
       const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+      // (a stroked outline paints half its width past it, in text space)
+      const pad = b.stroke / 2 / (Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1);
       let pen = 0;
-      b.parts.forEach((part, k) => {
+      parts.forEach((part, k) => {
         const u0 = x + (pen / 1000) * fs * th;
         pen -= part;
-        if (!b.glyph[k]) return;
+        if (chars[k] == null) return;
         const u1 = x + (pen / 1000) * fs * th;
         const q = [at(u0, y - 0.25 * fs), at(u1, y - 0.25 * fs), at(u1, y + Math.max(asc, 0.75) * fs), at(u0, y + Math.max(asc, 0.75) * fs)];
+        const ob = glyphBox(font, chars[k]);
+        if (ob?.length === 0) return; // (blank: nothing to erase)
+        const tight = ob && [[ob[0], ob[1]], [ob[2], ob[1]], [ob[2], ob[3]], [ob[0], ob[3]]].map(([gx, gy]) => at(u0 + gx * fs * th + Math.sign(gx - (ob[0] + ob[2]) / 2) * pad, y + gy * fs + Math.sign(gy - (ob[1] + ob[3]) / 2) * pad));
         const cx = q.reduce((n, p) => n + p[0], 0) / 4, cy = q.reduce((n, p) => n + p[1], 0) / 4;
         let best = null, bd = Infinity;
         for (const ln of vector) {
-          const f = deskew(cx, cy, ln.angle), pad = 0.3 * ln.size;
-          if (f.x < ln.x - pad || f.x > ln.x + ln.w + pad || f.y < ln.top - pad || f.y > ln.bottom + pad) continue;
+          const f = deskew(cx, cy, ln.angle), pd = 0.3 * ln.size;
+          if (f.x < ln.x - pd || f.x > ln.x + ln.w + pd || f.y < ln.top - pd || f.y > ln.bottom + pd) continue;
           const dist = Math.abs(f.y - (ln.top + ln.bottom) / 2);
           if (dist < bd) (bd = dist), (best = ln);
         }
-        if (best) best._ink.push({ box: box(q), ink: inkIn(q, best._bg) });
+        if (!best) return;
+        best._bounds.push(tight || q);
+        if (b.glyph?.[k] || !b.parts) best._ink.push({ box: quadBox(q), ink: inkIn(q, best._bg, tight) });
       });
     }
   }
   for (const ln of todo) ln._groups = inkGroups(g, W, H, s, ln);
+  for (const ln of todo) {
+    // (no glyph of its own known, or recognized: the line's box at full height)
+    if (ln.source === 'vector' && ln._bounds.length) continue;
+    ln._bounds = [[[ln.x, ln.top], [ln.x + ln.w, ln.top], [ln.x + ln.w, ln.bottom], [ln.x, ln.bottom]].map(([u, v]) => { const p = reskew(u, v, ln.angle); return [p.x, p.y]; })];
+  }
   for (const ln of todo.filter((l) => l.source !== 'vector')) {
     const out = [], ch = [...ln.text], n = ch.length || 1;
     ch.forEach((cc, k) => {
       if (!cc.trim()) return;
       const f0 = ln.x + (ln.w * k) / n, f1 = ln.x + (ln.w * (k + 1)) / n;
       const q = [[f0, ln.top], [f1, ln.top], [f1, ln.bottom], [f0, ln.bottom]].map(([u, v]) => { const p = reskew(u, v, ln.angle); return [p.x, p.y]; });
-      out.push({ box: box(q), ink: inkIn(q, ln._bg) });
+      out.push({ box: quadBox(q), ink: inkIn(q, ln._bg) });
     });
     ln._ink = out;
   }

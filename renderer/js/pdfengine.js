@@ -342,7 +342,9 @@ function textOpBoxesOf(p2) {
         const allGlyph = all ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null });
+        // (every glyph's pen position and font character, whatever the mode: where its outline sits)
+        const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), font: f } : null;
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
       }
     }
     boxes.shows = shows;
