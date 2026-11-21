@@ -2,7 +2,9 @@
 // node test/run.mjs [--shard i/n] [name-substring ...]
 //   --shard i/n   run every n-th scenario starting at the i-th (1-based), with its own
 //                 temp/profile folder (LP_TMP_SUFFIX), so n shards can run side by side.
-//   names         only scenarios whose file name contains one of them.
+//   names         only scenarios whose file name contains one of them;
+//                 !name leaves out those whose name contains it (heavy corpus
+//                 probes, to run alone).
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const dir = new URL('./scenarios/', import.meta.url).pathname;
@@ -18,7 +20,9 @@ if (si >= 0) {
   env.LP_TMP_SUFFIX = `-s${i}`;
 }
 let files = readdirSync(dir).filter((f) => /^[sp]\d.*\.mjs$/.test(f)).sort();
-if (args.length) files = files.filter((f) => args.some((a) => f.includes(a)));
+const want = args.filter((a) => !a.startsWith('!')), skip = args.filter((a) => a.startsWith('!')).map((a) => a.slice(1));
+if (want.length) files = files.filter((f) => want.some((a) => f.includes(a)));
+if (skip.length) files = files.filter((f) => !skip.some((a) => f.includes(a)));
 if (shard) files = files.filter((_, k) => k % shard.n === shard.i - 1);
 let failed = 0;
 for (const f of files) {
