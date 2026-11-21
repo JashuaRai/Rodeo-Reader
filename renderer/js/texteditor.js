@@ -257,18 +257,50 @@ export class TextEditor {
     this.updateZoom();
     view.hideObject(obj.id, true);
     el.addEventListener('input', () => {
+      if (this.active?.pendingSize) this.fixSizes();
       this.reposition();
       this.checkOverlapSoon();
     });
     el.addEventListener('keydown', (e) => {
       // Escape/Enter while composing (IME) belong to the composition
-      if (!(e.isComposing || e.keyCode === 229) && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
+      const ime = e.isComposing || e.keyCode === 229;
+      if (!ime && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
         e.preventDefault();
         e.stopPropagation();
         this.app.commitText();
       }
+      // ⌘B ⌘I ⌘U, ⌘⇧> and ⌘⇧< (size): the selection, or what is typed next
+      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+      const k = e.code === 'Period' ? '>' : e.code === 'Comma' ? '<' : e.key.toLowerCase();
+      if (!ime && mod && !e.shiftKey && ['b', 'i', 'u'].includes(k)) {
+        e.preventDefault();
+        this.applyStyle({ b: { bold: 1 }, i: { italic: 1 }, u: { underline: 1 } }[k]);
+        this.app.renderPanel();
+      } else if (!ime && mod && e.shiftKey && (k === '>' || k === '<')) {
+        e.preventDefault();
+        const size = this.currentStyle().size;
+        this.applyStyle({ size: Math.max(1, Math.round(size + (k === '>' ? 1 : -1))) });
+        this.app.renderPanel();
+      }
       e.stopPropagation();
     });
+    // the panel follows the caret (not while one of its own fields is in use)
+    const onSel = () => {
+      const a = this.active;
+      if (!a || !a.el.contains(getSelection().anchorNode)) return;
+      this.saveSelection();
+      if (document.activeElement === a.el && !a.panelQueued) {
+        a.panelQueued = true;
+        requestAnimationFrame(() => {
+          a.panelQueued = false;
+          if (this.active !== a || document.activeElement !== a.el) return;
+          const key = JSON.stringify(this.currentStyle()) + ['bold', 'italic', 'underline'].map((c) => document.queryCommandState(c)).join();
+          if (key !== a.panelKey) (a.panelKey = key), this.app.renderPanel();
+        });
+      }
+    };
+    document.addEventListener('selectionchange', onSel);
+    this.active.offSel = () => document.removeEventListener('selectionchange', onSel);
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.focus();
     // put the caret at the end
@@ -359,8 +391,36 @@ export class TextEditor {
     if (!inside) this.caretToEnd();
   }
 
+  // The selection as character offsets into the text, and back: a re-render
+  // (a style or alignment change) keeps the caret where it was.
+  selOffsets() {
+    const { el } = this.active, sel = getSelection();
+    if (!sel.rangeCount || !el.contains(sel.anchorNode)) return null;
+    const r = sel.getRangeAt(0), at = (node, off) => {
+      const pre = document.createRange();
+      pre.selectNodeContents(el);
+      pre.setEnd(node, off);
+      return pre.toString().length;
+    };
+    return [at(r.startContainer, r.startOffset), at(r.endContainer, r.endOffset)];
+  }
+  setSelOffsets(o) {
+    const { el } = this.active;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), pos = [];
+    let n, seen = 0;
+    while ((n = w.nextNode())) {
+      for (const k of [0, 1]) if (pos[k] == null && o[k] <= seen + n.data.length) pos[k] = [n, o[k] - seen];
+      seen += n.data.length;
+    }
+    if (!pos[0]) return;
+    const sel = getSelection();
+    sel.setBaseAndExtent(...pos[0], ...(pos[1] || pos[0]));
+    this.saveSelection();
+  }
+
   render(obj) {
     const { el } = this.active;
+    const keep = this.selOffsets();
     const prim = primaryStyle(obj);
     const just = obj.align === 'justify', left = just || obj.align === 'left';
     el.style.cssText += ';' + styleCss(prim);
@@ -401,6 +461,7 @@ export class TextEditor {
       if (!d.childNodes.length) d.appendChild(document.createElement('br'));
       el.appendChild(d);
     }
+    if (keep) this.setSelOffsets(keep);
     this.reposition();
   }
 
@@ -529,38 +590,83 @@ export class TextEditor {
     return s.rangeCount && !s.isCollapsed && this.active?.el.contains(s.anchorNode);
   }
 
-  // Apply a style to the selection, or to everything when nothing is selected.
+  // Put the editor's last selection back (a panel field took the focus).
+  restoreSelection() {
+    const a = this.active;
+    a.el.focus();
+    if (a.range && a.el.contains(a.range.startContainer)) {
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(a.range);
+    }
+  }
+
+  // Apply a style to the selection, or with no selection to what is typed
+  // next (the browser's typing style). `toggle` patches flip bold, italic or
+  // underline; `all: true` restyles the whole text (letter spacing).
   applyStyle(patch) {
     const a = this.active;
     if (!a) return;
     a.dirtyProps = true;
-    if (this.hasSelection() && !patch.toggle) {
-      document.execCommand('styleWithCSS', false, true);
-      if (patch.family) document.execCommand('fontName', false, patch.family);
-      if (patch.color) document.execCommand('foreColor', false, patch.color);
-      if ('weight' in patch) document.execCommand('bold');
-      if ('italic' in patch) document.execCommand('italic');
-      if ('underline' in patch) document.execCommand('underline');
-      if (patch.size) {
-        document.execCommand('styleWithCSS', false, false);
-        document.execCommand('fontSize', false, '7');
-        for (const f of a.el.querySelectorAll('font[size="7"]')) {
-          f.removeAttribute('size');
-          f.style.fontSize = patch.size + 'px';
-        }
-      }
-    } else {
+    if (patch.all) {
       const lines = this.parse();
-      for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch);
-      a.obj = { ...a.obj, lines };
-      if (patch.size && !patch.keepLineHeight) {
-        const ratio = patch.size / (a.obj.style.size || patch.size);
-        a.obj.lineHeight *= ratio;
-      }
-      a.obj.style = { ...a.obj.style, ...(patch.toggle ? patch.toggle(a.obj.style) : patch) };
+      for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch.set);
+      a.obj = { ...a.obj, lines, style: { ...a.obj.style, ...(patch.toggle ? patch.toggle(a.obj.style) : patch.set) } };
       this.render(a.obj);
+      a.el.focus();
+      return this.checkOverlapSoon();
     }
-    a.el.focus();
+    this.restoreSelection();
+    document.execCommand('styleWithCSS', false, true);
+    if (patch.family) document.execCommand('fontName', false, patch.family);
+    if (patch.color) document.execCommand('foreColor', false, patch.color);
+    if (patch.bold) document.execCommand('bold');
+    if (patch.italic) document.execCommand('italic');
+    if (patch.underline) document.execCommand('underline');
+    if (patch.size) {
+      // (the browser only knows seven sizes: mark with one, then set ours)
+      // (set first: the command's own input event already converts)
+      a.pendingSize = patch.size;
+      document.execCommand('styleWithCSS', false, false);
+      document.execCommand('fontSize', false, '7');
+      this.fixSizes();
+    }
+    this.saveSelection();
+    this.checkOverlapSoon();
+  }
+
+  // Text marked with the browser's size 7 gets the size asked for.
+  fixSizes() {
+    const a = this.active;
+    for (const f of a.el.querySelectorAll('font[size="7"]')) {
+      f.removeAttribute('size');
+      f.style.fontSize = a.pendingSize + 'px';
+    }
+  }
+
+  saveSelection() {
+    const a = this.active, sel = getSelection();
+    if (a && sel.rangeCount && a.el.contains(sel.anchorNode)) a.range = sel.getRangeAt(0).cloneRange();
+  }
+
+  // Indent the paragraphs the selection touches by `d` (left and justified text).
+  indent(d) {
+    const a = this.active;
+    if (!a || !['left', 'justify'].includes(a.obj.align)) return;
+    this.restoreSelection();
+    const sel = getSelection();
+    if (!sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    a.dirtyProps = true;
+    for (const b of a.el.children) {
+      if (!range.intersectsNode(b)) continue;
+      const dx = parseFloat(b.dataset.dx || '0') || 0, rest = b.dataset.rest != null ? parseFloat(b.dataset.rest) || 0 : dx;
+      const k = Math.max(d, -Math.min(dx, rest)); // never left of the box
+      b.dataset.dx = dx + k;
+      if (a.obj.wrap) Object.assign(b.style, { paddingLeft: rest + k + 'px', textIndent: dx - rest + 'px' }), (b.dataset.rest = rest + k);
+      else b.style.paddingLeft = dx + k + 'px';
+    }
+    this.reposition();
     this.checkOverlapSoon();
   }
 
@@ -607,6 +713,7 @@ export class TextEditor {
       obj = withBox({ ...a.obj, lines });
       if (a.anchor) obj = keepAnchor(obj, a.anchor);
     }
+    a.offSel?.();
     a.wrap.remove();
     a.view.hideObject(a.obj.id, false);
     this.active = null;

@@ -3186,6 +3186,8 @@ function textPanel() {
   const families = [...FONT_CHOICES];
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
+  // with the caret in the text, what the next character gets (the browser's typing style)
+  const on = (cmd, fallback) => (document.activeElement === a.el ? document.queryCommandState(cmd) : fallback);
   panel.innerHTML = `<h3>Text</h3>
     <div class="row"><select data-t="family">
       ${!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : ''}
@@ -3193,11 +3195,12 @@ function textPanel() {
     </select></div>
     <div class="row"><label>Size</label><input type="number" min="1" step="0.5" value="${Math.round(st.size * 10) / 10}" data-t="size"><input type="color" value="${st.color}" data-t="color"></div>
     <div class="row"><div class="seg" style="flex:1">
-      <button class="btn ${st.weight >= 600 ? 'on' : ''}" data-t="bold"><b>B</b></button>
-      <button class="btn ${st.italic ? 'on' : ''}" data-t="italic"><i>I</i></button>
-      <button class="btn ${st.underline ? 'on' : ''}" data-t="underline"><u>U</u></button>
+      <button class="btn ${on('bold', st.weight >= 600) ? 'on' : ''}" data-t="bold" title="Bold (⌘B)"><b>B</b></button>
+      <button class="btn ${on('italic', st.italic) ? 'on' : ''}" data-t="italic" title="Italic (⌘I)"><i>I</i></button>
+      <button class="btn ${on('underline', st.underline) ? 'on' : ''}" data-t="underline" title="Underline (⌘U)"><u>U</u></button>
     </div></div>
-    <div class="row"><div class="seg" style="flex:1">${['left', 'center', 'right'].map((al) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}">${al[0].toUpperCase() + al.slice(1)}</button>`).join('')}</div></div>
+    <div class="row"><div class="seg" style="flex:1">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, t]) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}" title="${t}">${t}</button>`).join('')}</div></div>
+    <div class="row"><label>Indent</label><div class="seg" style="flex:1"><button class="btn" data-indent="-1" title="Decrease indent">⇤</button><button class="btn" data-indent="1" title="Increase indent">⇥</button></div></div>
     <div class="row"><label>Line gap</label><input type="number" min="1" step="0.5" value="${Math.round(a.obj.lineHeight * 10) / 10}" data-t="lh"></div>
     <div class="row"><label>Spacing</label><input type="range" min="-0.1" max="0.4" step="0.005" value="${(st.spacing || 0) / st.size}" data-t="spacing"></div>
     <div class="row"><label>Scan blur</label><input type="range" min="0" max="1.5" step="0.05" value="${a.obj.softness || 0}" data-t="soft"></div>
@@ -3209,15 +3212,17 @@ function textPanel() {
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
   panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  // each applies to the selection, or with none to what is typed next
   q('[data-t=family]').onchange = (e) => editor.applyStyle({ family: e.target.value });
   q('[data-t=size]').onchange = (e) => +e.target.value > 0 && editor.applyStyle({ size: +e.target.value });
   q('[data-t=color]').oninput = (e) => editor.applyStyle({ color: e.target.value });
-  q('[data-t=bold]').onclick = () => editor.applyStyle(editor.hasSelection() ? { weight: 1 } : { toggle: (s) => ({ weight: s.weight >= 600 ? 400 : 700 }) });
-  q('[data-t=italic]').onclick = () => editor.applyStyle(editor.hasSelection() ? { italic: 1 } : { toggle: (s) => ({ italic: !s.italic }) });
-  q('[data-t=underline]').onclick = () => editor.applyStyle(editor.hasSelection() ? { underline: 1 } : { toggle: (s) => ({ underline: !s.underline }) });
+  q('[data-t=bold]').onclick = () => (editor.applyStyle({ bold: 1 }), renderPanel());
+  q('[data-t=italic]').onclick = () => (editor.applyStyle({ italic: 1 }), renderPanel());
+  q('[data-t=underline]').onclick = () => (editor.applyStyle({ underline: 1 }), renderPanel());
   panel.querySelectorAll('[data-align]').forEach((b) => (b.onclick = () => { editor.setObjProps({ align: b.dataset.align }); renderPanel(); }));
+  panel.querySelectorAll('[data-indent]').forEach((b) => (b.onclick = () => editor.indent(+b.dataset.indent * a.page.width * 0.03)));
   q('[data-t=lh]').onchange = (e) => +e.target.value > 0 && editor.setObjProps({ lineHeight: +e.target.value });
-  q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ toggle: (s) => ({ spacing: +e.target.value * s.size }) });
+  q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ all: true, toggle: (s) => ({ spacing: +e.target.value * s.size }) });
   q('[data-t=soft]').oninput = (e) => editor.setObjProps({ softness: +e.target.value });
   bindPanel();
 }
