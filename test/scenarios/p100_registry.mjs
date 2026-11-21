@@ -3,6 +3,7 @@
 // (view-visible / view-hidden / page-current / pages-changed are tested by the performance scenario.)
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { TMP } from '../tmp.mjs';
 import { gsRender, pixels } from '../pdfcheck.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -2034,8 +2035,9 @@ export default async ({ launch, OUT }) => {
     await t.eval(() => window.__ls.run('undo'));
     await t.idle();
   }
-  // two windows, each with an edit running; Quit. The newer one finishes first and its prompt
-  // is cancelled: the older window's deferred close belongs to that quit and is dropped
+  // two windows, each with an edit running; Quit. The newer one finishes first: no prompt
+  // while the older is still busy. Once both are done each asks once (Cancel): nothing closes,
+  // and nothing of that quit is left armed
   {
     const ids0 = await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.id));
     const newPage = t.app.waitForEvent('window');
@@ -2055,11 +2057,13 @@ export default async ({ launch, OUT }) => {
     await t.app.evaluate(({ app }) => app.quit());
     await t.win.waitForTimeout(400);
     same(await t.app.evaluate(() => globalThis.__asked), 0, 'quit waits for both windows');
-    await w2.evaluate(() => window.__gate()); // the newer window finishes first: its prompt, Cancel
-    for (let i = 0; i < 30 && !(await t.app.evaluate(() => globalThis.__asked)); i++) await t.win.waitForTimeout(100);
-    await t.eval(() => window.__gate()); // then the older one
+    await w2.evaluate(() => window.__gate()); // the newer window finishes first
+    await t.win.waitForTimeout(1000);
+    same(await t.app.evaluate(() => globalThis.__asked), 0, 'no prompt while the other window is busy');
+    await t.eval(() => window.__gate()); // then the older one: both ask, Cancel
+    for (let i = 0; i < 30 && (await t.app.evaluate(() => globalThis.__asked)) < 2; i++) await t.win.waitForTimeout(100);
     await t.win.waitForTimeout(1500);
-    same([await t.app.evaluate(() => globalThis.__asked), await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length >= 2)], [1, true], 'a cancelled quit drops the other window\'s deferred close');
+    same([await t.app.evaluate(() => globalThis.__asked), await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length >= 2)], [2, true], 'a cancelled quit: each window asked once, nothing closes, nothing asks later');
     await t.app.evaluate(({ BrowserWindow }, ids0) => BrowserWindow.getAllWindows().find((w) => !ids0.includes(w.id))?.destroy(), ids0);
   }
   const errs = t.errors().filter((e) => !/No password given/.test(e)); // the cancelled password prompts above
@@ -2077,6 +2081,9 @@ export default async ({ launch, OUT }) => {
 // when the app is still open, that a later plain Quit (Don't Save) quits.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ANS = { cancel: 2, dontSave: 1, save: 0 };
+const { PDFDocument } = createRequire(import.meta.url)('pdf-lib');
+// what a saved copy holds: its page count and the first page's rotation (the held edit turns it)
+const pdfInfo = async (f) => { const d = await PDFDocument.load(readFileSync(f)); return { pages: d.getPageCount(), rot: d.getPage(0).getRotation().angle }; };
 async function mxApp(launch, n) {
   const dir = mkdtempSync(TMP + 'mx-');
   const files = [];
@@ -2089,10 +2096,12 @@ async function mxApp(launch, n) {
   const t = await launch(copy());
   const pages = [t.win];
   await t.win.waitForFunction(() => !!window.__ls?.doc, null, { timeout: 15000 });
-  await t.app.evaluate(({ app, dialog }) => {
+  await t.app.evaluate(({ app, dialog, ipcMain }) => {
     globalThis.__prompts = [];
     globalThis.__answers = [];
     globalThis.__willQuit = 0;
+    globalThis.__saveFails = 0;
+    ipcMain.on('save-close-failed', () => globalThis.__saveFails++);
     app.on('will-quit', (e) => { e.preventDefault(); globalThis.__willQuit++; });
     dialog.showMessageBoxSync = (w) => (globalThis.__prompts.push(w.id), globalThis.__answers.shift() ?? 2);
   });
@@ -2118,11 +2127,15 @@ async function mxApp(launch, n) {
       await pages[i].evaluate(() => window.__ls.commands.blankPage());
       for (let k = 0; k < 40 && !(await onWin(i, (w) => w.isDocumentEdited())); k++) await sleep(100);
     },
-    // an edit held running (it edits the document when released)
+    // an edit held running; released, it turns the first page (a change a save must carry)
     hold: (i) => pages[i].evaluate(() => {
       const ls = window.__ls;
-      ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => { ls.features.history().push(); ls.doc.pages[0].objects = [...ls.doc.pages[0].objects, { kind: 'image', id: 'mx-held', x: 5, y: 5, w: 4, h: 4, rot: 0, opacity: 1, canvas: document.createElement('canvas') }]; }));
+      ls.features.mutate(() => new Promise((r) => (window.__gate = r)).then(() => { ls.features.history().push(); ls.doc.pages[0].userRotation = 90; }));
     }),
+    // another task showing the busy indicator, running until slowDone
+    slow: (i) => pages[i].evaluate(() => { window.__ls.features.busy('Slow task', () => new Promise((r) => (window.__slowDone = r))); }),
+    slowDone: (i) => pages[i].evaluate(() => window.__slowDone()),
+    bannerText: (i) => pages[i].evaluate(() => (document.getElementById('busy').hidden ? null : document.getElementById('busy-text').textContent)),
     release: (i) => pages[i].evaluate(() => window.__gate()),
     close: (i) => onWin(i, (w) => void w.close()),
     quit: () => t.app.evaluate(({ app }) => app.quit()),
@@ -2131,7 +2144,7 @@ async function mxApp(launch, n) {
     readOnly: (i) => chmodSync(files[i], 0o444),
     // { prompts, quit, open: per window, saved: per window, edited: per open window }
     state: async () => {
-      const g = await t.app.evaluate(() => ({ prompts: globalThis.__prompts.length, quit: globalThis.__willQuit }));
+      const g = await t.app.evaluate(() => ({ prompts: globalThis.__prompts.length, quit: globalThis.__willQuit, saveFails: globalThis.__saveFails }));
       const open = [], edited = [];
       for (let i = 0; i < pages.length; i++) {
         open.push(await alive(i));
@@ -2163,6 +2176,7 @@ async function mxApp(launch, n) {
 }
 export async function closeQuitMatrix(launch) {
   const rows = [];
+  const BASE = (await pdfInfo(new URL('../fixtures/word_letter.pdf', import.meta.url).pathname)).pages; // the added page makes BASE + 1
   const row = async (name, n, fn) => {
     const m = await mxApp(launch, n);
     try {
@@ -2206,6 +2220,7 @@ export async function closeQuitMatrix(launch) {
       await m.answers([ANS.save]);
       await m[act](0);
       ok(await m.settle((s) => !s.open[0]), { prompts: 1, quit: act === 'quit' ? 1 : 0, open: [false], saved: [true] }, `edited ${act} Save`);
+      same(await pdfInfo(m.files[0]), { pages: BASE + 1, rot: 0 }, `edited ${act} Save: the added page is in the file`);
     });
     await row(`1 edited, ${act}, Save fails`, 1, async (m) => {
       await m.edit(0);
@@ -2213,7 +2228,7 @@ export async function closeQuitMatrix(launch) {
       await m.answers([ANS.save]);
       await m[act](0);
       await sleep(1500);
-      ok(await m.settle(() => true), { prompts: 1, quit: 0, open: [true], edited: [true], saved: [false] }, `edited ${act} Save fails`);
+      ok(await m.settle(() => true), { prompts: 1, saveFails: 1, quit: 0, open: [true], edited: [true], saved: [false] }, `edited ${act} Save fails`);
       // the failed quit is over: a plain Close (Don't Save) only closes the window
       await m.answers([ANS.dontSave]);
       await m.close(0);
@@ -2237,6 +2252,8 @@ export async function closeQuitMatrix(launch) {
       await m.answers([ANS.dontSave]);
       await m[act](0);
       await sleep(400);
+      ok(await m.state(), { prompts: 0, open: [true] }, `busy ${act}, Don't Save: waits`);
+      same(await m.banner(0), true, `busy ${act}, Don't Save: "Finishing edits…" shows`);
       await m.release(0);
       ok(await m.settle((s) => !s.open[0]), { prompts: 1, quit: act === 'quit' ? 1 : 0, open: [false], saved: [false] }, `busy ${act}, Don't Save`);
     });
@@ -2245,8 +2262,11 @@ export async function closeQuitMatrix(launch) {
       await m.answers([ANS.save]);
       await m[act](0);
       await sleep(400);
+      ok(await m.state(), { prompts: 0, open: [true], saved: [false] }, `busy ${act}, Save: waits`);
+      same(await m.banner(0), true, `busy ${act}, Save: "Finishing edits…" shows`);
       await m.release(0);
       ok(await m.settle((s) => !s.open[0]), { prompts: 1, quit: act === 'quit' ? 1 : 0, open: [false], saved: [true] }, `busy ${act}, Save`);
+      same(await pdfInfo(m.files[0]), { pages: BASE, rot: 90 }, `busy ${act}, Save: the finished edit is in the file`);
     });
     await row(`1 busy, ${act}, then Save fails`, 1, async (m) => {
       await m.hold(0);
@@ -2254,10 +2274,11 @@ export async function closeQuitMatrix(launch) {
       await m.answers([ANS.save]);
       await m[act](0);
       await sleep(400);
+      ok(await m.state(), { prompts: 0, open: [true] }, `busy ${act}, Save fails: waits`);
       await m.release(0);
       await m.settle((s) => s.prompts);
       await sleep(1500);
-      ok(await m.state(), { prompts: 1, quit: 0, open: [true], edited: [true], saved: [false] }, `busy ${act}, Save fails`);
+      ok(await m.state(), { prompts: 1, saveFails: 1, quit: 0, open: [true], edited: [true], saved: [false] }, `busy ${act}, Save fails`);
       await m.answers([ANS.dontSave]);
       await m.close(0);
       ok(await m.settle((s) => !s.open[0]), { prompts: 2, quit: 0, open: [false] }, `busy ${act}, Save fails, then Close`);
@@ -2314,6 +2335,7 @@ export async function closeQuitMatrix(launch) {
     await m.answers([ANS.save, ANS.save]);
     await m.quit();
     ok(await m.settle((s) => s.quit), { prompts: 2, quit: 1, open: [false, false], saved: [true, true] }, '2 edited, Save both');
+    same([await pdfInfo(m.files[0]), await pdfInfo(m.files[1])], [{ pages: BASE + 1, rot: 0 }, { pages: BASE + 1, rot: 0 }], '2 edited, Save both: both files hold their edit');
   });
   await row('2 edited, Quit, both Saves fail', 2, async (m) => {
     await m.edit(0);
@@ -2323,7 +2345,7 @@ export async function closeQuitMatrix(launch) {
     await m.answers([ANS.save, ANS.save]);
     await m.quit();
     await sleep(2000);
-    ok(await m.settle(() => true), { quit: 0, open: [true, true], saved: [false, false] }, '2 edited, both Saves fail');
+    ok(await m.settle(() => true), { prompts: 2, saveFails: 2, quit: 0, open: [true, true], edited: [true, true], saved: [false, false] }, '2 edited, both Saves fail: each asked and tried to save');
     await m.laterQuit('2 edited, Saves fail');
   });
   // whichever window asks first saves (and fails), the other discards and closes
@@ -2337,22 +2359,24 @@ export async function closeQuitMatrix(launch) {
     await m.settle((s) => s.prompts >= 2);
     await sleep(2000);
     const s = await m.settle(() => true);
-    same([s.prompts, s.quit, s.open.filter(Boolean).length, s.saved], [2, 0, 1, [false, false]], "one Save fails, one Don't Save: the failed one stays, no quit");
+    same([s.prompts, s.saveFails, s.quit, s.open.filter(Boolean).length, s.saved], [2, 1, 0, 1, [false, false]], "one Save fails, one Don't Save: the failed one stays, no quit");
     await m.laterQuit("one Save fails, one Don't Save");
   });
-  await row('2 busy, Quit, the newer cancels', 2, async (m) => {
+  // a quit closes no window and asks none while any window is busy: the others wait with it
+  await row('2 busy, Quit, the newer finishes first, then Cancel', 2, async (m) => {
     await m.hold(0);
     await m.hold(1);
-    await m.answers([ANS.cancel]);
+    await m.answers([ANS.cancel, ANS.cancel]);
     await m.quit();
     await sleep(500);
     same([await m.banner(0), await m.banner(1)], [true, true], 'two busy windows wait');
     await m.release(1);
-    ok(await m.settle((s) => s.prompts), { prompts: 1, quit: 0, open: [true, true] }, 'the newer prompts, Cancel');
-    same(await m.banner(0), false, "the cancelled quit dismisses the older window's wait");
+    ok(await m.settle(() => false, 1200), { prompts: 0, quit: 0, open: [true, true] }, 'the newer one is done: no prompt while the older is busy');
+    same(await m.banner(0), true, 'the older one still waits');
     await m.release(0);
-    ok(await m.settle(() => false, 1500), { prompts: 1, quit: 0, open: [true, true], edited: [true, true] }, 'the older one finishes: no prompt, nothing closes');
-    await m.laterQuit('2 busy, newer cancels');
+    ok(await m.settle((s) => s.prompts >= 2), { prompts: 2, quit: 0, open: [true, true], edited: [true, true] }, 'both done: each asks once, Cancel, nothing closes');
+    same([await m.banner(0), await m.banner(1)], [false, false], 'no wait left');
+    await m.laterQuit('2 busy, Cancel');
   });
   await row('2 busy, Quit, Escape in one', 2, async (m) => {
     await m.hold(0);
@@ -2367,43 +2391,93 @@ export async function closeQuitMatrix(launch) {
     ok(await m.settle(() => false, 1500), { prompts: 0, quit: 0, open: [true, true], edited: [true, true] }, 'Escape: nothing closes, no prompt');
     await m.laterQuit('2 busy, Escape');
   });
-  await row('2: one busy, one edited, Quit, Save fails in the edited one', 2, async (m) => {
-    await m.hold(0);
-    await m.edit(1);
-    m.readOnly(1);
-    await m.answers([ANS.save]);
-    await m.quit();
-    await m.settle((s) => s.prompts);
-    await sleep(1500);
-    same(await m.banner(0), false, "a failed Save ends the quit: the busy window's wait is dismissed");
-    await m.release(0);
-    ok(await m.settle(() => false, 1500), { prompts: 1, quit: 0, open: [true, true], saved: [false, false] }, 'no prompt for the busy window');
-    await m.laterQuit('busy + failed Save');
-  });
-  await row("2: one busy, one edited, Quit, Don't Save both", 2, async (m) => {
-    await m.hold(0);
-    await m.edit(1);
-    await m.answers([ANS.dontSave, ANS.dontSave]);
-    await m.quit();
-    await m.settle((s) => !s.open[1]);
-    same(await m.banner(0), true, 'the busy window still waits');
-    await m.release(0);
-    ok(await m.settle((s) => s.quit), { prompts: 2, quit: 1, open: [false, false] }, "busy + edited, Don't Save both: quits after the edit, with its prompt");
-  });
-  await row('2: one busy, the other Close while it waits', 2, async (m) => {
+  // the clean or edited peer of a busy window waits too, and is still there after Escape
+  for (const peer of ['clean', 'edited']) {
+    await row(`2: busy + ${peer}, Quit, Escape`, 2, async (m) => {
+      await m.hold(0);
+      if (peer === 'edited') await m.edit(1);
+      await m.quit();
+      await sleep(600);
+      ok(await m.state(), { prompts: 0, quit: 0, open: [true, true] }, `busy + ${peer}, Quit: nothing closes or asks while one is busy`);
+      same(await m.banner(0), true, `busy + ${peer}: the busy window waits`);
+      await m.escape(0);
+      await m.release(0);
+      ok(await m.settle(() => false, 1500), { prompts: 0, quit: 0, open: [true, true], edited: [true, peer === 'edited'] }, `busy + ${peer}, Escape: both stay`);
+      await m.laterQuit(`busy + ${peer}, Escape`);
+    });
+    await row(`2: busy + ${peer}, Quit, release, Don't Save`, 2, async (m) => {
+      await m.hold(0);
+      if (peer === 'edited') await m.edit(1);
+      await m.answers([ANS.dontSave, ANS.dontSave]);
+      await m.quit();
+      await sleep(600);
+      ok(await m.state(), { prompts: 0, open: [true, true] }, `busy + ${peer}, Quit: waits`);
+      await m.release(0);
+      ok(await m.settle((s) => s.quit), { prompts: peer === 'edited' ? 2 : 1, quit: 1, open: [false, false], saved: [false, false] }, `busy + ${peer}, release, Don't Save: quits once both are asked`);
+    });
+  }
+  // a quit is waiting on a busy window; the edited window's own Close, answered Cancel, ends
+  // that quit: main dismisses the busy window's wait
+  await row('2: busy + edited, Quit, then Close the edited one, Cancel', 2, async (m) => {
     await m.hold(0);
     await m.edit(1);
     await m.answers([ANS.cancel]);
     await m.quit();
-    await m.settle((s) => s.prompts);
-    // the edited window's Cancel ended the quit; Close the busy one by itself, then Escape
+    await sleep(500);
+    await m.close(1);
+    ok(await m.settle((s) => s.prompts), { prompts: 1, quit: 0, open: [true, true] }, 'the Close asks, Cancel');
+    await sleep(300);
+    same(await m.banner(0), false, "the cancelled quit dismisses the busy window's wait");
+    await m.release(0);
+    ok(await m.settle(() => false, 1500), { prompts: 1, quit: 0, open: [true, true], edited: [true, true] }, 'the busy one finishes: no prompt, nothing closes');
+    await m.laterQuit('busy + edited, Close Cancel');
+  });
+  // a plain Close of the busy window (no quit) waits; Escape keeps it; the other is untouched
+  await row('2: busy + edited, Close the busy one, Escape', 2, async (m) => {
+    await m.hold(0);
+    await m.edit(1);
     await m.close(0);
     await sleep(400);
     same(await m.banner(0), true, 'a plain Close of the busy window waits');
     await m.escape(0);
     await m.release(0);
-    ok(await m.settle(() => false, 1500), { prompts: 1, quit: 0, open: [true, true] }, 'Escape: it stays');
-    await m.laterQuit('busy plain close, Escape');
+    ok(await m.settle(() => false, 1500), { prompts: 0, quit: 0, open: [true, true], edited: [true, true] }, 'Escape: it stays, nothing asks');
+    await m.laterQuit('busy plain Close, Escape');
+  });
+  // the close wait and another task share the busy indicator: when the wait ends (Escape
+  // here, or main ending it) the other task's text is back, not a stale "Finishing edits…"
+  await row('1 busy + another task, Close, Escape', 1, async (m) => {
+    await m.slow(0);
+    await m.hold(0);
+    await sleep(300);
+    await m.close(0);
+    await sleep(500);
+    same(await m.bannerText(0), 'Finishing edits… (Esc to cancel)', 'the close wait shows');
+    await m.escape(0);
+    await sleep(300);
+    same(await m.bannerText(0), 'Slow task', 'Escape: the other task shows again');
+    await m.release(0);
+    await m.slowDone(0);
+    await sleep(300);
+    same(await m.bannerText(0), null, 'all done: no indicator');
+    ok(await m.state(), { prompts: 0, open: [true] }, 'nothing closed or asked');
+    await m.laterQuit('busy + another task, Escape');
+  });
+  await row('2 busy, one with another task, Quit, Escape in the other', 2, async (m) => {
+    await m.slow(0);
+    await m.hold(0);
+    await m.hold(1);
+    await sleep(300);
+    await m.quit();
+    await sleep(500);
+    await m.escape(1);
+    await sleep(400);
+    same(await m.bannerText(0), 'Slow task', "main ended the first window's wait: its other task shows again");
+    await m.release(0);
+    await m.release(1);
+    await m.slowDone(0);
+    ok(await m.settle(() => false, 1200), { prompts: 0, quit: 0, open: [true, true] }, 'nothing closed or asked');
+    await m.laterQuit('another task, main ends the wait');
   });
   console.log('close/quit matrix:', rows.length, 'rows ok');
 }

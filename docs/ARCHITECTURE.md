@@ -464,14 +464,18 @@ Closing and quitting:
 - The renderer reports `busy` (with a sequence number) while its edit queue or its
   tab-request chain has work. A window close or quit that arrives while busy is deferred.
   It belongs to the quit attempt that asked for it, or is a plain close. Main asks the
-  renderer to report when it is done, with a numbered question.
+  renderer to report when it is done, with a numbered question. While any window is busy,
+  a quit closes and asks no window: the others (clean or edited) wait with it and stay
+  open if the quit is cancelled. The quit goes on once no window is busy.
 - The renderer answers only when the edit queue and the tab-request chain are both
   empty, checked again a macrotask later (finishing one item can queue another), with the
   edited state they leave. Main ignores an answer to an older question, and asks again if
   busy was reported after the answer.
 - While it waits the window shows "Finishing edits… (Esc to cancel)". That is the whole
   wait: there is no timeout and no way to close with an edit still running. Escape
-  cancels the close or quit and keeps everything open.
+  cancels the close or quit and keeps everything open. The busy indicator shows the
+  newest task still running, so when the wait ends the task under it (a text read) shows
+  again.
 - Cancelling a quit attempt anywhere (a prompt's Cancel, a failed Save, Escape while
   waiting) ends it completely: nothing of it stays in progress, so a later plain Close
   only closes that window. Every close it deferred is dropped, and main tells those
