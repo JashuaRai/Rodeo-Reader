@@ -1,5 +1,7 @@
 // Remove Page Numbers while the document changes: finds are bound to their
-// page objects. Deleting a page while the review is open drops every find
+// page objects. Menu commands can't reach the document behind a dialog (main
+// guards runCommand), but edits still can (another feature, a background job),
+// so they are made here through ctx.mutate. Pages removed while the review is open drop every find
 // (page numbers and the range no longer mean the same) and nothing can be
 // removed; editing a page drops that page's finds; a page edited between
 // the search and Remove is left alone. Opening another dialog over the
@@ -18,8 +20,15 @@ export default async ({ launch }) => {
   await openReview(t);
   await t.eval(() => window.__ls.pnReview.setRange(1, 1));
   assert(/Will remove 3 numbers on 1 page/.test(await count(t)), await count(t));
-  await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
-  await t.eval(() => window.__ls.run('deletePage'));
+  assert(!(await t.eval(() => window.__ls.run('deletePage'))) && (await t.eval(() => window.__ls.doc.pages.length)) === 14, 'Delete Page ran behind a dialog');
+  await t.eval(async () => {
+    const f = window.__ls.features, doc = window.__ls.doc;
+    await f.mutate(() => {
+      f.history().push();
+      doc.pages = doc.pages.slice(1);
+      f.refreshAll();
+    });
+  });
   await t.win.waitForTimeout(500);
   const after = { count: await count(t), disabled: await t.eval(() => document.querySelector('#modal-root .modal-actions .btn.primary').disabled), n: await t.eval(() => window.__ls.pnReview.selected().length) };
   console.log('after Delete Page', after);
@@ -73,7 +82,9 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('hf.dialog'));
   await t.win.waitForSelector('#modal-root .pn-dialog');
   assert((await painters(t)) === 1, 'Header & Footer painter');
-  await openReview(t); // replaces the Header & Footer dialog
+  // (runCommand refuses behind a dialog: straight from the command table, like a feature would)
+  await t.eval(() => void window.__ls.features._tables.commands['hf.removeNumbers']()); // (it resolves when the dialog closes)
+  await t.win.waitForFunction(() => window.__ls.pnReview, null, { timeout: 60000 });
   await t.win.waitForTimeout(300);
   assert((await painters(t)) === 1, 'after replacing: ' + (await painters(t)));
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
