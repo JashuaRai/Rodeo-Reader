@@ -457,14 +457,16 @@ function buildThumbs() {
         const from = app.doc.pages.find((x) => x.id === id);
         if (!from || from === p) return;
         e.preventDefault();
-        mutate(() => {
+        const owner = here(), pending = settlePendingText(app.doc); // pending text first
+        const move = () => mutate(() => {
           if (!app.doc?.pages.includes(from) || !app.doc.pages.includes(p)) return;
           app.history.push();
           const pages = app.doc.pages.filter((x) => x !== from);
           pages.splice(pages.indexOf(p), 0, from);
           app.doc.pages = pages;
           refreshAll();
-        }).catch(fail);
+        }, owner);
+        (pending ? pending.then(move) : move()).catch(fail);
       });
       thumbState.set(p, t);
     }
@@ -843,9 +845,11 @@ function newTextRequest() {
 // Every pending text click of `doc` settled: the ones with keys opened, their
 // keys applied (committed by the next checkpoint, i.e. the caller's own edit),
 // the others cancelled. Structural and history edits, save and tab close call
-// this before they take their snapshot, outside the edit queue.
+// this before they take their snapshot, outside the edit queue. Nothing
+// pending: null, so the caller queues its edit at once, in order.
 function settlePendingText(doc) {
   const mine = [...pendingText].filter((r) => r.doc === doc);
+  if (!mine.length) return null;
   for (const r of mine) if (!r.ops.length) r.cancelled = true;
   else r.urgent = true; // no longer waits for a dialog
   wake();
@@ -1848,7 +1852,10 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       await req.prev?.done;
       await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
       const r = await mutate(() => (!live() ? null : dialogOpen() && !req.urgent ? 'wait' : fn()), owner);
-      if (r !== 'wait') return r;
+      if (r === 'wait') continue;
+      // the Text tool was left while it opened (it had keys): they're in, it commits
+      if (app.tool !== 'text' && editor.isOpen && live()) commitText();
+      return r;
     }
   };
   if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops));
@@ -2224,8 +2231,7 @@ function typeAheadOp(e) {
   return { back: k === 'Backspace', unit: e.altKey ? 'word' : e.metaKey ? 'lineboundary' : 'character' };
 }
 // The keys typed for one click, replayed in the editor that just opened for it
-// (focused, the selection in it); that editor commits if the Text tool was
-// left meanwhile.
+// (focused, the selection in it).
 function flushTypeAhead(ops) {
   if (!editor.isOpen || !ops) return;
   const ta = typeAhead?.ta;
@@ -2250,7 +2256,6 @@ function flushTypeAhead(ops) {
     if (sel.isCollapsed) sel.modify('extend', op.back ? 'backward' : 'forward', op.unit);
     if (!sel.isCollapsed) document.execCommand('delete');
   }
-  if (app.tool !== 'text') commitText();
 }
 function endTypeAhead() {
   if (!typeAhead || --typeAhead.depth > 0) return;
@@ -2653,10 +2658,9 @@ async function insertImageFileNow() {
 // ---------- pages ----------
 // Page edits go through the edit queue like every other edit, so each is its
 // own Undo step. By the time one runs, its page may be gone (undone, other tab).
-const pageOp = (fn) => async (page, ...a) => {
-  const owner = here(page);
-  await settlePendingText(owner.doc);
-  return mutate(() => fn(page, ...a), owner);
+const pageOp = (fn) => (page, ...a) => {
+  const owner = here(page), pending = settlePendingText(owner.doc);
+  return pending ? pending.then(() => mutate(() => fn(page, ...a), owner)) : mutate(() => fn(page, ...a), owner);
 };
 const rotatePage = pageOp((page, deg) => {
   app.history.push();
@@ -2696,6 +2700,7 @@ async function addPagesFromFileNow() {
   for (const path of paths) {
     const f = await busy('Adding pages…', () => host.loadFile(path));
     const pages = await pagesFromFile(f, app.doc);
+    await settlePendingText(app.doc); // pending text first
     await mutate(() => {
       app.history.push();
       const all = app.doc.pages.slice();
@@ -2889,13 +2894,15 @@ const commands = {
   exportImage: exportPageImage,
   exportFlat,
   undo: async () => {
-    await settlePendingText(app.doc); // (then ⌘Z undoes the keys typed for it, in its editor)
+    const pending = settlePendingText(app.doc);
+    if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
     return mutate(() => app.history?.undo() && afterHistory());
   },
   redo: async () => {
-    await settlePendingText(app.doc);
+    const pending = settlePendingText(app.doc);
+    if (pending) await pending;
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
     return mutate(() => app.history?.redo() && afterHistory());
   },

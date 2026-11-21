@@ -56,6 +56,18 @@ export default async ({ launch }) => {
   await t.key('Escape');
   await t.key('Meta+z');
 
+  // --- a tool change while a click with keys loads: it still opens, takes them, commits ---
+  await t.eval(() => (window.__ls.textDelay = 500));
+  await clickAt(t, 0, 115, Y(R.ragged[2].y));
+  await t.win.keyboard.type('KEPT');
+  await t.tool('move');
+  await t.idle();
+  await t.eval(() => (window.__ls.textDelay = 0));
+  o = await objs(t);
+  assert(!(await t.eval(() => window.__ls.editor.isOpen)) && (await t.eval(() => window.__ls.tool)) === 'move' && o.some((x) => x.text.includes('KEPT')), 'keys kept and committed after the tool change: ' + JSON.stringify(o.map((x) => x.text.slice(0, 30))));
+  await t.key('Meta+z');
+  await t.tool('text');
+
   // --- 3. Delete Page settles the pending text first ---
   await t.eval(() => (window.__ls.textDelay = 500));
   await clickAt(t, 0, 115, Y(R.ragged[1].y));
@@ -148,11 +160,12 @@ export default async ({ launch }) => {
   assert(below && Math.abs(below.h - opened * 14) < 6 && opened === R.ragged.length - 2, `outline as tall as what opens: ${JSON.stringify(below)}, ${opened} lines`);
 
   // --- 8. the gutter warms nothing ---
+  await t.win.waitForFunction(() => window.__ls.doc.pages[0]._textWarmed, null, { timeout: 15000 }); // (one warm-up at a time)
   await go(t, 1, 200);
   await t.move(1, 115, 200);
   await t.move(1, -8, 200);
-  await t.win.waitForTimeout(400);
-  assert(!(await t.eval(() => window.__ls.doc.pages[1]._textModel)), 'no model for a page the pointer left for the gutter');
+  await t.win.waitForTimeout(1500);
+  assert(!(await t.eval(() => window.__ls.doc.pages[1]._textModel || window.__ls.doc.pages[1]._textWarm)), 'no model for a page the pointer left for the gutter');
 
   // --- 9. closing a tab ends its edit copy (also one opened only in idle time) ---
   const pdfWorkers = () => t.win.workers().filter((w) => /pdf\.worker/.test(w.url())).length;
