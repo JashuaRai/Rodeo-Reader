@@ -372,8 +372,12 @@ export function buildEntry(page, raw) {
   const seg = (s) => nItems + extra.push(s) - 1;
   const test = consumedTest(page);
   const itemBoxes = [];
+  // (a page whose Recognize Text result replaces its old invisible layer: that
+  // layer is no text of the page any more, as Save drops it; c-ocr's Redo only
+  // replaces pages whose every text-show is invisible; integ)
+  const replaced = !!page.ocrReplacesLayer;
   // 1. the page's own text, minus what edits consumed, in both reading orders
-  const orders = nItems ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
+  const orders = nItems && !replaced ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
   const skips = new Map(); // item -> skip(off) for its consumed characters
   const skipOf = (i) => {
     if (!test) return null;
@@ -413,7 +417,7 @@ export function buildEntry(page, raw) {
     }
     b.bound();
   }
-  if (page.ocr) for (let i = 0; i < nItems; i++) if (raw.str[i].trim() && !skipOf(i)) itemBoxes.push(bboxOf(itemQuad(raw, i)));
+  if (page.ocr && !replaced) for (let i = 0; i < nItems; i++) if (raw.str[i].trim() && !skipOf(i)) itemBoxes.push({ ...bboxOf(itemQuad(raw, i)), text: raw.str[i] });
   // 2. text objects; any object's textSpans
   const objBoxes = [];
   for (const o of page.objects) {
@@ -424,7 +428,7 @@ export function buildEntry(page, raw) {
         ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri })));
       });
       b.bound();
-      objBoxes.push({ x: o.x, y: o.y, w: o.w, h: o.h });
+      objBoxes.push({ x: o.x, y: o.y, w: o.w, h: o.h, text: o.lines.map((ln) => ln.runs.map((r) => r.text).join('')).join(' ') });
     }
     // Extension point: objects of any kind may carry textSpans: [{ text, quad }]
     // (page units, quad = start top, end top, end bottom, start bottom), for
@@ -438,9 +442,13 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3. OCR words that aren't already text on the page; lines that follow
-  // each other closely (one paragraph) are one block
+  // 3. OCR words that aren't already text on the page (the same word there:
+  // anything on top that says something else never hides a word, as Save
+  // keeps it; integ); lines that follow each other closely (one paragraph)
+  // are one block
+  const key = (s) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   const inside = (cx, cy, r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h;
+  const said = (w, cx, cy) => (r) => inside(cx, cy, r) && key(r.text).includes(key(w.text));
   let prev = null;
   for (const ln of page.ocr?.lines || []) {
     const h = ln.h || 1;
@@ -450,7 +458,7 @@ export function buildEntry(page, raw) {
     for (const w of ln.words?.length ? ln.words : [ln]) {
       if (!w.text?.trim()) continue;
       const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
-      if (itemBoxes.some((r) => inside(cx, cy, r)) || objBoxes.some((r) => inside(cx, cy, r)) || test?.(w)) continue;
+      if (itemBoxes.some(said(w, cx, cy)) || objBoxes.some(said(w, cx, cy)) || test?.(w)) continue;
       b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
       b.space(-1, 0, 0);
     }
