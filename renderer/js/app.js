@@ -1880,7 +1880,8 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     editor.open(page, app.views.get(page), obj, { fresh: true });
     flushTypeAhead(req.ops);
   };
-  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops, u));
+  // (a click on a text object that was there already: as always, the caret at its end)
+  if (textAt()) return openNow(() => openTextObject(page, textAt(), req.ops));
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let ln = live() && hitLine(page, model, u.x, u.y);
@@ -1899,6 +1900,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     // back, and the paragraph never reaches past it)
     let refused = false;
     await openNow(async () => {
+      // (an earlier click made it an object while this one waited: the caret at this click's point)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u);
       const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
       if (!lines && req.ops.length) return newBoxHere();
