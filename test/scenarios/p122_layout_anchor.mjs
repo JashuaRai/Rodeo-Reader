@@ -6,8 +6,11 @@
 // else the viewport's centre if A spans it, else the middle of A's visible part). After
 // the action that point of A is where it was, within 2 px (unless the scroll range stops
 // it); a deleted A gives way to the next page left (else the one before), top at the same
-// height. The current page is visible on both axes, and page-current fires at most once
-// per action, with the final answer.
+// height. The current page is visible on both axes, every page in the viewport is painted,
+// and page-current fires at most once per action, with the final answer. A matrix at the
+// end runs the actions at zooms where pages are wider than the viewport, scrolled fully
+// left, centred and fully right, each after a click on a partly visible page, each alone
+// and (the undoable ones) followed at once by Undo.
 import { PDFDocument, degrees } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { makeBig } from '../gen/make_big.mjs';
@@ -29,6 +32,7 @@ const MEASURE = () => {
     let A = null;
     if (pointer) A = shown.find((p) => { const b = boxOf(p); return pointer.y >= b.top && pointer.y < b.bottom && pointer.x >= b.left && pointer.x < b.right; });
     A ??= shown.includes(a.current) ? a.current : shown[0];
+    if (!A) return (window.__A = null), (window.__pc = []), null; // (nothing in view: only the general checks)
     const b = boxOf(A);
     const ay = pointer ? pointer.y : Math.max(vr.top, b.top);
     let ax = pointer ? pointer.x : vr.left + vr.width / 2;
@@ -37,8 +41,19 @@ const MEASURE = () => {
     window.__pc = [];
     return window.__orig.get(A);
   };
+  window.__unpainted = () => inView().filter((p) => { const v = window.__ls.views.get(p); return !(v.paintedAt && v.base.width > 1); }).map((p) => window.__orig.get(p) ?? -1);
+  // a click target: the middle of the visible part of a page only partly in the viewport
+  // (else of the first page in it)
+  window.__partClick = () => {
+    const vr = vrect(), shown = inView();
+    const part = shown.find((p) => { const b = boxOf(p); return b.top < vr.top || b.bottom > vr.bottom || b.left < vr.left || b.right > vr.right; }) || shown[0];
+    if (!part) return null;
+    const b = boxOf(part);
+    return { x: (Math.max(b.left, vr.left) + Math.min(b.right, vr.right)) / 2, y: (Math.max(b.top, vr.top) + Math.min(b.bottom, vr.bottom)) / 2, page: window.__orig.get(part) };
+  };
   window.__anchorAfter = () => {
     const a = window.__ls, s = window.__A, vr = vrect(), v = document.getElementById('viewport');
+    if (!s) { const shown = inView().map((p) => window.__orig.get(p) ?? -1); return { empty: true, unpainted: window.__unpainted(), shown, dy: 0, dx: 0, cur: (window.__orig.get(a.current) ?? -1), curShown: !shown.length || shown.includes((window.__orig.get(a.current) ?? -1)), events: window.__pc.slice() }; }
     let A = s.A, fy = s.fy;
     if (!a.doc.pages.includes(A)) {
       const i = s.order.indexOf(A);
@@ -49,8 +64,8 @@ const MEASURE = () => {
     const dy = b ? b.top + fy * b.height - (vr.top + s.ay) : null, dx = b ? b.left + s.fx * b.width - (vr.left + s.ax * vr.width) : null;
     const maxT = v.scrollHeight - v.clientHeight, maxL = v.scrollWidth - v.clientWidth;
     const stopY = (dy < 0 && v.scrollTop <= 0.5) || (dy > 0 && v.scrollTop >= maxT - 0.5), stopX = (dx < 0 && v.scrollLeft <= 0.5) || (dx > 0 && v.scrollLeft >= maxL - 0.5);
-    const shown = inView().map((p) => window.__orig.get(p));
-    return { anchor: window.__orig.get(A), dy: dy == null ? null : Math.round(dy * 10) / 10, dx: dx == null ? null : Math.round(dx * 10) / 10, stopY, stopX, shown, cur: window.__orig.get(a.current), curShown: shown.includes(window.__orig.get(a.current)), events: window.__pc.slice() };
+    const shown = inView().map((p) => window.__orig.get(p) ?? -1);
+    return { unpainted: window.__unpainted(), anchor: window.__orig.get(A), dy: dy == null ? null : Math.round(dy * 10) / 10, dx: dx == null ? null : Math.round(dx * 10) / 10, stopY, stopX, shown, cur: (window.__orig.get(a.current) ?? -1), curShown: shown.includes((window.__orig.get(a.current) ?? -1)), events: window.__pc.slice() };
   };
 };
 
@@ -58,15 +73,17 @@ export default async ({ launch }) => {
   const bad = [];
   const check = (c, m) => c || bad.push(m);
   // one action, measured: `act` runs in the test, then the page settles
-  const measured = async (t, what, act, { pointer = null, want = null, wait = 500 } = {}) => {
+  // `anchor: false`: a jump, or an action and its Undo together (only the general checks)
+  const measured = async (t, what, act, { pointer = null, want = null, wait = 500, anchor: pin = true } = {}) => {
     const anchor = await t.eval((p) => window.__anchorBefore(p), pointer);
     await act();
     await t.idle(wait);
+    await t.win.waitForFunction(() => !window.__unpainted().length, null, { timeout: 8000, polling: 100 }).catch(() => {});
     const r = await t.eval(() => window.__anchorAfter());
-    const okY = r.dy != null && (Math.abs(r.dy) <= 2 || r.stopY), okX = r.dx != null && (Math.abs(r.dx) <= 2 || r.stopX);
+    const okY = !pin || (r.dy != null && (Math.abs(r.dy) <= 2 || r.stopY)), okX = !pin || (r.dx != null && (Math.abs(r.dx) <= 2 || r.stopX));
     const okCur = r.curShown && (want == null || r.cur === want);
     const okEv = r.events.length <= 1 && (!r.events.length || r.events[0] === r.cur);
-    check(okY && okX && okCur && okEv, `${what}: ` + JSON.stringify({ anchorBefore: anchor, ...r }));
+    check(okY && okX && okCur && okEv && (r.empty || r.shown.length) && !r.unpainted.length, `${what}: ` + JSON.stringify({ anchorBefore: anchor, ...r }));
     return r;
   };
   const go = async (t, n) => { await t.eval((n) => window.__ls.goToPage(n), n); await t.idle(400); };
@@ -182,7 +199,76 @@ export default async ({ launch }) => {
     await t2.eval(() => (window.__pc = [])); // (the events of coming back only)
     await t2.eval(() => window.__ls.showTab(0));
   }, { want: 30 });
+  await t2.close();
+
+  // ---- the matrix: mixed sizes at 200% and 300%, scrolled left / centred / right
+  const t3 = await launch(mixed);
+  await t3.idle();
+  await t3.eval(MEASURE);
+  const cdp = await t3.win.context().newCDPSession(t3.win);
+  const emulate = (w, h) => cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await emulate(1280, 860);
+  const undoAfter = async () => { await t3.eval(() => window.__ls.run('undo')); await t3.idle(300); await t3.eval(MEASURE); };
+  // the page's own actions (so an action and its Undo run in one task)
+  await t3.eval(() => {
+    const a = window.__ls;
+    window.__acts = {
+      'Zoom In': () => a.run('zoomIn'),
+      'Zoom Out': () => a.run('zoomOut'),
+      'rotate the current page': () => (a.setPageSelection([a.current]), a.run('rotatePage')),
+      'delete the current page': () => (a.setPageSelection([a.current]), a.run('deletePage')),
+      'insert a blank page after the current one': () => (a.setPageSelection([]), a.run('blankPage')),
+      'move the current page to the end': () => a.movePagesTo([a.current], null),
+      'sidebar 132 -> 360': () => a.setSideWidth(360),
+    };
+  });
+  const inPage = (name, undo = false) => () => t3.eval(([n, undo]) => { window.__acts[n](); if (undo) window.__ls.run('undo'); }, [name, undo]);
+  const actions = [
+    ['Zoom In', inPage('Zoom In'), false],
+    ['Zoom Out', inPage('Zoom Out'), false],
+    ['rotate the current page', inPage('rotate the current page'), true],
+    ['delete the current page', inPage('delete the current page'), true],
+    ['insert a blank page after the current one', inPage('insert a blank page after the current one'), true],
+    ['move the current page to the end', inPage('move the current page to the end'), true],
+    ['sidebar 132 -> 360', inPage('sidebar 132 -> 360'), false],
+    ['a shorter, narrower window', () => emulate(1100, 700), false],
+  ];
+  for (const z of [2, 3]) {
+    for (const h of ['left', 'centre', 'right']) {
+      const setup = async () => {
+        await emulate(1280, 860);
+        await t3.eval(([z, h]) => {
+          const a = window.__ls, vp = document.getElementById('viewport');
+          a.setSideWidth(132);
+          a.setZoom(z);
+          a.goToPage(20);
+          vp.scrollLeft = h === 'left' ? 0 : h === 'right' ? vp.scrollWidth - vp.clientWidth : (vp.scrollWidth - vp.clientWidth) / 2;
+        }, [z, h]);
+        await t3.idle(400);
+        await t3.eval(() => { document.getElementById('viewport').scrollTop += 300; }); // (a page cut by an edge)
+        await t3.idle(300);
+        const c = await t3.eval(() => window.__partClick());
+        await t3.tool('move');
+        if (c) await t3.win.mouse.click(c.x, c.y);
+        await t3.idle(300);
+        return c;
+      };
+      for (const [name, act, undoable] of actions) {
+        const c = await setup();
+        // (Insert Blank after a page in view shows the new page: a jump, not the anchor rule)
+        await measured(t3, `${z * 100}% ${h}, clicked page ${c?.page}: ${name}`, act, { anchor: !/blank/.test(name) });
+        if (undoable) await undoAfter();
+        if (undoable) {
+          const c2 = await setup();
+          await measured(t3, `${z * 100}% ${h}, clicked page ${c2?.page}: ${name}, then Undo at once`, inPage(name, true), { anchor: false, wait: 700 });
+        }
+      }
+      const c = await setup();
+      await measured(t3, `${z * 100}% ${h}, clicked page ${c?.page}: Go to Page 33`, () => t3.eval(() => window.__ls.goToPage(33)), { anchor: false, want: 33 });
+    }
+  }
+  await emulate(1280, 860);
   assert(!bad.length, bad.join('\n'));
-  const errs = [...t2.errors()].filter((e) => !/Warning: /.test(e));
+  const errs = [...t3.errors()].filter((e) => !/Warning: /.test(e));
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 };

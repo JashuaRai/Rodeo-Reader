@@ -121,6 +121,7 @@ function mutate(fn, owner = here()) {
   queue.then(() => {
     if (--editsQueued) return;
     reportBusy();
+    if (currentPending) (currentPending = false), noteCurrent();
     wake();
   });
   return run;
@@ -632,6 +633,12 @@ function buildViews() {
   u.thumbBox.replaceChildren(...u.tchunks);
   if (u.anchor && !keep.has(u.anchor)) u.anchor = null;
   sizeChunks();
+  // the groups left in the DOM (sizeChunks -> windowChunks) are observed box by box: a reused
+  // view from a group that had been a spacer was taken off the observer then
+  if (u.observed) {
+    for (const c of u.chunks) if (c._attached) for (const e of c.children) io.observe(e);
+    for (const c of u.tchunks) if (c._attached) for (const e of c.children) if (!e._thumb.observed) (tio.observe(e), (e._thumb.observed = true));
+  }
   updatePageBox();
 }
 // Boxes in groups of 8 with content-visibility: auto, so Chrome skips the
@@ -832,6 +839,7 @@ function applyAnchor(a) {
   const ay = vr.top + clamp(a.ay, 0, Math.max(0, vr.height - 1)), ax = vr.left + a.ax * vr.width;
   const dy = b.top + fy * b.height - ay, dx = b.left + a.fx * b.width - ax;
   const t0 = viewport.scrollTop, l0 = viewport.scrollLeft;
+  ++scrollGen; // (this layout change owns the scroll position now)
   if (Math.abs(dy) >= 0.5) viewport.scrollTop = t0 + dy;
   if (Math.abs(dx) >= 0.5) viewport.scrollLeft = l0 + dx;
   windowChunks();
@@ -852,9 +860,30 @@ function settleCurrent(cur0 = app.current, took = null) {
   const c = jumpPage || (visiblePage(cur0) ? cur0 : null) || (gone && visiblePage(took) ? took : null);
   if (c) app.current = c;
   else {
-    const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
+    const p = currentFromView();
     if (p) app.current = p;
   }
+}
+// the page a third of the way down among those in view; none in view (on both axes): the
+// current page stays while it is in the document
+const currentFromView = () => {
+  const vr = viewportRect();
+  return visibleNearY(vr.top + vr.height / 3, false) || (app.doc.pages.includes(app.current) ? app.current : pageNearY(vr.top + vr.height / 3));
+};
+// The page a third of the way down, among the pages in the viewport on both axes (the one
+// over that line, else the nearest to it; a tie to the earlier); none across: pageNearY.
+function visibleNearY(y, orNear = true) {
+  const u = app.doc && uiOf(app.doc);
+  if (!u?.chunks || !app.doc.pages.length) return null;
+  const g = layoutOf(u), pr = pagesEl.getBoundingClientRect(), vr = viewportRect();
+  let best = null, bestD = Infinity;
+  for (let k = Math.max(0, pageIndexIn(g, vr.top - pr.top)); k < g.pages.length && pr.top + g.tops[k] < vr.bottom; k++) {
+    const b = geoRect(g, k, pr);
+    if (!meets(b, vr)) continue;
+    const d = y < b.top ? b.top - y : y >= b.bottom ? y - b.bottom : 0;
+    if (d < bestD) (best = g.pages[k]), (bestD = d);
+  }
+  return best || (orNear ? pageNearY(y) : null);
 }
 let lastAnchor = null; // where the view was after the last scroll or layout change (a resize restores it)
 const noteAnchor = () => (lastAnchor = captureAnchor());
@@ -1308,35 +1337,47 @@ function viewFromPoint(x, y) {
   }
   return null;
 }
-// Smooth only for short hops: a smooth scroll across 900 pages would mount and
-// render every page on the way. `at`: a point on the page (units) to bring a third of
-// the way down the view (and across into view). Positions from the layout model.
-function scrollToPage(p, smooth = true, at = null) {
+// A jump, at once (no animated scroll: a layout change or another jump right after one
+// must not be undone by it). The page comes into view on both axes; `at`: a point on the
+// page (units) to bring a third of the way down the view (and across into view).
+// Positions from the layout model. `smooth` is accepted and ignored.
+let scrollGen = 0; // bumped by whoever sets the scroll position: a delayed correction runs only if nobody has since
+function scrollToPage(p, smooth = false, at = null) {
   const v = app.views.get(p);
   if (!v) return;
   const aim = () => {
-    const g = layoutOf(uiOf(app.doc)), i = g.index.get(p);
+    const g = layoutOf(uiOf(app.doc)), i = g.index.get(p), b = modelRect(v), vr = viewportRect();
     let top = g.tops[i] - 24, left = viewport.scrollLeft;
     if (at) {
-      const b = modelRect(v), c = unitsToClient(v, at.x, at.y, b), vr = viewportRect();
+      const c = unitsToClient(v, at.x, at.y, b);
       top = g.tops[i] + (c.y - b.top) - viewport.clientHeight / 3;
       const x = viewport.scrollLeft + (c.x - vr.left);
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+    } else {
+      // across: a page that fits and is cut is centred; a wider one that leaves part of the
+      // view empty shows its nearer edge
+      const x0 = viewport.scrollLeft + (b.left - vr.left);
+      if (b.width <= vr.width) {
+        if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
+      } else if (b.left > vr.left || b.right < vr.right) {
+        left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
+      }
     }
-    return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left };
+    return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left: Math.max(0, Math.min(left, viewport.scrollWidth - viewport.clientWidth)) };
   };
   const { top, left } = aim();
-  const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
-  viewport.scrollTo({ top, left, behavior: smooth && !far ? 'smooth' : 'instant' });
+  viewport.scrollTo({ top, left, behavior: 'instant' });
+  const gen = ++scrollGen;
   const landed = viewport.scrollTop; // (#viewport has no scroll anchoring: only a scroll moves it)
   windowChunks();
   app.current = p;
   // p stays current until the user scrolls (the last pages can't reach the
-  // top; layout may still settle); if the layout moved meanwhile, go again
+  // top; layout may still settle); if the layout moved meanwhile and nothing else has set
+  // the scroll position since, go again
   jumpPage = p;
   updateCurrentPage(true);
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (jumpPage !== p || !app.doc?.pages.includes(p) || smooth) return;
+    if (gen !== scrollGen || jumpPage !== p || !app.doc?.pages.includes(p)) return;
     // scrolled since (code right after the jump, like Find's reveal or a test's
     // scrollBy): that scroll stands (integ)
     if (Math.abs(viewport.scrollTop - landed) > 1) return;
@@ -1345,7 +1386,7 @@ function scrollToPage(p, smooth = true, at = null) {
   }));
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
-const userScrolls = () => (jumpPage = null);
+const userScrolls = () => ((jumpPage = null), ++scrollGen);
 viewport.addEventListener('pointerdown', userScrolls, true); // (scrollbar, pan, a click: which sets its own page)
 viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && userScrolls(), { passive: true });
 viewport.addEventListener('touchstart', userScrolls, { passive: true });
@@ -1358,12 +1399,19 @@ Object.defineProperty(app, 'current', {
   get: () => currentPage,
   set(p) {
     currentPage = p || null;
-    if (!holdCurrent) noteCurrent();
+    // (whatever route changed it, a click, a key, Go to Page, Find, a feature: a resize from
+    // now on keeps this page, even while the announcement waits for the edit queue; held
+    // changes refresh it when they're done, and scrolls refresh it too)
+    if (!holdCurrent) noteAnchor(), noteCurrent();
   },
 });
+let currentPending = false;
 function noteCurrent() {
   updatePageBox();
   if (currentPage === lastCurrent) return;
+  // while edits are queued, the news waits for the queue to be idle: an action and its Undo
+  // pressed together give one answer (app.current itself is already up to date)
+  if (editsQueued) return void (currentPending = true);
   if (currentPage && app.views.get(currentPage)?.paintedAt) {
     wantInfo(currentPage);
     if (!renderBusy) queueMicrotask(pumpIdle);
@@ -1378,11 +1426,11 @@ function noteCurrent() {
 function updateCurrentPage(force, keepOnScreen = false) {
   if (!app.doc) return;
   if (!force) {
-    if (jumpPage && app.doc.pages.includes(jumpPage)) app.current = jumpPage;
+    if (jumpPage && visiblePage(jumpPage)) app.current = jumpPage; // (a jump's page while it is in view, on both axes)
     else {
       jumpPage = null;
       if (!(keepOnScreen && visiblePage(app.current))) {
-        const r = viewportRect(), p = pageNearY(r.top + r.height / 3);
+        const p = currentFromView();
         if (p) app.current = p;
       }
     }
