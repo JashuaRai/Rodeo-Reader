@@ -146,11 +146,9 @@ export default async ({ launch }) => {
   await t.key('Escape');
   let o = await objs();
   assert(o.length === 1 && o[0].includes('SECOND') && !o[0].startsWith('SECOND') && o[0].replace('SECOND', '') === 'ABCDEFGHIJKLM', 'one box, the second click’s keys at its point inside it: ' + JSON.stringify(o));
-  // (two steps: the first box, then the second click's keys in it)
+  // (one box, one undo step: the second click added to the first one's edit)
   await t.key('Meta+z');
-  assert(JSON.stringify(await objs()) === '["ABCDEFGHIJKLM"]', 'one undo takes the second click’s keys back: ' + JSON.stringify(await objs()));
-  await t.key('Meta+z');
-  assert((await objs()).length === 0, 'two undos: nothing left');
+  assert((await objs()).length === 0, 'one undo: nothing left: ' + JSON.stringify(await objs()));
   await clickAt(t, 0, 100, 700);
   await t.win.keyboard.type('ABCDEFGHIJKLM');
   await clickAt(t, 0, 135, 696);

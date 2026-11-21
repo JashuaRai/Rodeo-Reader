@@ -15,9 +15,11 @@ export default async ({ launch }) => {
   assert(txt === 'BLACK REDY', 'editing the clicked text: ' + JSON.stringify(txt));
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n')));
   assert((await objs()).some((s) => s.endsWith('second lineX')), 'first edit committed: ' + JSON.stringify(await objs()));
-  // empty area: commit only, no new box
+  // empty area: the edit commits; the click opens a box for what is typed
+  // next, and with nothing typed no box is left behind
   await t.click(0, 400, 500);
-  assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'empty click closes the editor');
+  await t.key('Escape');
+  assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'Escape closes the empty box');
   assert((await objs()).length === 2, 'no new text box: ' + JSON.stringify(await objs()));
   // clicking an edited text object again reopens it in one click too
   await t.click(0, 80, 158);
