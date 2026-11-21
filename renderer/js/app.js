@@ -622,10 +622,18 @@ function viewFromPoint(x, y) {
   const e = document.elementFromPoint(x, y)?.closest?.('.page');
   return e?._view || null;
 }
-function scrollToPage(p, smooth = true) {
+// `at`: a point on the page (units) to bring a third of the way down the view
+function scrollToPage(p, smooth = true, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  viewport.scrollTo({ top: v.el.offsetTop - 24, behavior: smooth ? 'smooth' : 'auto' });
+  let top = v.el.offsetTop - 24, left = viewport.scrollLeft;
+  if (at) {
+    const c = unitsToClient(v, at.x, at.y), r = v.el.getBoundingClientRect();
+    top = v.el.offsetTop + c.y - r.top - viewport.clientHeight / 3;
+    const x = v.el.offsetLeft + c.x - r.left;
+    if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
+  }
+  viewport.scrollTo({ top, left, behavior: smooth ? 'smooth' : 'auto' });
   app.current = p;
   updateCurrentPage(true);
 }
@@ -3399,6 +3407,7 @@ const featureCtx = {
   refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
+  interactionBusy: (editorToo = true) => !!(app.drag || waitingDrag || dialogOpen() || (editorToo && editor.isOpen)), // a drag (live, or waiting for the edit queue), a dialog or (editorToo) the text editor owns the interaction
   redrawOverlays(page) {
     for (const v of app.views.values()) if (!page || v.page === page) v.drawOverlay();
   },
