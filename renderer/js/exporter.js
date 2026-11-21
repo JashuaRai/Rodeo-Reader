@@ -182,11 +182,14 @@ async function flatTextLayer(out, st, pg, page) {
     if (!n || !size) continue;
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
     const tm = (x, y) => [dx * size, dy * size, vx * size, vy * size, x, y].map(num).join(' ');
+    // (the next word of the same source line: next in the page's order, the
+    // same way up, on its baseline, after it, however wide the gap: word
+    // spacing, a justified line, words placed apart)
     if (prev) {
       const gx = sx - prev[0], gy = sy - prev[1], along = gx * dx + gy * dy, across = Math.abs(-gx * dy + gy * dx);
-      if (along > 0 && along < 1.5 * size && across < 0.1 * size) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(...prev)} Tm ${font.encode(' ').hex} Tj ET\n`;
+      if (along > 0 && across < 0.1 * size && prev[2] * dx + prev[3] * dy > 0.999) ops += `BT 3 Tr ${name} 1 Tf ${num((100 * along) / size)} Tz ${tm(prev[0], prev[1])} Tm ${font.encode(' ').hex} Tj ET\n`;
     }
-    prev = [ex, ey];
+    prev = [ex, ey, dx, dy];
     ops += `BT 3 Tr ${name} 1 Tf ${num((100 * Math.max(len, 0.01)) / (n * size))} Tz ${tm(sx, sy)} Tm ${hex} Tj ET\n`;
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
     words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
@@ -860,6 +863,8 @@ export async function editedArea(page, R, s, { base = null, objects = false } = 
   };
   const alpha = draw(makeCanvas(W, H));
   const area = { R, s, W, H, base, now: draw(withBase()), K: coverMask(alpha, W, H) };
+  // (which sides of the area are the page's own edges)
+  area.edges = { left: R.x <= 0, top: R.y <= 0, right: R.x + R.w >= page.width - 1e-6, bottom: R.y + R.h >= page.height - 1e-6 };
   // with objects: whether a glyph looks as before is a question about the
   // pixel edits alone (a Text-tool edit's patch counts, whatever its new text
   // paints over it), and what objects cover goes by their coverage alone
@@ -989,10 +994,15 @@ export function scanInk(area, r, q = null, owned = () => true, paper = null) {
   // however small the glyph; what is left is its own, maybe nothing)
   if (ink.length) {
     const c0 = typeof paper === 'function' ? null : paper;
+    const e = area.edges || {};
     const inky = (x, y) => {
-      if (x < 0 || x >= W || y < 0 || y >= H) return true;
+      if (x < 0) return !!e.left;
+      if (x >= W) return !!e.right;
+      if (y < 0) return !!e.top;
+      if (y >= H) return !!e.bottom;
+      // (darker than the paper: a rule is ink on it, never lighter)
       const i = (y * W + x) * 4, c = c0 || paper(x, y);
-      return Math.max(Math.abs(base[i] - c[0]), Math.abs(base[i + 1] - c[1]), Math.abs(base[i + 2] - c[2])) > 24;
+      return base[i] * 0.299 + base[i + 1] * 0.587 + base[i + 2] * 0.114 < c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114 - 24;
     };
     const E = Math.max(3, Math.round(0.5 * (y1 - y0)));
     const rows = new Set(), cols = new Set();
@@ -1229,8 +1239,11 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
   if (!ops.length) return out;
   // the region: every glyph looked at, at up to ~16 Mpx
   const all = ops.flatMap((o) => o.ink.filter((_, j) => o.look[j]));
-  const x0 = Math.max(0, Math.min(...all.map((g) => g.x0))), y0 = Math.max(0, Math.min(...all.map((g) => g.y0)));
-  const R = { x: x0, y: y0, w: Math.min(page.width, Math.max(...all.map((g) => g.x1))) - x0, h: Math.min(page.height, Math.max(...all.map((g) => g.y1))) - y0 };
+  // (with room around for telling a rule from a glyph: scanInk looks half a
+  // glyph's height past its box)
+  const m = 0.6 * Math.max(...ops.flatMap((o) => o.core.map((g) => g.y1 - g.y0)));
+  const x0 = Math.max(0, Math.min(...all.map((g) => g.x0)) - m), y0 = Math.max(0, Math.min(...all.map((g) => g.y0)) - m);
+  const R = { x: x0, y: y0, w: Math.min(page.width, Math.max(...all.map((g) => g.x1)) + m) - x0, h: Math.min(page.height, Math.max(...all.map((g) => g.y1)) + m) - y0 };
   if (R.w <= 0 || R.h <= 0) return out;
   const s = Math.min(Math.max(2, page.workScale), Math.sqrt(16e6 / (R.w * R.h)));
   // (on the page's pixel grid at that scale, as layers are: none is resampled)
@@ -1312,7 +1325,7 @@ export async function hiddenGlyphs(page, boxes, { objects = false } = {}) {
         const Mx = scanInk(area, me.r, me.q, nearestIs(me), ex || null);
         // (very little ink of its own, a rule taken out: undecided, it goes
         // as the nearest decided glyph of its word does)
-        if (!Mx.box && Mx.length < 12) return 'small';
+            if (!Mx.box && Mx.length < 12) return 'small';
         if (inkGone(area, Mx, GONE_OCR, null, { expected: ex })) return true;
         if (ex || !(o.paper.d >= 0.03)) return false;
         return looksLikePaper(area, Mx.inBox || Mx, o.paper);
@@ -2049,31 +2062,39 @@ function textLayer(page, o, toPdf, font, fontName, keep = null) {
   // the layout puts its first character to where its last one ends (without
   // the letter spacing after it): its place on the page, whatever the
   // glyphless font's own advances; a right-to-left run is written whole
-  lay.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
-    if (!r.text?.trim()) return;
-    const k = keep?.get(`${li}|${ri}`);
-    if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
-      if (!k || k.every(Boolean)) write(r.text, ln.x + r.x, r.w, ln.baseline, r.style.size);
-      return;
-    }
-    const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
-    let last = -1; // (where the last written word ended, as a character index)
-    for (let i = 0; i < r.text.length;) {
-      if (/\s/.test(r.text[i]) || (k && !k[i])) { i++; continue; }
-      let j = i;
-      while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
-      // (the space before it, over the gap, when the previous word ends just
-      // before that space: extractors see a real space between them)
-      if (last >= 0 && /^\s+$/.test(r.text.slice(last, i))) {
-        const s0 = at(last) - (r.style.spacing || 0), s1 = at(i);
-        write(' ', ln.x + r.x + s0, Math.max(0.01, s1 - s0), ln.baseline, r.style.size, true);
+  // (the space between two words of a line, over the gap, whenever only
+  // whitespace stands between them, in whichever runs: extractors see a
+  // real space, however wide the gap)
+  lay.lines.forEach((ln, li) => {
+    let prev = null, between = ''; // (where the last written word ended, and the text since)
+    const word = (text, x0, x1, size) => {
+      if (prev && /^\s+$/.test(between)) write(' ', prev, Math.max(0.01, x0 - prev), ln.baseline, size, true);
+      write(text, x0, Math.max(0.01, x1 - x0), ln.baseline, size);
+      (prev = x1), (between = '');
+    };
+    ln.runs.forEach((r, ri) => {
+      if (!r.text) return;
+      if (!r.text.trim()) return void (between += r.text);
+      const k = keep?.get(`${li}|${ri}`);
+      const X = ln.x + r.x, sp = r.style.spacing || 0;
+      if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
+        if (!k || k.every(Boolean)) word(r.text, X, X + r.w - sp, r.style.size);
+        else between += 'x'; // (not carried: no space across it)
+        return;
       }
-      const x0 = at(i), x1 = at(j) - (r.style.spacing || 0);
-      write(r.text.slice(i, j), ln.x + r.x + x0, Math.max(0.01, x1 - x0), ln.baseline, r.style.size);
-      last = j;
-      i = j;
-    }
-  }));
+      const at = (i) => (i <= 0 ? 0 : i >= r.text.length ? r.w : runWidth({ ...r, text: r.text.slice(0, i) }));
+      for (let i = 0; i < r.text.length;) {
+        if (/\s/.test(r.text[i]) || (k && !k[i])) {
+          between += r.text[i++];
+          continue;
+        }
+        let j = i;
+        while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
+        word(r.text.slice(i, j), X + at(i), X + at(j) - sp, r.style.size);
+        i = j;
+      }
+    });
+  });
   return ops;
 }
 
