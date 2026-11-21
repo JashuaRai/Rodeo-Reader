@@ -1194,6 +1194,7 @@ function scrollToPage(p, smooth = true, at = null) {
   const { top, left } = target();
   const far = Math.abs(top - viewport.scrollTop) > 3 * viewport.clientHeight;
   viewport.scrollTo({ top, left, behavior: smooth && !far ? 'smooth' : 'instant' });
+  const landed = viewport.scrollTop; // (#viewport has no scroll anchoring: only a scroll moves it)
   windowChunks();
   app.current = p;
   // p stays current until the user scrolls (the last pages can't reach the
@@ -1202,6 +1203,9 @@ function scrollToPage(p, smooth = true, at = null) {
   updateCurrentPage(true);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (jumpPage !== p || !app.doc?.pages.includes(p) || smooth) return;
+    // scrolled since (code right after the jump, like Find's reveal or a test's
+    // scrollBy): that scroll stands
+    if (Math.abs(viewport.scrollTop - landed) > 1) return;
     const t = target(), want = Math.max(0, Math.min(t.top, viewport.scrollHeight - viewport.clientHeight));
     if (Math.abs(viewport.scrollTop - want) > 1) viewport.scrollTo({ top: want, left: t.left, behavior: 'instant' });
   }));
