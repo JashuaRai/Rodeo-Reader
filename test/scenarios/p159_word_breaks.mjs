@@ -10,8 +10,12 @@
 // can't), across objects too, and a small overlap like a small gap (Dear
 // team, 0.45 pt over each other). The words go in reading order, whatever
 // order the objects were made in (now, then Pay left of it), and on a
-// flattened page a typed word after a printed one on its baseline goes on
-// its phrase, before the printed line below.
+// flattened page a typed word goes beside the nearest printed word on its
+// baseline: in its phrase before the printed line below, each in its own
+// blank of a printed line (Pay John before Friday please), with the right
+// column's line it starts, not the left's. On a vector page (typed text is
+// real text) a normal Save writes date, typed before Due left of it, as
+// Due date.
 // pdftotext (default, -raw, -layout), pdfminer, pdf.js and PDFKit; the 30°
 // line in Poppler's -raw order only (its other modes split angled text into
 // pieces, a real font's too).
@@ -37,11 +41,34 @@ export default async ({ launch, OUT }) => {
   p2.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
   p2.drawText('Printed', { x: 20, y: 465, font: sf, size: 14 });
   p2.drawText('Footnote', { x: 20, y: 445, font: sf, size: 14 });
-  const printedEnd = 20 + sf.widthOfTextAtSize('Printed', 14);
+  const printedEnd = 20 + sf.widthOfTextAtSize('Printed', 14), sw = (t) => sf.widthOfTextAtSize(t, 14);
+  // page 3: a printed line with blanks (Pay, before, please, 4 pt after
+  // where John and Friday are typed), a printed line below
+  const p3 = s.addPage([500, 500]);
+  p3.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  const blanks = [];
+  let pen = 35;
+  for (const [word, typed] of [['Pay', false], ['John', true], ['before', false], ['Friday', true], ['please', false]]) {
+    if (typed) blanks.push([word, pen]);
+    else p3.drawText(word, { x: pen, y: 425, font: sf, size: 14 });
+    pen += sw(word) + 4;
+  }
+  p3.drawText('Retain this receipt', { x: 35, y: 380, font: sf, size: 14 });
+  // page 4: two printed columns; Urgent typed 4 pt before the right
+  // column's response needed, on the left column's Left beta baseline
+  const p4 = s.addPage([500, 500]);
+  p4.drawImage(scan, { x: 0, y: 0, width: 500, height: 500 });
+  for (const [x, lines] of [[35, ['Left alpha', 'Left beta', 'Left gamma']], [250, ['Right alpha', 'response needed', 'Right gamma']]]) lines.forEach((t, i) => p4.drawText(t, { x, y: 435 - i * 19, font: sf, size: 14 }));
+  const urgent = 246 - sw('Urgent');
+  // page 5: a vector page (typed text real text, normal Save too): date
+  // typed first, then Due a space before it
+  const p5 = s.addPage([500, 500]);
+  p5.drawText('Vector page', { x: 35, y: 60, font: sf, size: 14 });
+  const dueX = 100 - sw(' ') - sw('Due');
   const src = TMP + 'p159_source.pdf';
   writeFileSync(src, await s.save());
   const t = await launch(src);
-  await t.eval(async (printedEnd) => {
+  await t.eval(async ([printedEnd, blanks, urgent, dueX]) => {
     const { familyStyle } = await import('./js/fonts.js');
     const { newTextObject } = await import('./js/textmodel.js');
     const { withBox, layoutText } = await import('./js/render.js');
@@ -77,11 +104,19 @@ export default async ({ launch, OUT }) => {
     pg.objects.push(pg.objects.splice(-2, 1)[0]);
     beside(300, 262, [['Dear', r]], -0.45, [['team', r]]);
     // page 2: typed total 1 pt after the printed Printed, on its baseline
-    const q = window.__ls.doc.pages[1];
-    const o = withBox({ ...newTextObject(printedEnd + 1, 20, r), lines: [{ dx: 0, runs: [{ text: 'total', style: r }] }] });
-    o.y += (q.height - 465) - layoutText(o).lines[0].baseline;
-    q.objects.push(withBox(o));
-  }, printedEnd);
+    // (a typed word at x on PDF baseline y of page n)
+    const put = (n, text, x, y) => {
+      const q = window.__ls.doc.pages[n];
+      const o = withBox({ ...newTextObject(x, 20, r), lines: [{ dx: 0, runs: [{ text, style: r }] }] });
+      o.y += (q.height - y) - layoutText(o).lines[0].baseline;
+      q.objects.push(withBox(o));
+    };
+    put(1, 'total', printedEnd + 1, 465);
+    for (const [word, x] of blanks) put(2, word, x, 425);
+    put(3, 'Urgent', urgent, 416);
+    put(4, 'date', 100, 300);
+    put(4, 'Due', dueX, 300);
+  }, [printedEnd, blanks, urgent, dueX]);
   await t.idle();
   // (mixed sizes and the angled line: not in Poppler's default and -layout
   // modes, which split text of other sizes into other blocks, a real font's
@@ -119,27 +154,31 @@ print(json.dumps(extract_text(sys.argv[1])))`, out).split('\n').map((l) => l.rep
         if (!ok) bad.push(`${name}, ${reader}: no "${p}"`);
       }
     }
-    // page 2 flattened: the printed and typed words one phrase, before the
-    // printed line below
-    if (fl) {
-      const page2 = {
-        'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', '2', '-l', '2', out, '-']).toString()),
+    // pages 2-4 flattened: a typed word with the printed words beside it,
+    // in their phrase (before the printed line below on page 2; each typed
+    // word in its own blank on page 3; on page 4 with the right column's
+    // line, not the left's); page 5, a vector page, in both outputs: date
+    // typed before Due reads Due date
+    for (const [n, phrase, lineOnly] of [[2, 'Printed total Footnote', 'Printed total'], [3, 'Pay John before Friday please', 'Pay John before Friday please'], [4, 'Urgent response needed', 'Urgent response needed'], [5, 'Due date', 'Due date']]) {
+      if (n < 5 && !fl) continue;
+      const page = {
+        'pdftotext -raw': flat(execFileSync('pdftotext', ['-raw', '-f', String(n), '-l', String(n), out, '-']).toString()),
         pdfminer: py(`import sys,json
 from pdfminer.high_level import extract_text
-print(json.dumps(extract_text(sys.argv[1],page_numbers=[1])))`, out).split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()),
-        'pdf.js': flat(await t.eval(async (b64) => {
+print(json.dumps(extract_text(sys.argv[1],page_numbers=[int(sys.argv[2])-1])))`, out, String(n)).split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()),
+        'pdf.js': flat(await t.eval(async ([b64, n]) => {
           const { openPdf } = await import('./js/pdfengine.js');
           const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-          const items = (await (await pdf.getPage(2)).getTextContent()).items;
+          const items = (await (await pdf.getPage(n)).getTextContent()).items;
           await pdf.loadingTask.destroy();
           return items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('');
-        }, readFileSync(out).toString('base64'))),
-        PDFKit: flat(pdfkitCheck(out).pages[1].text),
+        }, [readFileSync(out).toString('base64'), n])),
+        PDFKit: flat(pdfkitCheck(out).pages[n - 1].text),
       };
-      console.log('page 2', JSON.stringify(page2));
-      for (const [reader, text] of Object.entries(page2)) {
-        const ok = Array.isArray(text) ? text.includes('Printed total') : text.includes('Printed total Footnote');
-        if (!ok) bad.push(`flat page 2, ${reader}: not "Printed total" then "Footnote"`);
+      console.log(name, 'page', n, JSON.stringify(page));
+      for (const [reader, text] of Object.entries(page)) {
+        const ok = Array.isArray(text) ? text.includes(lineOnly) : text.includes(phrase);
+        if (!ok) bad.push(`${name} page ${n}, ${reader}: not "${Array.isArray(text) ? lineOnly : phrase}"`);
       }
     }
   }
