@@ -156,6 +156,15 @@ function createWindow(paths = []) {
       askIdle(win);
       return;
     }
+    // a quit closes no window, and asks none, while another window is still busy: this one
+    // waits with it (deferred, not asked) and stays open if the quit is cancelled; the quit
+    // goes on once the busy window is done (idle-for-close)
+    if (quitPass && !cancelledQuits.has(quitPass) && [...windows].some((w) => w.lasso.busy)) {
+      e.preventDefault();
+      win.lasso.deferred = quitPass;
+      return;
+    }
+    win.lasso.deferred = null;
     if (!win.lasso.dirty) return;
     e.preventDefault();
     // a quit reaching a window that is already saving to close: no second prompt, quit once that save closes it

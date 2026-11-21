@@ -98,7 +98,7 @@ const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(i
 // resolution, unless vector ink covers more than a tenth of it (a vector form
 // over a background image).
 // tests: `info` set to a promise holds every analysis until it settles
-export const testGates = { info: null };
+export const testGates = { info: null, work: null }; // tests: hold an analysis / a work render (work: a function returning a promise)
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (testGates.info) await testGates.info;
@@ -1048,6 +1048,7 @@ export async function areaRegion(page, r, scale, { objects = false } = {}) {
 // A region (work pixels) of the page composite at the page's work scale.
 export async function workRegion(page, r, { objects = false } = {}) {
   const s = page.workScale;
+  if (testGates.work) await testGates.work();
   const base = await renderPristine(page, s);
   const c = makeCanvas(r.w, r.h);
   const ctx = ctxOf(c);

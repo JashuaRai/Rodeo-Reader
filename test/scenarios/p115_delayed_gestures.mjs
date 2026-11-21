@@ -5,7 +5,8 @@
 //   button over the same thing on the same tab and tool; released, tab or tool
 //   changed: dropped;
 // - a click that needs it (the wand) runs when it arrives, for its own gesture:
-//   a newer pointer-down (a Move drag), a dialog or a tool round trip drops it;
+//   a newer pointer-down (a Move drag), a dialog or a tool round trip drops it, also
+//   while the wand waits for its render after the analysis;
 // - a text click keeps what is typed while it waits.
 // Also: handles that stick out of the page (the rotation handle of an object at
 // the top edge) still work.
@@ -181,6 +182,41 @@ export default async ({ launch }) => {
     assert(!r8 && !r8b, `waiting wand click survived a ${how}`);
   }
   await t.tool('move');
+
+  // 9. the analysis arrives, the wand click waits for its render, a Move drag starts on the
+  //    object, then the render arrives: the wand result is dropped (no selection, during the
+  //    drag or after), and the drag lands where it was released
+  await setup();
+  await t.tool('wand');
+  await t.eval(async () => {
+    const r = await import('./js/render.js');
+    let open;
+    const gate = new Promise((res) => (open = res));
+    window.__workWaiting = false;
+    r.testGates.work = () => ((window.__workWaiting = true), gate);
+    window.__openWork = () => { r.testGates.work = null; open(); };
+  });
+  const w9 = await t.pt(0, 570, 770); // (clear of case 7's text object)
+  await t.win.mouse.click(w9.x, w9.y);
+  await t.eval(() => window.__openGate());
+  await t.win.waitForFunction(() => window.__workWaiting, null, { timeout: 10000 });
+  await t.tool('move');
+  const xs0 = await t.eval(() => window.__ls.doc.pages[0].objects.map((o) => o.x));
+  c = await objPt();
+  await t.win.mouse.move(c.x, c.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(c.x + 30, c.y, { steps: 3 });
+  await t.eval(() => window.__openWork());
+  await t.win.waitForTimeout(300);
+  const r9a = await t.eval(() => ({ sel: !!window.__ls.sel, drag: !!window.__ls.drag }));
+  await t.win.mouse.move(c.x + 50, c.y, { steps: 3 });
+  await t.win.mouse.up();
+  await t.idle();
+  // (the object on top under the pointer moved by the drag: case 7's text box covers the image)
+  const r9 = await t.eval((xs0) => { const a = window.__ls; return { sel: !!a.sel, dx: a.doc.pages[0].objects.map((o, i) => o.x - xs0[i]), zoom: a.zoom }; }, xs0);
+  assert(r9a.drag && !r9a.sel && !r9.sel && r9.dx.filter((d) => Math.abs(d - 50 / r9.zoom) < 2).length === 1 && r9.dx.filter((d) => d).length === 1, 'a late wand render during a newer Move drag: ' + JSON.stringify({ r9a, r9 }));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
 
   // 5. the rotation handle of an object at the top edge (outside the page box) rotates it
   await t.eval(() => window.__ls.setTool('move'));

@@ -333,6 +333,16 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   and don't read a far page's position from its box. In a group the browser still
   skips (`content-visibility: auto`), a page box can report a stale position right
   after its group comes in; `offsetTop` is relative to the group.
+- Every group and spacer has an explicit height from the layout model (`sizeChunks`), so a
+  group the browser skips can't keep the height it was last laid out at (p119 checks the
+  model's page under a point against `elementFromPoint` after zooms and jumps).
+- After any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a
+  window or sidebar resize), `relayout` keeps the viewport on a page that was visible
+  before it, at the same relative offset (the current page if it was visible, else the
+  top visible page; a deleted one gives way to the next page left), then works the current
+  page out from what is visible. A jump's page (Go to Page, the page box, the navigation
+  keys) stays current only while it is in the viewport. `page-current` is announced once,
+  with the final answer (p122).
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
   analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after
@@ -381,6 +391,8 @@ whether anyone holds it.
 - The thumbnails tab is also the page organizer: click selects, Shift-click a range,
   Cmd-click toggles; dragging moves the selection; the context menu and the Page
   menu act on `app.pageSelection()`.
+- Extract to New Tab has no Undo step, by design: the original is unchanged and the new
+  tab is the result; closing that tab takes it back.
 
 ## Pages
 
@@ -424,9 +436,9 @@ Every path that changes the active tab, the tab or page list, or a history:
 | closing a window, quitting | main waits while the renderer reports `busy` (an edit queued or running), then decides with the state it leaves | at the decision, after the edits | "a window close while an edit runs waits", s29_quit_save |
 | a tab added or replaced (`loadDocument`, New Tab) or removed (`closeTab`) | in the queue | at its turn | "a document that finished loading during a stroke", "a waiting drag whose document closed", s10_tabs |
 | page delete, insert blank, move, rotate (`pageOp`) | in the queue, owned by the page | the current page at the command | "on a page that a queued Delete Page removed", "queued edits for a removed page are skipped", s24_page_queue |
-| thumbnail drag reorder (`movePagesTo`), sidebar actions on a page selection (`pagesOp`: rotate, delete) | in the queue, owned by the tab they were asked in (taken before any wait for a loading text click) | the pages at the drop / the selection at the command | s24_page_queue, p113_organize |
-| Insert Pages from File | in the queue, owned by the tab it was asked in; the files are read into a staging list and the pages and their sources go in together in one undo step (a failed or skipped insert destroys the staged readers) | the target page at the command (the right-clicked selection, else the current page) | s8_misc, p113_organize |
-| Extract to New Tab | built and added in the queue, owned by the tab it was asked in; comes forward like an opened file (`untilFree`, `activate(t, isFree)`) | the selection at the command | p113_organize ("a dialog opens while it waits") |
+| thumbnail drag reorder (`movePagesTo`), sidebar actions on a page selection (`pagesOp`: rotate, delete) | their queue slot taken at the action (`pageSlot`; only a text click still loading goes first), owned by the tab they were asked in | the pages at the drop / the selection at the command | s24_page_queue, p113_organize, p121 ("then Undo in the same task") |
+| Insert Pages from File | its queue slot taken when the file picker returns, the files loading inside it (the document is busy: Close and Quit wait, a later Undo or Delete Page queues behind); read into a staging list, the pages and their sources go in together in one undo step (a failed or skipped insert destroys the staged readers) | the target page at the command (the right-clicked selection, else the current page); if an edit ahead of it removed that page, after the nearest page before it that is left, and the toast says so | s8_misc, p113_organize, p121_page_action_slots |
+| Extract to New Tab | its queue slot taken at the command; built and added there, owned by the tab it was asked in; comes forward like an opened file (`untilFree`, `activate(t, isFree)`) | the selection at the command | p113_organize ("a dialog opens while it waits") |
 | undo, redo | in the queue | at its turn (the history itself) | "undo", "redo" checks |
 | a cancelled drag's restore | in the queue (no owner; it checks its own tab) | the drag's snapshot | "after the cancel" loop |
 | lift, erase, remove brush | in the queue, owned by their page | the selection / stroke at the user's action | opCheck block, "two fast strokes both landed" |
@@ -452,14 +464,18 @@ Closing and quitting:
 - The renderer reports `busy` (with a sequence number) while its edit queue or its
   tab-request chain has work. A window close or quit that arrives while busy is deferred.
   It belongs to the quit attempt that asked for it, or is a plain close. Main asks the
-  renderer to report when it is done, with a numbered question.
+  renderer to report when it is done, with a numbered question. While any window is busy,
+  a quit closes and asks no window: the others (clean or edited) wait with it and stay
+  open if the quit is cancelled. The quit goes on once no window is busy.
 - The renderer answers only when the edit queue and the tab-request chain are both
   empty, checked again a macrotask later (finishing one item can queue another), with the
   edited state they leave. Main ignores an answer to an older question, and asks again if
   busy was reported after the answer.
 - While it waits the window shows "Finishing edits… (Esc to cancel)". That is the whole
   wait: there is no timeout and no way to close with an edit still running. Escape
-  cancels the close or quit and keeps everything open.
+  cancels the close or quit and keeps everything open. The busy indicator shows the
+  newest task still running, so when the wait ends the task under it (a text read) shows
+  again.
 - Cancelling a quit attempt anywhere (a prompt's Cancel, a failed Save, Escape while
   waiting) ends it completely: nothing of it stays in progress, so a later plain Close
   only closes that window. Every close it deferred is dropped, and main tells those

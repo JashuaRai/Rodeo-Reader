@@ -83,11 +83,11 @@ input, select, textarea { font: inherit; }
    shadows in, overflow-clip-margin what sticks out of a page (the rotation handle
    sits 30 px above an object). A wider padding instead breaks End in the text
    editor (s41). The negative margin takes the padding back out of the layout. */
-.page-chunk { display: flex; flex-direction: column; align-items: center; gap: 28px; min-width: min-content; content-visibility: auto; padding: 16px; margin: -16px; overflow-clip-margin: 40px; }
+.page-chunk { display: flex; flex-direction: column; align-items: center; gap: 28px; min-width: min-content; content-visibility: auto; padding: 16px; margin: -16px; overflow-clip-margin: 40px; box-sizing: content-box; }
 /* stand-ins for groups out of the DOM (app.js windowChunks): the same box model */
 .page-chunk-spacer { flex: none; padding: 16px; margin: -16px; box-sizing: content-box; }
 .thumb-chunk-spacer { display: block; padding: 4px 0; margin: -4px 0; box-sizing: content-box; }
-.thumb-chunk { content-visibility: auto; padding: 4px 0; margin: -4px 0; }
+.thumb-chunk { content-visibility: auto; padding: 4px 0; margin: -4px 0; box-sizing: content-box; }
 .thumb { margin: 0 auto 12px; width: 96px; text-align: center; color: var(--muted); font-size: 11px; }
 .thumb canvas { width: 96px; display: block; background: #fff; border-radius: 2px; box-shadow: 0 1px 3px rgba(0,0,0,.5); outline: 2px solid transparent; outline-offset: 2px; }
 .thumb.current canvas { outline-color: var(--accent); }

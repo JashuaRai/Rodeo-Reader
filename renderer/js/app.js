@@ -58,17 +58,25 @@ app.editor = editor;
 
 // ---------- small UI helpers ----------
 let busyCount = 0;
+// tasks can overlap (a close waiting behind a text read): the indicator shows the newest one
+// still running, and when that ends, the one under it again
+const busyShown = [];
+const showBusy = () => {
+  const top = busyShown[busyShown.length - 1];
+  if (top) $('#busy-text').textContent = top.text;
+  $('#busy').hidden = !top;
+};
 async function busy(text, fn) {
   busyCount++;
-  const timer = setTimeout(() => {
-    $('#busy-text').textContent = text;
-    $('#busy').hidden = false;
-  }, 150);
+  const entry = { text };
+  const timer = setTimeout(() => (busyShown.push(entry), showBusy()), 150);
   try {
     return await fn();
   } finally {
     clearTimeout(timer);
-    if (--busyCount === 0) $('#busy').hidden = true;
+    busyCount--;
+    if (busyShown.includes(entry)) busyShown.splice(busyShown.indexOf(entry), 1);
+    showBusy();
   }
 }
 let toastTimer;
@@ -628,8 +636,9 @@ function buildViews() {
 // Boxes in groups of 8 with content-visibility: auto, so Chrome skips the
 // groups that are off screen. Without that, every pointer event after any DOM
 // change walks all 1000 page and thumbnail boxes (0.3 ms per event at 600 pages).
-// A skipped group is as big as its contain-intrinsic-size, which is set to its
-// exact size here (in the gap and padding geometry of styles.css).
+// Every group, spacer or not, gets its exact height here (in the gap and padding geometry
+// of styles.css) as an explicit height: a skipped group otherwise keeps the size Chrome
+// last laid it out at (a zoom that skips it on the way left it at the old zoom's height).
 const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margins
 // Groups far from what is on screen are not in the DOM at all: a spacer of the
 // same size stands in (windowChunks). Even skipped, 1000 page and thumbnail
@@ -646,6 +655,7 @@ function sizeChunks() {
     c._w = w;
     c._h = h;
     c.style.containIntrinsicSize = `${w}px ${h}px`;
+    c.style.height = h + 'px';
     Object.assign(c._spacer.style, { width: w + 'px', height: h + 'px' });
   }
   for (const c of u.tchunks) {
@@ -653,8 +663,10 @@ function sizeChunks() {
     for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
     c._h = h;
     c.style.containIntrinsicSize = `auto ${h}px`;
+    c.style.height = h + 'px';
     c._spacer.style.height = h + 'px';
   }
+  layoutOf(u); // (the geometry as laid out now: a later layout change anchors on it)
   windowChunks();
 }
 const CHUNK = 8; // boxes per group (the groups near the screen are all that is in the DOM)
@@ -727,16 +739,74 @@ function windowChunks() {
 // so positions, hit tests and anchors all come from here, never from a box.
 function layoutOf(u) {
   if (u.geo) return u.geo;
-  const pages = app.doc.pages, tops = new Float64Array(pages.length), index = new Map();
+  const pages = app.doc.pages, tops = new Float64Array(pages.length), hs = new Float64Array(pages.length), index = new Map();
   let y = PAGES_PAD, maxW = 0;
   pages.forEach((p, i) => {
     const v = u.views.get(p);
     index.set(p, i);
     tops[i] = y;
+    hs[i] = v.bh;
     y += v.bh + PAGE_GAP;
     maxW = Math.max(maxW, v.bw);
   });
-  return (u.geo = { tops, index, maxW });
+  return (u.geo = { pages, tops, hs, index, maxW });
+}
+// ---------- layout changes ----------
+// Any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a window or
+// sidebar resize) keeps the viewport on a page that was visible before it, at the same
+// relative offset within it (the current page if it was visible, else the top visible
+// page; one that is gone gives way to the next page left, else the one before), then the
+// current page is worked out from what is visible: a jump's page stays current only while
+// it is still in the viewport. page-current is announced once, with the final answer.
+function viewAnchor() {
+  const u = app.doc && uiOf(app.doc), g = u?.geo; // (the geometry as it was laid out before the change)
+  if (!g?.pages.length) return null;
+  const st = viewport.scrollTop, h = viewport.clientHeight;
+  const vis = (i) => i != null && i >= 0 && g.tops[i] < st + h && g.tops[i] + g.hs[i] > st;
+  let i = g.index.get(app.current);
+  if (!vis(i)) {
+    i = Math.max(0, pageIndexIn(g, st));
+    if (!vis(i) && vis(i + 1)) i++;
+  }
+  return { g, i, frac: (st - g.tops[i]) / (g.hs[i] || 1) };
+}
+function restoreAnchor(a) {
+  if (!a || !app.doc) return;
+  const live = new Set(app.doc.pages);
+  let k = a.i;
+  while (k < a.g.pages.length && !live.has(a.g.pages[k])) k++;
+  if (k >= a.g.pages.length) for (k = a.i; k >= 0 && !live.has(a.g.pages[k]); k--);
+  if (k < 0) return;
+  const g = layoutOf(uiOf(app.doc)), i = g.index.get(a.g.pages[k]);
+  // a page that took a gone page's place starts where that page started
+  const top = g.tops[i] + (k === a.i ? a.frac * g.hs[i] : Math.min(0, a.frac * g.hs[i]));
+  if (Math.abs(viewport.scrollTop - top) >= 1) {
+    viewport.scrollTop = top;
+    scrollKeeps = true; // (its scroll event keeps the answer below)
+  }
+  windowChunks();
+}
+function settleCurrent() {
+  if (!app.doc) return;
+  if (jumpPage && !(app.doc.pages.includes(jumpPage) && inViewport(app.views.get(jumpPage)))) jumpPage = null;
+  updateCurrentPage(false, true);
+}
+function relayout(fn) {
+  const a = viewAnchor();
+  holdCurrent++;
+  try {
+    fn();
+    restoreAnchor(a);
+  } finally {
+    holdCurrent--;
+  }
+  settleCurrent();
+}
+// does any of the page show in the viewport (by the layout model)?
+function inViewport(v) {
+  if (!v) return false;
+  const b = modelRect(v), r = viewport.getBoundingClientRect();
+  return b.bottom > r.top && b.top < r.bottom;
 }
 // A page view's box in client coordinates. A view on screen (shown, mounted,
 // its group in the DOM and laid out) answers from its own box, to the layout
@@ -756,6 +826,7 @@ function modelRect(v) {
 }
 app.pageRect = (i) => pageRect(app.views.get(app.doc.pages[i])); // tests
 app.pageRectModel = (i) => modelRect(app.views.get(app.doc.pages[i])); // tests: the layout model alone
+app.pageAtPoint = (x, y) => { const v = viewFromPoint(x, y); return v ? app.doc.pages.indexOf(v.page) : -1; }; // tests: the model's page under a point
 const pageTop = (v) => pageRect(v).top;
 // does any of the page show in the viewport?
 function onScreen(v) {
@@ -764,7 +835,9 @@ function onScreen(v) {
 }
 // index of the last page whose top is at or above content y `ys` (-1: above all)
 function pageIndexAt(ys) {
-  const { tops } = layoutOf(uiOf(app.doc));
+  return pageIndexIn(layoutOf(uiOf(app.doc)), ys);
+}
+function pageIndexIn({ tops }, ys) {
   let lo = 0, hi = tops.length - 1, k = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -838,13 +911,15 @@ function refresh(page) {
 // After an edit that may touch any page (undo, page operations): views follow
 // doc.pages, boxes follow rotations, and the views on screen recompose.
 function refreshAll() {
-  buildViews();
-  let resized = false;
-  for (const v of app.views.values()) resized = v.layout() || resized;
-  if (resized) {
-    for (const p of app.doc.pages) sizeThumb(thumbOf(p));
-    sizeChunks();
-  }
+  relayout(() => {
+    buildViews();
+    let resized = false;
+    for (const v of app.views.values()) resized = v.layout() || resized;
+    if (resized) {
+      for (const p of app.doc.pages) sizeThumb(thumbOf(p));
+      sizeChunks();
+    }
+  });
   for (const v of shown) {
     v.compose();
     v.syncObjects();
@@ -1117,6 +1192,8 @@ function setZoom(z, anchor, now = false) {
     viewport.scrollTop += p.y - pin.ay;
   }
   windowChunks();
+  if (pin) scrollKeeps = true;
+  if (!holdCurrent) settleCurrent(); // (a tab switch works its current page out once its scroll is back)
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1146,8 +1223,9 @@ function fitZoom() {
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
 function zoomFit() {
+  const page = app.current; // (the page fitted: the zoom works the current page out again)
   setZoom(fitZoom(), null, true);
-  if (app.current) scrollToPage(app.current, false);
+  if (page && app.doc.pages.includes(page)) scrollToPage(page, false);
 }
 // The page view under a client point (inside the viewport's client area), by
 // the layout model: right after a jump the page there may not be shown yet,
@@ -1256,13 +1334,17 @@ function updateCurrentPage(force, keepOnScreen = false) {
       }
     }
   }
-  noteCurrent();
+  if (!holdCurrent) noteCurrent(); // (a holder announces once, when done)
 }
+let scrollKeeps = false; // the next scroll event is a layout change's own: it keeps a current page still in view
 viewport.addEventListener('scroll', () => {
   windowSoon();
   refreshPins();
-  updateCurrentPage();
+  updateCurrentPage(false, scrollKeeps);
+  scrollKeeps = false;
 });
+// a window or sidebar resize: the current page from what is visible now
+new ResizeObserver(() => app.doc && settleCurrent()).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -1687,8 +1769,9 @@ async function closeTabNow(t) {
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   const inUse = new Set(tabs.flatMap((x) => x.doc?.sources.map((s) => s.pdf) || []));
-  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.(), dropEditDoc(src.pdf);
-  if (t.doc) forgetDoc(t.doc, t.history);
+  const destroyed = new Set();
+  for (const src of t.doc?.sources || []) if (!inUse.has(src.pdf)) src.pdf?.loadingTask?.destroy?.(), dropEditDoc(src.pdf), destroyed.add(src.pdf);
+  if (t.doc) forgetDoc(t.doc, t.history, destroyed);
   return true;
 }
 function cycleTab(step) {
@@ -1701,11 +1784,12 @@ function cycleTab(step) {
 
 // A closed document leaves nothing behind that keeps its pages (and through
 // them its source bytes) alive: caches and queues that hold pages, page holds.
-function forgetDoc(doc, history) {
+function forgetDoc(doc, history, destroyed) {
   const pages = new Set(doc.pages);
   for (const st of [history?.undoStack || [], history?.redoStack || []]) for (const sn of st) for (const p of sn.pages || []) pages.add(p);
   forgetPages(pages);
-  forgetPageHolds([...pages].map((p) => p.pdfPage).filter(Boolean));
+  // proxy holds only of readers destroyed now: a proxy another tab shares keeps that tab's holds
+  forgetPageHolds([...pages].filter((p) => destroyed.has(p.source?.pdf)).map((p) => p.pdfPage).filter(Boolean));
   for (const p of pages) infoWant.delete(p);
   for (const t of [...thumbWant]) if (pages.has(t.page)) thumbWant.delete(t);
   for (const v of [...renderWant]) if (pages.has(v.page)) renderWant.delete(v);
@@ -1885,12 +1969,14 @@ async function analyzedFor(page) {
 // page, tool, no newer gesture); dropped otherwise. Nothing recorded, nothing replayed.
 function whenAnalyzed(page, fn) {
   if (page._infoDone) return fn();
-  const ctx = { gen: gestureGen, tab: activeTab, doc: app.doc, tool: app.tool };
+  const ctx = gestureNow();
   rasterInfo(page).then(wake, wake);
-  when(() => page._infoDone || ctx.gen !== gestureGen, () => {
-    if (ctx.gen === gestureGen && activeTab === ctx.tab && app.doc === ctx.doc && app.tool === ctx.tool && app.doc?.pages.includes(page)) guard(fn)();
-  });
+  when(() => page._infoDone || ctx.gen !== gestureGen, () => gestureLive(ctx, page) && guard(fn)());
 }
+// the gesture a click belongs to, and whether it is still the latest one, on the same
+// tab, document and tool, its page still there
+const gestureNow = () => ({ gen: gestureGen, tab: activeTab, doc: app.doc, tool: app.tool });
+const gestureLive = (ctx, page) => ctx.gen === gestureGen && activeTab === ctx.tab && app.doc === ctx.doc && app.tool === ctx.tool && !!app.doc?.pages.includes(page);
 // what a pointer-down is on: an object's handle `handle` (handles can stick out
 // of the page: they belong to its page), else the page under the pointer
 function downHit(e, handle) {
@@ -2400,12 +2486,12 @@ function applySelection(page, m, mode) {
 app.applySelection = applySelection;
 
 async function wandClick(page, u, mode) {
-  const ws = page.workScale;
+  const ws = page.workScale, ctx = gestureNow(), { wandTol, wandContig } = app.opts;
   const { W, H } = pageWork(page);
   const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { objects: true });
-  if (!app.doc?.pages.includes(page)) return; // the page left (or the tab changed) meanwhile
+  if (!gestureLive(ctx, page)) return; // a newer gesture, another tab or tool, or the page left meanwhile
   const img = ctxOf(comp).getImageData(0, 0, W, H);
-  const m = wandMask(img, u.x * ws, u.y * ws, app.opts.wandTol, app.opts.wandContig);
+  const m = wandMask(img, u.x * ws, u.y * ws, wandTol, wandContig);
   applySelection(page, m, mode);
 }
 
@@ -3562,57 +3648,49 @@ const textSettled = async () => {
   await settlePendingText(app.doc);
   while (textLoad) await textLoad.catch(() => {});
 };
-// The owner (tab, document) is the one the user acted in, taken before the wait.
-const pageOp = (fn) => async (page, ...a) => {
-  const owner = here(page);
-  await textSettled();
-  return mutate(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), owner);
-};
+// A page action takes its queue slot at the user's action (owner: the tab and document it
+// was asked in), so the document is busy from then on (Close and Quit wait for it) and a
+// later Undo or page edit queues behind it. Only a text click still loading goes first: it
+// was the earlier action, and its open needs a slot of its own.
+const pageSlot = (fn, owner) => (textLoad ? textSettled().then(() => mutate(fn, owner)) : mutate(fn, owner));
+const pageOp = (fn) => (page, ...a) => pageSlot(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), here(page));
 // the same for a list of pages: the ones still in the document, in document order
-const pagesOp = (fn) => async (pages, ...a) => {
-  const owner = here();
-  await textSettled();
-  return mutate(() => {
+const pagesOp = (fn) => (pages, ...a) =>
+  pageSlot(() => {
     finishEdit();
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
     return live.length && fn(live, ...a);
-  }, owner);
-};
+  }, here());
 const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
-  for (const page of pages) {
-    page.userRotation = (page.userRotation + deg) % 360;
-    app.views.get(page)?.layout();
-    scheduleThumb(page);
-  }
-  sizeChunks();
+  relayout(() => {
+    for (const page of pages) {
+      page.userRotation = (page.userRotation + deg) % 360;
+      app.views.get(page)?.layout();
+      sizeThumb(thumbOf(page));
+      scheduleThumb(page);
+    }
+    sizeChunks();
+  });
 });
 const rotatePage = (page, deg) => rotatePages([page], deg);
-// The page that becomes current is the first one left after the old current
-// page (else the last before it), and it takes that page's place on screen, so
-// the viewport stays where the user was; page-current is announced once.
+// A deleted current page gives way to the first page left after it (else the last before
+// it), which takes its place on screen (refreshAll: layout changes keep the viewport on
+// the page that was visible); page-current is announced once.
 const deletePages = pagesOp((pages) => {
   if (pages.length >= app.doc.pages.length) return toast(pages.length > 1 ? "Can't delete every page." : "Can't delete the only page.");
   app.history.push();
   const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
-  let keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
-  const ref = app.views.get(gone.has(app.current) ? app.current : keep);
-  const top0 = ref && modelRect(ref).top; // (the model: right after the rebuild a box can be stale)
+  const keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
   holdCurrent++;
   try {
     app.doc.pages = old.filter((p) => !gone.has(p));
-    app.current = keep;
     if (gone.has(app.sel?.page)) app.sel = null;
     if (gone.has(app.selObj?.page)) app.selObj = null;
-    refreshAll();
-    const kv = app.views.get(keep);
-    if (top0 != null && kv) {
-      viewport.scrollTop += modelRect(kv).top - top0;
-      windowChunks();
-      jumpPage = keep; // current until the user scrolls
-    }
+    refreshAll(); // (anchored on the old current page: `keep` takes its place)
+    if (gone.has(old[ci])) app.current = keep;
   } finally {
     holdCurrent--;
   }
@@ -3629,10 +3707,8 @@ const movePage = pageOp((page, dir) => {
   refreshAll();
 });
 // move `pages` (in document order) in front of `before` (null: to the end)
-const movePagesTo = async (pages, before) => {
-  const owner = here();
-  await textSettled();
-  return mutate(() => {
+const movePagesTo = (pages, before) =>
+  pageSlot(() => {
     finishEdit();
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
@@ -3644,8 +3720,7 @@ const movePagesTo = async (pages, before) => {
     app.history.push();
     app.doc.pages = next;
     refreshAll();
-  }, owner);
-};
+  }, here());
 app.movePagesTo = movePagesTo;
 const insertBlank = pageOp((ref) => {
   app.history.push();
@@ -3680,9 +3755,7 @@ function copyPage(p) {
 // It is built and added in the edit queue, for the tab it was asked in, and comes
 // forward like an opened file: when no drag is live and no dialog is open.
 async function extractPages(pages) {
-  const owner = here();
-  await textSettled();
-  const t = await mutate(() => {
+  const t = await pageSlot(() => {
     finishEdit();
     const doc = app.doc;
     const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
@@ -3695,13 +3768,15 @@ async function extractPages(pages) {
     const keys = new Set(nd.pages.map((p) => p.source.key).filter(Boolean));
     nd.sources = doc.sources.filter((s) => keys.has(s.key));
     const history = new History(nd, onHistory);
-    history.beforePush = () => editor.isOpen && commitText();
+    history.beforePush = () => editor.isOpen && app.doc === nd && commitText(); // (as loadDocument: only this document's editor)
     // savedTop -1: never saved, so closing it asks first
     const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
+    // added here, in the slot, not in a later tab request: a close of the original asked
+    // for meanwhile then sees this tab share its reader and keeps it
     tabs.push(t);
     renderTabs();
     return t;
-  }, owner);
+  }, here());
   if (!t) return;
   await untilFree();
   await tabRequest(async () => {
@@ -3714,41 +3789,46 @@ async function extractPages(pages) {
   emit('doc-open', t.doc);
   toast(`Extracted ${t.doc.pages.length} page${t.doc.pages.length > 1 ? 's' : ''} to a new tab.`);
 }
-// All chosen files are read first, then inserted in one edit (one undo step).
+// All chosen files are read first, then inserted in one edit (one undo step). The edit's
+// slot is taken when the file picker returns and the files load inside it.
 async function addPagesFromFileNow(after = app.current) {
-  const owner = here();
-  if (!owner.doc) return;
+  if (!app.doc) return;
   const paths = await host.openDialog({ multi: true });
   if (!paths.length) return;
-  await textSettled();
   // read into a staging list: the document gets the pages and their sources
   // together, or (a file failed, the edit was skipped) neither, and the staged
   // readers are destroyed
-  const doc = owner.doc, added = [], staged = [];
+  const doc = app.doc, order = doc.pages.slice(), added = [], staged = [];
   const drop = () => staged.forEach((src) => src.pdf?.loadingTask?.destroy?.());
-  try {
-    for (const path of paths) {
-      const f = await busy('Adding pages…', () => host.loadFile(path));
-      added.push(...(await pagesFromFile(f, doc, staged)));
+  const done = await pageSlot(async () => {
+    try {
+      for (const path of paths) {
+        const f = await busy('Adding pages…', () => host.loadFile(path));
+        if (app.insertDelay) await busy('Adding pages…', () => new Promise((r) => setTimeout(r, app.insertDelay))); // tests: a slow load
+        added.push(...(await pagesFromFile(f, doc, staged)));
+      }
+    } catch (err) {
+      app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
+      drop();
+      throw err;
     }
-  } catch (err) {
-    app.lastStaged = staged.map((src) => new WeakRef(src.pdf.loadingTask)); // tests (weak: closing must free them)
-    drop();
-    throw err;
-  }
-  const done = await mutate(() => {
     finishEdit();
+    // after the anchor; if an edit ahead of this one removed it, after the nearest page
+    // before it that is left (else at the start)
+    const all = doc.pages.slice();
+    let k = order.indexOf(after);
+    while (k >= 0 && !all.includes(order[k])) k--;
+    const at = k >= 0 ? all.indexOf(order[k]) + 1 : 0;
     app.history.push();
     doc.sources.push(...staged);
-    const all = app.doc.pages.slice();
-    const at = all.includes(after) ? all.indexOf(after) : all.indexOf(app.current);
-    all.splice(at + 1, 0, ...added);
-    app.doc.pages = all;
+    all.splice(at, 0, ...added);
+    doc.pages = all;
     refreshAll();
-    return true;
-  }, owner);
+    return { at, moved: order.includes(after) && order[k] !== after };
+  }, here());
   if (!done) return drop();
-  toast(`Added ${added.length} page${added.length > 1 ? 's' : ''}.`);
+  const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
+  toast(done.moved ? `Added ${n} at page ${done.at + 1}: the page they were to follow was removed first.` : `Added ${n}.`, done.moved ? 4200 : undefined);
 }
 
 // ---------- saving ----------

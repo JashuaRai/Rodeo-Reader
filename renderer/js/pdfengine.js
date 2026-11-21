@@ -11,8 +11,10 @@ export const Util = pdfjsLib.Util;
 // colour edges of 4:2:0 JPEGs, but keeps ~0.6 GB of native memory per pass over
 // a scan packet that nothing gives back, and screen and edit pixels must come
 // from the same decoder (a lifted piece left in place changes nothing). p118.
+// A file that fails to open (not a PDF, a wrong password) has its loading task, and so its
+// worker, destroyed here: callers only ever get the opened document.
 export async function openPdf(bytes, { password } = {}) {
-  return pdfjsLib.getDocument({
+  const task = pdfjsLib.getDocument({
     ...(password != null ? { password } : {}),
     data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
@@ -23,7 +25,13 @@ export async function openPdf(bytes, { password } = {}) {
     isEvalSupported: false,
     enableXfa: false,
     isImageDecoderSupported: false,
-  }).promise;
+  });
+  try {
+    return await task.promise;
+  } catch (e) {
+    task.destroy().catch(() => {});
+    throw e;
+  }
 }
 
 // ---------- page holds ----------

@@ -1,7 +1,8 @@
 // pdf.js page holds (pdfengine.js holdPage): an extracted tab shares its pages'
 // PDFPageProxy with the original. Cleanup runs only when the last holder lets go:
 // the original's view leaving the window doesn't clean a proxy the other tab shows
-// or analyzes, and that analysis finishes.
+// or analyzes, and that analysis finishes. Closing the original keeps the holds of the
+// tab still sharing the proxy (its view's, a background operation's).
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -58,6 +59,28 @@ export default async ({ launch }) => {
   assert(r.finished && r.images >= 1, 'the analysis of the shared page did not finish: ' + JSON.stringify(r));
   assert(r.cleansAfter >= 1 && !r.heldAfter, 'not cleaned after the last holder: ' + JSON.stringify(r));
   assert(r.heldShown && r.cleanedOnLeave, 'view hold of the extracted tab: ' + JSON.stringify(r));
+  // the extracted tab in front, its page shown; a background operation holds the shared
+  // proxy; the original is closed; the operation lets go: the shown view still holds it
+  await t.eval(() => window.__ls.showTab(1));
+  await t.win.waitForFunction(() => window.__ls.views.get(window.__ls.current)?.paintedAt);
+  await t.idle(300);
+  await t.eval(async () => {
+    const eng = await import('./js/pdfengine.js');
+    window.__release = eng.holdPage(window.__ls.doc.pages[0].pdfPage);
+    window.__pp = window.__ls.doc.pages[0].pdfPage;
+  });
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(300);
+  await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.win.waitForFunction(() => window.__ls.tabs.length === 1 && window.__ls.views.get(window.__ls.current)?.paintedAt);
+  await t.idle(300);
+  const kept = await t.eval(async () => {
+    const a = window.__ls, eng = await import('./js/pdfengine.js'), v = a.views.get(a.doc.pages[0]);
+    const same = a.doc.pages[0].pdfPage === window.__pp, before = eng.pageHeld(window.__pp);
+    window.__release();
+    return { same, visible: v.visible, before, after: eng.pageHeld(window.__pp) };
+  });
+  assert(kept.same && kept.visible && kept.before && kept.after, 'holds of the sharing tab after closing the original: ' + JSON.stringify(kept));
   const errs = t.errors().filter((e) => !/Warning: /.test(e));
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 };
