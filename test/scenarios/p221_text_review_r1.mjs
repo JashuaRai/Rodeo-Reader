@@ -35,6 +35,25 @@ export default async ({ launch }) => {
   await t.key('Meta+z');
   assert((await objs(t, 0)).length === 0, 'one undo step');
 
+  // the same without a delay, on a page nobody has read yet (two model reads race)
+  const L = (await truth()).p2.long;
+  await go(t, 1, Y(L[2].y));
+  for (const x of [115, 130]) { const c = await t.pt(1, x, Y(L[2].y)); await t.win.mouse.click(c.x, c.y); }
+  await t.win.keyboard.type('TWICE');
+  await t.idle();
+  await t.key('Escape');
+  o = await objs(t, 1);
+  assert(o.length === 1 && o[0].text.split('TWICE').length === 2, 'cold page: one object, the token once: ' + JSON.stringify(o.map((x) => x.text.slice(0, 40))));
+
+  // two reads of a page's text while it loads give the same lines (one identity per line)
+  const same = await t.eval(async () => {
+    const { textModelFor } = await import('./js/textmodel.js');
+    const a = window.__ls, p = a.doc.pages[2];
+    const [m1, m2] = await Promise.all([textModelFor(a, p), textModelFor(a, p)]);
+    return m1 === m2 && m1.lines.length > 0;
+  });
+  assert(same, 'concurrent reads share one model');
+
   // --- B2: A then B while loading: B gets the keys, A nothing; the page untouched outside B ---
   await snapPage(t, 0);
   const h0 = await historyState(t);
