@@ -159,21 +159,26 @@ export default async ({ launch }) => {
   await t.win.waitForFunction(() => window.__ls.search.state().query === 'x' && window.__ls.search.state().last.done, null, { timeout: 20000 });
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[1], false));
   await t.idle(800);
-  await t.eval(() => window.__ls.search.geometry(1)); // its glyphs placed
-  const paints = await t.eval(() => {
+  // the first paint has nothing cached: no path, no placed glyphs (as a page coming into view)
+  await t.eval(() => window.__ls.search.drop(1));
+  const paints = await t.eval(async () => {
     const ls = window.__ls, p = ls.doc.pages[1], v = ls.views.get(p);
     const first = ls.search.paintMs(1, true);
+    await ls.search.geometry(1); // its glyphs placed: the repaint with them
+    const placedPaint = ls.search.paintMs(1, true);
     const out = [];
     for (let i = 0; i < 10; i++) out.push(ls.search.paintMs(1));
     // it really paints: a pixel inside a match that isn't the current one
     const q = ls.search.quads(1)[100][0], k = v.overlay.width / p.width, c = document.createElement('canvas');
     c.width = c.height = 1;
     c.getContext('2d').drawImage(v.overlay, -Math.round(((q[0] + q[4]) / 2) * k), -Math.round(((q[1] + q[5]) / 2) * k));
-    return { n: ls.search.state().pages.find(([i]) => i === 1)?.[1], first, ms: out.sort((a, b) => a - b), px: [...c.getContext('2d').getImageData(0, 0, 1, 1).data] };
+    return { n: ls.search.state().pages.find(([i]) => i === 1)?.[1], first, placedPaint, ms: out.sort((a, b) => a - b), px: [...c.getContext('2d').getImageData(0, 0, 1, 1).data] };
   });
   console.log('paint', paints.n, 'matches: first (builds the path)', paints.first.toFixed(2), 'ms, then median', paints.ms[5].toFixed(3), 'max', paints.ms[9].toFixed(3), 'pixel', paints.px);
   assert(paints.px[3] > 40, 'the dense page is not painted');
-  assert(paints.first < BUDGET.firstPaintMs, `first paint of 2,400 matches took ${paints.first.toFixed(1)} ms (budget ${BUDGET.firstPaintMs})`);
+  console.log('paint once its glyphs are placed', paints.placedPaint.toFixed(2), 'ms');
+  assert(paints.first < BUDGET.firstPaintMs, `first paint of 2,400 matches (nothing cached) took ${paints.first.toFixed(1)} ms (budget ${BUDGET.firstPaintMs})`);
+  assert(paints.placedPaint < BUDGET.firstPaintMs, `repaint with placed glyphs took ${paints.placedPaint.toFixed(1)} ms`);
   assert(paints.n === 2400, 'dense page count ' + paints.n);
   assert(paints.ms[5] < BUDGET.paintMs, 'painting 2,400 matches took ' + paints.ms[5]);
 

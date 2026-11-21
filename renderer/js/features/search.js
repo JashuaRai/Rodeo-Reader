@@ -128,7 +128,8 @@ const S = {
   key: 0,
   cq: null,
   doc: null,
-  res: new Map(), // page -> Int32Array [s, e, ...]
+  res: new Map(), // page -> Int32Array [s, e, ...] in displayed order (one list: count, steps and the sidebar all index it)
+  keys: new Map(), // page -> Float32Array [y, x, ...]: where each listed match starts
   total: 0,
   cur: null, // { page, s, e }
   pick: false, // still choosing the first match (results are coming in)
@@ -141,6 +142,7 @@ const S = {
 };
 const clearState = () => {
   S.res = new Map();
+  S.keys = new Map();
   S.paths = new Map();
   S.total = 0;
   S.cur = null;
@@ -153,9 +155,9 @@ function searchPage(idx, p) {
   if (!S.q || idx.doc !== S.doc) return false;
   const e = idx.entries.get(p);
   const had = S.res.get(p);
-  const m = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : new Int32Array(0);
-  if (m.length) S.res.set(p, m);
-  else S.res.delete(p);
+  const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
+  if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
+  else S.res.delete(p), S.keys.delete(p);
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
@@ -183,7 +185,7 @@ function runSearch() {
   const doc = ctx.app.doc;
   S.gen++;
   S.doc = doc;
-  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? S.cur : null;
+  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) } : null;
   clearState();
   S.q = typed().trim() && doc ? normalizeQuery(typed()) : null;
   if (!S.q?.text) {
@@ -198,7 +200,7 @@ function runSearch() {
   const pages = doc.pages;
   // start where the current match was (typing refines it in place), else at the current page
   const ap = keepCur ? keepCur.page : ctx.app.current && pages.includes(ctx.app.current) ? ctx.app.current : pages[0];
-  S.anchor = { page: ap, s: keepCur ? keepCur.s : 0 };
+  S.anchor = { page: ap, s: keepCur ? keepCur.s : -1, key: keepCur?.key || null };
   S.pick = true;
   // pages already indexed: from the anchor on, in short slices so typing stays smooth
   const a = Math.max(0, pages.indexOf(ap));
@@ -222,6 +224,15 @@ function runSearch() {
 
 // First match at or after `from` (doc order, wrapping). `certain`: no page
 // between `from` and it is still waiting to be indexed.
+// where match j of page p starts: [y, x]
+function keyOf(cur) {
+  const m = S.res.get(cur.page), k = S.keys.get(cur.page), j = indexOfStart(m, cur.s);
+  return j >= 0 && k ? [k[j], k[j + 1]] : null;
+}
+const before = (k, j, key) => k[j] < key[0] - 1 || (Math.abs(k[j] - key[0]) <= 1 && k[j + 1] < key[1]);
+// First match at or after `from` (in list order, wrapping), from = { page, s, key }:
+// on its page the match starting at s, else the first not shown before key.
+// `certain`: no page between `from` and it is still waiting to be indexed.
 function firstFrom(from) {
   const pages = S.doc.pages, idx = indexFor(S.doc);
   const a = Math.max(0, pages.indexOf(from.page));
@@ -229,7 +240,15 @@ function firstFrom(from) {
   for (let d = 0; d <= pages.length; d++) {
     const p = pages[(a + d) % pages.length];
     const m = S.res.get(p);
-    if (m) for (let k = 0; k < m.length; k += 2) if (d > 0 || m[k] >= from.s) return { cur: { page: p, s: m[k], e: m[k + 1] }, certain };
+    if (m) {
+      let j = 0;
+      if (d === 0) {
+        const at = indexOfStart(m, from.s), k = S.keys.get(p);
+        if (at >= 0) j = at;
+        else if (from.key && k) while (j < m.length && before(k, j, from.key)) j += 2;
+      }
+      if (j < m.length) return { cur: { page: p, s: m[j], e: m[j + 1] }, certain };
+    }
     if (!idx.entries.has(p)) certain = false;
   }
   return { cur: null, certain };
@@ -262,21 +281,25 @@ function sameDoc() {
   return false;
 }
 
+// A step Find makes itself (Next, Previous, a results row) waits for nothing:
+// while a drag (live or waiting for the edit queue) or a dialog owns the
+// interaction it isn't made, and the count stays. The open text editor
+// doesn't stop it.
+const navBusy = () => (ctx.interactionBusy ? ctx.interactionBusy(false) : !!(ctx.app.drag || dialogOpen()));
 function step(dir) {
   if (!ctx.app.doc) return;
   if (!S.open) return openBar();
+  if (navBusy()) return update(true);
   if (flushQuery() || !sameDoc()) return; // a new query (or document): its first match is the step
   sweepNow();
   if (!S.q || !S.total) return update(true);
   S.pick = false;
   const pages = S.doc.pages;
   const cur = S.cur && pages.includes(S.cur.page) ? S.cur : null;
-  if (!cur) return setCur(firstFrom({ page: ctx.app.current || pages[0], s: 0 }).cur, true);
-  const m = S.res.get(cur.page);
-  if (m) {
-    if (dir > 0) for (let j = 0; j < m.length; j += 2) if (m[j] > cur.s) return setCur({ page: cur.page, s: m[j], e: m[j + 1] }, true);
-    if (dir < 0) for (let j = m.length - 2; j >= 0; j -= 2) if (m[j] < cur.s) return setCur({ page: cur.page, s: m[j], e: m[j + 1] }, true);
-  }
+  if (!cur) return setCur(firstFrom({ page: ctx.app.current || pages[0], s: -1 }).cur, true);
+  // the next / previous entry of the same list the count and the sidebar show
+  const m = S.res.get(cur.page), j = indexOfStart(m, cur.s) + dir * 2;
+  if (m && j >= 0 && j < m.length) return setCur({ page: cur.page, s: m[j], e: m[j + 1] }, true);
   const a = pages.indexOf(cur.page);
   for (let d = 1; d <= pages.length; d++) {
     const p = pages[(((a + dir * d) % pages.length) + pages.length) % pages.length];
@@ -308,6 +331,7 @@ const centerOf = (q) => ({ x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] +
 // editor is left alone: its text isn't in the page model until it's
 // committed, and the index picks it up then (page-edited).
 let revealTimer = 0;
+const placed = new Set(); // pages Find asked to place glyphs for (dropped when Find closes)
 const busyElsewhere = () => (ctx.interactionBusy ? ctx.interactionBusy() : !!(ctx.app.drag || dialogOpen() || ctx.app.editor?.isOpen));
 function autoReveal() {
   clearTimeout(revealTimer);
@@ -331,9 +355,15 @@ function revealCur() {
   const entry = indexFor(S.doc).entries.get(page);
   if (!entry) return;
   const pos = cachedPositions(page, entry.raw);
+  const vp0 = document.getElementById('viewport');
   if (!pos) {
+    placed.add(page);
     const pr = pagePositions(page, entry.raw);
-    if (pr instanceof Promise) pr.then(() => S.cur === cur && S.open && !busyElsewhere() && revealCur());
+    // once the glyphs are placed, centre on them, unless the reader has scrolled since
+    if (pr instanceof Promise) queueMicrotask(() => {
+      const left = { top: vp0?.scrollTop, left: vp0?.scrollLeft };
+      pr.then(() => S.cur === cur && S.open && !busyElsewhere() && vp0?.scrollTop === left.top && vp0?.scrollLeft === left.left && revealCur());
+    });
   }
   const q = matchGeometry(entry, s, e, pos).quads[0];
   if (!q) return ctx.scrollToPage(page, false);
@@ -371,13 +401,13 @@ function sweepNow() {
   if (S.doc === doc && S.q) {
     // results of removed pages go
     const live = new Set(doc.pages);
-    for (const p of [...S.res.keys()]) if (!live.has(p)) (S.total -= S.res.get(p).length / 2), S.res.delete(p), S.paths.delete(p);
+    for (const p of [...S.res.keys()]) if (!live.has(p)) (S.total -= S.res.get(p).length / 2), S.res.delete(p), S.keys.delete(p), S.paths.delete(p);
   }
   idx.sweep();
   if (!idx.done) idx.build(idx.anchor);
   if (S.doc === doc && S.cur && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0) {
     // the current match was edited away: the next one from there
-    S.cur = S.total ? firstFrom(doc.pages.includes(S.cur.page) ? S.cur : { page: doc.pages[0], s: 0 }).cur : null;
+    S.cur = S.total ? firstFrom(doc.pages.includes(S.cur.page) ? S.cur : { page: doc.pages[0], s: -1 }).cur : null;
   }
   update(true);
 }
@@ -431,6 +461,7 @@ function pathsFor(page, e, m) {
   if (c && c.m === m && c.e === e) return c;
   const pos = cachedPositions(page, e.raw);
   if (!pos) {
+    placed.add(page);
     const pr = pagePositions(page, e.raw);
     if (pr instanceof Promise) pr.then(() => {
       if (S.paths.get(page)?.m !== m) return;
@@ -563,6 +594,10 @@ function closeBar() {
   S.ui.bar.hidden = true;
   removePainter?.(); // redraws the overlays without the highlights
   removePainter = null;
+  // nothing is highlighted now: placed glyphs (and the PDF data behind them) go
+  for (const p of placed) dropPositions(p);
+  placed.clear();
+  S.paths = new Map();
   // focus goes back where it was (if that's still there and usable)
   const p = S.prevFocus;
   S.prevFocus = null;
@@ -584,7 +619,7 @@ function ensureTab() {
   pane.addEventListener('scroll', () => drawRows());
   pane.addEventListener('click', (e) => {
     const r = e.target.closest('.sr-row[data-p]');
-    if (!r || !sameDoc()) return;
+    if (!r || navBusy() || !sameDoc()) return;
     const page = S.doc.pages[+r.dataset.p];
     const m = page && S.res.get(page);
     const j = +r.dataset.k * 2;
@@ -676,6 +711,7 @@ registerFeature({
     // a page out of view drops its painted geometry and placed glyphs (they come back on demand)
     ctx.on('view-hidden', (page) => {
       S.paths.delete(page);
+      placed.delete(page);
       dropPositions(page);
     });
     ctx.on('pages-changed', (doc) => {
@@ -776,11 +812,13 @@ registerFeature({
         indexes.delete(ctx.app.doc);
         clearState();
       },
+      // the one ordered list of matches (count, steps and the sidebar): [[page, start], ...]
+      list: () => (S.doc ? S.doc.pages.flatMap((p, i) => [...(S.res.get(p) || [])].filter((_, k) => k % 2 === 0).map((st) => [i, st])) : []),
       // pages with matches for q (default options), straight from the index: [[page, n], ...]
       countPages: (q, opts = {}) => {
         const idx = indexes.get(ctx.app.doc), nq = normalizeQuery(q), key = foldKey(opts, nq), cq = compileQuery(nq.text, key), out = [];
         ctx.app.doc.pages.forEach((p, i) => {
-          const e = idx?.entries.get(p), m = e ? uniqueMatches(e, matchEntry(e, cq, key, !!opts.wholeWord)) : [];
+          const e = idx?.entries.get(p), m = e ? uniqueMatches(e, matchEntry(e, cq, key, !!opts.wholeWord)).m : [];
           if (m.length) out.push([i, m.length / 2]);
         });
         return out;

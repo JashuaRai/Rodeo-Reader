@@ -464,10 +464,29 @@ export function buildEntry(page, raw) {
   return { ...out, extra, nItems, raw, rank, layers: page.layers, objects: page.objects, ocr: page.ocr };
 }
 
+// Where a normalized character is shown: { x, y, h } of its glyph's middle
+// (page units, as displayed; items spread their characters evenly here, which
+// is enough to order matches).
+export function charPoint(entry, k) {
+  const sg = entry.seg[k], off = entry.off[k];
+  let q;
+  if (sg < 0) return null;
+  if (sg < entry.nItems) q = roughQuad(entry.raw, sg, off, off + 1);
+  else {
+    const x = entry.extra[sg - entry.nItems];
+    if (x.kind === 'obj') {
+      const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, x.o.lines[x.li].runs[x.ri].text));
+      q = objQuad(x.o, x.lay, x.li, x.ri, xs[off], xs[Math.min(off + 1, xs.length - 1)]);
+    } else q = x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad;
+  }
+  return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4, h: Math.max(1, Math.hypot(q[6] - q[0], q[7] - q[1])) };
+}
+
 // Matches of one entry, once per set of glyphs (the reading orders find the
-// same phrase twice), in row order: Int32Array [s, e, ...].
+// same phrase twice), in displayed order across all sources: top to bottom
+// by visual line, then left to right. Returns { m: Int32Array [s, e, ...],
+// keys: Float32Array [y, x, ...] } (keys: each match's first glyph, as listed).
 export function uniqueMatches(entry, m) {
-  if (m.length <= 2) return m;
   const seen = new Set(), keep = [];
   const first = (s, e) => {
     for (let k = s; k < e; k++) if (entry.seg[k] >= 0) return k;
@@ -482,12 +501,20 @@ export function uniqueMatches(entry, m) {
     const key = entry.seg[a] + ':' + entry.off[a] + ':' + entry.seg[z] + ':' + (entry.off[z] + entry.len[z]);
     if (seen.has(key)) continue;
     seen.add(key);
-    keep.push([entry.seg[a] >= 0 ? entry.rank[entry.seg[a]] : 0, entry.off[a], m[j], m[j + 1]]);
+    const p = charPoint(entry, a) || { x: 0, y: 0, h: 1 };
+    keep.push({ s: m[j], e: m[j + 1], ...p });
   }
-  keep.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-  const out = new Int32Array(keep.length * 2);
-  keep.forEach((k, j) => ((out[j * 2] = k[2]), (out[j * 2 + 1] = k[3])));
-  return out;
+  // visual lines: by middle height, one line while within half a glyph of where it began
+  keep.sort((u, v) => u.y - v.y || u.x - v.x);
+  let line = 0, top = -Infinity, h = 1;
+  for (const k of keep) {
+    if (k.y - top > 0.5 * Math.min(h, k.h)) (line++, (top = k.y), (h = k.h));
+    k.line = line;
+  }
+  keep.sort((u, v) => u.line - v.line || u.x - v.x);
+  const out = new Int32Array(keep.length * 2), keys = new Float32Array(keep.length * 2);
+  keep.forEach((k, j) => ((out[j * 2] = k.s), (out[j * 2 + 1] = k.e), (keys[j * 2] = k.y), (keys[j * 2 + 1] = k.x)));
+  return { m: out, keys };
 }
 
 export const isStale = (e, page) => !e || e.layers !== page.layers || e.objects !== page.objects || e.ocr !== page.ocr;
@@ -522,7 +549,7 @@ export function pagePositions(page, raw) {
   let c = glyphCache.get(page);
   if (c && c.raw === raw) return c.value || c.promise;
   c = { raw, value: null, promise: null };
-  c.promise = placeGlyphs(page, raw).catch(() => ({ items: [] })).then((v) => (c.value = v));
+  c.promise = placeGlyphs(page, raw, c).catch(() => ({ items: [] })).then((v) => (c.value = v));
   glyphCache.set(page, c);
   return c.promise;
 }
@@ -546,12 +573,29 @@ export function dropPositions(page) {
   }
 }
 
-async function placeGlyphs(page, raw) {
+// A placing that settles after its page's entry was replaced (the page left
+// the view, or Find closed) gives back the PDF-side data it made right away.
+async function placeGlyphs(page, raw, c) {
   const p2 = await editPage(page);
-  if (!p2._lsTextOps) made.set(page, p2);
+  const mine = !p2._lsTextOps;
+  if (mine) made.set(page, p2);
+  const stale = () => {
+    if (glyphCache.get(page) === c) return false;
+    if (mine && made.get(page) !== p2) {
+      delete p2._lsTextOps;
+      try {
+        p2.cleanup();
+      } catch {
+        // still rendering: pdf.js keeps it
+      }
+    }
+    return true;
+  };
   const boxes = await textOpBoxes(page);
+  if (stale()) return { items: [] };
   let list = null;
   await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
+  if (stale()) return { items: [] };
   const byOp = new Map(boxes.map((b) => [b.op, b]));
   // every glyph in drawing order: its text (NFKC, as pdf.js gives item text),
   // quad and baseline start, or null for both when its operator can't be placed
