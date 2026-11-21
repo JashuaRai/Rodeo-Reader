@@ -1607,6 +1607,8 @@ function forgetDoc(doc, history) {
   for (const v of [...renderWant]) if (pages.has(v.page)) renderWant.delete(v);
   if (pages.has(jumpPage)) jumpPage = null;
   if (pages.has(textPending)) textPending = null;
+  if (pages.has(gesturePage)) gesturePage = null;
+  if (pages.has(app.pointer?.page)) app.pointer = null;
 }
 
 // Dragging a moved piece over a tab opens that tab so it can be dropped into
