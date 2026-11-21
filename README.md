@@ -62,6 +62,7 @@ Recognize Text
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
 - Closing a tab at the instant recognition starts can leave one file reader open until the app quits.
+- On a page that keeps its old text layer after Redo, words of that layer can be joined or split, so a word can appear twice or in pieces; and until the file is saved and reopened, Find can miss a phrase that spans an old word and a newly recognized one.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers
@@ -84,4 +85,5 @@ Organize Pages and Combine Files
 - Combine holds about twice the size of the files in memory while it works. While the grid is open the page box and Home/End do not act on it.
 
 Save
+- An edited password-protected file cannot be saved over its own path; save it under a new name. Export Flattened of a protected file writes an unprotected file without saying so.
 - Stamping every page of a scan-heavy file is the slow case (about half a minute for a 480-page scanned packet); see docs/MEASUREMENTS.md.
