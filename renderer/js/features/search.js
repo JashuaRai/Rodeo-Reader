@@ -3,6 +3,9 @@
 // The index (search-index.js) is built in the background, nearest pages first.
 import { registerFeature } from '../features.js';
 import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchQuads, pageGlyphs, entryBytes } from './search-index.js';
+import { hitLine, buildTextEdit, isConsumed, rejustify } from '../textmodel.js';
+import { withBox } from '../render.js';
+import { anchorOf, keepAnchor, styleCss, readStyle } from '../texteditor.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -579,6 +582,256 @@ function drawRows() {
   space.replaceChildren(frag);
 }
 
+
+// ---------- replace ----------
+// The text tool's path, minus the interactive editor: a match in original text
+// is found in the text model at its own glyph position (hitLine, as a click
+// there would), its block becomes an editable object (buildTextEdit, with
+// the same patches), and the run text changes the way typing changes it. The
+// commit then does what TextEditor.close + commitText do: same-style runs
+// merge, empty runs drop, withBox(rejustify(...)), rotated text keeps its
+// anchor, an emptied object is removed.
+const OFF = 4096;
+const center = (q) => ({ x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 });
+const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
+
+// Occurrences of the query in one text object: { at: [[li, ri, off], ...], c }
+function objOccurrences(o) {
+  const e = buildEntry({ objects: [o], layers: [], ocr: null }, null);
+  const m = matchEntry(e, S.cq, S.key, S.opts.wholeWord);
+  const out = [];
+  for (let j = 0; j < m.length; j += 2) {
+    const at = [];
+    for (let k = m[j]; k < m[j + 1]; k++) {
+      const p = e.pos[k];
+      if (p < 0) continue;
+      const x = e.extra[Math.floor(p / OFF)];
+      if (!at.some((a) => a[0] === x.li && a[1] === x.ri && a[2] === p % OFF)) at.push([x.li, x.ri, p % OFF]);
+    }
+    const q = matchQuads(e, m[j], m[j + 1], null)[0];
+    if (at.length && q) out.push({ at, c: center(q) });
+  }
+  return out;
+}
+// for each point, the nearest unused occurrence (within 1.5 em of it)
+function nearest(occ, pts, size) {
+  const used = new Set();
+  for (const c of pts) {
+    let best = null, bd = Infinity;
+    for (const o of occ) {
+      if (used.has(o)) continue;
+      const d = Math.hypot(o.c.x - c.x, o.c.y - c.y);
+      if (d < bd) (bd = d), (best = o);
+    }
+    if (best && bd < 1.5 * size) used.add(best);
+  }
+  return [...used];
+}
+function replaceIn(o, occs, rep) {
+  const lines = o.lines.map((ln) => ({ ...ln, runs: ln.runs.map((r) => ({ ...r })) }));
+  const first = (oc) => oc.at.reduce((a, b) => (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) <= 0 ? a : b);
+  const cmp = (a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+  // last occurrence first, so earlier offsets stay valid
+  for (const oc of [...occs].sort((x, y) => cmp(first(x), first(y)))) {
+    const runs = new Map(); // "li,ri" -> [li, ri, from, to]
+    for (const [li, ri, off] of oc.at) {
+      const k = li + ',' + ri, r = runs.get(k);
+      if (r) (r[2] = Math.min(r[2], off)), (r[3] = Math.max(r[3], off));
+      else runs.set(k, [li, ri, off, off]);
+    }
+    [...runs.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach(([li, ri, a, z], i) => {
+      const r = lines[li].runs[ri];
+      const end = z + (r.text.codePointAt(z) > 0xffff ? 2 : 1);
+      let rest = r.text.slice(end);
+      // the rest of a phrase that wrapped: the next line doesn't start with its space
+      if (i > 0 && a === 0 && ri === 0) rest = rest.replace(/^ /, '');
+      r.text = r.text.slice(0, a) + (i === 0 ? rep : '') + rest;
+    });
+  }
+  // what parseEditor gives back for these runs: each style as the editor's
+  // span computes it, same-style neighbors merged
+  return lines.map((ln) => {
+    const runs = [];
+    for (const r0 of ln.runs) {
+      if (!r0.text) continue;
+      const r = { ...r0, style: editorStyle(r0.style) };
+      const last = runs[runs.length - 1];
+      if (last && JSON.stringify(last.style) === JSON.stringify(r.style)) last.text += r.text;
+      else runs.push(r);
+    }
+    if (!runs.length) runs.push({ text: '', style: o.style }); // parseEditor's fallback
+    return { ...ln, runs };
+  });
+}
+const styleMemo = new Map();
+function editorStyle(st) {
+  const k = JSON.stringify(st);
+  let v = styleMemo.get(k);
+  if (!v) {
+    const span = document.createElement('span');
+    span.style.cssText = styleCss(st);
+    span.hidden = true;
+    document.body.appendChild(span);
+    v = readStyle(span);
+    span.remove();
+    styleMemo.set(k, v);
+  }
+  return { ...v };
+}
+// the committed object, or null when the text is gone (commitText removes it)
+function commitLines(o, lines) {
+  const anchor = o.rot ? anchorOf(o) : null;
+  let n = withBox({ ...o, lines });
+  if (lines.every((l) => l.runs.every((r) => !r.text.trim()))) return null;
+  n = withBox(rejustify(n));
+  if (anchor) n = keepAnchor(n, anchor);
+  return n;
+}
+
+// Replace the given matches ({ page, s }) with `rep`. One undo step.
+async function replaceMatches(targets, rep) {
+  const doc = ctx.app.doc, idx = indexFor(doc);
+  const byPage = new Map();
+  for (const t of targets) {
+    const e = idx.entries.get(t.page), m = S.res.get(t.page);
+    if (!e || !m) continue;
+    let end = -1;
+    for (let j = 0; j < m.length; j += 2) if (m[j] === t.s) end = m[j + 1];
+    const q = end >= 0 && matchQuads(e, t.s, end, null)[0];
+    if (!q) continue;
+    let p = -1;
+    for (let k = t.s; k < end && p < 0; k++) p = e.pos[k];
+    const sg = Math.floor(p / OFF);
+    const x = sg >= e.nItems ? e.extra[sg - e.nItems] : null;
+    const size = Math.max(4, Math.hypot(q[6] - q[0], q[7] - q[1]));
+    if (!byPage.has(t.page)) byPage.set(t.page, { objs: new Map(), orig: [] });
+    const g = byPage.get(t.page);
+    if (x?.kind === 'obj') {
+      if (!g.objs.has(x.o.id)) g.objs.set(x.o.id, []);
+      g.objs.get(x.o.id).push({ c: center(q), size });
+    } else g.orig.push({ c: center(q), size });
+  }
+  let done = 0, skipped = 0;
+  await ctx.withTabLock(() => ctx.mutate(() => ctx.busy('Replacing…', async () => {
+    if (ctx.app.doc !== doc) return;
+    ctx.history().push();
+    try {
+      for (const [page, g] of byPage) {
+        if (!doc.pages.includes(page)) continue;
+        const before = [page.objects, page.layers];
+        // assigned as it goes: a later block's patches are painted over the earlier ones
+        for (const [id, hits] of g.objs) {
+          const o = page.objects.find((x) => x.id === id);
+          const chosen = o ? nearest(objOccurrences(o), hits.map((h) => h.c), Math.max(...hits.map((h) => h.size))) : [];
+          skipped += hits.length - chosen.length;
+          if (!chosen.length) continue;
+          // an existing object being edited again: its "original" is what it said before
+          const n = commitLines({ ...o, original: JSON.stringify(o.lines) }, replaceIn(o, chosen, rep));
+          page.objects = n ? page.objects.map((x) => (x.id === id ? n : x)) : page.objects.filter((x) => x.id !== id);
+          done += chosen.length;
+        }
+        if (g.orig.length) {
+          let model = await ctx.getTextModel(ctx.app, page, { ocr: page.source.type !== 'pdf' });
+          const blocks = new Map();
+          for (const h of g.orig) {
+            let ln = hitLine(page, model, h.c.x, h.c.y);
+            if (!ln && !model.ocrDone) {
+              model = await ctx.getTextModel(ctx.app, page, { ocr: true });
+              ln = hitLine(page, model, h.c.x, h.c.y);
+            }
+            if (!ln) {
+              skipped++;
+              continue;
+            }
+            const key = ln.block || ln;
+            if (!blocks.has(key)) blocks.set(key, { ln, hits: [] });
+            blocks.get(key).hits.push(h);
+          }
+          for (const { ln, hits } of blocks.values()) {
+            // as a click on that line does: its whole block, minus lines already edited
+            const lines = ln.block ? ln.block.lines.filter((l) => l === ln || !isConsumed(page, l)) : [ln];
+            const { patches, obj } = await buildTextEdit(page, lines);
+            const chosen = nearest(objOccurrences(obj), hits.map((h) => h.c), Math.max(...hits.map((h) => h.size)));
+            skipped += hits.length - chosen.length;
+            if (!chosen.length) continue; // the editable text didn't read the same (OCR)
+            const n = commitLines(obj, replaceIn(obj, chosen, rep));
+            page.layers = [...page.layers, ...patches];
+            if (n) page.objects = [...page.objects, n];
+            done += chosen.length;
+          }
+        }
+        if (page.objects !== before[0] || page.layers !== before[1]) ctx.refresh(page);
+      }
+    } catch (err) {
+      ctx.history().revertLast();
+      throw err;
+    }
+    if (!done) ctx.history().revertLast();
+  })));
+  sweepNow();
+  return { done, skipped };
+}
+
+async function replaceOne() {
+  if (!S.open) openBar({ replace: true });
+  sweepNow();
+  if (!S.q) return;
+  if (!S.cur) return step(1); // the first click finds
+  const { page, s } = S.cur;
+  const e = indexFor(S.doc).entries.get(page), m = S.res.get(page);
+  let end = s;
+  for (let j = 0; j < m.length; j += 2) if (m[j] === s) end = m[j + 1];
+  const q = matchQuads(e, s, end, null)[0];
+  const at = q ? center(q) : { x: 0, y: 0 };
+  const r = await replaceMatches([S.cur], S.ui.repInput.value);
+  if (!r.done) ctx.toast('This match is not in text that can be edited.');
+  // on to the next match after where this one was (text order changes when text becomes an object)
+  S.pick = false;
+  setCur(nextAfter(page, at), true);
+}
+function nextAfter(page, at) {
+  const pages = S.doc.pages, a = pages.indexOf(page);
+  const m = S.res.get(page);
+  if (m) {
+    const e = indexFor(S.doc).entries.get(page);
+    let best = null, bk = null;
+    for (let j = 0; j < m.length; j += 2) {
+      const q = matchQuads(e, m[j], m[j + 1], null)[0];
+      if (!q) continue;
+      const c = center(q);
+      if (c.y > at.y + 2 || (Math.abs(c.y - at.y) <= 2 && c.x > at.x + 1)) {
+        if (!bk || c.y < bk.y - 2 || (Math.abs(c.y - bk.y) <= 2 && c.x < bk.x)) (best = m[j]), (bk = c);
+      }
+    }
+    if (best !== null) return { page, s: best };
+  }
+  for (let d = 1; d <= pages.length; d++) {
+    const p = pages[(a + d) % pages.length], pm = S.res.get(p);
+    if (pm) return { page: p, s: pm[0] };
+  }
+  return null;
+}
+async function replaceAll() {
+  if (!S.open) return openBar({ replace: true });
+  sweepNow();
+  if (!S.q || !S.total) return;
+  const idx = indexFor(S.doc);
+  if (!idx.done) {
+    // every match means every page: finish the index first
+    await ctx.busy('Searching…', () => new Promise((r) => { const c = () => (idx.done || idx.dead ? r() : setTimeout(c, 50)); c(); }));
+    sweepNow();
+  }
+  const targets = [];
+  for (const p of S.doc.pages) {
+    const m = S.res.get(p);
+    if (m) for (let j = 0; j < m.length; j += 2) targets.push({ page: p, s: m[j] });
+  }
+  const r = await replaceMatches(targets, S.ui.repInput.value);
+  ctx.toast(`Replaced ${r.done} of ${targets.length}` + (r.skipped ? ` (${r.skipped} not in editable text)` : '') + '.');
+  runSearch();
+  return r;
+}
+
 // ---------- feature ----------
 registerFeature({
   id: 'search',
@@ -596,6 +849,8 @@ registerFeature({
     'search.prev': () => step(-1),
     'search.close': () => closeBar(),
     'search.results': () => (S.open || openBar(), showList()),
+    'search.replace': () => replaceOne(),
+    'search.replaceAll': () => replaceAll(),
   },
   init(c) {
     ctx = c;
@@ -641,6 +896,8 @@ registerFeature({
       sweep: () => sweepNow(),
       step: (dir = 1) => step(dir),
       showList: () => showList(),
+      replace: (rep) => ((S.ui.repInput.value = rep), replaceOne()),
+      replaceAll: (rep) => ((S.ui.repInput.value = rep), replaceAll()),
       // drop the active document's index (tests time a fresh build)
       reset: () => {
         const idx = indexes.get(ctx.app.doc);
