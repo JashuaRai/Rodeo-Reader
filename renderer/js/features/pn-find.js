@@ -559,8 +559,6 @@ async function printedAt(ctx, page, c) {
   return null;
 }
 
-// Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
-// `glyphsOf(page)` gives (and caches) a page's glyphs.
 // The PDF glyphs (any angle) whose boxes lie in a pixel-found number's box,
 // in drawing order, if their own text spells that number: { glyphs, visible },
 // or { overlaps: true } when there is text there that doesn't, or null.
@@ -577,6 +575,25 @@ function glyphsUnder(c, glyphs) {
   const vis = mine.map((g) => g.tr % 4 !== 3);
   if (vis.some((v) => v !== vis[0])) return { overlaps: true };
   return { glyphs: mine, visible: vis[0] };
+}
+
+// The same number in the page's hidden text (an OCR layer) elsewhere in the
+// same margin strip, not among the glyphs this candidate takes: erasing the
+// print leaves it in the file's text.
+function hiddenCopyElsewhere(page, glyphs, c) {
+  const want = squash(fixOcr(c.text)), mine = new Set(c.glyphs || []);
+  const top = c.y + c.h / 2 < page.height / 2;
+  for (const seg of glyphSegments(page, glyphs)) {
+    if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
+    let flat = '';
+    const at = [];
+    for (let i = 0; i < seg.text.length; i++) if (!/\s/.test(seg.text[i])) (flat += seg.text[i]), at.push(seg.chars[i]);
+    for (let k = flat.indexOf(want); k >= 0; k = flat.indexOf(want, k + 1)) {
+      const gs = at.slice(k, k + want.length);
+      if (gs.every((g) => g && g.tr % 4 === 3) && gs.some((g) => !mine.has(g))) return true;
+    }
+  }
+  return false;
 }
 
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
@@ -619,7 +636,7 @@ export async function checkCandidate(ctx, c, glyphsOf, signal) {
   if (plan.reach) c.reach = plan.reach;
   if (plan.why) return refuse(plan.why);
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
-  if (forceStays) plan.textStays = true;
+  if (forceStays || (plan.kind === 'raster' && page.source.type === 'pdf' && hiddenCopyElsewhere(page, await glyphsOf(page), c))) plan.textStays = true;
   c.exact = true;
   c.plan = plan;
   c.why = null;
