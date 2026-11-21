@@ -439,43 +439,68 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3. a recognized page: its own words a normal Save keeps (findOwn, where their glyphs
-  // are) and the recognized words Save writes (findLines: its duplicate and erase rules;
-  // objects never take part), merged into lines by position and read left to right, so a
-  // phrase can run from a kept word into a new one (post/kept-layer). null while being
-  // worked out: the page is indexed again on `ocr-page`. Lines that follow each other
-  // closely (one paragraph) are one block.
-  // ponytail: lines by height on the page, left to right: text turned on the page reads by word
+  // 3. a recognized page: the recognized words Save writes (findLines: its duplicate and
+  // erase rules; objects never take part), each line as the recognizer gave it, and the
+  // page's own words a normal Save keeps (findOwn) placed into the line whose band holds
+  // them (or the nearest within two text heights), in that line's own frame, so a phrase
+  // can run from a kept word into a new one; the others on their own (post/kept-layer).
+  // null while being worked out: the page is indexed again on `ocr-page`. Lines that
+  // follow each other closely (one paragraph) are one block.
   const rec = findLines(page);
-  if (recognized) {
-    const words = [];
-    for (const w of findOwn(page) || []) {
-      const q = w.quad, xs = q.map((p) => p[0]), ys = q.map((p) => p[1]); // (baseline start, baseline end, top end, top start)
-      words.push({ text: w.text, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: w.h || 1, s: { kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] } });
+  const own = recognized ? findOwn(page) || [] : [];
+  const into = new Map(); // line -> [{ w, along }]
+  const alone = [];
+  for (const w of own) {
+    const c = w.c, best = { d: Infinity, ln: null, along: 0 };
+    for (const ln of rec || []) {
+      // (the line's frame: its top edge's direction and its height, from its quad
+      // (top-left, top-right, bottom-right, bottom-left); a line without one is upright)
+      const q = ln.quad, h = (q?.length === 8 ? Math.hypot(q[6] - q[0], q[7] - q[1]) : ln.h) || 1;
+      const [x0, y0, x1, y1] = q?.length === 8 ? [q[0], q[1], q[2], q[3]] : [ln.x, ln.y, ln.x + ln.w, ln.y];
+      const L = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+      const along = (c[0] - x0) * ux + (c[1] - y0) * uy, across = (c[0] - x0) * -uy + (c[1] - y0) * ux - h / 2;
+      if (along < -2 * h || along > L + 2 * h) continue;
+      const d = Math.max(0, Math.abs(across) - h / 2);
+      if (d < best.d && d <= 2 * h) Object.assign(best, { d, ln, along });
     }
-    for (const ln of rec || []) for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
-      if (w.text?.trim()) words.push({ text: w.text, x: w.x, y: w.y, w: w.w, h: w.h || 1, s: { kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h } });
-    }
-    words.sort((p, q) => p.y + p.h / 2 - (q.y + q.h / 2));
-    const lines = [];
-    for (const w of words) {
-      const cy = w.y + w.h / 2, l = lines.at(-1);
-      if (l && Math.abs(cy - l.cy) < 0.5 * Math.min(l.h, w.h)) l.ws.push(w);
-      else lines.push({ cy, h: w.h, ws: [w] });
-    }
-    let prev = null;
-    for (const l of lines) {
-      l.ws.sort((p, q) => p.x - q.x);
-      const x0 = Math.min(...l.ws.map((w) => w.x)), x1 = Math.max(...l.ws.map((w) => w.x + w.w));
-      if (prev && !(l.cy - prev.cy > 0.7 * prev.h && l.cy - prev.cy < 2.5 * prev.h && x0 < prev.x1 && x1 > prev.x0 - 2 * l.h)) b.bound();
-      else if (prev) b.eol();
-      for (const w of l.ws) {
-        b.add(w.text, seg(w.s));
+    if (best.ln) (into.get(best.ln) || into.set(best.ln, []).get(best.ln)).push({ w, along: best.along });
+    else alone.push(w);
+  }
+  const ownSeg = (w) => { const q = w.quad; return seg({ kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] }); }; // (baseline start, baseline end, top end, top start)
+  for (const w of alone) {
+    b.add(w.text, ownSeg(w));
+    b.space(-1, 0, 0);
+  }
+  if (alone.length) b.bound();
+  let prev = null;
+  for (const ln of rec || []) {
+    const h = ln.h || 1;
+    if (prev && !(ln.y - prev.y > 0.7 * prev.h && ln.y - prev.y < 2.5 * prev.h && ln.x < prev.x + prev.w && ln.x + ln.w > prev.x - 2 * h)) b.bound();
+    else if (prev) b.eol();
+    prev = ln;
+    const ws = (ln.words || [ln]).filter((w) => w.text?.trim()); // (its words, as Save writes them: a line whose words all went adds nothing)
+    const extra = into.get(ln);
+    if (!extra) {
+      for (const w of ws) {
+        b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
         b.space(-1, 0, 0);
       }
-      prev = { cy: l.cy, h: l.h, x0, x1 };
+      continue;
     }
-    b.bound();
+    // (kept words among the line's own, by where they fall along it)
+    const q = ln.quad, [x0, y0, x1, y1] = q?.length === 8 ? [q[0], q[1], q[2], q[3]] : [ln.x, ln.y, ln.x + ln.w, ln.y];
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+    // (the recognizer's words keep their order; a kept word goes before the first whose
+    // centre lies further along)
+    const items = ws.map((w) => ({ along: (w.x + w.w / 2 - x0) * ux + (w.y + w.h / 2 - y0) * uy, add: () => b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h })) }));
+    for (const { w, along } of extra.sort((p, q) => p.along - q.along)) {
+      const k = items.findIndex((it) => !it.own && it.along > along);
+      items.splice(k < 0 ? items.length : k, 0, { along, own: true, add: () => b.add(w.text, ownSeg(w)) });
+    }
+    for (const it of items) {
+      it.add();
+      b.space(-1, 0, 0);
+    }
   }
   const out = b.done();
   // the order matches are listed in: row order of the PDF's text, then objects, then OCR
