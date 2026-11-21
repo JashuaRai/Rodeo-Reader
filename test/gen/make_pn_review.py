@@ -59,6 +59,12 @@ pn6_faintconn.pdf a scanned number with a rule 8 levels off the paper through it
 pn6_faintmark.pdf a gray mark touching the scanned digit
 pn6_break.pdf     35 scanned cases: rules and marks 5-40 levels off the paper, clean, cream paper, a shadow
 pn6_break_marks.pdf the same marks alone on white (where they are, for p210)
+Round 7:
+pn7_tiltgap.pdf   a hidden copy turned 5 degrees: [(Printed 11/21/2026) -1000 (Pg. N / 3)] TJ
+pn7_uprightkern.pdf an upright hidden copy spaced by TJ kerning only: [(Pg.) -300 (N) -300 (/) -300 (3)] TJ
+pn7_tiltkern.pdf  the same turned 5 degrees, after a date
+pn7_ringmark.pdf  marks inside the scanned digit's soft edge (10, 40 levels; 127 on gray paper)
+pn7_scans.pdf     clean lossless scans "N / 8" at 150, 200, 300 dpi, plain and turned; two JPEG pages
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -557,3 +563,82 @@ def breakpage(c, p, marks_only=False):
 
 make("pn6_break", 35, breakpage)
 make("pn6_break_marks", 35, lambda c, p: breakpage(c, p, True))  # (the marks alone, for the test)
+
+
+# ---- round 7 ----
+# copies of the footer whose gaps come only from TJ numbers: after a date
+# (a jump), or between every word (kerning, no space characters); upright
+# and turned 5 degrees
+def tjcopy(name, angle, body):
+    def page(c, p):
+        c.setFont("Helvetica", 14)
+        c.drawString(242, 40, f"Page {p} of 3")
+        c.saveState()
+        c.translate(386, 40)
+        c.rotate(angle)
+        t = c.beginText(0, 0)
+        t.setFont("Helvetica", 14)
+        t.setTextRenderMode(3)
+        t.textOut(f"COPY{p}")
+        c.drawText(t)
+        c.restoreState()
+    f = make(name, 3, page)
+    with pikepdf.open(f, allow_overwriting_input=True) as pdf:
+        for p, pg in enumerate(pdf.pages, 1):
+            b = pg.Contents.read_bytes()
+            old = f"(COPY{p}) Tj".encode()
+            assert old in b
+            pg.Contents = pdf.make_stream(b.replace(old, body(p).encode()))
+        pdf.save(f)
+
+
+tjcopy("pn7_tiltgap", 5, lambda p: f"[(Printed 11/21/2026) -1000 (Pg. {p} / 3)] TJ")
+tjcopy("pn7_uprightkern", 0, lambda p: f"[(Pg.) -300 ({p}) -300 (/) -300 (3)] TJ")
+tjcopy("pn7_tiltkern", 5, lambda p: f"[(Printed) -300 (11/21/2026) -1000 (Pg.) -300 ({p}) -300 (/) -300 (3)] TJ")
+
+
+# marks inside the digit's soft edge: a 3 x 3 block one gap (2 px) right of
+# the digit, at mid height, 10 and 40 levels off white paper (pages 1, 2),
+# and level 127 on gray paper 207 (page 3); 216 dpi
+def ringmark(c, p):
+    import numpy as np
+    paper = (207, 207, 207) if p == 3 else (255, 255, 255)
+    g = (127,) * 3 if p == 3 else ((245,) * 3 if p == 1 else (215,) * 3)
+    im = Image.new("RGB", (1836, 2376), paper)
+    d = ImageDraw.Draw(im)
+    d.text((648, 2226), f"Page {p} of 3", font=FONT48, fill="black")
+    a = np.asarray(im)
+    dl, dt, dr, db = (int(v) for v in d.textbbox((648 + FONT48.getlength("Page "), 2226), str(p), font=FONT48))
+    cols = np.where((a[2236:2262, dl - 2:dr + 4].min(axis=2) < 128).any(axis=0))[0]
+    edge = dl - 2 + cols[-1]
+    ImageDraw.Draw(im).rectangle((edge + 3, 2248, edge + 5, 2250), fill=g)
+    c.drawImage(ImageReader(im), 0, 0, 612, 792)
+
+
+make("pn7_ringmark", 3, ringmark)
+
+
+# clean lossless scans "N / 8" at 150, 200 and 300 dpi, plain (pages 1-3)
+# and turned 0.85 degrees (4-6): the saved patch may change only what the
+# preview shows, at any render resolution; pages 7-8: JPEG quality 75 at
+# 216 dpi (its ringing near the glyphs is refused, the page saved unchanged)
+def scanpage(c, p):
+    import io
+    dpi = (150, 200, 300, 150, 200, 300, 216, 216)[p - 1]
+    k = dpi / 72
+    W, H = round(612 * k), round(792 * k)
+    im = Image.new("L", (W, H), 250)
+    f = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", round(14 * k))
+    ImageDraw.Draw(im).text((W // 2, round(756 * k)), f"{p} / 8", font=f, fill=20, anchor="ms")
+    ImageDraw.Draw(im).text((round(80 * k), round(400 * k)), "Synthetic body record", font=f, fill=20)
+    if 4 <= p <= 6:
+        im = im.rotate(0.85, resample=Image.Resampling.BICUBIC, fillcolor=250)
+    if p >= 7:
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=75)
+        buf.seek(0)
+        im = Image.open(buf)
+    c.drawImage(ImageReader(im), 0, 0, 612, 792)
+
+
+make("pn7_scans", 8, scanpage)

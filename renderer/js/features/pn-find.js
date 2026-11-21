@@ -328,10 +328,15 @@ async function pageGlyphsOn(page, p2) {
     const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3]);
     const horizontal = Math.abs(m[1]) < 0.02 * sx && Math.abs(m[2]) < 0.02 * sy && m[0] > 0 && m[3] < 0;
     const core = opGlyphBoxes(b), ink = opGlyphBoxes(b, true);
-    let j = 0;
+    // (each glyph's pen positions along the op's baseline, in text space:
+    // the gaps a TJ puts between glyphs, for text read at an angle)
+    const { x: gx, fs, th } = b.geo;
+    let j = 0, pen = 0;
     b.glyph.forEach((isG, k) => {
+      const u0 = gx + (pen / 1000) * fs * th;
+      pen -= b.parts[k];
       if (!isG) return;
-      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, j, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal });
+      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, j, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal, u0, u1: gx + (pen / 1000) * fs * th, em: Math.abs(fs * th) });
       j++;
     });
   }
@@ -620,7 +625,16 @@ function copiesElsewhere(page, glyphs, c) {
     gs.sort((a, b) => a.k - b.k);
     let text = '';
     const chars = [];
-    for (const g of gs) for (const ch of g.ch || ' ') (text += ch), chars.push(g);
+    gs.forEach((g, n) => {
+      // (a gap along the baseline reads as a space, a wide one as two, as
+      // glyphSegments reads upright text)
+      const prev = gs[n - 1];
+      if (prev && !/\s$/.test(text) && !/^\s/.test(g.ch)) {
+        const gap = (g.u0 - prev.u1) * (Math.sign(prev.u1 - prev.u0) || 1);
+        for (let k = gap > 0.6 * g.em ? 2 : gap > 0.15 * g.em ? 1 : 0; k > 0; k--) (text += ' '), chars.push(null);
+      }
+      for (const ch of g.ch || ' ') (text += ch), chars.push(g);
+    });
     look(text, chars);
   }
   return out;
@@ -665,7 +679,7 @@ export async function checkCandidate(ctx, c, glyphsOf, signal) {
   const plan = c.src === 'text' ? vectorPlan(page, c, await glyphsOf(page)) : await rasterPlan(page, c);
   if (signal?.aborted) return;
   if (plan.reach) c.reach = plan.reach;
-  if (plan.why) return refuse(plan.why);
+  if (plan.why) return void ((c.gate = plan.gate), refuse(plan.why));
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
   if (page.source.type === 'pdf') c.copies = copiesElsewhere(page, await glyphsOf(page), c);
   c.exact = true;
