@@ -30,6 +30,15 @@ pn3_ocrmark.pdf  3 scans "Page N of 3" with a black mark just left of it; the
                  invisible OCR text starts 12 pt left of the print, over the mark
 pn3_tilt.pdf     6 pages "DOSE 5MG    Page: N of 6"; page 4 turned 9 degrees
 pn3_annot.pdf    3 pages "Page N of 3" with a link over it (Header & Footer)
+Round 4:
+pn4_stampgap.pdf  a small text field ending 2.4 pt left of where a 0.45 in
+                  "Footer N" stamp's layout box starts (Save's padded box reaches it)
+pn4_hiddenstamp.pdf 3 scans "Page N of 3" with a dark red mark between the
+                  digit and "of", and a matching invisible OCR layer
+pn4_scannear.pdf  3 scans "Page N of 3" with a short underline 2 px under it
+pn4_pale.pdf      3 scans "Page N of 3", a pale gray rule just above, and an
+                  invisible OCR layer 2 pt left of the print
+pn4_shifted.pdf   3 scans "Page N of 3" with the invisible OCR text 120 pt right
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -250,3 +259,35 @@ def tilt(c, p):
 
 
 make("pn3_tilt", 6, tilt)
+
+
+# ---- round 4 ----
+def stampgap(c, p):
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 400, "Synthetic body record")
+    c.acroForm.textfield(name=f"field{p}", value="Value", x=269, y=32, width=16, height=12, forceBorder=True)
+
+
+make("pn4_stampgap", 3, stampgap)
+
+
+def r4scan(name, draw, layer_x=None, dx=0):
+    def page(c, p):
+        im = Image.new("RGB", (1836, 2376), "white")
+        d = ImageDraw.Draw(im)
+        draw(d, p)
+        d.text(((216 + dx) * 3, 2226), f"Page {p} of 3", font=FONT48, fill="black")
+        c.drawImage(ImageReader(im), 0, 0, 612, 792)
+        if layer_x is not None:
+            t = c.beginText(layer_x, 39)
+            t.setFont("Helvetica", 16)
+            t.setTextRenderMode(3)
+            t.textOut(f"Page {p} of 3")
+            c.drawText(t)
+    make(name, 3, page)
+
+
+r4scan("pn4_hiddenstamp", lambda d, p: d.rectangle((790, 2259, 796, 2264), fill="darkred"), layer_x=216)
+r4scan("pn4_scannear", lambda d, p: d.line((648, 2267, 906, 2267), fill="black", width=2))
+r4scan("pn4_pale", lambda d, p: d.line((655, 2240, 908, 2240), fill=(205, 205, 205), width=3), layer_x=216, dx=2)
+r4scan("pn4_shifted", lambda d, p: None, layer_x=336)

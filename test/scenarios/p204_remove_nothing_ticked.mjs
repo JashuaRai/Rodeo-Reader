@@ -35,11 +35,7 @@ export default async ({ launch, OUT }) => {
   // one ticked series: exactly its removable items go; the late "Page 1 of 1" stays unticked
   const t = await launch('test/fixtures/pn3_late.pdf');
   await openReview(t);
-  await t.eval(() => document.querySelector('#modal-root .pn-dialog .btn[title^="Also read"]').click()); // Look harder
-  await t.eval(() => window.__ls.pnReview.done());
-  await t.win.waitForFunction(() => window.__ls.pnReview.job.stage === 'ready' && window.__ls.pnReview.job.rastered, null, { timeout: 60000 });
-  const rows = await t.eval(() => [...document.querySelectorAll('#modal-root [data-serie]')].map((r) => r.textContent));
-  console.log('late rows', rows);
+  // tick first and let its checks finish; then "Look harder" brings a new item into that series
   await t.eval(() => {
     const row = [...document.querySelectorAll('#modal-root [data-serie]')].find((r) => /“Page 1 of 3”/.test(r.textContent));
     const cb = row.querySelector('[data-series]');
@@ -47,11 +43,20 @@ export default async ({ launch, OUT }) => {
     cb.dispatchEvent(new Event('change'));
   });
   await t.eval(() => window.__ls.pnReview.done());
-  const sel = await t.eval(() => ({ texts: window.__ls.pnReview.selected().map((c) => c.text), boxes: [...document.querySelectorAll('#modal-root [data-item]')].map((b) => [b.checked, b.parentElement.textContent]) }));
-  console.log('late selection', sel);
+  const before = await t.eval(() => window.__ls.pnReview.selected().map((c) => c.text));
+  assert(before.join('|') === 'Page 1 of 3|Page 2 of 3|Page 3 of 3', 'late, before Look harder: ' + before);
+  await t.eval(() => document.querySelector('#modal-root .pn-dialog .btn[title^="Also read"]').click()); // Look harder
+  await t.win.waitForFunction(() => window.__ls.pnReview.job.stage === 'ready' && window.__ls.pnReview.job.rastered, null, { timeout: 60000 });
+  await t.eval(() => window.__ls.pnReview.done());
+  await t.win.waitForTimeout(200);
+  const sel = await t.eval(() => ({ texts: window.__ls.pnReview.selected().map((c) => c.text), series: window.__ls.pnReview.series.map((s) => [window.__ls.pnReview.chosen.has(s.key), s.items.map((c) => c.text)]), boxes: [...document.querySelectorAll('#modal-root [data-item]')].map((b) => [b.checked, b.parentElement.textContent]) }));
+  console.log('late selection', JSON.stringify(sel));
   assert(sel.texts.join('|') === 'Page 1 of 3|Page 2 of 3|Page 3 of 3', 'late: selected ' + sel.texts);
+  // the new item arrived in the ticked series, and unticked
+  const ticked = sel.series.find(([on]) => on);
+  assert(ticked && ticked[1].includes('Page 1 of 1'), 'the late "Page 1 of 1" did not join the ticked series: ' + JSON.stringify(sel.series));
   const late = sel.boxes.find(([, txt]) => /Page 1 of 1/.test(txt));
-  assert(!late || (!late[0] && /total of 1/.test(late[1])), 'late "Page 1 of 1" item state: ' + JSON.stringify(late));
+  assert(late && !late[0] && /total of 1/.test(late[1]), 'late "Page 1 of 1" item state: ' + JSON.stringify(late));
   await t.win.click('#modal-root .modal-actions .btn.primary');
   await t.idle();
   const r = await t.eval(() => window.__ls.pnLastRemove);

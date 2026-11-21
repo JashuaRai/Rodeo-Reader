@@ -60,7 +60,7 @@ export default async ({ launch, OUT }) => {
   let out = await finish(t, OUT, 'repeat');
   const r = await t.eval(() => window.__ls.pnLastRemove);
   const toast = await t.eval(() => document.getElementById('toast').textContent);
-  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are covered but still present as text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
+  assert(r.removed === 0 && r.textStays === 3 && /3 numbers are erased on the page but still present as text/.test(toast), 'repeat: ' + JSON.stringify(r) + ' ' + toast);
   const pages = pdftext(out).split('\f');
   for (let p = 1; p <= 3; p++) assert((pages[p - 1].match(new RegExp(`Page ${p} of 3`, 'g')) || []).length === 2, `repeat p${p}: the text was reported as kept, and should be`);
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));

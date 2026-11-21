@@ -34,7 +34,7 @@ export default async ({ launch, OUT }) => {
   const toast = await t.eval(() => document.getElementById('toast').textContent);
   console.log(r, toast);
   assert(r.removed === 0 && r.textStays === 3, 'counts: ' + JSON.stringify(r));
-  assert(/Removed 0 page numbers\./.test(toast) && /3 numbers are covered but still present as text; Export Flattened PDF removes them/.test(toast), 'toast: ' + toast);
+  assert(/Removed 0 page numbers\./.test(toast) && /3 numbers are erased on the page but still present as text; Export Flattened PDF removes them/.test(toast), 'toast: ' + toast);
   const out = OUT + 'p197.pdf', flat = OUT + 'p197_flat.pdf';
   await t.save(out);
   await t.save(flat, true);

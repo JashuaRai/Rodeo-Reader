@@ -1,5 +1,6 @@
-// Header & Footer never places a stamp over a link or form field (Save would
-// flatten it): those pages get no stamp there, the dialog says how many and
+// Header & Footer never places a stamp over a link or form field, nor close
+// enough that Save's padded area for it reaches one (Save would flatten it):
+// those pages get no stamp there, the dialog says how many and
 // why, the preview outlines it in red, and the saved file keeps every
 // annotation. A place clear of them stamps every page.
 import { py } from '../pdfcheck.mjs';
@@ -13,7 +14,8 @@ const set = (t, k, v) => t.eval(([k, v]) => {
 }, [k, v]);
 
 export default async ({ launch, OUT }) => {
-  for (const name of ['pn3_annot', 'pn3_widget', 'pn2_linkap']) {
+  // (pn4_stampgap: a field ending 2.4 pt left of the stamp's layout box, inside what Save flattens against)
+  for (const name of ['pn3_annot', 'pn3_widget', 'pn2_linkap', 'pn4_stampgap']) {
     const t = await launch(`test/fixtures/${name}.pdf`);
     const before = annots(`test/fixtures/${name}.pdf`);
     await t.eval(() => window.__ls.run('hf.dialog'));

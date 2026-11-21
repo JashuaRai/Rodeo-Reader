@@ -67,11 +67,19 @@ export default async ({ launch, OUT }) => {
   assert(tilted && tilted.exact, 'the turned footer was not found and checked: ' + JSON.stringify(tilted));
   out = OUT + 'p205_tilt.pdf';
   await t.save(out);
-  pages = execFileSync('pdftotext', ['-raw', out, '-']).toString().split('\f'); // (layout text reorders the turned line)
-  gone = [1, 2, 3, 4, 5, 6].filter((p) => !pages[p - 1].replace(/\s+/g, ' ').includes(`Page: ${p} of 6`)).length;
-  console.log('tilt', r, 'gone from text', gone);
-  assert(r.removed === gone && r.removed + r.textStays === 6, `reported ${JSON.stringify(r)} but ${gone} gone from the saved text`);
-  assert(pages.slice(0, 6).every((x) => x.includes('DOSE 5MG')), 'neighbouring text lost');
+  // each saved page is either exactly its body text (the number wholly gone:
+  // not one glyph of it left) or exactly the original (reported as kept)
+  const raw = (f) => execFileSync('pdftotext', ['-raw', f, '-']).toString().split('\f').map((x) => x.replace(/\s+/g, ''));
+  const saved = raw(out), orig = raw('test/fixtures/pn3_tilt.pdf');
+  const body = orig.map((x, i) => x.replace(`Page:${i + 1}of6`, ''));
+  gone = 0;
+  for (let i = 0; i < 6; i++) {
+    assert(saved[i] === body[i] || saved[i] === orig[i], `page ${i + 1}: neither its body text nor the original: ${saved[i]}`);
+    if (saved[i] === body[i]) gone++;
+  }
+  console.log('tilt', r, 'wholly gone from the text', gone);
+  assert(r.removed === gone && r.removed + r.textStays === 6, `reported ${JSON.stringify(r)} but ${gone} wholly gone from the saved text`);
+  assert(saved.slice(0, 6).every((x) => x.includes('DOSE5MG') && x.includes('Syntheticbodyrecord')), 'neighbouring text lost');
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   console.log('p205 ok');
 };
