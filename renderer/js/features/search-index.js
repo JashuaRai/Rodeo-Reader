@@ -227,7 +227,7 @@ export function readingOrders(raw) {
   for (const v of vertical) (rows.push(v), (rank[v[0][0].i] = r++));
   // Column order and content order repeat row order's text inside every run
   // they share with it; what they add is where they join text row order
-  // doesn't. So only a window around each such join is kept (about 40
+  // doesn't. So only a window around each such join is kept (about 30
   // characters of whole items on each side), or the whole order when that's
   // smaller.
   const len = (x) => raw.str[x.i].length;
@@ -241,8 +241,8 @@ export function readingOrders(raw) {
     for (let k = 1; k < flat.length; k++) {
       if (rank[flat[k].i] === rank[flat[k - 1].i] + 1) continue;
       let a = k - 1, b = k, ca = len(flat[a]), cb = len(flat[b]);
-      while (a > 0 && ca < 40) ca += len(flat[--a]);
-      while (b < flat.length - 1 && cb < 40) cb += len(flat[++b]);
+      while (a > 0 && ca < 30) ca += len(flat[--a]);
+      while (b < flat.length - 1 && cb < 30) cb += len(flat[++b]);
       const lines = [];
       for (let j = a; j <= b; j++) {
         const x = flat[j];
@@ -319,7 +319,9 @@ function layoutGroup(raw, f, idx) {
   const asRow = (L, from = 0, to = L.items.length) => L.items.slice(from, to).map((x, j) => ({ i: x.i, space: j > 0 && (spaceBefore(L, from + j) || !!(raw.flags[L.items[from + j - 1].i] & 4)) }));
   // column boundaries: starts after white space recurring on two or more lines
   const starts = [];
-  for (const L of lines) L.items.forEach((x, k) => k && L.gaps[k - 1] >= 0.25 * x.size && starts.push({ a: x.a, size: x.size, L }));
+  // (white space wider than the line's own word spacing: a word placed after an ordinary space is no column)
+  const wide = (L, k) => L.gaps[k - 1] > Math.max(0.5 * L.size, 1.8 * L.ws);
+  for (const L of lines) L.items.forEach((x, k) => k && wide(L, k) && starts.push({ a: x.a, size: x.size, L }));
   starts.sort((x, y) => x.a - y.a);
   const bounds = [];
   for (let k = 0; k < starts.length; ) {
@@ -338,7 +340,7 @@ function layoutGroup(raw, f, idx) {
     L.items.forEach((x, k) => {
       if (!k) return;
       const gp = L.gaps[k - 1];
-      if ((gp >= 0.25 * x.size && isBound(x)) || gp > Math.max(0.6 * L.size, 2.5 * L.ws)) {
+      if ((wide(L, k) && isBound(x)) || gp > Math.max(0.6 * L.size, 2.5 * L.ws)) {
         segs.push({ L, a0: L.items[from].a, items: asRow(L, from, k) });
         from = k;
         cut = true;

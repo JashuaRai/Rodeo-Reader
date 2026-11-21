@@ -785,6 +785,12 @@ registerFeature({
         });
         return out;
       },
+      // drop page i's painted geometry and placed glyphs, as leaving the view does (probes)
+      drop: (i) => {
+        const p = ctx.app.doc.pages[i];
+        S.paths.delete(p);
+        dropPositions(p);
+      },
       // what search still holds (leak checks)
       held: () => ({ doc: !!S.doc, res: S.res.size, paths: S.paths.size, cur: !!S.cur, anchor: !!S.anchor, rows: L.pages.length }),
     };
