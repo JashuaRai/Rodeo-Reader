@@ -43,6 +43,27 @@ export default async ({ launch, OUT }) => {
     assert(!/Page:/.test(pages[i]) && !new RegExp(`${i + 1} of 3`).test(pages[i]), `page ${i + 1} kept its number:\n${pages[i]}`);
   }
   await t.shotRect('p196_after', 0, 40, 20, 260, 40);
+  // what can't be mapped exactly is refused: a ligature cut by the number, a
+  // glyph with no text of its own beside it, glyphs drawn out of order,
+  // visible and hidden text mixed
+  const refusals = await t.eval(async () => {
+    const { glyphSegments, spanGlyphs } = await import('./js/features/pn-find.js');
+    const page = { height: 792, width: 612 };
+    const G = (ch, x, k, extra = {}) => ({ ch, op: 1, k, core: { x0: x, x1: x + 6, y0: 772, y1: 780 }, ink: { x0: x, x1: x + 6, y0: 770, y1: 782 }, tr: 0, size: 10, horizontal: true, ...extra });
+    const why = (glyphs, a, b) => {
+      const seg = glyphSegments(page, glyphs)[0];
+      return spanGlyphs(seg, a ?? seg.text.indexOf('1'), b ?? seg.text.indexOf('1') + 1).why || 'ok';
+    };
+    return {
+      plain: why([G('P', 0, 0), G('g', 6, 1), G(' ', 12, 2), G('1', 18, 3)]),
+      ligature: why([G('a', 0, 0), G('1', 6, 1), G('fi', 12, 2)], 1, 3),
+      noUnicode: why([G('P', 0, 0), G('', 6, 1), G('1', 12, 2)]),
+      order: why([G('P', 0, 2), G('g', 6, 0), G(' ', 12, 1), G('1', 18, 3)]),
+      mixed: why([G('1', 0, 0), G('2', 6, 1, { tr: 3 })], 0, 2),
+    };
+  });
+  console.log('refusals', refusals);
+  assert(refusals.plain === 'ok' && /more than the number/.test(refusals.ligature) && /no readable text/.test(refusals.noUnicode) && /out of order/.test(refusals.order) && /mixed/.test(refusals.mixed), 'refusals: ' + JSON.stringify(refusals));
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   console.log('p196 ok');
 };

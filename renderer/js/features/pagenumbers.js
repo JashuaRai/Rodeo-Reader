@@ -393,8 +393,15 @@ async function removeDialog(ctx) {
     for (const c of allItems()) if (!c.stale && pred(c)) (c.stale = true), n++;
     if (n) (dropped += n), ready && render();
   };
-  const offEdit = ctx.on('page-edited', (p) => stale((c) => c.pg === p));
-  const offPages = ctx.on('pages-changed', () => stale((c) => !doc.pages.includes(c.pg)));
+  // (page-edited waits for running operations, this dialog's own command among
+  // them, so pages are compared with what was read: after any undo
+  // checkpoint, and every so often)
+  const changed = () => stale((c) => c.pg.layers !== c.snap.layers || c.pg.objects !== c.snap.objects);
+  const offHist = ctx.on('history', () => setTimeout(changed, 0));
+  const poll = setInterval(changed, 400);
+  const offEdit = () => (offHist(), clearInterval(poll));
+  // pages added, removed or moved: page numbers and the range no longer mean the same
+  const offPages = ctx.on('pages-changed', (d) => d === doc && stale(() => true));
 
   const off = dialogHooks(ctx, (g, page) => {
     if (ctx.app.doc !== doc) return;
@@ -468,6 +475,7 @@ async function removeDialog(ctx) {
   }
   ctx.app.pnReview = { series, excluded, chosenSeries, setRange: (a, b) => ((from = a), (to = b), summary()), selected: () => allItems().filter(selected) }; // tests
   const answer = await shown;
+  changed();
   const list = allItems().filter(selected);
   off(), offEdit(), offPages();
   ctx.app.pnReview = null;
