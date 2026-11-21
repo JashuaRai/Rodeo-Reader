@@ -173,7 +173,7 @@ function analyze(doc, index) {
 }
 
 // What Redo needs to know to replace a page's old invisible layer (features/ocr.js
-// replaceable): the page's own content (decoded, joined), whether it has inline images,
+// replaceable): the page's own content (decoded, joined), its text-shows by this tokenizer,
 // and for each form XObject its content draws: how often, whether it holds only
 // invisible text (no painting, a `3 Tr` before every show) and its show count, and
 // whether anything else in the file refers to the same form (another page's resources,
@@ -207,11 +207,10 @@ function redoInfo(doc, index) {
   const contents = page.get(N('Contents'));
   const refs = contents instanceof PDFArray ? contents.asArray() : doc.context.lookup(contents) instanceof PDFArray ? doc.context.lookup(contents).asArray() : contents ? [contents] : [];
   const content = refs.map((r) => streamText(doc, r)).join('\n');
-  let inline = false, shows = 0;
+  let shows = 0;
   const dos = new Map();
   run(content, (op, a) => {
-    if (op === 'BI') inline = true;
-    else if (SHOW_OPS.has(op)) shows++;
+    if (SHOW_OPS.has(op)) shows++;
     else if (op === 'Do') {
       const name = a.find((v) => v?.name)?.name;
       if (name) dos.set(name, (dos.get(name) || 0) + 1);
@@ -219,8 +218,12 @@ function redoInfo(doc, index) {
   });
   const xo = page.Resources()?.lookupMaybe(N('XObject'), PDFDict);
   const forms = {};
-  for (const [name, n] of dos) {
-    const ref = xo?.get(N(name));
+  // (every form the page's resources name: how often the content draws each is counted
+  // again on the main thread by the exporter's tokenizer, which reads inline image data
+  // to its exact end; this one only skips it to the next EI)
+  for (const [key] of xo ? xo.entries() : []) {
+    const name = String(key).slice(1), n = dos.get(name) || 0;
+    const ref = xo.get(key);
     const f = doc.context.lookup(ref);
     if (!(f instanceof PDFStream) || String(f.dict.get(N('Subtype'))) !== '/Form') continue;
     let fs = '', ok = true, fshows = 0, tr = null;
@@ -237,7 +240,7 @@ function redoInfo(doc, index) {
     const alone = !!resRef && once(doc, resRef) && once(doc, xoRef) && ref instanceof PDFRef && once(doc, ref);
     forms[name] = { draws: n, shows: fshows, invisibleOnly: ok, elsewhere: !alone };
   }
-  return { content, inline, shows, forms };
+  return { content, shows, forms };
 }
 
 self.onmessage = async (e) => {

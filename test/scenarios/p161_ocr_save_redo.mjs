@@ -30,12 +30,14 @@ def page(extra, forms=None):
 # 1: an old invisible layer of stale words only (Redo replaces it); 2: old invisible
 # words, then 0 % comment / Tr and a visible word (keeps); 3: an invisible show then a
 # visible word on the same line (keeps; the visible word must not move)
-stale=b'BT 3 Tr /F1 10 Tf 1 0 0 1 300 40 Tm (STALEONE) Tj 1 0 0 1 300 30 Tm (STALETWO) Tj ET'
+# (old words lie over the scan's print, as an old OCR layer does: a flattened file carries
+# an invisible word only where the picture shows ink under it)
+stale=b'BT 3 Tr /F1 10 Tf 1 0 0 1 72 702 Tm (STALEONE) Tj 1 0 0 1 180 702 Tm (STALETWO) Tj ET'
 page(stale)
 page(stale+b'\\nBT /F1 12 Tf 0 % a comment\\nTr 1 0 0 1 72 20 Tm (VISIBLEWORD) Tj ET')
 page(b'BT /F1 12 Tf 3 Tr 1 0 0 1 80 20 Tm (HIDDENRUN) Tj 0 Tr (MOVEME) Tj ET')
 # 4: stale invisible lines two forms deep (keeps)
-inner=out.make_stream(b'BT 3 Tr /F1 10 Tf 1 0 0 1 300 40 Tm (DEEPONE) Tj 1 0 0 1 300 30 Tm (DEEPTWO) Tj 1 0 0 1 300 20 Tm (DEEPTHREE) Tj ET', Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Form, BBox=[0,0,612,792], Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=F)))
+inner=out.make_stream(b'BT 3 Tr /F1 10 Tf 1 0 0 1 72 702 Tm (DEEPONE) Tj 1 0 0 1 180 702 Tm (DEEPTWO) Tj 60 Tz 1 0 0 1 72 674 Tm (DEEPTHREE) Tj ET', Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Form, BBox=[0,0,612,792], Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=F)))
 outer=out.make_stream(b'/In Do', Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Form, BBox=[0,0,612,792], Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(In=inner)))
 page(b'/Out Do', {'/Out': outer})
 # 5: the content leaves three excess Q and a 100 pt translation behind

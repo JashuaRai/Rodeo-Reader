@@ -1,7 +1,8 @@
 // Round 3: what removes text (docs/ARCHITECTURE.md), and the flattened text layer.
 // - an object baked into pixels by the remove brush keeps the word it covered gone
 // - flattened Redo keeps the page's visible text; carried words sit where their glyphs are
-// - inline image data that looks like operators can't move the layer or let Redo edit it
+// - inline image data that looks like operators can't move the layer; Redo replaces a layer
+//   beside inline images only when every one is read to its exact end
 // - Stop during Redo's check adds nothing
 // - Redo replaces an OCRmyPDF-style layer (invisible text alone in a form drawn once on
 //   one page) and keeps anything less certain
@@ -111,7 +112,11 @@ fs=form(b'${OLD(40)}')
 page(b'q /OCR Do Q', {'/OCR': fs}); page(b'q /OCR Do Q', {'/OCR': fs})
 # 6: a form that also paints, 7: a form drawn twice on its page
 page(b'q /OCR Do Q', {'/OCR': form(b'${OLD(40)} 0 0 10 10 re f')})
-page(b'q /OCR Do Q 1 0 0 1 0 -10 cm /OCR Do', {'/OCR': form(b'${OLD(40)}')})`);
+page(b'q /OCR Do Q 1 0 0 1 0 -10 cm /OCR Do', {'/OCR': form(b'${OLD(40)}')})
+# 8: an old invisible layer and a CCITT inline image (no end of its own: unreadable)
+page(('${OLD(40)} q 120 0 0 25 327 615 cm BI /W 40 /H 2 /BPC 1 /F /CCF ID ' + 'z' * 30 + ' EI Q').encode())
+# 9: an old invisible layer and a plain inline image both readers delimit alike
+page(('${OLD(40)} ${BI(fill(''))}').encode())`);
   t = await launch(f4);
   const j4 = await t.eval(async () => {
     const j = window.__lsOcr.start(window.__ls.doc.pages, { redo: true });
@@ -121,7 +126,7 @@ page(b'q /OCR Do Q 1 0 0 1 0 -10 cm /OCR Do', {'/OCR': form(b'${OLD(40)}')})`);
   console.log('inline/forms redo:', j4.ocred, 'read; kept:', JSON.stringify(j4.kept));
   const out4 = `${TMP}p162_inline_saved.pdf`;
   await t.save(out4);
-  const s = [1, 2, 3, 4, 5, 6, 7].map((p) => words(out4, p));
+  const s = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((p) => words(out4, p));
   let worst = 0;
   for (const w of j4.words[0]) {
     const hit = s[0].find((x) => x.text === w.text && near(x, w, 8));
@@ -129,20 +134,28 @@ page(b'q /OCR Do Q 1 0 0 1 0 -10 cm /OCR Do', {'/OCR': form(b'${OLD(40)}')})`);
     worst = Math.max(worst, Math.abs(hit.x - w.x));
   }
   console.log(`inline page 1: ${j4.words[0].length} words in place, worst x error ${worst.toFixed(2)} pt`);
-  // page 2 keeps its layer (inline image): the image's bytes are untouched
-  const intact = py(`import sys,json,pikepdf
+  // page 9: its inline image is read to its exact end (uncompressed: W x H bytes), so its
+  // old layer is replaced, the image's bytes untouched. Page 2's data holds " EI (X) Tj":
+  // pdf.js ends the image there and reads a show the exporter doesn't, so the counts
+  // disagree and the page keeps its layer (unsure). Page 8's CCITT data has no end of its
+  // own: kept, counted for its inline image. Both contents as they were
+  const intact = py(`import sys,json,re,pikepdf
 def content(f,i):
     p=pikepdf.open(f); c=p.pages[i].Contents
     return b''.join(x.read_bytes() for x in c) if isinstance(c, pikepdf.Array) else c.read_bytes()
-print(json.dumps(content(sys.argv[1],1) in content(sys.argv[2],1)))`, f4, out4);
-  if (!intact) throw new Error('inline page 2: its content (image data) changed');
-  if (!s[1].some((w) => w.text === 'OLDA')) throw new Error('inline page 2: old layer should be kept');
+img=re.search(rb'BI .*? EI', content(sys.argv[1],8), re.S).group(0)
+print(json.dumps([img in content(sys.argv[2],8), content(sys.argv[1],7) in content(sys.argv[2],7), content(sys.argv[1],1) in content(sys.argv[2],1)]))`, f4, out4);
+  if (!intact[0]) throw new Error('inline page 9: its image data changed');
+  if (s[8].some((w) => /^OLD/.test(w.text))) throw new Error('inline page 9: an exactly read inline image should not keep the old layer');
+  if (!intact[2] || !s[1].some((w) => w.text === 'OLDA')) throw new Error('inline page 2: the readers disagree: the old layer and content should be kept');
+  if (!intact[1] || !s[7].some((w) => w.text === 'OLDA')) throw new Error('page 8: unreadable inline data: the old layer and content should be kept');
+  if (j4.kept?.inline !== 1) throw new Error(`page 8 should be counted as kept for its inline image: ${JSON.stringify(j4.kept)}`);
   // page 3 (OCRmyPDF style) replaced; 4, 5 (shared form), 6 (paints), 7 (drawn twice) kept
   if (s[2].some((w) => /^OLD/.test(w.text))) throw new Error('page 3: an OCRmyPDF-style layer was not replaced');
   for (const i of [3, 4, 5, 6]) if (!s[i].some((w) => w.text === 'OLDA')) throw new Error(`page ${i + 1}: the old layer should have been kept`);
   // every page that kept its layer is counted
   const keptN = Object.values(j4.kept || {}).reduce((a, b) => a + b, 0);
-  if (keptN !== 5) throw new Error(`want 5 pages reported as keeping their layer, got ${keptN}: ${JSON.stringify(j4.kept)}`);
+  if (keptN !== 6) throw new Error(`want 6 pages reported as keeping their layer, got ${keptN}: ${JSON.stringify(j4.kept)}`);
 
   // 5. Stop while Redo's check waits: nothing is added, counted or marked Edited
   const st = await t.eval(async () => {
@@ -194,6 +207,6 @@ p.Contents=out.make_stream(b'q 0.5 0 0 0.5 0 396 cm '+s0c+b' Q\\n0 g ${paths.rep
   console.log('outlined text page: kept', JSON.stringify(j7.kept), '| saved: both outlined lines', has7(/OUTLINED PARAGRAPH SAYS/) && has7(/SEARCH FOR THESE WORDS/), '| old words', /OLDA/.test(txt7));
   if (/OLDA/.test(txt7) || !has7(/OUTLINED PARAGRAPH SAYS/) || !has7(/SEARCH FOR THESE WORDS/)) throw new Error('the replaced layer lost the text outside the images');
   // (pdf.js warns about the fake operators it reads in the inline image data: expected here)
-  const errs = t.errors().filter((e) => !/Warning: (Unknown command|Skipping command)/.test(e));
+  const errs = t.errors().filter((e) => !/Warning: (Unknown command|Skipping command|Unable to decode inline image)/.test(e));
   if (errs.length) throw new Error(errs.join('\n'));
 };

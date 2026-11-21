@@ -211,6 +211,7 @@ await ctx.mutate(() => {
 | event | args | fired from |
 | --- | --- | --- |
 | `doc-open` | doc | a file finished opening in a tab |
+| `doc-closing` | doc | closing its tab (or the window's Save-and-close) has started, before the prompt; work that would keep changing it should stop |
 | `doc-close` | doc | its tab was closed |
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
 | `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
@@ -687,16 +688,17 @@ words), used by `page.ocr`, search and Save:
   shows, not whether something contrasting is painted where it was.
 
 One implementation decides "still shows" for every kind of text: the glyph rule in
-exporter.js (`editedArea`, `scanInk`, `inkGone`; its case table is p153_glyph_rule). K is
-the edited area: pixels a layer covers at alpha 0.5 or more, or visibly changes. A glyph's
-ink M is what it paints (for recognized and invisible text: the scan's ink in its box, or
-the box itself over blank paper). It's gone when at least 90% of M lies in K for printed
-glyphs (and none of the rest clearly shows), 60% for recognized and invisible text.
+exporter.js (`editedArea`, `paperInk`, `scanInk`, `inkGone`, `hiddenGlyphs`; its case
+table is p153_glyph_rule). K is the edited area: pixels where the layers' combined alpha
+is at least 0.5, and the soft edge right around those; a translucent fill alone (a 40%
+highlight) is no erase. A glyph's ink M is what it paints (for recognized and invisible
+text: the scan's ink in its box, corrected for striped or shaded paper, or the box itself
+over blank paper). It's gone when at least 90% of M lies in K for printed glyphs (and none
+of the rest clearly shows), 60% for recognized and invisible text.
 
-- The file's own text is judged glyph by glyph, so the glyphs that survive stay (half of
-  `TARGETWORD` erased leaves `TWORD`, in a normal Save and in a flattened file's carried
-  text alike); painted text that shows no ink even before any edit (the file itself paints
-  over it) is not carried into a flattened file.
+- The file's own text, visible or invisible, is the exporter's: judged glyph by glyph,
+  removed from a normal Save's copy, and carried into a flattened page's text where it
+  still shows (half of `TARGETWORD` erased leaves `TWORD` in both).
 - A recognized word has no glyph boxes, so it is judged as one unit: M is the scan's ink
   in the word's box (ocrpage.js stillShows, the wrapper around the rule; a speck erased
   inside a letter leaves the word). For a flattened file the objects' cover joins K, so
@@ -760,27 +762,22 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
   that were there when the page was read don't consume its lines.
-- Save (`registerPageExportHook`, `{ out, pg, page, doc, fontCache, toPdf, sourceTextKept }`,
-  run once the file is otherwise complete): an invisible (Tr 3) text layer for each page
-  with results, word by word in a glyphless Type0 font (ocrlayer.js; ToUnicode maps BMP
-  codes to themselves and gives characters past the BMP codes from the surrogate range).
-  The page's content isn't rewritten: the page gets a new /Contents array of enough `q`,
-  its own streams, `ET` if it left a text object open and the matching `Q`, then ours, so
-  ours starts from the initial graphics state whatever the content leaves behind (with an
-  inline image, whose data can hold bytes that look like operators, for the worst case).
-  Where the source's text is kept (`sourceTextKept`), OCR adds only words outside the text
-  the file already has there. Flattened and raster-fallback pages carry the page's own
-  words over too, placed by their glyphs (pdf.js's operator list), minus those the
-  picture no longer shows; after Redo, only its painted text (the new result replaces the
-  old invisible layer).
+- Save (`registerPageExportHook`, `{ out, pg, page, doc, fontCache, toPdf, sourceTextKept,
+  sourceText }`, run once the file is otherwise complete, from a clean graphics state
+  whatever the page's content leaves behind): an invisible (Tr 3) text layer of the
+  recognized words for each page with results, word by word in the glyphless Type0 font
+  (glyphless.js). Recognized words go only where the page's own text isn't: a copied
+  page's words less those pixel edits removed, or, on a flattened or raster-fallback page,
+  the words the exporter carried (`sourceText`). After Redo the page's old invisible layer
+  is no text of the page (`page.ocrReplacesLayer`, for the exporter's flattened text).
 - Redo replaces the file's old layer only on pages where every text-show is invisible
   (render mode 3, as pdf.js reads the page), each in the page's own content or in a form
   the content draws directly that holds invisible text only, no painting, is drawn once on
   that page and is used nowhere else (it, the page's Resources and XObject dictionaries each
   referred to once in the whole file: no shared dictionary, annotation appearance or
-  pattern) (the usual OCRmyPDF layer); the page has no inline
-  image; and the tokenizer (`contentOps`) counts the same shows and `Do`s, when checked
-  and again at Save. Then those shows and that form's one `Do` go, whole; everything else
+  pattern) (the usual OCRmyPDF layer); every inline image on the page is read to its exact
+  end (`contentOps`: no `exact: false`, no `unreadable`); and the tokenizers count the
+  same shows and `Do`s, when checked and again at Save. Then those shows and that form's one `Do` go, whole; everything else
   stays byte for byte. Other pages keep their layer (new words only where it has none);
   the end-of-run message says how many and why.
 - Commands: `ocr.recognize` (dialog, or `{ from, to, redo }`), `ocr.page`, `ocr.stop`.
