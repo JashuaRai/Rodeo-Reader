@@ -2,10 +2,11 @@
 // a solid cover the colour of the ink hides it (flattened, and once baked, everywhere);
 // erasing a speck inside a faint word (28 levels off the paper: scanInk sees ink from 25) leaves the word; a Text-tool replacement doesn't
 // come back in the flattened text; text the file itself hides isn't carried; a half
-// erased word of the file's own layer keeps its surviving glyphs.
+// erased word of the file's own layer keeps its surviving glyphs; a 40% highlight over a
+// word leaves it in page.ocr and in both saved files.
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
-import { py } from '../pdfcheck.mjs';
+import { py, addPatches } from '../pdfcheck.mjs';
 const text = (pdf, page) => execFileSync('pdftotext', ['-f', String(page), '-l', String(page), pdf, '-'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\s+/g, ' ');
 
 export default async ({ launch }) => {
@@ -25,7 +26,7 @@ def scan(draw):
         d.text((x*k, y*k), name, font=f, fill=ink)
         l,t,r,b=d.textbbox((x*k, y*k), name, font=f); boxes[name]=[l/k, t/k, (r-l)/k, (b-t)/k]
     return im, d, boxes
-im, d, boxes = scan([('BLACKWORD', 60, 80, (0,0,0), None), ('GRAYWORD', 60, 200, (150,150,150), None), ('TINTWORD', 60, 320, (70,60,40), (230,215,180)), ('FAINTWORD', 60, 440, (222,222,222), None)])
+im, d, boxes = scan([('BLACKWORD', 60, 80, (0,0,0), None), ('GRAYWORD', 60, 200, (150,150,150), None), ('TINTWORD', 60, 320, (70,60,40), (230,215,180)), ('FAINTWORD', 60, 440, (222,222,222), None), ('HILITEWORD', 60, 560, (0,0,0), None)])
 # a black speck inside the O of FAINTWORD
 fx=boxes['FAINTWORD']
 d.ellipse([(fx[0]+0.585*fx[2])*k, (fx[1]+0.42*fx[3])*k, (fx[0]+0.605*fx[2])*k, (fx[1]+0.58*fx[3])*k], fill=(0,0,0))
@@ -53,7 +54,7 @@ print(json.dumps({'p1': boxes, 'p3': boxes3}))`, f);
   const read = await t.eval(() => window.__ls.doc.pages[0].ocr.lines.map((l) => l.text));
   console.log('page 1 read:', read.join(' | '));
   const has = (w) => t.eval((w) => window.__ls.doc.pages[0].ocr.lines.some((l) => l.words.some((x) => x.text === w)), w);
-  for (const w of ['BLACKWORD', 'GRAYWORD', 'TINTWORD']) if (!(await has(w))) throw new Error(`OCR did not read ${w} (test setup)`);
+  for (const w of ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'HILITEWORD']) if (!(await has(w))) throw new Error(`OCR did not read ${w} (test setup)`);
   // FAINTWORD may be too faint for OCR: then it's given as a recognized word where it is
   if (!(await has('FAINTWORD'))) await t.eval((b) => {
     const p = window.__ls.doc.pages[0], ocr = p.ocr;
@@ -80,15 +81,22 @@ print(json.dumps({'p1': boxes, 'p3': boxes3}))`, f);
   await t.idle(500);
   console.log('after erasing the speck: FAINTWORD in page.ocr', await has('FAINTWORD'));
   if (!(await has('FAINTWORD'))) throw new Error('erasing a speck inside a word removed the word');
+  // a 40% highlight (a pixel layer under half opaque) over a word is no erase
+  const hb = geo.p1.HILITEWORD;
+  await addPatches(t, 0, [{ x: hb[0] - 4, y: hb[1] - 4, w: hb[2] + 8, h: hb[3] + 8 }], 'rgba(255,255,0,0.4)');
+  await t.idle(500);
+  console.log('after a 40% highlight: HILITEWORD in page.ocr', await has('HILITEWORD'));
+  if (!(await has('HILITEWORD'))) throw new Error('a 40% highlight removed the word from page.ocr');
   const s1 = `${TMP}p164_saved.pdf`, f1 = `${TMP}p164_flat.pdf`;
   await t.save(s1);
   await t.save(f1, true);
   const ts = text(s1, 1), tf = text(f1, 1);
-  console.log('normal Save:', ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD'].map((w) => `${w} ${ts.includes(w)}`).join(', '));
-  console.log('flattened  :', ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD'].map((w) => `${w} ${tf.includes(w)}`).join(', '));
-  for (const w of ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD']) if (!ts.includes(w)) throw new Error(`normal Save lost ${w} (objects don't remove text)`);
+  console.log('normal Save:', ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD', 'HILITEWORD'].map((w) => `${w} ${ts.includes(w)}`).join(', '));
+  console.log('flattened  :', ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD', 'HILITEWORD'].map((w) => `${w} ${tf.includes(w)}`).join(', '));
+  for (const w of ['BLACKWORD', 'GRAYWORD', 'TINTWORD', 'FAINTWORD', 'HILITEWORD']) if (!ts.includes(w)) throw new Error(`normal Save lost ${w} (objects don't remove text)`);
   for (const w of ['BLACKWORD', 'GRAYWORD', 'TINTWORD']) if (tf.includes(w)) throw new Error(`flattened: ${w} under a cover of its own colour is in the text`);
   if (!tf.includes('FAINTWORD')) throw new Error('flattened: FAINTWORD lost to a speck erase');
+  if (!tf.includes('HILITEWORD')) throw new Error('flattened: HILITEWORD lost to a 40% highlight');
   // bake BLACKWORD's cover into pixels with the remove brush: from then on it's gone everywhere
   const b = geo.p1.BLACKWORD;
   await t.tool('heal');

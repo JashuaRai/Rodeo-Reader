@@ -1,7 +1,7 @@
-// Round 4 (part 1): one definition of "the page's words" for every save path; carried
-// words placed by their own baselines; scanned strips on vector pages are read; Redo's
+// Round 4: one definition of "the page's words" for every save path; recognized words
+// never where the page's own text is (a flattened page's included); scanned strips on vector pages are read; Redo's
 // replacement refuses forms used anywhere else (and reads a commented Do the same way when
-// checking and at Save); overprinted text carried once.
+// checking and at Save).
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -56,6 +56,11 @@ page(b'BT /F1 14 Tf 1 0 0 1 60 40 Tm (DUPLICATE WORD) Tj ET BT /F1 14 Tf 1 0 0 1
 p=page(b'0 0 0 rg 60 600 400 2 re f q 310 0 0 73 150 300 cm /Strip Do Q', {'/Strip': strip(['SMALL SCANNED STRIP', 'SIGNATURE SCAN CONTENT', 'APPROVED DOCUMENT'], 310, 73)}, scan=False)
 # 7: a tiny logo image and rules only (must stay vector)
 page(b'0 0 0 rg 60 700 400 1 re f q 40 0 0 16 60 740 cm /Logo Do Q BT /F1 12 Tf 1 0 0 1 60 600 Tm (Plain vector page) Tj ET', {'/Logo': strip(['L'], 40, 16)}, scan=False)
+# 8: an old invisible layer over the scan's first line, each word where the scan shows it,
+# and a visible letterhead (so Redo keeps that layer)
+from reportlab.pdfbase.pdfmetrics import stringWidth
+inv=b''.join(b'BT 3 Tr /F1 18 Tf %.2f Tz 1 0 0 1 %.2f 702 Tm (%s) Tj ET\\n' % (100*w/stringWidth(t,'Helvetica',18), x, t.encode()) for t, x, w in [('Harborview', 72.0, 97.92), ('Rehabilitation', 175.04, 119.16), ('Center', 299.06, 57.6)])
+page(b'BT /F1 18 Tf 1 0 0 1 72 45 Tm (VECTORLETTERHEAD) Tj ET\\n' + inv)
 `);
   const t = await launch(f);
   const r = await t.eval(async () => {
@@ -80,52 +85,16 @@ page(b'0 0 0 rg 60 700 400 1 re f q 40 0 0 16 60 740 cm /Logo Do Q BT /F1 12 Tf 
     console.log(`${name} page 1:`, ['VECTORLETTERHEAD', 'KEPTOLDLINE', 'STALEA'].map((w) => `${w} ${tx.includes(w)}`).join(', '));
     for (const w of ['VECTORLETTERHEAD', 'KEPTOLDLINE', 'STALEA']) if (!tx.includes(w)) throw new Error(`${name}: "${w}" missing on a page that kept its old layer`);
   }
-  // 5. carried words where their glyphs are: rotated, under a form matrix, letter-spaced.
-  //    pdfplumber's glyph origins and advances (independent of the app) give each word's
-  //    start and end along its baseline, in the source and in the flattened file
-  const ends = py(`import sys,json,math,pdfplumber
-def words(path, page):
-    with pdfplumber.open(path) as pdf:
-        out=[]; cur=None
-        for c in pdf.pages[page].chars:
-            a,b,_,_,e,f=c['matrix']; n=math.hypot(a,b) or 1
-            if c['text'].strip()=='' or (cur and (abs(cur['u'][0]-a/n)>1e-3 or math.hypot(e-cur['end'][0],f-cur['end'][1])>c['size'])):
-                if cur: out.append(cur)
-                cur=None
-                if c['text'].strip()=='': continue
-            end=(e+a/n*c['adv']*n, f+b/n*c['adv']*n)
-            if cur is None: cur={'text':'', 'start':(e,f), 'u':(a/n,b/n)}
-            cur['text']+=c['text']; cur['end']=end
-        if cur: out.append(cur)
-        return out
-res=[]
-for p in (1,2,3):
-    a=words(sys.argv[1], p); b=words(sys.argv[2], p)
-    for w in a:
-        m=[x for x in b if x['text']==w['text']]
-        if not m: res.append([p+1, w['text'], None]); continue
-        u=w['u']
-        def along(q): return (q[0]-w['start'][0])*u[0]+(q[1]-w['start'][1])*u[1]
-        def across(q): return -(q[0]-w['start'][0])*u[1]+(q[1]-w['start'][1])*u[0]
-        x=min(m, key=lambda x: abs(along(x['start']))+abs(across(x['start'])))
-        res.append([p+1, w['text'], [along(x['start']), along(x['end'])-along(w['end']), across(x['start'])]])
-print(json.dumps(res))`, f, flat);
-  let worst = 0;
-  for (const [p, w, e] of ends) {
-    if (!e) throw new Error(`page ${p}: "${w}" not carried`);
-    const err = Math.max(Math.abs(e[0]), Math.abs(e[1]));
-    worst = Math.max(worst, err);
-    if (err > 1 || Math.abs(e[2]) > 8) throw new Error(`page ${p}: "${w}" carried with start/end off by ${e[0].toFixed(2)} / ${e[1].toFixed(2)} pt (${e[2].toFixed(2)} across)`);
+  // 5. a kept old layer is the page's own text: recognized words go only where it has
+  //    none, in a normal Save and in a flattened file (there the exporter carries that
+  //    layer, as sourceText), so no word is in the text twice
+  for (const [file, name] of [[saved, 'normal Save'], [flat, 'flattened']]) {
+    const tx = text(file, 8);
+    const n = (w) => tx.split(w).length - 1;
+    console.log(`${name} page 8: Harborview x${n('Harborview')}, Rehabilitation x${n('Rehabilitation')}, Center x${n('Center')}, Progress x${n('Progress')}`);
+    for (const w of ['Harborview', 'Rehabilitation', 'Center']) if (n(w) !== 1) throw new Error(`${name} page 8: "${w}" ${n(w)} times (old layer and recognized word both written?)`);
+    if (n('Progress') !== 1) throw new Error(`${name} page 8: recognized "Progress" (no old text there) ${n('Progress')} times`);
   }
-  console.log(`carried words on rotated, form-matrix and spaced pages (${ends.length}): worst start/end error ${worst.toFixed(2)} pt`);
-  // overprint once, the repeat elsewhere kept
-  // (pdfplumber's raw glyphs: poppler merges an exact overprint by itself)
-  const dup = py(`import sys,json,pdfplumber
-with pdfplumber.open(sys.argv[1]) as pdf:
-    t=''.join(c['text'] for c in pdf.pages[4].chars)
-print(json.dumps(t.count('DUPLICATE')))`, flat);
-  console.log('flattened overprint page: DUPLICATE WORD x', dup);
-  if (dup !== 2) throw new Error('want the overprinted line once plus the repeat elsewhere');
   if (t.errors().length) throw new Error(t.errors().join('\n'));
   await t.close();
 

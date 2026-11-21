@@ -47,17 +47,7 @@ export function ocrOps(ocr, toPdf, fontName, font) {
     for (const w of ln.words) {
       const { hex, n } = font.encode(w.text);
       if (!n) continue;
-      let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span, size = H;
-      if (w.base) {
-        // a word that knows where its glyphs were drawn (the file's own text): exactly there
-        const b = w.base, L = Math.hypot(b.x1 - b.x0, b.y1 - b.y0);
-        if (!(L > 0) || !(b.h > 0)) continue;
-        (px = b.x0), (py = b.y0), (dx = (b.x1 - b.x0) / L), (dy = (b.y1 - b.y0) / L), (ex = -b.ux), (ey = -b.uy), (span = L), (size = b.h);
-        const [ox, oy] = toPdf(px, py), [ax, ay] = toPdf(px + dx, py + dy), [bx, by] = toPdf(px - ex, py - ey);
-        const tm = [(ax - ox) * size, (ay - oy) * size, (bx - ox) * size, (by - oy) * size, ox, oy].map(num).join(' ');
-        placed.push({ start: (px - ox0) * ux + (py - oy0) * uy, end: (px - ox0) * ux + (py - oy0) * uy + span, op: `${num((100 * span) / (n * size))} Tz ${tm} Tm ${hex} Tj` });
-        continue;
-      }
+      let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span;
       if (level) {
         const t = (w.x + w.w / 2 - ox0) * ux + (w.y + w.h / 2 - oy0) * uy;
         px = w.x;
@@ -127,26 +117,28 @@ function streams(out, pg) {
 }
 // the XObject name of a Do operator's source span, comments between them allowed (the
 // worker's tokenizer, which decides eligibility, reads them the same way)
-const doName = (src) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(src.replace(/%[^\r\n]*/g, ' '))?.[1];
+export const doName = (src) => /\/([^\s/[\]()<>{}%]+)\s*Do$/.exec(src.replace(/%[^\r\n]*/g, ' '))?.[1];
 
 // The page's own content as Save sees it, stream by stream: how many text-shows, how
-// often each XObject is drawn, whether there's an inline image (null: can't read it)
+// often each XObject is drawn, whether some inline image's data couldn't be read to its
+// exact end (contentOps stops there: what follows is unknown) (null: can't read it)
 export function pageInfo(out, pg) {
   const list = streams(out, pg);
   if (!list) return null;
-  let shows = 0, inline = false;
+  let shows = 0, unreadable = false;
   const dos = new Map();
   for (const { s } of list) {
-    for (const o of contentOps(s)) {
+    const ops = contentOps(s);
+    if (ops.unreadable != null || ops.some((o) => o.op === 'ID' && o.exact === false)) unreadable = true;
+    for (const o of ops) {
       if (SHOWS.has(o.op)) shows++;
-      else if (o.op === 'BI' || o.op === 'ID') inline = true;
       else if (o.op === 'Do') {
         const name = doName(s.slice(o.start, o.end));
         if (name) dos.set(name, (dos.get(name) || 0) + 1);
       }
     }
   }
-  return { shows, dos, inline };
+  return { shows, dos, unreadable };
 }
 
 // Redo (checked by the caller): drop the page's text-show operators and the Do of each
@@ -171,30 +163,9 @@ function strip(out, pg, drop) {
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
 // (invisible) text-shows and the `Do` of the forms in `drop` go first.
-// Our stream must start from the page's initial graphics state whatever the content
-// leaves behind: an excess Q (more restores than saves) still pops it. Read with the
-// exporter's tokenizer, the content gets q streams ahead (one more than its deepest
-// excess Q) and the matching Q (and an ET for a text object left open) after it: streams
-// added around it, none of it changed.
-function isolate(out, pg) {
-  const list = streams(out, pg);
-  if (!list) return;
-  let depth = 0, low = 0, inText = false;
-  for (const { s } of list) for (const o of contentOps(s)) {
-    if (o.op === 'q') depth++;
-    else if (o.op === 'Q') low = Math.min(low, --depth);
-    else if (o.op === 'BT') inText = true;
-    else if (o.op === 'ET') inText = false;
-  }
-  if (!low && !depth && !inText) return;
-  const ctx = out.context, lead = 1 - low;
-  pg.node.set(PDFName.of('Contents'), ctx.obj([ctx.register(ctx.flateStream('q\n'.repeat(lead))), ...list.map((x) => x.ref), ctx.register(ctx.flateStream(`\n${inText ? 'ET\n' : ''}${'Q\n'.repeat(lead + depth)}`))]));
-}
-
 export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [] }) {
   if (redo) strip(out, pg, drop);
   if (!lines.some((l) => l.words.length)) return;
-  isolate(out, pg);
   const font = glyphlessFont(out, fontCache);
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
   const ops = ocrOps({ lines }, toPdf, name, font);
