@@ -6,7 +6,7 @@
 // a "maybe". Before anything can be removed it is checked exactly
 // (checkCandidate): mapped to its own glyphs in the page's text operators,
 // or for scans, read again from the pixels.
-import { textOpBoxes, editPage, textContent, baseViewport, Util } from '../pdfengine.js';
+import { textOpBoxes, acquireEdit, textContent, baseViewport, Util } from '../pdfengine.js';
 import { areaRegion } from '../render.js';
 import { ctxOf } from '../raster.js';
 import { familyStyle, measure } from '../fonts.js';
@@ -305,7 +305,15 @@ export function opGlyphBoxes(b, ink = false) {
 // place among the op's glyphs, as the exporter's glyphBoxes counts them).
 export async function pageGlyphs(page) {
   if (page.source.type !== 'pdf') return Object.assign([], { boxes: [] });
-  const p2 = await editPage(page);
+  // (the edit copy held while it reads: an export's clean-up waits for it)
+  const { p2, release } = await acquireEdit(page);
+  try {
+    return await pageGlyphsOn(page, p2);
+  } finally {
+    release();
+  }
+}
+async function pageGlyphsOn(page, p2) {
   const cached = !!p2._lsTextOps;
   const boxes = await textOpBoxes(page);
   const out = [];
