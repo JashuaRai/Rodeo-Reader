@@ -10,7 +10,14 @@
 // text whose scan ink the source's own fill hides isn't carried (on the page
 // or in a form), OCR text on visible ink is; text in a clipping mode is
 // carried, and a word whose descenders alone still show; a word drawn by two
-// operators that meet is one word.
+// operators that meet is one word. Small marks (periods, commas, colons, an
+// apostrophe, a hyphen, the dots of i and j) at 6, 8 and 10 pt are carried
+// with their words, printed and on a scan, unless erased; so is 97.5% gray
+// print. A page whose new OCR replaces its old layer (page.ocrReplacesLayer)
+// carries its printed words and none of the old invisible ones. pdftotext
+// reads the words of the turned form whole, and the 45° line's letters in
+// order (its word boxes for text at an angle are its own limit: the source
+// splits the same way).
 import { PDFDocument, StandardFonts, PDFName } from 'pdf-lib';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -74,7 +81,7 @@ export default async ({ launch, OUT }) => {
     return r.save();
   })());
   const ocrScan = await d.embedPng(readFileSync(gsRender(TMP + 'p157_ocrscan.pdf', 1, 100, TMP + 'p157_ocrscan.png')));
-  const ocrPage = 'q 612 0 0 792 0 0 cm /S Do Q BT 3 Tr /F 24 Tf 20 200 Td (OCRHIDDEN) Tj ET BT 3 Tr /F 24 Tf 20 300 Td (OCRSHOWN) Tj ET 1 g 10 190 220 34 re f';
+  const ocrPage = 'q 612 0 0 792 0 0 cm /S Do Q BT 3 Tr /F 24 Tf 20 200 Td (OCRHIDDEN) Tj ET BT 3 Tr /F 24 Tf 20 300 Td (OCRSHOWN) Tj ET 1 g 10 190 220 34 re f 0 g BT 0 Tr /F 18 Tf 300 600 Td (PRINTEDWORD) Tj ET';
   page(ocrPage, { XObject: { S: ocrScan.ref } });
   const ocrForm = d.context.register(d.context.flateStream(ocrPage, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Resources: res({ XObject: { S: ocrScan.ref } }) }));
   page('/O Do', { XObject: { O: ocrForm } });
@@ -82,6 +89,20 @@ export default async ({ launch, OUT }) => {
   page('BT 4 Tr /F 36 Tf 20 140 Td (CLIPPING) Tj ET');
   page('BT /F 50 Tf 20 140 Td (gyp) Tj ET 1 g 0 140 300 80 re f');
   page('BT /F 24 Tf 20 400 Td (DOC) Tj (UMENT) Tj ET');
+  // 10, 11. small marks at 6, 8 and 10 pt, printed and on a scan with an OCR
+  // copy: untouched lines (y 700, 640, 580) and lines to be erased (y 500,
+  // 440, 380); 97.5% gray print
+  const MARKS = "Ref. 1: 6.25% (office copy), it's jij-ish.";
+  const marks = [6, 8, 10].map((sz, k) => `BT /F ${sz} Tf 40 ${700 - k * 60} Td (${MARKS}) Tj ET BT /F ${sz} Tf 40 ${500 - k * 60} Td (${MARKS}) Tj ET`).join(' ');
+  page(marks + ' 0.975 g BT /F 36 Tf 40 200 Td (FAINTWORD) Tj ET');
+  writeFileSync(TMP + 'p157_marks.pdf', await (async () => {
+    const r = await PDFDocument.create(), f = await r.embedFont(StandardFonts.Helvetica), q = r.addPage([612, 792]);
+    q.node.set(PDFName.of('Resources'), r.context.obj({ Font: { F: f.ref } }));
+    q.node.set(PDFName.of('Contents'), r.context.register(r.context.flateStream(marks)));
+    return r.save();
+  })());
+  const marksScan = await d.embedPng(readFileSync(gsRender(TMP + 'p157_marks.pdf', 1, 300, TMP + 'p157_marks.png')));
+  page('q 612 0 0 792 0 0 cm /S Do Q 3 Tr ' + marks, { XObject: { S: marksScan.ref } });
   const src = TMP + 'p157_source.pdf';
   writeFileSync(src, await d.save());
 
@@ -91,6 +112,9 @@ export default async ({ launch, OUT }) => {
     window.seen = [];
     window.__unhook = registerPageExportHook(({ sourceText, sourceTextKept }) => window.seen.push({ kept: sourceTextKept, words: sourceText?.map((w) => [w.text, w.quad[0].map(Math.round)]) ?? null }));
   });
+  // erase the second set of mark lines on pages 10 and 11
+  const { addPatches } = await import('../pdfcheck.mjs');
+  for (const i of [9, 10]) await addPatches(t, i, [{ x: 30, y: 792 - 510, w: 300, h: 150 }]);
   const out = OUT + 'p157_flat.pdf';
   await t.save(out, true);
   qpdfCheck(out);
@@ -129,9 +153,40 @@ export default async ({ launch, OUT }) => {
   // 7, 8. clipping-mode text, and a word whose descenders alone show, are carried
   assert(pj[6].join(' ').includes('CLIPPING'), 'page 7: clipping-mode text not carried: ' + JSON.stringify(pj[6]));
   assert(/g.*y.*p|gyp/.test(pj[7].join('')), 'page 8: the word whose descenders show: ' + JSON.stringify(pj[7]));
+  // 10, 11. every mark of the untouched lines, none of the erased ones; the faint word
+  const lines = await t.eval(async (b64) => {
+    const { openPdf } = await import('./js/pdfengine.js');
+    const pdf = await openPdf(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const o = [];
+    for (const n of [10, 11]) {
+      const items = (await (await pdf.getPage(n)).getTextContent()).items.filter((i) => i.str.trim());
+      const by = new Map();
+      for (const i of items) by.set(Math.round(i.transform[5]), [...(by.get(Math.round(i.transform[5])) || []), i.str]);
+      o.push(Object.fromEntries([...by].map(([y, v]) => [y, v.join(' ').replace(/\s+/g, ' ').trim()])));
+    }
+    return o;
+  }, readFileSync(out).toString('base64'));
+  console.log('marks', JSON.stringify(lines));
+  const want = MARKS;
+  for (const [n, L] of [[10, lines[0]], [11, lines[1]]]) {
+    for (const y of [700, 640, 580]) assert(L[y] === want, `page ${n}: the ${[6, 8, 10][(700 - y) / 60]} pt line came out as ${JSON.stringify(L[y])}`);
+    for (const y of [500, 440, 380]) assert(!L[y], `page ${n}: the erased line at ${y} is still there: ${JSON.stringify(L[y])}`);
+  }
+  assert(lines[0][200] === 'FAINTWORD', 'page 10: 97.5% gray print not carried: ' + JSON.stringify(lines[0][200]));
+  // the 45° line and the turned form in pdftotext
+  const raw2 = execFileSync('pdftotext', ['-f', '2', '-l', '2', '-raw', out, '-']).toString();
+  assert(raw2.includes('FORM MATRIX WORD') && raw2.replace(/\s/g, '').includes('ROTATEDWORDSTWO'), 'page 2 in pdftotext: ' + JSON.stringify(raw2));
+  // a page whose new OCR replaces its old invisible layer: printed words only
+  await t.eval(() => { window.__ls.doc.pages[4].ocrReplacesLayer = true; });
+  const out2 = OUT + 'p157_flat_redo.pdf';
+  await t.save(out2, true);
+  const p5 = execFileSync('pdftotext', ['-f', '5', '-l', '5', '-raw', out2, '-']).toString();
+  assert(p5.includes('PRINTEDWORD') && !p5.includes('OCRSHOWN'), 'page 5 with its OCR layer replaced: ' + JSON.stringify(p5));
+  const p6 = execFileSync('pdftotext', ['-f', '6', '-l', '6', '-raw', out2, '-']).toString();
+  assert(p6.includes('OCRSHOWN'), 'page 6 (its layer not replaced) lost its OCR words: ' + JSON.stringify(p6));
   // hooks get the words of each flattened page
   console.log('hook', JSON.stringify(seen));
-  assert(seen.length === 9 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
+  assert(seen.length === 11 && seen.every((s) => s.kept === false && Array.isArray(s.words)), 'hook calls: ' + JSON.stringify(seen));
   assert(JSON.stringify(seen[8].words.map((w) => w[0])) === '["DOCUMENT"]', 'page 9: a word in two operators: ' + JSON.stringify(seen[8].words));
   assert(seen[0].words.some((w) => w[0] === 'VECTORLETTERHEAD' && Math.abs(w[1][0] - 72) < 1 && Math.abs(w[1][1] - 745) < 1), 'sourceText of page 1: ' + JSON.stringify(seen[0].words));
   assert(!t.errors().length, t.errors().join('\n'));

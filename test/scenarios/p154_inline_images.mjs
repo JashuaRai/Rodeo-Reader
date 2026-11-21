@@ -147,4 +147,37 @@ export default async ({ launch, OUT }) => {
   // (pdf.js says what it makes of the damaged images in the source)
   const errs = t.errors().filter((e) => !/inline|image|EOD|EI|getOperatorList - ignoring errors/i.test(e));
   assert(!errs.length, errs.join('\n'));
+  await t.close();
+
+  // the two damaged pages that need care (ASCII85, ASCIIHex) on a big page,
+  // the hook's text near its top: whatever happens, pdf.js shows the page as
+  // the source outside that text; three saves leave no pdf.js worker behind
+  const big = TMP + 'p154_big.pdf';
+  execFileSync(root + 'test/.venv/bin/python', ['-c', `import pikepdf,sys
+p=pikepdf.open(sys.argv[1]); q=pikepdf.Pdf.new()
+for i in (17,18):
+  q.pages.append(p.pages[i]); q.pages[-1].MediaBox=[0,0,1224,1584]
+q.save(sys.argv[2])`, src, big]);
+  const u = await launch(big);
+  await u.eval(async () => {
+    const { registerPageExportHook } = await import('./js/exporter.js');
+    const { StandardFonts } = await import('./vendor/pdf-lib.mjs');
+    window.__unhook = registerPageExportHook(async ({ out, pg }) => pg.drawText('Hook', { font: await out.embedFont(StandardFonts.Helvetica), x: 8, y: 1564, size: 14 }));
+  });
+  const workers0 = u.win.workers().length;
+  let bigWarnings;
+  for (let k = 0; k < 3; k++) bigWarnings = await u.eval((p) => window.__ls.writeDoc(p), OUT + 'p154_big.pdf');
+  await new Promise((r) => setTimeout(r, 500));
+  const workers1 = u.win.workers().length;
+  console.log('big pages', JSON.stringify(bigWarnings), 'workers', workers0, '->', workers1);
+  assert(workers1 <= workers0, `pdf.js workers grew from ${workers0} to ${workers1} over three saves`);
+  const bs = [await appRender(u, 0, 1, `${TMP}p154_bs0.png`), await appRender(u, 1, 1, `${TMP}p154_bs1.png`)];
+  await u.close();
+  const bv = await launch(OUT + 'p154_big.pdf');
+  for (let i = 0; i < 2; i++) {
+    const [m] = diffShare(bs[i], await appRender(bv, i, 1, `${TMP}p154_bo${i}.png`), 40, [[0, 0, 60, 30]]);
+    console.log('big page', i + 1, 'pdf.js changed', (m * 100).toFixed(4) + '%');
+    assert(m === 0 || m < 0.00005, `big page ${i + 1}: pdf.js shows something else (${(m * 100).toFixed(4)}% of the page)`);
+  }
+  await bv.close();
 };
