@@ -13,6 +13,7 @@ import { PDFArray, PDFStream, decodePDFRawStream } from '../../vendor/pdf-lib.mj
 import { areaRegion, drawLayers, rasterInfo, atSourceScale } from '../render.js';
 import { makeCanvas, ctxOf, dilate, fillHole } from '../raster.js';
 import { uid } from '../model.js';
+import { pageGlyphs, numberLeft } from './pn-find.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function snap(page, r, s) {
@@ -475,9 +476,12 @@ export async function removeCandidates(ctx, doc, cands, { onProgress } = {}) {
         // ponytail: per page, so every number on such a page counts as staying; per glyph if pages with several numbers there matter
         const ownKeys = new Set(done.flatMap((c) => c.glyphs || []).map((g) => `${g.op}:${g.j}`));
         const stuck = page.source.type === 'pdf' && (answer.deep(ownKeys) || ((answer.inForm(ownKeys) || (await splitContent(doc, page, shared))) && (await leftInText(doc, page)) > 0));
+        // and whatever text Save leaves in the number's strip: any number
+        // token there with its value counts it as still present
+        const all = page.source.type === 'pdf' ? await pageGlyphs(page) : [];
         for (const c of done) {
           const text = [...(c.glyphs || []), ...(c.copies || []), ...(c.over || [])].filter((g) => g.ch && !/^\s+$/.test(g.ch));
-          if (!stuck && text.every((g) => answer(g))) r.removed++;
+          if (!stuck && text.every((g) => answer(g)) && !numberLeft(page, all, c, (g) => !answer(g))) r.removed++;
           else r.textStays++;
         }
         r.pages++;

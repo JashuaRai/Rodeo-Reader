@@ -653,6 +653,70 @@ function copiesElsewhere(page, glyphs, c) {
   return out;
 }
 
+// Whether a removed number may still be in the file's text: the page's text
+// left after Save (`kept(g)`: Save leaves glyph g) in the number's margin
+// strip, split into number tokens; true if any token's value is the
+// number's (leading zeros ignored; Roman numerals for a Roman series). No
+// page word, punctuation, total or language is looked at, so it can't miss a
+// spelling; a date or form number with that value over-reports, which is
+// accepted. Digits join into one number when the next lies within 0.6 em
+// along its operator's baseline (tilted, tracked and kerned text alike), or,
+// upright, within 0.6 of the size across operators. A glyph whose text
+// can't be read counts as the number.
+export function numberLeft(page, glyphs, c, kept) {
+  const want = parseNumbering(c.text, true);
+  if (!want) return false;
+  const top = c.y + c.h / 2 < page.height / 2;
+  const roman = want.fam === 'roman';
+  const isPart = (ch) => (roman ? /^[ivxlcdm]$/i.test(ch) : /^\d$/.test(ch));
+  const value = (t) => (roman ? romanValue(t.toLowerCase()) : parseInt(t, 10));
+  const left = glyphs.filter((g) => g.core && inStrip(page, (g.core.y0 + g.core.y1) / 2) && (g.core.y0 < page.height / 2) === top && kept(g));
+  if (left.some((g) => g.unknown || (!g.ch && !g.space))) return true;
+  const hit = (t) => t && value(t) === want.value;
+  // along each operator's baseline
+  const byOp = new Map();
+  for (const g of left) (byOp.get(g.op) || byOp.set(g.op, []).get(g.op)).push(g);
+  for (const gs of byOp.values()) {
+    gs.sort((a, b) => a.k - b.k);
+    let tok = '', prev = null;
+    for (const g of gs) {
+      for (const ch of g.ch || ' ') {
+        const near = prev && g !== prev ? (g.u0 - prev.u1) * (Math.sign(prev.u1 - prev.u0) || 1) < 0.6 * g.em : true;
+        if (isPart(ch) && (tok === '' || near)) tok += ch;
+        else {
+          if (hit(tok)) return true;
+          tok = isPart(ch) ? ch : '';
+        }
+      }
+      prev = g;
+    }
+    if (hit(tok)) return true;
+  }
+  // upright text across operators: by position on the line
+  const up = left.filter((g) => g.horizontal && isPart(g.ch || ''));
+  up.sort((a, b) => a.core.y1 - b.core.y1 || a.core.x0 - b.core.x0);
+  const lines = [];
+  for (const g of up) {
+    const l = lines.find((l) => Math.abs(l.base - g.core.y1) < 0.3 * g.size);
+    if (l) l.gs.push(g);
+    else lines.push({ base: g.core.y1, gs: [g] });
+  }
+  for (const l of lines) {
+    l.gs.sort((a, b) => a.core.x0 - b.core.x0);
+    let tok = '', prev = null;
+    for (const g of l.gs) {
+      if (prev && g.core.x0 - prev.core.x1 >= 0.6 * g.size) {
+        if (hit(tok)) return true;
+        tok = '';
+      }
+      tok += g.ch;
+      prev = g;
+    }
+    if (hit(tok)) return true;
+  }
+  return false;
+}
+
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
 // `glyphsOf(page)` gives (and caches) a page's glyphs. c.glyphs are the
 // number's own glyphs in the page's text, c.copies the same numbering
