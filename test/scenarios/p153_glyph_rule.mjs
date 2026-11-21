@@ -505,10 +505,11 @@ async function typed({ launch, OUT }, rows) {
   await t.idle();
   const out = OUT + 'p153_typed_flat.pdf';
   await t.save(out, true);
-  // (each case by its baseline: the page's own words are in the flattened text too)
+  // (each case by its baseline: the page's own words are in the flattened
+  // text too, left of the typed word, in the same phrase: the last word)
   const text = (await items(t, out, [1]))[0];
   for (const [k, [word, size, , , keep]] of cases.entries()) {
-    const got = text.filter((j) => j[1] >= 325 && Math.abs(j[2] - baselines[k]) < 2).map((j) => j[0].replace(/\s/g, '')).join('');
+    const got = text.filter((j) => Math.abs(j[2] - baselines[k]) < 2).sort((a, b) => a[1] - b[1]).map((j) => j[0]).join(' ').trim().split(/\s+/).at(-1) ?? '';
     rows.push(`${got === keep ? 'ok  ' : 'FAIL'} typed, flattened | ${size} pt ${word}, covered letters under an image: ${JSON.stringify(got)} (want ${JSON.stringify(keep)})`);
   }
   await t.close();
