@@ -2637,7 +2637,10 @@ function mayHaveRaster(out, pg) {
 // would darken the edges with it).
 async function embedOverlay(out, canvas) {
   const w = canvas.width, h = canvas.height;
-  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  // (read through a copy made for reading)
+  const copy = makeCanvas(w, h);
+  ctxOf(copy).drawImage(canvas, 0, 0);
+  const d = ctxOf(copy).getImageData(0, 0, w, h).data;
   let clear = false;
   for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { clear = true; break; }
   if (!clear) return (await out.embedPng(await canvasBytes(canvas))).ref;
@@ -2662,9 +2665,15 @@ async function embedOverlay(out, canvas) {
     }
     known = next;
   }
+  // the colour as an opaque PNG, then the alpha as its soft mask
+  const im = new ImageData(w, h);
+  for (let p = 0; p < w * h; p++) im.data.set([rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2], 255], p * 4);
+  ctxOf(copy).putImageData(im, 0, 0);
+  const img = await out.embedPng(await canvasBytes(copy));
+  await img.embed();
   const ctx = out.context;
-  const mask = ctx.register(ctx.flateStream(a, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceGray', BitsPerComponent: 8 }));
-  return ctx.register(ctx.flateStream(rgb, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, SMask: mask }));
+  ctx.lookup(img.ref).dict.set(N('SMask'), ctx.register(ctx.flateStream(a, { Type: 'XObject', Subtype: 'Image', Width: w, Height: h, ColorSpace: 'DeviceGray', BitsPerComponent: 8 })));
+  return img.ref;
 }
 
 // The page's edits in stacking order, in one content stream: real text as its
