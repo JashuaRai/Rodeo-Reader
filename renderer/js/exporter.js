@@ -362,181 +362,163 @@ function uncomment(src) {
   return out;
 }
 
-// Is text op `b` invisible in the app, i.e. do the page's patches hide every
-// pixel it paints? Render its area with and without it, patches on top, and
-// compare: true, false, or (when only some of its glyphs are hidden) which
-// glyphs to keep. Invisible text (an OCR layer) paints nothing, so it is
-// judged by the page's own ink instead (see hiddenGlyphs).
-async function hiddenByLayers(page, b) {
-  const s = Math.max(2, page.workScale);
-  // compared over everything it could paint, not just the box pdf.js recorded
-  const ink = b.parts ? glyphBoxes(b, 'ink') : [];
-  const x0 = Math.min(b.x0, ...ink.map((g) => g.x0)), y0 = Math.min(b.y0, ...ink.map((g) => g.y0));
-  const rect = { x: x0, y: y0, w: Math.max(b.x1, ...ink.map((g) => g.x1)) - x0, h: Math.max(b.y1, ...ink.map((g) => g.y1)) - y0 };
-  if (!page.layers.some((l) => l.x < b.x1 && b.x0 < l.x + l.w && l.y < b.y1 && b.y0 < l.y + l.h)) return false;
-  const same = (a, c) => a.every((v, i) => Math.abs(v - c[i]) <= 8);
-  const px = [];
-  for (const skip of [new Set(), new Set([b.op])]) {
-    const c = await renderWithout(page, { scale: s, rect, skip });
-    const ctx = c.getContext('2d');
-    px.push(ctx.getImageData(0, 0, c.width, c.height).data);
-    ctx.translate(-rect.x * s, -rect.y * s);
-    drawLayers(ctx, page, s);
-    px.push(ctx.getImageData(0, 0, c.width, c.height).data);
+// Is each glyph still showing? One test for printed and invisible (OCR) text
+// alike. A glyph's ink is what it paints in the original render (`base`
+// against `without`, the same render without it); for text that paints
+// nothing, the scan's dark pixels in its place. Its ring is the paper just
+// around that ink: pixels up to RING px away, inside its neighbourhood, that
+// are no ink of the text (or, for invisible text, of the scan). Its contrast is how far the ink's mean color is
+// from the ring's; it is gone when, on `now` (the page with the user's pixel
+// layers over it), under 30% of the original contrast is left. Printed ink
+// must also be hidden where it is: removing the glyph may change no pixel by
+// more than that 30% (`after`: `without` with the layers over it), so an
+// accent left showing above an erase keeps its letter. A glyph with no ink (a
+// space) follows the inked glyphs next to it. Boxes are pixel rects [x0, x1,
+// y0, y1]: `core` where the glyph lies (`quad`, its corners, when turned),
+// `ink` everything it could paint. Returns a gone flag per glyph, or null
+// when no glyph has ink to judge.
+const RING = 2;
+export function stillShowing(base, without, now, after, W, H, glyphs, others = []) {
+  const N = W * H;
+  const lum = (d, i) => d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  const diff = (a, b, i) => Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+  const anyInk = new Uint8Array(N); // the text's ink (or the scan's): never ring
+  const paint = new Uint8Array(N); // what this text paints
+  let painted = 0;
+  for (let p = 0; p < N; p++) if (diff(base, without, p * 4) > 8) (paint[p] = anyInk[p] = 1), painted++;
+  const own = painted > 4;
+  const clip = ([x0, x1, y0, y1], e = 0) => [Math.max(0, x0 - e), Math.min(W, x1 + e), Math.max(0, y0 - e), Math.min(H, y1 + e)];
+  // the scan's dark pixels: under the paper's brightness around each glyph
+  // (its 90th percentile there) by more than 20 (pale print is ink too)
+  if (!own) for (const g of glyphs) {
+    const [x0, x1, y0, y1] = clip(g.ink, RING);
+    const ls = [];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) ls.push(lum(base, (y * W + x) * 4));
+    if (!ls.length) continue;
+    ls.sort((a, b) => a - b);
+    const paper = ls[Math.floor(ls.length * 0.9)];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (lum(base, (y * W + x) * 4) < paper - 20) anyInk[y * W + x] = 1;
   }
-  if (!same(px[0], px[2])) return same(px[1], px[3]) || visibleGlyphs(page, b, s);
-  return hiddenGlyphs(page, b, s);
-}
-
-// Visible text the patches hide only in part, glyph by glyph: a glyph goes
-// only when everything it could paint is under fully opaque patch pixels, i.e.
-// its ink box (the font's FontBBox at the glyph's place, joined with its
-// advance) is covered. Keeping a glyph is always safe: the patch is on top.
-function visibleGlyphs(page, b, s) {
-  const boxes = glyphBoxes(b, 'ink');
-  if (!boxes.length) return false;
-  const U = { x: Math.min(...boxes.map((g) => g.x0)), y: Math.min(...boxes.map((g) => g.y0)) };
-  U.w = Math.max(...boxes.map((g) => g.x1)) - U.x;
-  U.h = Math.max(...boxes.map((g) => g.y1)) - U.y;
-  const W = Math.max(1, Math.ceil(U.w * s)), H = Math.max(1, Math.ceil(U.h * s));
-  const lc = makeCanvas(W, H);
-  const lctx = lc.getContext('2d');
-  lctx.translate(-U.x * s, -U.y * s);
-  drawLayers(lctx, page, s);
-  const alpha = lctx.getImageData(0, 0, W, H).data;
-  const hide = boxes.map((g) => {
-    const x0 = Math.max(0, Math.floor((g.x0 - U.x) * s)), x1 = Math.min(W, Math.ceil((g.x1 - U.x) * s));
-    const y0 = Math.max(0, Math.floor((g.y0 - U.y) * s)), y1 = Math.min(H, Math.ceil((g.y1 - U.y) * s));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (alpha[(y * W + x) * 4 + 3] !== 255) return false;
-    return x1 > x0 && y1 > y0;
+  // inside a glyph's turned box (corners in order)
+  const inQuad = (q, x, y) => {
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const [ax, ay] = q[i], [bx, by] = q[(i + 1) % 4];
+      const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+      if (c && sign && Math.sign(c) !== sign) return false;
+      if (c) sign = Math.sign(c);
+    }
+    return true;
+  };
+  // each glyph's ink: what it paints in its ink box (or, painting nothing,
+  // the dark pixels in its place); a pixel in several goes to the nearest,
+  // also when the other is in other text (`others`, the places of the other
+  // text there: a skewed OCR line's box dips into the line below)
+  const owner = new Int32Array(N).fill(-1);
+  const centre = (g) => [(g.core[0] + g.core[1]) / 2, (g.core[2] + g.core[3]) / 2];
+  const mid = glyphs.map(centre);
+  const far = (k, x, y) => Math.hypot(x + 0.5 - mid[k][0], y + 0.5 - mid[k][1]);
+  const near = others.map((g) => ({ g, c: centre(g) }));
+  const taken = (x, y, d) => near.some(({ g, c }) => x >= g.core[0] && x < g.core[1] && y >= g.core[2] && y < g.core[3] && (!g.quad || inQuad(g.quad, x + 0.5, y + 0.5)) && Math.hypot(x + 0.5 - c[0], y + 0.5 - c[1]) < d);
+  glyphs.forEach((g, k) => {
+    const [x0, x1, y0, y1] = clip(own ? g.ink : g.core);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const p = y * W + x;
+      if (own ? !paint[p] : !anyInk[p] || (g.quad && !inQuad(g.quad, x + 0.5, y + 0.5)) || taken(x, y, far(k, x, y))) continue;
+      const o = owner[p];
+      if (o < 0 || far(k, x, y) < far(o, x, y)) owner[p] = k;
+    }
   });
-  if (!hide.some(Boolean)) return false;
-  return hide.every(Boolean) ? true : { keep: hide.map((h) => !h) };
+  const M = glyphs.map(() => []);
+  for (let p = 0; p < N; p++) if (owner[p] >= 0) M[owner[p]].push(p);
+  const mark = new Int32Array(N).fill(-1);
+  const contrast = (d, a, b) => {
+    const m = [0, 0, 0, 0, 0, 0];
+    for (const p of a) for (let c = 0; c < 3; c++) m[c] += d[p * 4 + c];
+    for (const p of b) for (let c = 0; c < 3; c++) m[c + 3] += d[p * 4 + c];
+    return Math.max(...[0, 1, 2].map((c) => Math.abs(m[c] / a.length - m[c + 3] / b.length)));
+  };
+  const gone = glyphs.map((g, k) => {
+    const [x0, x1, y0, y1] = clip(g.ink, RING);
+    const ring = [];
+    for (const p of M[k]) {
+      const px = p % W, py = (p - px) / W;
+      for (let y = Math.max(y0, py - RING); y <= Math.min(y1 - 1, py + RING); y++) for (let x = Math.max(x0, px - RING); x <= Math.min(x1 - 1, px + RING); x++) {
+        const q = y * W + x;
+        if (anyInk[q] || owner[q] >= 0 || mark[q] === k) continue;
+        mark[q] = k;
+        ring.push(q);
+      }
+    }
+    if (M[k].length < 3 || ring.length < 3) return null;
+    const c0 = contrast(base, M[k], ring);
+    if (c0 < 12) return null;
+    if (contrast(now, M[k], ring) >= 0.3 * c0) return false;
+    return !(own && after && M[k].some((p) => diff(now, after, p * 4) > 0.3 * c0));
+  });
+  if (gone.every((v) => v === null)) return null;
+  return gone.map((v, k) => {
+    if (v !== null) return v;
+    let l = k - 1, r = k + 1;
+    while (l >= 0 && gone[l] === null) l--;
+    while (r < gone.length && gone[r] === null) r++;
+    return (l < 0 || gone[l]) && (r >= gone.length || gone[r]);
+  });
 }
 
-// Invisible text, glyph by glyph, by what of its own ink stays visible. A
-// glyph's box is its advance by the font's ascent above the baseline, where
-// the OCR text actually lies. Its ink is what differs, in the original page, from the
-// background around it (the dominant color there, so a highlight band or
-// tinted paper is background and pale print is ink). It stays while 15% of
-// that ink still shows on the result: the page with the layers drawn over it,
-// a pixel showing while it still stands out, in the ink's direction, from the
-// result's own background around it (so an erase hides it whatever color or
-// texture it fills with, also one that paints over just the ink with soft
-// edges, and one that redraws the same ink doesn't);
-// without ink (OCR text over blank paper) it goes when the patches cover 90%
-// of its box.
-async function hiddenGlyphs(page, b, s) {
-  const boxes = glyphBoxes(b);
-  if (!boxes.length) return false;
-  const span = (r) => Math.min(r.x1 - r.x0, r.y1 - r.y0);
-  const pad = Math.max(2, Math.max(...boxes.map(span)) * 0.6);
-  const R = { x: Math.min(...boxes.map((g) => g.x0)) - pad, y: Math.min(...boxes.map((g) => g.y0)) - pad };
-  R.w = Math.max(...boxes.map((g) => g.x1)) + pad - R.x;
-  R.h = Math.max(...boxes.map((g) => g.y1)) + pad - R.y;
+// Which glyphs of text op `b` the page's pixel layers hide (stillShowing):
+// true, false, or which glyphs to keep. `all`: the page's text ops.
+async function hiddenByLayers(page, b, all = []) {
+  const core = b.parts ? glyphBoxes(b) : [{ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }];
+  const ink = b.parts ? glyphBoxes(b, 'ink') : core;
+  if (!core.length) return false;
+  if (!page.layers.some((l) => ink.some((g) => l.x < g.x1 && g.x0 < l.x + l.w && l.y < g.y1 && g.y0 < l.y + l.h))) return false;
+  const s = Math.max(2, page.workScale);
+  const pad = (RING + 1) / s;
+  const R = { x: Math.min(...ink.map((g) => g.x0)) - pad, y: Math.min(...ink.map((g) => g.y0)) - pad };
+  R.w = Math.max(...ink.map((g) => g.x1)) + pad - R.x;
+  R.h = Math.max(...ink.map((g) => g.y1)) + pad - R.y;
   const W = Math.max(1, Math.round(R.w * s)), H = Math.max(1, Math.round(R.h * s));
-  const lc = makeCanvas(W, H);
-  const lctx = lc.getContext('2d');
-  lctx.translate(-R.x * s, -R.y * s);
-  drawLayers(lctx, page, s);
-  const alpha = lctx.getImageData(0, 0, W, H).data;
-  const bctx = (await renderWithout(page, { scale: s, rect: R, skip: new Set() })).getContext('2d', { willReadFrequently: true });
-  const base = bctx.getImageData(0, 0, W, H).data;
-  // the page as it now looks, with the layers over it: an erase that paints
-  // paper over exactly the ink (a wand or lasso mask, partly transparent at
-  // its resampled edges) hides it; a layer that redraws the same ink doesn't
-  // (set outright: the render may leave its own transform on the context)
-  bctx.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
-  drawLayers(bctx, page, s);
-  bctx.setTransform(1, 0, 0, 1, 0, 0);
-  const now = bctx.getImageData(0, 0, W, H).data;
-  const px = (r) => [Math.max(0, Math.floor((r.x0 - R.x) * s)), Math.min(W, Math.ceil((r.x1 - R.x) * s)), Math.max(0, Math.floor((r.y0 - R.y) * s)), Math.min(H, Math.ceil((r.y1 - R.y) * s))];
-  const hide = boxes.map((g) => {
-    // background: the dominant color around the glyph, and how noisy it is
-    const e = span(g) * 0.5;
-    const [ax0, ax1, ay0, ay1] = px({ x0: g.x0 - e, x1: g.x1 + e, y0: g.y0 - e, y1: g.y1 + e });
-    const bins = new Map();
-    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
-      const i = (y * W + x) * 4, k = ((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4);
-      bins.set(k, (bins.get(k) || 0) + 1);
+  // a picture of the region, and the same with the layers drawn over it
+  const layered = (c) => {
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const before = g.getImageData(0, 0, W, H).data;
+    // (set outright: the render may leave its own transform on the context)
+    g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
+    drawLayers(g, page, s);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    return [before, g.getImageData(0, 0, W, H).data];
+  };
+  const [base, now] = layered(await renderWithout(page, { scale: s, rect: R, skip: new Set() }));
+  const [without, after] = layered(await renderWithout(page, { scale: s, rect: R, skip: new Set([b.op]) }));
+  const px = (r) => [Math.floor((r.x0 - R.x) * s), Math.ceil((r.x1 - R.x) * s), Math.floor((r.y0 - R.y) * s), Math.ceil((r.y1 - R.y) * s)];
+  const inPx = (g) => ({ core: px(g), quad: g.quad?.map(([x, y]) => [(x - R.x) * s, (y - R.y) * s]) });
+  const glyphs = core.map((g, k) => ({ ...inPx(g), ink: px(ink[k]) }));
+  const others = all.filter((o) => o !== b && o.parts && o.x0 < R.x + R.w && R.x < o.x1 && o.y0 < R.y + R.h && R.y < o.y1).flatMap((o) => glyphBoxes(o)).filter((g) => g.x0 < R.x + R.w && R.x < g.x1 && g.y0 < R.y + R.h && R.y < g.y1).map(inPx);
+  let gone = stillShowing(base, without, now, after, W, H, glyphs, others);
+  if (!gone) {
+    // invisible text with no ink to judge (over blank paper, or inside a solid
+    // block): its glyph boxes stand in for its ink, filled in the color that
+    // stands out from what is there, and go through the same test
+    const c = makeCanvas(W, H), g = c.getContext('2d', { willReadFrequently: true });
+    g.putImageData(new ImageData(base, W, H), 0, 0);
+    for (const q of glyphs) {
+      const [x0, x1, y0, y1] = q.core;
+      const d = g.getImageData(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)).data;
+      let l = 0;
+      for (let i = 0; i < d.length; i += 4) l += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      g.fillStyle = l / (d.length / 4) > 128 ? '#000' : '#fff';
+      if (q.quad) {
+        g.beginPath();
+        q.quad.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+        g.fill();
+      } else g.fillRect(x0, y0, x1 - x0, y1 - y0);
     }
-    const mode = [...bins].sort((p, q) => q[1] - p[1])[0]?.[0] ?? 0xfff;
-    const bg = [0, 0, 0];
-    let nb = 0;
-    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
-      const i = (y * W + x) * 4;
-      if ((((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4)) !== mode) continue;
-      bg[0] += base[i], bg[1] += base[i + 1], bg[2] += base[i + 2], nb++;
-    }
-    bg.forEach((v, c) => (bg[c] = v / (nb || 1)));
-    const dist = (i, d = base) => Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2]));
-    let sq = 0, nq = 0;
-    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
-      const d = dist((y * W + x) * 4);
-      if (d < 24) sq += d * d, nq++;
-    }
-    const thr = Math.max(12, 3 * Math.sqrt(sq / (nq || 1)));
-    // The result's own background around each pixel: the mean of the result
-    // over the nearest pixels that were background in the original (a window
-    // from 3 px, grown until it holds 8 of them; integral images). An opaque
-    // fill of any color, or a textured one, is then the background there; a
-    // patch over half a word leaves the other half standing out against the
-    // paper. The threshold rises with the result's own noise there (a
-    // textured fill's grain is no ink).
-    const RS = [3, 6, 12, 24, 48];
-    const rmax = RS[RS.length - 1] / s;
-    const [bx0, bx1, by0, by1] = px({ x0: g.x0 - rmax, x1: g.x1 + rmax, y0: g.y0 - rmax, y1: g.y1 + rmax });
-    const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
-    const S = [0, 1, 2, 3].map(() => new Float64Array(bw * bh));
-    let nsum = 0, nsq = 0, nn = 0;
-    for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
-      const i = (y * W + x) * 4, o = (y - by0 + 1) * bw + (x - bx0 + 1);
-      const isBg = dist(i) <= thr;
-      for (let c = 0; c < 4; c++) S[c][o] = (c < 3 ? (isBg ? now[i + c] : 0) : isBg ? 1 : 0) + S[c][o - 1] + S[c][o - bw] - S[c][o - bw - 1];
-      if (isBg && x >= ax0 && x < ax1 && y >= ay0 && y < ay1) {
-        const l = (now[i] + now[i + 1] + now[i + 2]) / 3;
-        nsum += l, nsq += l * l, nn++;
-      }
-    }
-    const noise = nn ? Math.sqrt(Math.max(0, nsq / nn - (nsum / nn) ** 2)) : 0;
-    const thrNow = Math.max(thr, 3 * noise);
-    const localBg = (x, y) => {
-      for (const rr of RS) {
-        const X0 = Math.max(bx0, x - rr) - bx0, X1 = Math.min(bx1, x + rr + 1) - bx0, Y0 = Math.max(by0, y - rr) - by0, Y1 = Math.min(by1, y + rr + 1) - by0;
-        const box = (a) => a[Y1 * bw + X1] - a[Y0 * bw + X1] - a[Y1 * bw + X0] + a[Y0 * bw + X0];
-        const n = box(S[3]);
-        if (n >= 8) return [box(S[0]) / n, box(S[1]) / n, box(S[2]) / n];
-      }
-      return bg; // (all ink around: the original's)
-    };
-    // how much of an ink pixel's ink is left on the result: its difference
-    // from that local background, measured along the ink's own difference
-    // from the original background
-    const left = (i, x, y) => {
-      const lb = localBg(x, y);
-      let dot = 0, nn = 0;
-      for (let c = 0; c < 3; c++) {
-        const ink0 = base[i + c] - bg[c];
-        dot += (now[i + c] - lb[c]) * ink0;
-        nn += ink0 * ink0;
-      }
-      return nn ? dot / Math.sqrt(nn) : 0;
-    };
-    // the glyph's own ink, and how much of it still shows on the result
-    const [gx0, gx1, gy0, gy1] = px(g);
-    let all = 0, covered = 0, ink = 0, shown = 0;
-    for (let y = gy0; y < gy1; y++) for (let x = gx0; x < gx1; x++) {
-      const i = (y * W + x) * 4, under = alpha[i + 3] === 255;
-      all++;
-      if (under) covered++;
-      if (dist(i) > thr) ink++, left(i, x, y) > thrNow && shown++;
-    }
-    if (ink < Math.max(4, 0.01 * all)) return all > 0 && covered >= 0.9 * all;
-    return shown < Math.max(3, 0.15 * ink);
-  });
-  if (hide.every(Boolean)) return true;
-  if (!hide.some(Boolean)) return false;
-  return { keep: hide.map((h) => !h) };
+    const [solid, solidNow] = layered(c);
+    gone = stillShowing(solid, base, solidNow, null, W, H, glyphs.map((q) => ({ ...q, ink: q.core })), others);
+  }
+  if (!gone?.some(Boolean)) return false;
+  return gone.every(Boolean) ? true : { keep: gone.map((h) => !h) };
 }
 
 // Page-unit boxes of the glyphs of text op `b`, through the op's text space:
@@ -565,7 +547,7 @@ function glyphBoxes(b, kind = 'core') {
     }
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     const r = kind === 'ink' ? reach : 0;
-    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r });
+    out.push({ x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r, ...(kind === 'ink' ? {} : { quad: [pts[0], pts[1], pts[3], pts[2]] }) });
   });
   return out;
 }
@@ -739,7 +721,7 @@ async function rewriteContent(out, pg, page, st) {
     boxes = await textOpBoxes(page);
     for (const b of boxes) {
       if (b.adv == null || b.annot || !b.parts) continue;
-      const hidden = await hiddenByLayers(page, b);
+      const hidden = await hiddenByLayers(page, b, boxes);
       if (!hidden) continue;
       const v = hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) };
       if (b.ord < 0) { lost += glyphsOf(v, b); continue; } // (forms nested deeper than FORM_DEPTH)

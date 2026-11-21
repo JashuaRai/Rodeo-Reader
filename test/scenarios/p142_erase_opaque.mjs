@@ -23,7 +23,7 @@ export default async ({ launch, OUT }) => {
     const y = 700 - k * 60;
     const wn = font.widthOfTextAtSize(w + ' ', 24);
     // the visible word, then its OCR copy (one Tj per word, invisible)
-    ops += `BT /F1 24 Tf 72 ${y} Td (${w} ${n}) Tj ET\nBT 3 Tr /F1 24 Tf 72 ${y} Td (${w}) Tj ET\nBT 3 Tr /F1 24 Tf ${72 + wn} ${y} Td (${n}) Tj ET\n`;
+    ops += `BT 0 Tr /F1 24 Tf 72 ${y} Td (${w} ${n}) Tj ET\nBT 3 Tr /F1 24 Tf 72 ${y} Td (${w}) Tj ET\nBT 3 Tr /F1 24 Tf ${72 + wn} ${y} Td (${n}) Tj ET\n`;
     boxes.push({ x: 72, y: 792 - y - 19, w: font.widthOfTextAtSize(w, 24), h: 26 });
   });
   p.node.set(PDFName.of('Contents'), d.context.register(d.context.flateStream(ops)));
@@ -35,8 +35,6 @@ export default async ({ launch, OUT }) => {
     const pg = window.__ls.doc.pages[0];
     const ls = lines.map(([, , fill], k) => {
       const b = { ...boxes[k] };
-      // (a margin past the word: a visible glyph goes only when all it could
-      // paint, its em box for this unembedded font, is covered)
       if (fill === "half") b.w = b.w * 0.45 - 12; // "HALF" of HALFCOVER
       const c = document.createElement('canvas');
       c.width = Math.round((b.w + 24) * 4);
