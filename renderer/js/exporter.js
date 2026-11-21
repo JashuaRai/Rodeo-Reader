@@ -211,9 +211,7 @@ async function showingChars(page, o) {
   const base = draw(c, [o]);
   const cover = draw(makeCanvas(W, H), over);
   const now = draw(c, over);
-  const K = new Uint8Array(W * H);
-  for (let p = 0, k = 0; p < K.length; p++, k += 4) if (cover[k + 3] >= 128 || maxDiff(now, base, k) > VISIBLE) K[p] = 1;
-  const area = { R, s, W, H, base, now, K };
+  const area = { R, s, W, H, base, now, K: coverMask(cover, W, H) };
   // each character's outline, alone, where the object draws it
   const lay = layoutText(o);
   const a = ((o.rot || 0) * Math.PI) / 180;
@@ -625,10 +623,9 @@ function uncomment(src) {
 
 // ---------- the glyph rule ----------
 // A glyph is gone when its own ink lies under the user's pixel edits.
-// K, the edited area (editedArea): every pixel where a pixel layer has alpha
-// of at least 0.5, plus every pixel where the page with the layers over it
-// visibly differs from the original render (a soft-edged erase of just the
-// ink). M, a glyph's own ink: what it paints (printed text), the scan's ink
+// K, the edited area (editedArea): every pixel where the pixel layers' combined
+// alpha is at least 0.5, and the soft edge around those (lower alpha within
+// 1 px of one); a translucent fill on its own (a highlight) is no erase. M, a glyph's own ink: what it paints (printed text), the scan's ink
 // in its box (invisible OCR text; the box itself over blank paper), or its
 // outline (typed text, flattened). Untouched, whatever covers it, when the
 // page around M (grown by 2 px) looks as before (a piece put back in place).
@@ -658,9 +655,25 @@ export async function editedArea(page, R, s, { base = null } = {}) {
   const nc = makeCanvas(W, H);
   nc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(base), W, H), 0, 0);
   const now = draw(nc);
+  return { R, s, W, H, base, now, K: coverMask(alpha, W, H) };
+}
+// K from the combined alpha of what covers the page: at least 0.5, or less
+// than that but more than nothing within 1 px of such a pixel (a soft edge),
+// never on its own (a 40% highlight is no erase).
+function coverMask(alpha, W, H) {
   const K = new Uint8Array(W * H);
-  for (let p = 0, i = 0; p < K.length; p++, i += 4) if (alpha[i + 3] >= 128 || maxDiff(now, base, i) > VISIBLE) K[p] = 1;
-  return { R, s, W, H, base, now, K };
+  for (let p = 0; p < K.length; p++) if (alpha[p * 4 + 3] >= 128) K[p] = 1;
+  const edge = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x;
+    if (K[p] || !alpha[p * 4 + 3]) continue;
+    for (let dy = -1; dy <= 1 && !K[p]; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const X = x + dx, Y = y + dy;
+      if (X >= 0 && Y >= 0 && X < W && Y < H && K[Y * W + X] === 1) { edge.push(p); break; }
+    }
+  }
+  for (const p of edge) K[p] = 2; // (2: an edge pixel; counts as edited)
+  return K;
 }
 
 // Is ink M (pixel indices of `area`) gone: at least `share` of it in K, and
@@ -670,16 +683,33 @@ export async function editedArea(page, R, s, { base = null } = {}) {
 // pixels) of that outside K, so removing it changes nothing that shows (an
 // accent left above an erase keeps its letter, at whatever share).
 const stamps = new WeakMap();
-export function inkGone(area, M, share, strong = null) {
+//
+// `d` and `pattern` (paperInk: how much of the paper around the line is
+// ink-like, overall and per column, for patterned paper): M from scanInk is
+// then taken as holding that much pattern: its real ink |M| less the pattern
+// expected in its box, of which |M in K| less the pattern expected in K
+// covered; when its real ink comes out near nothing, the box decides.
+export function inkGone(area, M, share, strong = null, { d = 0, pattern = null } = {}) {
   const { W, H, K, base, now } = area;
   if (!M.length) return false;
   let inK = 0, shows = 0;
   for (let k = 0; k < M.length; k++) {
     const p = M[k];
-    inK += K[p];
-    if (strong?.[k] && !K[p]) shows++;
+    if (K[p]) inK++;
+    else if (strong?.[k]) shows++;
   }
-  if (inK < share * M.length || shows > Math.max(2, 0.01 * M.length)) return false;
+  if (d >= 0.01 && M.inBox && !M.box) {
+    // (the pattern expected in the box, and in its part in K: per column)
+    let kBox = 0, eBox = 0, eK = 0;
+    for (const p of M.inBox) {
+      const f = pattern ? pattern[p % W] : d;
+      eBox += f;
+      if (K[p]) kBox++, (eK += f);
+    }
+    const real = M.length - eBox, covered = inK - eK;
+    if (real <= Math.max(4, 0.02 * M.inBox.length)) return kBox >= share * M.inBox.length;
+    if (covered < share * real) return false;
+  } else if (inK < share * M.length || shows > Math.max(2, 0.01 * M.length)) return false;
   if (M.box) return true;
   // untouched: over M grown by 2 px, the page is as it was
   let mark = stamps.get(area);
@@ -704,17 +734,15 @@ export function inkGone(area, M, share, strong = null) {
 // (the commonest color in and around it) by more than 24; the box itself
 // when there are none. `owned(x, y)`: false for pixels that belong to other
 // text (a skewed line's box dipping into the next line).
-export function scanInk(area, r, q = null, owned = () => true) {
+export function scanInk(area, r, q = null, owned = () => true, paper = null) {
   const { W, H, base } = area;
   const x0 = Math.max(0, r[0]), x1 = Math.min(W, r[1]), y0 = Math.max(0, r[2]), y1 = Math.min(H, r[3]);
-  const e = Math.max(2, Math.round(0.3 * Math.min(x1 - x0, y1 - y0)));
-  const bins = new Map();
-  for (let y = Math.max(0, y0 - e); y < Math.min(H, y1 + e); y++) for (let x = Math.max(0, x0 - e); x < Math.min(W, x1 + e); x++) {
-    const i = (y * W + x) * 4, k = ((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4);
-    bins.set(k, (bins.get(k) || 0) + 1);
+  if (!paper) {
+    const e = Math.max(2, Math.round(0.3 * Math.min(x1 - x0, y1 - y0)));
+    paper = paperColor(area, (f) => {
+      for (let y = Math.max(0, y0 - e); y < Math.min(H, y1 + e); y++) for (let x = Math.max(0, x0 - e); x < Math.min(W, x1 + e); x++) f(y * W + x);
+    });
   }
-  const mode = [...bins].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0xfff;
-  const paper = [((mode >> 8) & 15) * 16 + 8, ((mode >> 4) & 15) * 16 + 8, (mode & 15) * 16 + 8];
   const inside = (x, y) => !q || inQuad(q, x + 0.5, y + 0.5);
   const ink = [], box = [];
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
@@ -723,9 +751,59 @@ export function scanInk(area, r, q = null, owned = () => true) {
     box.push(p);
     if (owned(x, y) && Math.max(Math.abs(base[i] - paper[0]), Math.abs(base[i + 1] - paper[1]), Math.abs(base[i + 2] - paper[2])) > 24) ink.push(p);
   }
-  if (ink.length) return ink;
+  if (ink.length) return (ink.inBox = box), ink;
   box.box = true;
   return box;
+}
+// the commonest color (16 levels a channel) of the pixels `each` visits
+function paperColor({ base }, each) {
+  const bins = new Map();
+  each((p) => {
+    const i = p * 4, k = ((base[i] >> 4) << 8) | ((base[i + 1] >> 4) << 4) | (base[i + 2] >> 4);
+    bins.set(k, (bins.get(k) || 0) + 1);
+  });
+  const mode = [...bins].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0xfff;
+  return [((mode >> 8) & 15) * 16 + 8, ((mode >> 4) & 15) * 16 + 8, (mode & 15) * 16 + 8];
+}
+// The paper around a line of text, from the original render: the bands of
+// 0.3 of its height above and below pixel rect `r` [x0, x1, y0, y1], minus
+// pixels for which `isText(x, y)` (any glyph's box). { paper, d, pattern }:
+// their commonest color, the share of pixels that differ from it by more than
+// 24 (ink-like: a stripe or halftone pattern; near 0 on paper), the lower of
+// the two bands', and that share per pixel column (a Float32Array of the
+// area's width).
+export function paperInk(area, r, isText = () => false) {
+  const { W, H, base } = area;
+  const h = Math.max(2, Math.round(0.3 * (r[3] - r[2])));
+  const x0 = Math.max(0, r[0]), x1 = Math.min(W, r[1]);
+  const bands = [[r[2] - h, r[2]], [r[3], r[3] + h]].map(([ya, yb]) => {
+    const px = [];
+    for (let y = Math.max(0, ya); y < Math.min(H, yb); y++) for (let x = x0; x < x1; x++) if (!isText(x, y)) px.push(y * W + x);
+    return px;
+  });
+  const all = bands.flat();
+  if (all.length < 20) return { paper: null, d: 0, pattern: null };
+  const paper = paperColor(area, (f) => all.forEach(f));
+  const inky = (p) => {
+    const i = p * 4;
+    return Math.max(Math.abs(base[i] - paper[0]), Math.abs(base[i + 1] - paper[1]), Math.abs(base[i + 2] - paper[2])) > 24;
+  };
+  // (a pattern fills both sides of the line; a rule or the next line's
+  // descenders only one: when the two differ much, the cleaner one)
+  const ds = bands.map((px) => (px.length >= 10 ? px.filter(inky).length / px.length : null));
+  let use = bands.filter((_, k) => ds[k] !== null);
+  if (ds[0] !== null && ds[1] !== null && Math.abs(ds[0] - ds[1]) > 0.15) use = [bands[ds[0] < ds[1] ? 0 : 1]];
+  const d = Math.min(...ds.filter((v) => v !== null));
+  // the pattern's share per column (stripes are columns; dots near enough)
+  const n = new Float32Array(W), hit = new Float32Array(W);
+  for (const px of use) for (const p of px) {
+    const x = p % W;
+    n[x]++;
+    if (inky(p)) hit[x]++;
+  }
+  const pattern = new Float32Array(W);
+  for (let x = x0; x < x1; x++) pattern[x] = n[x] ? hit[x] / n[x] : d;
+  return { paper, d, pattern };
 }
 // inside a convex quad (corners in order)
 function inQuad(q, x, y) {
@@ -811,6 +889,14 @@ async function hiddenGlyphs(page, boxes) {
   // (boxes by grid cell: a pixel is checked against the boxes of its cell only)
   const qgrid = new Map();
   for (const u of quads) for (let cy = Math.floor(u.r[2] / CELL); cy <= Math.floor((u.r[3] - 1) / CELL); cy++) for (let cx = Math.floor(u.r[0] / CELL); cx <= Math.floor((u.r[1] - 1) / CELL); cx++) (qgrid.get(cy * 1e5 + cx) || qgrid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(u);
+  // (any glyph's box, printed or not: never paper)
+  const tgrid = new Map();
+  for (const b of boxes) if (b.parts) for (const g of glyphBoxes(b)) {
+    const r = px(g);
+    if (r[1] <= 0 || r[0] >= W || r[3] <= 0 || r[2] >= H) continue;
+    for (let cy = Math.floor(Math.max(0, r[2]) / CELL); cy <= Math.floor((Math.min(H, r[3]) - 1) / CELL); cy++) for (let cx = Math.floor(Math.max(0, r[0]) / CELL); cx <= Math.floor((Math.min(W, r[1]) - 1) / CELL); cx++) (tgrid.get(cy * 1e5 + cx) || tgrid.set(cy * 1e5 + cx, []).get(cy * 1e5 + cx)).push(r);
+  }
+  const isText = (x, y) => (tgrid.get(Math.floor(y / CELL) * 1e5 + Math.floor(x / CELL)) || []).some((r) => x >= r[0] && x < r[1] && y >= r[2] && y < r[3]);
   const nearestIs = (me) => (x, y) => {
     const d = Math.hypot(x + 0.5 - me.c[0], y + 0.5 - me.c[1]);
     return !(qgrid.get(Math.floor(y / CELL) * 1e5 + Math.floor(x / CELL)) || []).some((o) => o !== me && x >= o.r[0] && x < o.r[1] && y >= o.r[2] && y < o.r[3] && Math.hypot(x + 0.5 - o.c[0], y + 0.5 - o.c[1]) < d && inQuad(o.q, x + 0.5, y + 0.5));
@@ -820,7 +906,14 @@ async function hiddenGlyphs(page, boxes) {
       if (!o.look[j]) return false;
       if (o.hidden) {
         const me = quadsOf.get(o.b)[j];
-        return inkGone(area, scanInk(area, me.r, me.q, nearestIs(me)), GONE_OCR);
+        // (the paper around the word's line, once per word: patterned or plain)
+        o.paper ??= (() => {
+          const qs = quadsOf.get(o.b);
+          const r = [Math.min(...qs.map((u) => u.r[0])), Math.max(...qs.map((u) => u.r[1])), Math.min(...qs.map((u) => u.r[2])), Math.max(...qs.map((u) => u.r[3]))];
+          return paperInk(area, r, isText);
+        })();
+        const p = o.paper.d >= 0.01 ? o.paper : { paper: null, d: 0, pattern: null };
+        return inkGone(area, scanInk(area, me.r, me.q, nearestIs(me), p.paper), GONE_OCR, null, p);
       }
       const m = o.pm[j]?.m;
       return m?.length ? inkGone(area, m, GONE_PRINTED, o.pm[j].strong) : null; // (paints nothing: a space)
