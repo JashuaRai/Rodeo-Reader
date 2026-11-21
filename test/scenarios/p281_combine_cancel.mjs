@@ -32,9 +32,16 @@ export default async ({ launch }) => {
   await t.idle(2000);
   await C(() => (window.__ls.combineDelay = 0));
   const after = await C(() => ({ tabs: window.__ls.tabs.length, names: window.__ls.tabs.map((x) => x.doc?.name), dialog: !!document.querySelector('.modal.combine'), session: !!window.__lsCombine.session(), destroyed: window.__readers.map((x) => x.destroyed) }));
-  assert(after.tabs === 1 && !after.dialog && !after.session, 'after Cancel no tab is left: ' + JSON.stringify(after));
-  assert(after.destroyed.every(Boolean), 'every reader destroyed after Cancel: ' + after.destroyed);
+  assert(after.tabs === 1 && after.dialog && after.session, 'after Cancel no tab is made and the dialog stays: ' + JSON.stringify(after));
+  assert(!after.destroyed.some(Boolean), 'every row keeps its reader after Cancel: ' + after.destroyed);
   assert(/cancelled/.test(await C(() => document.querySelector('#toast').textContent)), 'Cancel said so');
+  // the rows are still usable: Combine again makes all 16 pages
+  await t.win.click('.combine [data-a="combine"]');
+  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
+  await t.idle(300);
+  assert((await C(() => window.__ls.doc.pages.length)) === 16 && (await C(() => window.__readers.every((x) => !x.destroyed))), 'Combine after a Cancel uses every row, the readers now the tab\'s');
+  await C(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+  await t.idle(300);
 
   // closing the dialog (Cancel button) destroys the rows' readers too
   await C(() => window.__ls.run('combine.open'));

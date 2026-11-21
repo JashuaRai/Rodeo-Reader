@@ -82,7 +82,8 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(200);
   assert(await isOpen(), 'the command reopens');
-  assert((await sel(t)).length === 0, 'a fresh selection on opening');
+  assert((await sel(t)).join() === '6', 'reopened with the tab\'s selection (the sidebar\'s): ' + (await sel(t)));
+  await t.eval(() => window.__ls.run('deselect'));
   // the title-bar button closes; nothing selected: back at the page that was current
   await t.win.click('#organize-btn');
   await t.idle(300);

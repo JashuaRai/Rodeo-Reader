@@ -167,7 +167,7 @@ export default async ({ launch }) => {
   assert((await t.eval(() => window.__ls.tabs[0].doc.pages.length)) === 12, 'extract left the original');
   await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
   await t.idle(400);
-  assert(await t.eval(() => window.__o.isOpen() && document.querySelector('.org-count').textContent === '12 pages'), 'back on the original in the grid');
+  assert(await t.eval(() => window.__o.isOpen() && /^(\d+ of )?12 pages/.test(document.querySelector('.org-count').textContent) && window.__o.geo().n === 12), 'back on the original in the grid');
 
   // a set of changes, then Save and reopen: order, rotation and text as shown
   await clickCell(t, 0);
