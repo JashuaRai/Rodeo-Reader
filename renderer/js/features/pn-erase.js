@@ -55,7 +55,8 @@ export async function rasterPlan(page, c) {
   await rasterInfo(page);
   const s = page.workScale;
   // glyph boxes of an OCR text layer stop at the baseline: room for descenders
-  if (c.glyphs?.length) c = { ...c, h: c.h + 0.3 * Math.max(...c.glyphs.map((g) => g.size)) };
+  // (unless the box was read from the print)
+  if (c.glyphs?.length && !c.glyphsBox) c = { ...c, h: c.h + 0.3 * Math.max(...c.glyphs.map((g) => g.size)) };
   const h0 = c.h;
   const { px, u } = snap(page, { x: c.x - h0, y: c.y - h0, w: c.w + 2 * h0, h: c.h + 2 * h0 }, s);
   const region = await areaRegion(page, u, s);
@@ -63,8 +64,10 @@ export async function rasterPlan(page, c) {
   const { width: w, height: h, data: d } = img;
   const luma = (i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
   // the box (OCR boxes can clip a stroke: a little past it); the number's own
-  // strokes may not reach further, or they touch something else
-  const m = Math.max(2, Math.round(0.12 * h0 * s)), tol = 1;
+  // strokes may reach a fifth of its height past that, no further, or they
+  // touch something else (measured on Bensonhurst: every refusal was the
+  // number's own strokes 1 to 9 pt past a too-tight box)
+  const m = Math.max(2, Math.round(0.12 * h0 * s)), tol = Math.max(1, Math.round(0.2 * h0 * s));
   const bx0 = clamp(Math.round(c.x * s - px.x) - m, 0, w), bx1 = clamp(Math.round((c.x + c.w) * s - px.x) + m, 0, w);
   const by0 = clamp(Math.round(c.y * s - px.y) - m, 0, h), by1 = clamp(Math.round((c.y + c.h) * s - px.y) + m, 0, h);
   const hist = new Uint32Array(256);
@@ -80,6 +83,7 @@ export async function rasterPlan(page, c) {
   // the number's strokes: ink connected (8 ways) to ink inside its box
   const mask = new Uint8ClampedArray(w * h), stack = [];
   let touches = false, n = 0;
+  let mx0 = w, mx1 = 0, my0 = h, my1 = 0; // the connected ink's extent (px), for the reason given
   const ox0 = bx0 - tol, ox1 = bx1 + tol, oy0 = by0 - tol, oy1 = by1 + tol;
   for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
     const i = y * w + x;
@@ -89,6 +93,7 @@ export async function rasterPlan(page, c) {
     while (stack.length) {
       const j = stack.pop(), jx = j % w, jy = (j - jx) / w;
       n++;
+      (mx0 = Math.min(mx0, jx)), (mx1 = Math.max(mx1, jx)), (my0 = Math.min(my0, jy)), (my1 = Math.max(my1, jy));
       if (jx < ox0 || jx >= ox1 || jy < oy0 || jy >= oy1 || jx === 0 || jy === 0 || jx === w - 1 || jy === h - 1) touches = true;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const qx = jx + dx, qy = jy + dy;
@@ -99,7 +104,8 @@ export async function rasterPlan(page, c) {
     }
   }
   if (!n) return { why: 'no ink' };
-  if (touches) return { why: 'it touches other marks' };
+  // how far past the number's box (units) the ink it is joined to runs
+  if (touches) return { why: 'it touches other marks', reach: { left: (bx0 - mx0) / s, right: (mx1 + 1 - bx1) / s, up: (by0 - my0) / s, down: (my1 + 1 - by1) / s, h: h0 } };
   // a little wider for the soft edge, never onto other ink or its edge
   const fill = dilate(mask, w, h, Math.max(1, Math.round(s * 0.5)));
   const theirs = new Uint8ClampedArray(w * h);

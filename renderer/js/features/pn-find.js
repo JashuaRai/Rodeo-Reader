@@ -460,7 +460,9 @@ async function ocrArea(ctx, page, r) {
 // page, else OCR of each strip with ink that the page's text doesn't explain
 // (`textBoxes`, unit boxes). Lines overlapping text are dropped.
 async function rasterLines(ctx, page, textBoxes, { stripsWithText = { t: false, b: false } } = {}) {
-  const H = page.height, W = page.width, sh = stripH(page);
+  // (OCR reads a strip less reliably the more of the page it holds: 12% of
+  // the height, at least 1 in, where text strips take 1.5 in)
+  const H = page.height, W = page.width, sh = Math.max(H * STRIP, 72 / (page.ptPerUnit || 1));
   const overlapsText = (l) => textBoxes.some((b) => b.x0 < l.x + l.w && b.x1 > l.x && b.y0 < l.y + l.h && b.y1 > l.y);
   if (page.ocr?.lines) return page.ocr.lines.filter((l) => l.text?.trim() && inStrip(page, l.y + l.h / 2) && !overlapsText(l)).map((l) => ({ text: l.text, x: l.x, y: l.y, w: l.w, h: l.h, words: l.words, src: 'ocr', fromModel: true }));
   if (page.source.type === 'blank') return [];
@@ -538,18 +540,19 @@ async function annotRects(page) {
 const touchesAny = (u, rects) => rects.some((a) => a.x < u.x + u.w && u.x < a.x + a.w && a.y < u.y + u.h && u.y < a.y + a.h);
 
 // The same number read from the pixels in its box: a hidden text layer or
-// page.ocr is only a hint about where to look.
-async function printedMatches(ctx, page, c) {
+// page.ocr is only a hint about where to look. Returns where it is printed
+// (unit box, from that reading), or null.
+async function printedAt(ctx, page, c) {
   const pad = c.h * 0.8;
   const r = { x: Math.max(0, c.x - pad * 2), y: Math.max(0, c.y - pad), w: c.w + pad * 4, h: c.h + 2 * pad };
   r.w = Math.min(r.w, page.width - r.x);
   r.h = Math.min(r.h, page.height - r.y);
   const lines = await ocrArea(ctx, page, r);
   const want = parseNumbering(c.text, true);
-  return lines.some((l) => spansOf(l.text, true).some(([a, b]) => {
-    const p = parseNumbering(fixOcr(l.text).slice(a, b), true);
-    return p && p.kind === want.kind && p.value === want.value && p.of === want.of;
-  }));
+  for (const l of lines) {
+    for (const cand of ocrCands(page, -1, l)) if (cand.kind === want.kind && cand.value === want.value && cand.of === want.of && cand.fam === want.fam) return { x: cand.x, y: cand.y, w: cand.w, h: cand.h };
+  }
+  return null;
 }
 
 // Make a candidate removable, or say why it isn't: c.exact, c.plan, c.why.
@@ -564,9 +567,14 @@ export async function checkCandidate(ctx, c, glyphsOf) {
     Object.assign(c, m.box, { glyphs: m.glyphs, src: m.visible ? 'text' : 'hidden', size: m.em });
   }
   if (c.src === 'hidden' || c.src === 'model') {
-    if (!(await printedMatches(ctx, page, c))) return refuse("the printed text here doesn't match");
+    const at = await printedAt(ctx, page, c);
+    if (!at) return refuse("the printed text here doesn't match");
+    // the print's own box (a text layer's glyph boxes can be smaller than the print)
+    const x0 = Math.min(c.x, at.x), y0 = Math.min(c.y, at.y);
+    Object.assign(c, { x: x0, y: y0, w: Math.max(c.x + c.w, at.x + at.w) - x0, h: Math.max(c.y + c.h, at.y + at.h) - y0, glyphsBox: true });
   }
   const plan = c.src === 'text' ? vectorPlan(page, c, await glyphsOf(page)) : await rasterPlan(page, c);
+  if (plan.reach) c.reach = plan.reach;
   if (plan.why) return refuse(plan.why);
   if (touchesAny(plan.u, await annotRects(page))) return refuse('it overlaps a link or form field');
   c.exact = true;
