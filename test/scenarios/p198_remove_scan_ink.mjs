@@ -57,8 +57,14 @@ export default async ({ launch }) => {
 
   // Stop: the search ends early, the dialog keeps what it found and stays open
   t = await launch('test/fixtures/pn_scan.pdf');
+  // slow OCR, so Stop lands while it searches
+  await t.eval(() => {
+    const f = window.__ls.features, real = f.host;
+    f.host = { ...real, ocr: (png) => new Promise((r) => setTimeout(r, 400)).then(() => real.ocr(png)) };
+  });
   await t.eval(() => window.__ls.run('hf.removeNumbers'));
-  await t.win.waitForFunction(() => /Looking for page numbers: page [1-5] of 6/.test(document.querySelector('#modal-root .pn-count')?.textContent || ''), null, { timeout: 60000 });
+  // (4 pages are read at a time and those finish: Stop before any is done leaves 5 and 6)
+  await t.win.waitForSelector('#modal-root .pn-dialog .btn');
   const typed = await t.eval(() => {
     // the window still answers while it searches
     const t0 = performance.now();

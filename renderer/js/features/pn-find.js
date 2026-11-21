@@ -376,7 +376,7 @@ function inkOutside(c, r, s, boxes) {
 // OCR lines in the margins: page.ocr when the OCR feature has read the page,
 // else the OCR helper on each strip whose ink isn't already text. Lines that
 // overlap text are dropped (the text has them).
-async function ocrSegments(ctx, page, glyphs, signal) {
+async function ocrSegments(ctx, page, glyphs) {
   const H = page.height, W = page.width, sh = H * STRIP;
   const textBoxes = glyphs.filter((g) => g.ink).map((g) => g.ink);
   const overlapsText = (l) => textBoxes.some((b) => b.x0 < l.x + l.w && b.x1 > l.x && b.y0 < l.y + l.h && b.y1 > l.y);
@@ -387,7 +387,6 @@ async function ocrSegments(ctx, page, glyphs, signal) {
   }
   if (page.source.type === 'blank') return out;
   for (const y0 of [0, H - sh]) {
-    if (signal?.aborted) return out;
     const r = { x: 0, y: y0, w: W, h: sh };
     // a quick look first: is there ink that isn't text?
     const ls = Math.min(2.5 * (page.ptPerUnit || 1), 1600 / W);
@@ -406,10 +405,11 @@ async function ocrSegments(ctx, page, glyphs, signal) {
 
 // One page: its candidates (not already erased), bound to the page object
 // and the [layers, objects] it had when read.
-export async function scanPage(ctx, page, i, signal) {
+// (a page that has started is always read whole: half a page reads as no numbers)
+export async function scanPage(ctx, page, i) {
   const snap = { layers: page.layers, objects: page.objects };
   const glyphs = await pageGlyphs(page);
-  const segs = [...glyphSegments(page, glyphs), ...(await ocrSegments(ctx, page, glyphs, signal))];
+  const segs = [...glyphSegments(page, glyphs), ...(await ocrSegments(ctx, page, glyphs))];
   const out = candidates(page, segs, i).filter((c) => !covered(page, c));
   for (const c of out) {
     c.snap = snap;
@@ -430,7 +430,7 @@ export async function scanDoc(ctx, doc, { onProgress, signal } = {}) {
   const worker = async () => {
     while (next < pages.length && !signal?.aborted) {
       const i = next++;
-      per[i] = await scanPage(ctx, pages[i], i, signal);
+      per[i] = await scanPage(ctx, pages[i], i);
       onProgress?.(++done, pages.length);
     }
   };
