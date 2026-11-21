@@ -5,7 +5,7 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, textOpBoxes, OPS as pdfjsOps } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
@@ -43,7 +43,8 @@ async function plan(page, redo) {
   const rasterArea = (hit / 400) * page.width * page.height;
   if (chars >= 20 && area >= 0.02 * rasterArea && !redo && (await usableText(page, inRaster, mk.visible, rasterArea))) return { skip: 'text' };
   const big = ims.filter((im) => im.w * im.h >= 0.05 * page.width * page.height && im.scale > 0);
-  return { raster: inRaster, visible: await realBoxes(page, mk.visible), native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
+  const visible = await realBoxes(page, mk.visible);
+  return { raster: inRaster, visible, painted: await paintedWords(page, visible), native: Math.max(0, ...big.map((im) => im.scale)), hadLayer: chars > 0 };
 }
 
 // The makeup's painted-text boxes are guesses (half the font size a character, and each
@@ -54,11 +55,60 @@ async function plan(page, redo) {
 async function realBoxes(page, visible) {
   if (!visible.length || page.source.type !== 'pdf') return visible;
   try {
-    const ops = await textOpBoxes(page);
-    return ops.filter((b) => ![3, 7].includes(b.tr) && !b.annot && b.x1 > b.x0 && b.y1 > b.y0).map((b) => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 }));
+    // (textOpBoxes reads the page through the exporter's second pdf.js reader: one opened
+    // for this is closed when the run settles or its document closes, dropReaders)
+    if (!hasEditDoc(page.source.pdf)) opened.add(page.source.pdf);
+    const out = [];
+    for (const b of await textOpBoxes(page)) {
+      if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
+      const g = glyphRects(b);
+      if (g) out.push(...g);
+      else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
+    }
+    return out;
   } catch {
     return visible;
   }
+}
+// The page's painted words (pdf.js's words whose centre lies on a painted glyph), by
+// their letters: a recognized word that spells one inside its box is that word read
+// again, however far Vision's box reaches past it
+async function paintedWords(page, visible) {
+  if (!visible.length || page.source.type !== 'pdf') return [];
+  let words;
+  try {
+    words = (await sourceLines(page)).flatMap((l) => l.words);
+  } catch {
+    return [];
+  }
+  const on = (w) => visible.some((b) => w.x + w.w / 2 >= b.x && w.x + w.w / 2 <= b.x + b.w && w.y + w.h / 2 >= b.y && w.y + w.h / 2 <= b.y + b.h);
+  return words.filter(on).map((w) => ({ key: norm(w.text), x: w.x, y: w.y, w: w.w, h: w.h }));
+}
+const opened = new Set(); // pdf.js documents whose second reader recognition opened
+function dropReaders(pdfs = [...opened]) {
+  for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
+}
+// Each glyph's box of text op `b` (its advance, from the font's descent to its ascent,
+// through the op's text space; the gaps a TJ array's numbers make are no glyph), or null
+// when pdf.js gave no per-glyph advances.
+// ponytail: the same boxes as exporter.js glyphBoxes ('full'), which it doesn't export
+function glyphRects(b) {
+  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph;
+  if (!parts || !glyph || !b.geo) return null;
+  const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
+  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
+  const out = [];
+  let pen = 0;
+  parts.forEach((p, k) => {
+    const u0 = x + (pen / 1000) * fs * th;
+    pen -= p;
+    if (!glyph[k]) return;
+    const u1 = x + (pen / 1000) * fs * th;
+    const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+  });
+  return out;
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images
@@ -109,7 +159,7 @@ async function grayPixels(page, s, layers) {
 // helper result (normalized, top-left) -> page units, kept to the raster area and
 // off visible vector text (a mixed page's letterhead is real text already), word by
 // word: a line that loses some words is cut down to the rest (text, box and quad)
-function toUnits(page, res, raster, vt = []) {
+function toUnits(page, res, raster, vt = [], painted = []) {
   const X = (v) => v * page.width, Y = (v) => v * page.height;
   const overlap = (b, w) => Math.max(0, Math.min(b.x + b.w, w.x + w.w) - Math.max(b.x, w.x)) * Math.max(0, Math.min(b.y + b.h, w.y + w.h) - Math.max(b.y, w.y));
   // (a word goes when at least half its box lies under painted text, overlapping boxes
@@ -124,7 +174,11 @@ function toUnits(page, res, raster, vt = []) {
     }
     return n / 192;
   };
-  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && under(w) < 0.5;
+  const spelled = (w) => {
+    const k = norm(w.text);
+    return !!k && painted.some((p) => p.key === k && p.x + p.w / 2 >= w.x && p.x + p.w / 2 <= w.x + w.w && p.y + p.h / 2 >= w.y && p.y + p.h / 2 <= w.y + w.h);
+  };
+  const keep = (w) => (!raster || raster(w.x + w.w / 2, w.y + w.h / 2)) && under(w) < 0.5 && !spelled(w);
   const lines = [];
   for (const l of res.lines) {
     if (!l.text.trim()) continue;
@@ -239,7 +293,7 @@ async function onePage(ctx, j, page, redo, attempt = 0) {
   }
   // (a page whose old layer is replaced has no painted text at all, and that layer may
   // have covered more than the images, text drawn as outlines say: keep every line read)
-  const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible);
+  const lines = toUnits(page, res, rep.ok ? null : p.raster, p.visible, p.painted);
   addResult(page, { lines, source: 'vision', scale: s }, layers, { redo, replaces: rep.ok, shows: rep.shows, drop: rep.drop, reachable: reachableLayers(ctx, j.doc, page) });
   ctx.sideChange(j.doc); // results are unsaved work
   j.ocred++;
@@ -355,7 +409,9 @@ async function pageText(page, R, { flat = false, sourceText = null, toPdf = null
   for (const { w, o } of pairs) if (!dup.has(w) && !taken.has(o)) dup.add(w), taken.add(o);
   return lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }));
 }
-const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// (letters only: canonically equal forms one (NFC), then case, accents and punctuation
+// aside, so a kept layer's combining accents, or a copy that lost its accents, pair)
+const norm = (t) => t.normalize('NFC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 // page numbers as ranges: [3, 4, 5, 9] -> '3–5, 9'
 function pageRanges(ns) {
@@ -401,7 +457,7 @@ async function publish(page) {
 
 function finish(ctx, j) {
   if (job === j) job = null;
-  if (!job) releaseMakeup();
+  if (!job) releaseMakeup(), dropReaders();
   j.ms = Math.round(performance.now() - j.t0);
   showStatus(ctx);
   const sk = Object.values(j.skipped).reduce((a, b) => a + b, 0);
@@ -514,7 +570,7 @@ registerFeature({
     // at its prompt saves what's in and the close goes through (cancelling the prompt
     // leaves the run stopped; pages already read are skipped as done next time)
     ctx.on('doc-closing', (doc) => job?.doc === doc && cancel(ctx));
-    ctx.on('doc-close', (doc) => job?.doc === doc && cancel(ctx));
+    ctx.on('doc-close', (doc) => (job?.doc === doc && cancel(ctx), dropReaders(doc.pages.map((p) => p.source.pdf).filter(Boolean))));
     // words dropped by an edit (or brought back by undo/redo): tell search
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
     ctx.on('view-visible', (page) => onScreen.add(page));

@@ -15,6 +15,8 @@
 // word's own baseline
 // Round 7: 7.1 pairs only between the same letters; 7.2 short words erased whole on a
 // skewed scan, measured inside their turned boxes; 7.3 overlapping painted boxes once
+// Round 8: 8.1 a narrow letter erased whole at 30 degrees; 8.2 a painted TJ's gap hides
+// nothing; 8.3 combining accents pair; 8.4 the second pdf.js reader closes
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { py } from '../pdfcheck.mjs';
@@ -133,6 +135,24 @@ im, d, b15 = scan([('AMOUNT', 177.8, 300, 24, (0,0,0))])
 g['p15']=b15
 pale=lambda x: b'q 0.95 g BT /F1 40 Tf 1 0 0 1 %.2f %.2f Tm (CREDIT) Tj ET Q\\n' % (x, 792-300)
 page(im, pale(72) + pale(72.25))
+# round 8
+# 16: a scan turned 30 degrees: SIZE I ONLY; the I erased over exactly its advance
+strip=Image.new('RGB', (round(400*k), round(40*k)), (250,250,250)); sd=ImageDraw.Draw(strip)
+sd.text((10*k, 30*k), 'SIZE I ONLY', font=f14, fill=(0,0,0), anchor='ls')
+a=math.radians(30)
+rot=strip.rotate(30, expand=True, fillcolor=(250,250,250), resample=Image.BICUBIC)
+im=Image.new('RGB', (round(612*k), round(792*k)), (250,250,250)); ox, oy = 100*k, 250*k; im.paste(rot, (round(ox), round(oy)))
+cw, ch = strip.width/2, strip.height/2; rw, rh = rot.width/2, rot.height/2
+g['p16']={'I': [turn(p) for p in quad_of('I', 'SIZE ')]}
+page(im)
+# 17: painted A and B from one TJ array, 144 pt apart; a scanned PAID between them
+im, d, b17 = scan([('PAID', 130, 300, 24, (0,0,0))])
+page(im, b'BT /F1 24 Tf 1 0 0 1 72 492 Tm [(A) -6000 (B)] TJ ET\\n')
+# 18: kept layer with combining accents (an acute as its own glyph after the letter)
+im, d, b18 = scan([('CAFÉ RÉSUMÉ', 72, 200, 20, (0,0,0))])
+F2=pikepdf.Dictionary(Type=pikepdf.Name.Font,Subtype=pikepdf.Name.Type1,BaseFont=pikepdf.Name.Helvetica,Encoding=pikepdf.Dictionary(Type=pikepdf.Name.Encoding,Differences=[128, pikepdf.Name.acutecomb]))
+page(im, vec('KEPTHEAD', 72, 60) + b'BT 3 Tr /F2 20 Tf 1 0 0 1 72 592 Tm (CAFE\\200) Tj 1 0 0 1 150 592 Tm (RE\\200SUME\\200) Tj ET\\n')
+out.pages[-1].Resources.Font.F2=F2
 out.save(sys.argv[1]); print(json.dumps(g))`, f);
   const t = await launch(f);
   const ws = (i) => t.eval((i) => (window.__ls.doc.pages[i].ocr?.lines || []).flatMap((l) => l.words.map((w) => w.text)), i);
@@ -280,6 +300,53 @@ out.save(sys.argv[1]); print(json.dumps(g))`, f);
   console.log(`7.3 AMOUNT 41% under two passes of a pale title: page.ocr ${JSON.stringify(w15)}, saved ${t15.includes('AMOUNT')}, flattened ${t15f.includes('AMOUNT')}`);
   if (!w15.includes('AMOUNT') || !t15.includes('AMOUNT') || !t15f.includes('AMOUNT')) fails.push('7.3: overlapping painted boxes counted twice dropped AMOUNT');
 
+  // round 8: 8.1 a narrow letter erased whole at 30 degrees (page 16); 8.2 a scanned word
+  // in the gap of a painted TJ (page 17); 8.3 combining accents in a kept layer (page 18)
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[15], window.__ls.doc.pages[16]])).promise);
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[17]], { redo: true })).promise);
+  const w16 = await ws(15);
+  if (!w16.includes('I')) fails.push('8.1: OCR did not read I at 30 degrees (test setup): ' + JSON.stringify(w16));
+  await t.eval((q) => {
+    const p = window.__ls.doc.pages[15], s = 4, xs = q.map((v) => v[0]), ys = q.map((v) => v[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w * s);
+    c.height = Math.ceil(h * s);
+    const g = c.getContext('2d');
+    g.fillStyle = 'rgb(250,250,250)';
+    g.beginPath();
+    q.forEach(([u, v], i) => (i ? g.lineTo : g.moveTo).call(g, (u - x) * s, (v - y) * s));
+    g.closePath();
+    g.fill();
+    p.layers = [...p.layers, { kind: 'patch', id: Math.random(), x, y, w, h, canvas: c }];
+  }, geo.p16.I);
+  await t.idle(800);
+  const s8 = `${TMP}p167_8.pdf`, f8 = `${TMP}p167_8_flat.pdf`;
+  await t.save(s8);
+  await t.save(f8, true);
+  const k16 = await ws(15), t16 = txt(s8, 16, ['-raw']);
+  console.log(`8.1 30 degrees, I erased whole: page.ocr ${JSON.stringify(k16)} | saved ${JSON.stringify(t16.trim())}`);
+  if (k16.includes('I') || /\bI\b/.test(t16)) fails.push('8.1: a narrow letter erased whole stays in the text');
+  if (!k16.includes('SIZE') || !k16.includes('ONLY')) fails.push('8.1: the words beside the erase went too');
+  const w17 = await ws(16);
+  console.log(`8.2 PAID in the gap of a painted TJ: page.ocr ${JSON.stringify(w17)}, saved ${txt(s8, 17).includes('PAID')}, flattened ${txt(f8, 17).includes('PAID')}`);
+  if (!w17.includes('PAID') || !txt(s8, 17).includes('PAID') || !txt(f8, 17).includes('PAID')) fails.push('8.2: a painted run\'s gap hid the scanned PAID');
+  for (const [file, name] of [[s8, 'saved'], [f8, 'flattened']]) {
+    const t18 = txt(file, 18).normalize('NFC').toUpperCase();
+    const c = (w) => t18.split(w).length - 1 + t18.split(w.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).length - 1 - (w === w.normalize('NFD').replace(/[\u0300-\u036f]/g, '') ? t18.split(w).length - 1 : 0);
+    console.log(`8.3 ${name}: CAFÉ x${c('CAFÉ')}, RÉSUMÉ x${c('RÉSUMÉ')} (accents or not)`);
+    if (c('CAFÉ') !== 1 || c('RÉSUMÉ') !== 1) fails.push(`8.3: ${name}: a kept word with combining accents and its recognized twin both written`);
+  }
   if (t.errors().length) fails.push(...t.errors());
+  await t.close();
+  // 8.4: recognition's second pdf.js reader closes when the run settles
+  const tr = await launch(f);
+  const reader = await tr.eval(async () => {
+    const { hasEditDoc } = await import('./js/pdfengine.js');
+    const p = window.__ls.doc.pages[9], before = hasEditDoc(p.source.pdf);
+    await (await window.__lsOcr.start([p])).promise;
+    return { before, after: hasEditDoc(p.source.pdf) };
+  });
+  console.log('8.4 second reader: before', reader.before, '| after the run', reader.after);
+  if (reader.after) fails.push('8.4: the second pdf.js reader stayed open after recognition');
   if (fails.length) throw new Error(fails.join('\n'));
 };

@@ -220,34 +220,47 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     // (only ink that reaches across the word is its strokes: a dark mark in a faint word isn't)
     return a < 0 || b - a < 3 || right - left < 0.5 * (x1 - x0) ? r : [r[0], r[1], a, b];
   };
-  // How far the edits reach along a word, as a share of its length, inside the word's
-  // own oriented box: its line's band (the line quad, page units, `q`), from its box's
-  // centre half its length each way. The length along the baseline is the box's extent
-  // there less what the height adds at that angle (E - H |sin 2a|), so a short word on a
-  // skewed scan isn't measured longer than it is.
-  const span = (w, q) => {
+  // How far the edits reach along a word, as a share of its length, inside the word's own
+  // turned box: its line's direction (from the line quad `q`, page units), its centre the
+  // box's, its length L and height h from the box (a turned L x h rect's box projects to
+  // L + h s along the baseline and h + L s across, s = |sin 2a|). Its length is the
+  // extent of its ink (`ink`, pixel indices) along the baseline where that's the word:
+  // always for one letter (an I fills a fraction of its box), for longer words when the
+  // ink reaches across half the box (a lone dark mark in a faint word doesn't).
+  const span = (w, q, ink) => {
     const P = (x, y) => [(x - R.x) * s, (y - R.y) * s];
-    const [tlx, tly] = P(q[0], q[1]), [trx, try_] = P(q[2], q[3]), [blx, bly] = P(q[6], q[7]);
+    const [tlx, tly] = P(q[0], q[1]), [trx, try_] = P(q[2], q[3]);
     let ux = trx - tlx, uy = try_ - tly;
     const L0 = Math.hypot(ux, uy) || 1;
     (ux /= L0), (uy /= L0);
-    let nx = -uy, ny = ux;
-    if ((blx - tlx) * nx + (bly - tly) * ny < 0) (nx = -nx), (ny = -ny);
-    const Hq = (blx - tlx) * nx + (bly - tly) * ny;
-    const r = px(w);
-    const ts = [[r[0], r[2]], [r[1], r[2]], [r[0], r[3]], [r[1], r[3]]].map(([x, y]) => (x - tlx) * ux + (y - tly) * uy);
-    const E = Math.max(...ts) - Math.min(...ts), tc = (Math.min(...ts) + Math.max(...ts)) / 2;
-    const len = Math.max(0.5 * E, E - Math.abs(Hq) * Math.abs(2 * ux * uy));
-    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
-    let lo = Infinity, hi = -Infinity;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
-      const t = (x + 0.5 - tlx) * ux + (y + 0.5 - tly) * uy, v = (x + 0.5 - tlx) * nx + (y + 0.5 - tly) * ny;
-      if (v < -1 || v > Hq + 1 || Math.abs(t - tc) > len / 2 + 1) continue;
-      lo = Math.min(lo, t);
-      hi = Math.max(hi, t);
+    const nx = -uy, ny = ux;
+    const r = px(w), cx = (r[0] + r[1]) / 2, cy = (r[2] + r[3]) / 2;
+    const bw = r[1] - r[0], bh = r[3] - r[2];
+    const Eu = bw * Math.abs(ux) + bh * Math.abs(uy), En = bw * Math.abs(uy) + bh * Math.abs(ux);
+    const sn = Math.min(0.9, Math.abs(2 * ux * uy));
+    const len = Math.max(0.5 * Eu, (Eu - sn * En) / (1 - sn * sn)), ht = Math.max(0.5 * En, (En - sn * Eu) / (1 - sn * sn));
+    const t = (p) => { const x = (p % W) + 0.5 - cx, y = ((p - (p % W)) / W) + 0.5 - cy; return [x * ux + y * uy, x * nx + y * ny]; };
+    const inside = ([a, b]) => Math.abs(a) <= len / 2 + 1 && Math.abs(b) <= ht / 2 + 1;
+    let lo = -len / 2, hi = len / 2;
+    if (ink?.length && !ink.box) {
+      let a0 = Infinity, a1 = -Infinity;
+      for (const p of ink) {
+        const v = t(p);
+        if (inside(v)) (a0 = Math.min(a0, v[0])), (a1 = Math.max(a1, v[0]));
+      }
+      if (a1 > a0 && a1 - a0 < len && ([...w.text].length === 1 || a1 - a0 >= 0.5 * len)) (lo = a0), (hi = a1);
     }
-    return hi < lo ? 0 : Math.min(1, (hi - lo + 1) / Math.max(1, len));
+    const [x0, x1, y0, y1] = [Math.max(0, r[0]), Math.min(W, r[1]), Math.max(0, r[2]), Math.min(H, r[3])];
+    let e0 = Infinity, e1 = -Infinity;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (area.K[y * W + x]) {
+      const v = t(y * W + x);
+      if (!inside(v) || v[0] < lo - 1 || v[0] > hi + 1) continue;
+      e0 = Math.min(e0, v[0]);
+      e1 = Math.max(e1, v[0]);
+    }
+    return e1 < e0 ? 0 : Math.min(1, (Math.min(e1, hi) - Math.max(e0, lo) + 1) / Math.max(1, hi - lo + 1));
   };
+
   // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
   // cell's only; none of it is paper)
   const grid = new Map();
@@ -260,11 +273,12 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     // gone needs both: the edits reach across at least half the word along its line (a
     // speck erased in a faint word, its strokes too pale to count as ink, leaves it), and
     // its ink is under them (a thin strike-through across it leaves it)
-    if (span(w, quads[n] || [w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h]) < 0.5) return false;
     const r = inkRows(px(w));
     // (the word's real ink: what differs from the paper expected there, striped or plain)
     const ex = paperInk(area, r, isText).expected || null;
-    return inkGone(area, scanInk(area, r, null, undefined, ex), GONE_OCR, null, { expected: ex });
+    const M = scanInk(area, r, null, undefined, ex);
+    if (span(w, quads[n] || [w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h], scanInk(area, px(w), null, undefined, ex)) < 0.5) return false;
+    return inkGone(area, M, GONE_OCR, null, { expected: ex });
   });
 }
 
