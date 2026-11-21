@@ -2,9 +2,12 @@
 // flattened) reads with its word breaks in every extractor: words split
 // across style runs of other sizes, a space run of its own, several spaces,
 // a 30° line, and two objects on one baseline (columns; right-aligned
-// numbers), which get a space between them too. Poppler ignores space glyphs
-// and breaks words by their gap alone, over about 0.2 of the larger size:
-// the layer widens a narrower gap (a 22 pt word, then a 14 pt space).
+// numbers, two words 2 pt apart, a 36 pt word with an 8 pt one 2.5 pt
+// after it), which get a space between them too. Poppler ignores space
+// glyphs and breaks words by their gap alone, over about 0.2 of the larger
+// size: the layer widens a narrower gap (a 22 pt word, then a 14 pt space;
+// 36 pt End, a space, 8 pt I: the wide word gives what the narrow one
+// can't), across objects too.
 // pdftotext (default, -raw, -layout), pdfminer, pdf.js and PDFKit; the 30°
 // line in Poppler's -raw order only (its other modes split angled text into
 // pieces, a real font's too).
@@ -30,7 +33,7 @@ export default async ({ launch, OUT }) => {
   await t.eval(async () => {
     const { familyStyle } = await import('./js/fonts.js');
     const { newTextObject } = await import('./js/textmodel.js');
-    const { withBox } = await import('./js/render.js');
+    const { withBox, layoutText } = await import('./js/render.js');
     const r = { ...familyStyle('Helvetica'), size: 14, color: '#000000' };
     const b = { ...r, bold: true }, i = { ...r, italic: true }, z = { ...i, size: 22 };
     const pg = window.__ls.doc.pages[0];
@@ -43,10 +46,27 @@ export default async ({ launch, OUT }) => {
     add(120, 230, [['980', r]], { align: 'right' });
     add(350, 230, [['24.50', r]], { align: 'right' });
     add(20, 300, [['Rotate ', r], ['this', b], [' and', z], [' that', i]], { rot: 30 });
+    // a 36 pt word, a space, an 8 pt one (in one object); two objects on one
+    // baseline close together: 36 pt then 8 pt 2.5 pt later, 14 pt 2 pt apart
+    const sm = { ...i, size: 8 }, lg = { ...b, size: 36 };
+    add(20, 350, [['End', lg], [' ', sm], ['I', sm]]);
+    const beside = (x, y, runs, gap, next) => {
+      add(x, y, runs);
+      const l1 = layoutText(pg.objects.at(-1)).lines[0];
+      add(l1.x + l1.width + gap, y, next);
+      const o = pg.objects.at(-1), l2 = layoutText(o).lines[0];
+      o.y += l1.baseline - l2.baseline;
+      Object.assign(o, withBox(o));
+    };
+    beside(20, 400, [['Invoice', lg]], 2.5, [['total', sm]]);
+    beside(20, 455, [['Due', r]], 2, [['date', r]]);
   });
   await t.idle();
-  const upright = ['Annual budget review today', 'budget again', 'Tab stop', 'ColumnOne ColumnTwo', '980 24.50'];
-  const all = [...upright, 'Rotate this and that'];
+  // (mixed sizes and the angled line: not in Poppler's default and -layout
+  // modes, which split text of other sizes into other blocks, a real font's
+  // too)
+  const upright = ['Annual budget review today', 'budget again', 'Tab stop', 'ColumnOne ColumnTwo', '980 24.50', 'Due date'];
+  const all = [...upright, 'Rotate this and that', 'End I', 'Invoice total'];
   const bad = [];
   for (const [name, fl] of [['normal', false], ['flat', true]]) {
     const out = OUT + `p159_${name}.pdf`;
@@ -72,7 +92,10 @@ print(json.dumps(extract_text(sys.argv[1])))`, out).split('\n').map((l) => l.rep
     console.log(name, JSON.stringify(texts));
     for (const [reader, text] of Object.entries(texts)) {
       for (const p of /raw|miner|pdf\.js|PDFKit/.test(reader) ? all : upright) {
-        if (!text.includes(p)) bad.push(`${name}, ${reader}: no "${p}"`);
+        // (PDFKit orders an angled line's words among the other lines: its
+        // words whole and in order)
+        const ok = reader === 'PDFKit' && p.startsWith('Rotate') ? / Rotate( .*)? this( .*)? and( .*)? that( |$)/.test(' ' + text) : text.includes(p);
+        if (!ok) bad.push(`${name}, ${reader}: no "${p}"`);
       }
     }
   }
