@@ -101,11 +101,8 @@ export default async ({ launch }) => {
   assert((await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current))) === 4, 'did not scroll to page 5');
 
   // 6. highlight boxes from the glyph positions
-  const quads = async (pi) => {
-    await t.eval((pi) => window.__ls.search.quads(pi), pi);
-    await t.win.waitForTimeout(300); // glyph widths load once per page
-    return t.eval((pi) => window.__ls.search.quads(pi), pi);
-  };
+  // each match's quads once the page's glyphs are placed
+  const quads = (pi) => t.eval(async (pi) => (await window.__ls.search.geometry(pi)).map((g) => g.quads), pi);
   const bbox = (q) => { const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]]; return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }; };
   await find('Zebra');
   const zq = (await quads(0))[0];

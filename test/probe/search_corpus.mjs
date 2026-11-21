@@ -25,20 +25,19 @@ const r = await t.eval(async (word) => {
   input.dispatchEvent(new Event('input'));
   await new Promise((r) => setTimeout(r, 1500));
   const s = ls.search.state();
-  // letters placed exactly: PDF text items (with 2+ letters) on 30 sample pages
-  const I = await import('./js/features/search-index.js');
-  let items = 0, exact = 0;
-  for (let k = 0; k < 30; k++) {
-    const p = ls.doc.pages[Math.floor((k * ls.doc.pages.length) / 30)], e = ls.search.entry(ls.doc.pages.indexOf(p));
-    if (!e?.raw) continue;
-    const maps = await I.pageGlyphs(p);
-    for (let i = 0; i < e.raw.n; i++) if (e.raw.str[i].trim().length > 1) (items++, I.itemAdvances(e.raw, i, maps, p.pdfPage) && exact++);
+  // highlights for this word on 30 sample pages with matches: exact (placed glyphs) or the whole item
+  const withMatches = ls.search.state().pages.map(([p]) => p);
+  let exact = 0, whole = 0;
+  for (let k = 0; k < Math.min(30, withMatches.length); k++) {
+    const pi = withMatches[Math.floor((k * withMatches.length) / Math.min(30, withMatches.length))];
+    for (const g of await ls.search.geometry(pi)) g.exact ? exact++ : whole++;
   }
-  return { exactItems: items ? +(exact / items).toFixed(3) : null, sampleItems: items, entryMs: s.entryMs, pages: ls.doc.pages.length, full, buildMs: s.buildMs, lag, bytes: ls.search.bytes(), total: s.total, perPage: s.pages };
+  const items = exact + whole;
+  return { exactShare: items ? +(exact / items).toFixed(3) : null, sampleMatches: items, wholeItem: whole, entryMs: s.entryMs, pages: ls.doc.pages.length, full, buildMs: s.buildMs, lag, bytes: ls.search.bytes(), total: s.total, perPage: s.pages };
 }, word);
 const after = await heap();
 const mem = await t.app.evaluate(({ app }) => app.getAppMetrics().filter((m) => m.type === 'Tab' || m.type === 'Renderer').map((m) => Math.round(m.memory.workingSetSize / 1024)));
-console.log(JSON.stringify({ file: file.split('/').pop(), pages: r.pages, fullMs: Math.round(r.full), entryMs: Math.round(r.entryMs), lagMs: Math.round(r.lag), indexMB: +(r.bytes / 2 ** 20).toFixed(1), heapDeltaMB: +((after - before) / 2 ** 20).toFixed(1), rendererMB: mem, word, total: r.total, exactItems: r.exactItems, sampleItems: r.sampleItems }));
+console.log(JSON.stringify({ file: file.split('/').pop(), pages: r.pages, fullMs: Math.round(r.full), entryMs: Math.round(r.entryMs), lagMs: Math.round(r.lag), indexMB: +(r.bytes / 2 ** 20).toFixed(1), heapDeltaMB: +((after - before) / 2 ** 20).toFixed(1), rendererMB: mem, word, total: r.total, exactShare: r.exactShare, sampleMatches: r.sampleMatches, wholeItem: r.wholeItem }));
 const { writeFileSync } = await import('node:fs');
 writeFileSync(new URL('../out/search_counts_' + file.split('/').pop() + '.json', import.meta.url), JSON.stringify(r.perPage));
 await t.close();

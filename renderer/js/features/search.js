@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pageGlyphs, entryBytes, wholeSpans } from './search-index.js';
+import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -300,14 +300,41 @@ function setCur(cur, reveal) {
 }
 
 const centerOf = (q) => ({ x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 });
+// Revealing a match on its own (while typing, as results come in) waits while
+// something else owns the interaction (a drag, a dialog, the text editor) and
+// is dropped when Find closes. Stepping (Enter, ⌘G, a results row) reveals at
+// once; runCommand already refuses commands during drags and dialogs. The open
+// editor is left alone: its text isn't in the page model until it's
+// committed, and the index picks it up then (page-edited).
+let revealTimer = 0;
+const busyElsewhere = () => !!(ctx.app.drag || dialogOpen() || ctx.app.editor?.isOpen);
+function autoReveal() {
+  clearTimeout(revealTimer);
+  revealTimer = 0;
+  if (!S.open || !S.cur) return;
+  if (busyElsewhere()) revealTimer = setTimeout(autoReveal, 150);
+  else revealCur();
+}
+function cancelReveal() {
+  clearTimeout(revealTimer);
+  revealTimer = 0;
+}
+
 // Scroll the current match into view (through ctx.scrollToPage, which works
-// from page geometry), with a margin, unless it already is in view.
+// from page geometry), with a margin, unless it already is in view. Placed
+// glyphs are used when the page has them; until they arrive the whole item
+// stands in, and the view is checked again once they do.
 function revealCur() {
   if (S.doc !== ctx.app.doc || !S.cur) return;
-  const { page, s, e } = S.cur;
+  const cur = S.cur, { page, s, e } = cur;
   const entry = indexFor(S.doc).entries.get(page);
   if (!entry) return;
-  const q = matchGeometry(entry, s, e, null, page.pdfPage).quads[0];
+  const pos = cachedPositions(page, entry.raw);
+  if (!pos) {
+    const pr = pagePositions(page, entry.raw);
+    if (pr instanceof Promise) pr.then(() => S.cur === cur && S.open && !busyElsewhere() && revealCur());
+  }
+  const q = matchGeometry(entry, s, e, pos).quads[0];
   if (!q) return ctx.scrollToPage(page, false);
   const at = centerOf(q);
   const v = ctx.app.views.get(page), vp = document.getElementById('viewport');
@@ -360,7 +387,7 @@ function flush() {
     if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
       const prev = S.cur?.page;
       S.cur = cur;
-      revealCur();
+      autoReveal();
       if (S.open) {
         if (prev && prev !== cur.page) ctx.redrawOverlays(prev);
         ctx.redrawOverlays(cur.page);
@@ -383,23 +410,24 @@ function flush() {
 }
 
 // ---------- highlights ----------
-// Per page, cached until the page is re-searched or its glyph widths arrive:
-// one Path2D (page units) of every match, and each match's quads.
+// Per page, cached until the page is re-searched, its placed glyphs arrive,
+// or it leaves the view: one Path2D (page units) of every match, and each
+// match's quads.
 function pathsFor(page, e, m) {
   let c = S.paths.get(page);
   if (c && c.m === m && c.e === e) return c;
-  let maps = pageGlyphs(page);
-  if (maps instanceof Promise) {
-    maps.then(() => {
+  const pos = cachedPositions(page, e.raw);
+  if (!pos) {
+    const pr = pagePositions(page, e.raw);
+    if (pr instanceof Promise) pr.then(() => {
       if (S.paths.get(page)?.m !== m) return;
       S.paths.delete(page);
       if (S.open) ctx.redrawOverlays(page);
     });
-    maps = null;
   }
   const path = new Path2D(), list = new Array(m.length / 2);
   for (let j = 0; j < m.length; j += 2) {
-    const qs = matchGeometry(e, m[j], m[j + 1], maps, page.pdfPage).quads;
+    const qs = matchGeometry(e, m[j], m[j + 1], pos).quads;
     list[j / 2] = qs;
     for (const q of qs) poly(path, q);
   }
@@ -514,6 +542,11 @@ function openBar() {
 function closeBar() {
   if (!S.open) return;
   S.open = false;
+  cancelReveal();
+  // a search still waiting for the last keystroke runs when Find opens again, not now
+  clearTimeout(inputTimer);
+  inputTimer = 0;
+  S.pick = false;
   S.ui.bar.hidden = true;
   removePainter?.(); // redraws the overlays without the highlights
   removePainter = null;
@@ -625,6 +658,11 @@ registerFeature({
     for (const ev of ['history', 'page-edited', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     // a page coming into view gets its highlights (the current match included)
     ctx.on('view-visible', (page) => S.open && S.res.has(page) && ctx.redrawOverlays(page));
+    // a page out of view drops its painted geometry and placed glyphs (they come back on demand)
+    ctx.on('view-hidden', (page) => {
+      S.paths.delete(page);
+      dropPositions(page);
+    });
     ctx.on('pages-changed', (doc) => {
       if (!indexes.has(doc)) return;
       indexFor(doc).order = null;
@@ -680,12 +718,13 @@ registerFeature({
         const p = ctx.app.doc.pages[i], m = S.res.get(p), e = indexes.get(ctx.app.doc)?.entries.get(p);
         return m && e ? pathsFor(p, e, m).list : [];
       },
+      // each match of page i: its quads (placed glyphs awaited), exact or the whole item
       geometry: async (i) => {
         const p = ctx.app.doc.pages[i], m = S.res.get(p), e = indexes.get(ctx.app.doc)?.entries.get(p);
         if (!m || !e) return [];
-        const maps = await pageGlyphs(p);
+        const pos = await pagePositions(p, e.raw);
         const out = [];
-        for (let j = 0; j < m.length; j += 2) out.push({ ...matchGeometry(e, m[j], m[j + 1], maps, p.pdfPage), whole: wholeSpans(e, m[j], m[j + 1]) });
+        for (let j = 0; j < m.length; j += 2) out.push({ ...matchGeometry(e, m[j], m[j + 1], pos), whole: wholeSpans(e, m[j], m[j + 1]) });
         return out;
       },
       // time one paint of page i's highlights on its overlay (ms); fresh: rebuild its path first

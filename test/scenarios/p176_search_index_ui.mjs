@@ -73,35 +73,7 @@ export default async ({ launch }) => {
     assert(px[3] === 0, 'the removed match is still highlighted: ' + px);
   }
 
-  if (on(3)) {
-    // 3. spacing beyond the glyph widths (Tc): the whole item lights up, not a guess
-    assert((await find('Ibis')) === 1, 'Ibis');
-    await t.eval(() => window.__ls.search.quads(5));
-    await t.win.waitForTimeout(400); // glyph widths load
-    const q = (await t.eval(() => window.__ls.search.quads(5)))[0][0];
-    const x0 = Math.min(q[0], q[6]), x1 = Math.max(q[2], q[4]);
-    console.log('3. Ibis quad x', x0.toFixed(1), x1.toFixed(1));
-    assert(Math.abs(x0 - 72) < 0.5, 'Ibis: a part of the spaced item was guessed instead of the whole item');
-    // vertical and right-to-left items (built entry, no fixture font needed)
-    const u = await t.eval(async () => {
-      const I = await import('./js/features/search-index.js');
-      const raw = (flags) => ({ n: 1, str: ['abcdef'], fonts: ['f'], font: new Uint16Array(1), flags: new Uint8Array([flags]), geo: new Float32Array([10, 0, 0, -10, 100, 200, 60, 0.8, 0.2]) });
-      const out = {};
-      for (const [k, f] of [['plain', 0], ['vertical', 1], ['rtl', 2]]) {
-        const r0 = raw(f), e = I.buildEntry({ objects: [], layers: [], ocr: null, source: { type: 'pdf' } }, r0);
-        const nq = I.normalizeQuery('cd'), key = I.foldKey({}, nq);
-        const m = I.matchEntry(e, I.compileQuery(nq.text, key), key, false);
-        const maps = new Map([['f', new Map([...'abcdef'].map((c) => [c, { width: 1000 }]))]]);
-        const g = I.matchGeometry(e, m[0], m[1], maps, null);
-        out[k] = { exact: g.exact, x: [Math.min(...g.quads[0].filter((_, i) => i % 2 === 0)), Math.max(...g.quads[0].filter((_, i) => i % 2 === 0))].map((v) => +v.toFixed(1)) };
-      }
-      return out;
-    });
-    console.log('3. units', JSON.stringify(u));
-    assert(u.plain.exact && u.plain.x[0] === 120 && u.plain.x[1] === 140, 'plain item part');
-    assert(!u.vertical.exact, 'vertical item');
-    assert(!u.rtl.exact && u.rtl.x[0] === 100 && u.rtl.x[1] === 160, 'right-to-left item: whole item');
-  }
+  // 3. (glyph positions: p178)
 
   if (on(4)) {
     // 4. keys and focus
