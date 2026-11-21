@@ -198,7 +198,11 @@ export async function wordsMatchSource(t, pdf, page) {
   const { py } = await import('../pdfcheck.mjs');
   const src = py(`import sys,json,pdfplumber
 p=pdfplumber.open(sys.argv[1]).pages[int(sys.argv[2])]
-print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom']] for w in p.extract_words(use_text_flow=True,keep_blank_chars=False)]))`, pdf, String(page));
+H=float(p.height)
+def base(w):
+  c=min((c for c in p.chars if abs(c['x0']-w['x0'])<0.01 and c['top']>=w['top']-0.01 and c['bottom']<=w['bottom']+0.01), key=lambda c: c['x0'], default=None)
+  return H-c['matrix'][5] if c else None
+print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom'],base(w)] for w in p.extract_words(use_text_flow=True,keep_blank_chars=False)]))`, pdf, String(page));
   const ed = await t.eval(() => {
     const a = window.__ls.editor.active, out = [], r = document.createRange();
     let n, prevSpace = true, block = null;
@@ -211,8 +215,18 @@ print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom']] for w in p.extract_wo
       const sp = !n.data[i].trim();
       if (!sp && prevSpace) {
         r.setStart(n, i); r.setEnd(n, i + 1);
-        const b = r.getBoundingClientRect(), p = a.view.toUnits(b.left, (b.top + b.bottom) / 2);
-        out.push({ x: p.x, y: p.y, text: '' });
+        const b = r.getBoundingClientRect(), p = a.view.toUnits(b.left, (b.top + b.bottom) / 2), top = a.view.toUnits(b.left, b.top).y;
+        // its baseline: the glyph box's top plus this font's ascent as the browser lays it out
+        const cs = getComputedStyle(n.parentElement), font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        const d = document.createElement('div'), sp2 = document.createElement('span'), mk = document.createElement('span');
+        d.style.cssText = `position:absolute;left:-9999px;top:0;white-space:pre;font:${font}`;
+        sp2.textContent = 'Hg';
+        mk.style.cssText = 'display:inline-block;width:0;height:0';
+        d.append(sp2, mk);
+        document.body.append(d);
+        const asc = mk.getBoundingClientRect().bottom - sp2.getBoundingClientRect().top;
+        d.remove();
+        out.push({ x: p.x, y: p.y, base: top + asc - (parseFloat(cs.verticalAlign) || 0), text: '' });
       }
       if (!sp) out.at(-1).text += n.data[i];
       prevSpace = sp;
@@ -226,9 +240,10 @@ print(json.dumps([[w['text'],w['x0'],w['top'],w['bottom']] for w in p.extract_wo
     .sort((p, q) => (Math.abs(p[2] - q[2]) > 2 ? p[2] - q[2] : p[1] - q[1]));
   const a = para.map((w) => w[0]).join(' '), b = ed.map((w) => w.text).join(' ');
   if (para.length !== ed.length || a !== b) return { worst: Infinity, at: `words differ: ${para.length} in the PDF, ${ed.length} in the editor`, words: ed.length, pdf: a, editor: b };
+  // both coordinates: where the word starts, and its baseline
   let worst = 0, at = null;
   ed.forEach((e, i) => {
-    const d = Math.abs(para[i][1] - e.x);
+    const d = Math.max(Math.abs(para[i][1] - e.x), para[i][4] == null ? 0 : Math.abs(para[i][4] - e.base));
     if (d > worst) (worst = d), (at = e.text);
   });
   return { worst, at, words: ed.length };
