@@ -1188,6 +1188,8 @@ async function flattenAnnots(out, pg, hits, st, src) {
     if (!r || r.length < 4 || sub === '/Popup' || drop.has(ref)) { keep.push(ref); continue; }
     const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
     if (!hits.some((h) => overlaps(h, rect)) && !st.bakeFields.has(String(a.get(N('Parent'))))) { keep.push(ref); continue; }
+    // a link that paints nothing (no appearance, or one without a mark in it) has nothing to bake
+    if (sub === '/Link' && !annotPaints(ctx, a)) { keep.push(ref); continue; }
     let draw = bakeAnnot(out, pg, a, st, src);
     if (draw == null && sub === '/Widget') {
       const w = await widgetAppearance(out, a, ref, st, src);
@@ -1203,6 +1205,22 @@ async function flattenAnnots(out, pg, hits, st, src) {
   if (!drop.size) return;
   pg.node.set(N('Annots'), ctx.obj(keep.filter((r) => !drop.has(r))));
   addContent(out, pg, ops);
+}
+
+// Does annotation `a`'s normal appearance (any of its states) paint anything:
+// fill, stroke, shading, image, form or text? Unreadable content counts as
+// painting.
+const MARKS = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'S', 's', 'sh', 'Do', 'BI', 'EI', 'Tj', 'TJ', "'", '"']);
+function annotPaints(ctx, a) {
+  const n = ctx.lookup(a.lookupMaybe(N('AP'), PDFDict)?.get(N('N')));
+  const forms = n instanceof PDFStream ? [n] : n instanceof PDFDict ? [...n.entries()].map(([, v]) => ctx.lookup(v)).filter((v) => v instanceof PDFStream) : [];
+  return forms.some((f) => {
+    try {
+      return contentOps(latin1(decodePDFRawStream(f).decode())).some((o) => MARKS.has(o.op));
+    } catch {
+      return true;
+    }
+  });
 }
 
 // Optional content group that is on for viewing and off for printing.
