@@ -65,6 +65,9 @@ export function vectorPlan(page, c, all) {
 // each piece of ink must hold a glyph's core and stay in the number's box.
 // ponytail: specks (6 px, or a tenth of the text height across; fainter than half the core level) are scanner
 // noise, not marks: ignored (filled only inside the number's box)
+// (violations of the soft edge, in a group of this many pixels: a mark; JPEG
+// ringing breaks the ramp in ones and twos)
+const RINGK = 3;
 export async function rasterPlan(page, c) {
   if (!c.chars?.length) return { why: "the recognizer didn't place each character" };
   await rasterInfo(page);
@@ -90,7 +93,7 @@ export async function rasterPlan(page, c) {
   // the paper: the ring between the zone and the region's edge
   const ringPx = [];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) ringPx.push(y * w + x);
-  if (ringPx.length < 20) return { why: 'other marks are next to the number' };
+  if (ringPx.length < 20) return { why: 'other marks are next to the number', gate: 'no-ring' };
   const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
   const paper = [0, 1, 2].map((k) => med(ringPx.map((i) => d[i * 4 + k])));
   const dev = (i) => Math.max(Math.abs(d[i * 4] - paper[0]), Math.abs(d[i * 4 + 1] - paper[1]), Math.abs(d[i * 4 + 2] - paper[2]));
@@ -105,7 +108,8 @@ export async function rasterPlan(page, c) {
   if (top <= t) return { why: 'no ink' };
   const T = Math.max(2 * t, top / 2);
   const seen = new Uint8Array(w * h), mask = new Uint8ClampedArray(w * h), stack = [];
-  const refuse = { why: 'other marks are next to the number' };
+  // (`gate`: which check refused, for tests and probes; the user sees `why`)
+  const why = 'other marks are next to the number', refuse = (gate) => ({ why, gate });
   let pieces = 0;
   for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
     const i0 = y * w + x;
@@ -127,10 +131,10 @@ export async function rasterPlan(page, c) {
     let inChars = 0;
     for (const j of comp) {
       const jx = j % w, jy = (j - jx) / w;
-      if (!inR(B, jx, jy)) return refuse; // past the number's own box: something else
+      if (!inR(B, jx, jy)) return refuse('outside-box'); // past the number's own box: something else
       if (C.some((r) => inR(r, jx, jy))) inChars++;
     }
-    if (inChars < 0.8 * comp.length) return refuse;
+    if (inChars < 0.8 * comp.length) return refuse('outside-chars');
     // the box holding most of it gets it; one piece too many is a mark, not a glyph
     let best = null, bestN = 0;
     for (const p of pool.values()) {
@@ -138,13 +142,13 @@ export async function rasterPlan(page, c) {
       for (const j of comp) if (inR(p.r, j % w, (j - (j % w)) / w)) n++;
       if (n > bestN) (best = p), (bestN = n);
     }
-    if (!best || ++best.have > best.allowed) return refuse;
+    if (!best || ++best.have > best.allowed) return refuse('extra-piece');
     // a piece reaching well into another character's box joins them (a rule
     // run through the text): not a glyph of its own
     const g = 0.1 * th * s, own = [best.r[0] - g, best.r[1] + g, best.r[2] - g, best.r[3] + g];
     let outside = 0;
     for (const j of comp) if (!inR(own, j % w, (j - (j % w)) / w)) outside++;
-    if (outside > 0.1 * comp.length) return refuse;
+    if (outside > 0.1 * comp.length) return refuse('spans-boxes');
     for (const j of comp) mask[j] = 255;
     pieces++;
   }
@@ -157,7 +161,7 @@ export async function rasterPlan(page, c) {
   const core = [];
   for (let i = 0; i < w * h; i++) if (mask[i]) core.push(hue(i));
   const typ = [0, 1, 2].map((k) => core.map((v) => v[k]).sort((a, b) => a - b)[core.length >> 1]);
-  if (core.filter((v) => Math.max(...v.map((x, k) => Math.abs(x - typ[k]))) > 14).length > 5) return refuse;
+  if (core.filter((v) => Math.max(...v.map((x, k) => Math.abs(x - typ[k]))) > 14).length > 5) return refuse('hue');
   // all ink at the low level, piece by piece: a piece holding a glyph's core
   // is that glyph with its soft edge (it must stay in the number's box, and
   // is filled); a piece with no core is a mark of its own, unless it is a
@@ -189,8 +193,8 @@ export async function rasterPlan(page, c) {
       }
     }
     const inside = comp.every((j) => inR(B, j % w, (j - (j % w)) / w));
-    if (glyph && (!inside || comp.filter((j) => !edge[j]).length > speck)) return refuse; // a faint rule or border joined to it
-    if (!glyph && (comp.length > speck || peak >= T / 2)) return refuse;
+    if (glyph && (!inside || comp.filter((j) => !edge[j]).length > speck)) return refuse('ink-joined'); // a faint rule or border joined to it
+    if (!glyph && (comp.length > speck || peak >= T / 2)) return refuse('ink-mark');
   }
   // The fill itself, judged against the paper at a tight band (the ink level
   // above lets faint things pass as neighbours):
@@ -210,7 +214,7 @@ export async function rasterPlan(page, c) {
   //   noise in the ring, at most (0.15 h)^2 px)
   // ponytail: a fixed soft edge, not measured from each glyph's sides: blurrier scans are refused
   const ringDev = ringPx.map(dev).sort((p, q) => p - q);
-  const E = Math.max(2, Math.round((2 * s) / 3));
+  const E = Math.max(1, Math.round((2 * s) / 3));
   // (a JPEG scan rings around its glyphs, a few px out: the band also takes
   // in what 95% of the pixels just past the soft edge do)
   const past = [], e0 = dilate(mask, w, h, E), e3 = dilate(mask, w, h, E + 3);
@@ -241,41 +245,129 @@ export async function rasterPlan(page, c) {
     }
     if (!inZone) clump = Math.max(clump, n);
   }
-  const tiny = Math.min(Math.max(3, clump), Math.max(3, Math.round((0.15 * th * s) ** 2)));
-  const near = e0, own = new Uint8ClampedArray(w * h);
-  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) if (near[y * w + x] && off(y * w + x)) own[y * w + x] = 255;
+  // (a speck: no bigger than the ring paper's own biggest clump of noise)
+  const tiny = clump;
+  // the soft edge: distance from the core, step by step out to E; a pixel
+  // there is the glyph's only if it is no darker (beyond the band) than its
+  // darkest neighbour one step nearer the core: ink that darkens going
+  // outward is a mark of its own, inside the soft edge (refused)
+  const dist = new Uint8Array(w * h).fill(255);
+  let front = [];
+  for (let i = 0; i < w * h; i++) if (mask[i]) (dist[i] = 0), front.push(i);
+  for (let k = 1; k <= E; k++) {
+    const next = [];
+    for (const j of front) {
+      const jx = j % w, jy = (j - jx) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = jx + dx, qy = jy + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+        const q = qy * w + qx;
+        if (dist[q] === 255) (dist[q] = k), next.push(q);
+      }
+    }
+    front = next;
+  }
+  const own = new Uint8ClampedArray(w * h), viol = new Uint8Array(w * h);
+  for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
+    const i = y * w + x, k = dist[i];
+    if (k === 255 || !off(i)) continue;
+    if (k > 0) {
+      let inner = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = x + dx, qy = y + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+        const q = qy * w + qx;
+        if (dist[q] === k - 1) inner = Math.max(inner, dev(q));
+      }
+      // (darker by more than the band, and itself more than twice the band
+      // off the paper: a lone noise pixel past the glyph's ramp is not a mark)
+      if (dev(i) > inner + band && dev(i) > 2 * band) viol[i] = 1;
+    }
+    own[i] = 255;
+  }
+  {
+    let big = 0;
+    const seenV = new Uint8Array(w * h);
+    for (let i0 = 0; i0 < w * h; i0++) {
+      if (!viol[i0] || seenV[i0]) continue;
+      let n = 0;
+      seenV[i0] = 1;
+      stack.push(i0);
+      while (stack.length) {
+        const j = stack.pop();
+        n++;
+        const jx = j % w, jy = (j - jx) / w;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const qx = jx + dx, qy = jy + dy;
+          if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+          const q = qy * w + qx;
+          if (viol[q] && !seenV[q]) (seenV[q] = 1), stack.push(q);
+        }
+      }
+      big = Math.max(big, n);
+    }
+    if (big >= RINGK) return refuse('ring-darker');
+  }
   const fill = dilate(own, w, h, 2);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inR(Z, x, y)) fill[y * w + x] = 0;
-  const foot = dilate(fill, w, h, 2);
+  // the footprint, measured from the patch itself: its opaque pixels, one
+  // more all round as Save writes an erase patch (on the patch's own grid),
+  // on the analysis grid, grown by what a viewer's resampling reaches (two
+  // pixels: a pixel of a coarser render spans parts of two)
+  const plan = { kind: 'raster', u, px, s, fill };
+  const patch = await patchFor(page, plan);
+  if (!patch) return { why: 'no ink' };
+  const PW = patch.canvas.width, PH = patch.canvas.height, pa = ctxOf(patch.canvas).getImageData(0, 0, PW, PH).data;
+  const painted = new Uint8ClampedArray(PW * PH);
+  for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) {
+    let on = false;
+    for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1 && !on; dx++) {
+      const X = x + dx, Y = y + dy;
+      on = X >= 0 && Y >= 0 && X < PW && Y < PH && pa[(Y * PW + X) * 4 + 3] === 255;
+    }
+    if (on) painted[y * PW + x] = 255;
+  }
+  const onGrid = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    // (every patch pixel this analysis pixel overlaps)
+    const X0 = Math.floor((x * PW) / w), X1 = Math.min(PW - 1, Math.floor(((x + 1) * PW - 1) / w)), Y0 = Math.floor((y * PH) / h), Y1 = Math.min(PH - 1, Math.floor(((y + 1) * PH - 1) / h));
+    for (let Y = Y0; Y <= Y1; Y++) for (let X = X0; X <= X1; X++) if (painted[Y * PW + X]) onGrid[y * w + x] = 255;
+  }
+  const foot = dilate(onGrid, w, h, 2);
   // (the footprint must lie in the zone, where the paper has been checked)
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (foot[y * w + x] && !inR(Z, x, y)) return refuse;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (foot[y * w + x] && !inR(Z, x, y)) return refuse('foot-out-of-zone');
+  // other ink: any run of pixels off the paper outside the glyphs that
+  // touches a glyph or its fill refuses the number, whatever its size; one
+  // in the rest of the footprint, if it is bigger than the paper's own clumps
   const seen3 = new Uint8Array(w * h);
   for (let y = Z[2]; y < Z[3]; y++) for (let x = Z[0]; x < Z[1]; x++) {
     const i0 = y * w + x;
     if (seen3[i0] || own[i0] || !off(i0)) continue;
-    let n = 0, touches = false;
+    let n = 0, attached = false, inFoot = false;
     seen3[i0] = 1;
     stack.push(i0);
     while (stack.length) {
       const j = stack.pop();
       n++;
-      touches ||= foot[j] > 0;
+      attached ||= fill[j] > 0;
+      inFoot ||= foot[j] > 0;
       const jx = j % w, jy = (j - jx) / w;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const qx = jx + dx, qy = jy + dy;
         if (!inR(Z, qx, qy)) continue;
         const q = qy * w + qx;
-        if (own[q]) touches = true;
+        if (own[q]) attached = true;
         else if (!seen3[q] && off(q)) (seen3[q] = 1), stack.push(q);
       }
     }
-    if (touches && n > tiny) return refuse;
+    if (attached) return refuse('paper-attached');
+    if (inFoot && n > tiny) return refuse('paper-footprint');
   }
   const preview = makeCanvas(w, h);
   const pi = ctxOf(preview).createImageData(w, h);
   for (let i = 0; i < w * h; i++) if (foot[i] > 4) (pi.data[i * 4] = 230), (pi.data[i * 4 + 1] = 60), (pi.data[i * 4 + 2] = 0), (pi.data[i * 4 + 3] = 150);
   ctxOf(preview).putImageData(pi, 0, 0);
-  return { kind: 'raster', u, px, s, fill, foot, preview };
+  return { ...plan, foot, preview };
 }
 
 function differs(a, b) {
@@ -313,10 +405,18 @@ export async function patchFor(page, plan) {
   const img = ctxOf(region).getImageData(0, 0, region.width, region.height);
   const out = fillHole(img, plan.fill).image;
   // outside the mask the patch is transparent: the page shows through untouched
-  for (let i = 0; i < plan.fill.length; i++) if (plan.fill[i] <= 4) out.data[i * 4 + 3] = 0;
+  for (let i = 0; i < plan.fill.length; i++) out.data[i * 4 + 3] = plan.fill[i] <= 4 ? 0 : 255;
   const c = makeCanvas(region.width, region.height);
   ctxOf(c).putImageData(out, 0, 0);
-  return atSourceScale(page, { kind: 'patch', id: uid(), ...plan.u, canvas: c });
+  // (clear or opaque only, at the source's scale too: Save writes it as a
+  // hard 1-bit mask, nothing for a viewer to smooth)
+  const l = atSourceScale(page, { kind: 'patch', id: uid(), ...plan.u, canvas: c });
+  if (l.canvas !== c) {
+    const g = ctxOf(l.canvas), im = g.getImageData(0, 0, l.canvas.width, l.canvas.height);
+    for (let i = 3; i < im.data.length; i += 4) im.data[i] = im.data[i] >= 128 ? 255 : 0;
+    g.putImageData(im, 0, 0);
+  }
+  return l;
 }
 
 // Erase the chosen candidates in one undo step, as one queued edit of `doc`.
