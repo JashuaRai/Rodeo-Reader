@@ -4,12 +4,30 @@
 // 2. a drag released on page 25 right after a jump lands there; released in a gap it moves nothing;
 // 3. a keyboard paste after End goes to the page under the pointer now, not the one hovered before;
 // 4. Go to Page in a mixed-size rotated file keeps the requested page current;
-// 5. a pointer-anchored zoom keeps the point under the pointer.
+// 5. a pointer-anchored zoom keeps the point under the pointer;
+// 6. after zooms and jumps, at points across the viewport, the model's page under a point
+//    is the page the browser shows there (elementFromPoint), and that page gets painted.
 import { PDFDocument, degrees } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
+// model page vs DOM page at a 5x5 grid of viewport points (a point over a gap: both none)
+const agree = async (t, what) => {
+  await t.idle(400);
+  const r = await t.eval(() => {
+    const a = window.__ls, vr = document.getElementById('viewport').getBoundingClientRect(), out = [];
+    for (const fx of [0.2, 0.4, 0.5, 0.6, 0.8]) for (let j = 1; j <= 5; j++) {
+      const x = vr.left + vr.width * fx, y = vr.top + (vr.height * j) / 6;
+      const el = document.elementFromPoint(x, y)?.closest('.page');
+      const dom = el?._view ? a.doc.pages.indexOf(el._view.page) : -1, model = a.pageAtPoint(x, y);
+      out.push({ x: Math.round(x), y: Math.round(y), dom, model, painted: dom < 0 || !!el._view.paintedAt });
+    }
+    return out;
+  });
+  const bad = r.filter((p) => p.dom !== p.model || !p.painted);
+  assert(!bad.length && r.some((p) => p.dom >= 0), `${what}: the model and the DOM disagree: ` + JSON.stringify(bad));
+};
 export default async ({ launch }) => {
   // 43 pages cycling four sizes, every third page (from page 1) rotated 90°
   const mixed = TMP + 'mixed43.pdf';
@@ -43,6 +61,21 @@ export default async ({ launch }) => {
       return { w, n };
     });
     assert(worst.n >= 1 && worst.w < 1.01, `layout model off the DOM at zoom ${z}: ${JSON.stringify(worst)}`);
+    await agree(t, `mixed file at ${z} after a jump to 20`);
+  }
+  // pointer zoom from 25% over page 21 (90 px below its top), then a jump to 40 and back to 3
+  await t.eval(() => window.__ls.setZoom(0.25));
+  await t.eval(() => window.__ls.goToPage(20));
+  await t.idle(300);
+  const m21 = await t.eval(() => { const b = window.__ls.pageRectModel(20); return { x: b.left + b.width / 2, y: b.top + 90 }; });
+  await t.win.mouse.move(m21.x, m21.y);
+  await t.win.keyboard.down('Control');
+  for (let k = 0; k < 4; k++) await t.win.mouse.wheel(0, -45);
+  await t.win.keyboard.up('Control');
+  await agree(t, 'mixed file after a pointer zoom');
+  for (const n of [40, 3]) {
+    await t.eval((n) => window.__ls.goToPage(n), n);
+    await agree(t, `mixed file after a jump to ${n}`);
   }
 
   // 4. at 37%, page 9 then 16 typed in the page box: page 16 is current, announced once
@@ -125,6 +158,14 @@ export default async ({ launch }) => {
   await t2.idle(500);
   const z = await t2.eval(([x, y]) => { const a = window.__ls; const v = a.views.get(a.doc.pages[24]); const b = a.pageRect(24); return { zoom: a.zoom, u: v.toUnits(x, y), inside: y >= b.top && y < b.bottom, cur: a.doc.pages.indexOf(a.current) + 1 }; }, [anchor.x, anchor.y]);
   assert(z.zoom > 1 && z.inside && Math.abs(z.u.x - u0.x) < 2 && Math.abs(z.u.y - u0.y) < 2 && z.cur >= 24 && z.cur <= 25, 'pointer-anchored zoom: ' + JSON.stringify({ u0, z }));
+  // 6. and the browser shows page 25 there too (it showed page 28: a skipped group kept its old height)
+  await agree(t2, 'after the pointer zoom over page 25');
+  const at = await t2.eval(([x, y]) => { const el = document.elementFromPoint(x, y)?.closest('.page'); return window.__ls.doc.pages.indexOf(el?._view?.page) + 1; }, [anchor.x, anchor.y]);
+  assert(at === 25, 'the page under the pointer after the zoom: ' + at);
+  for (const [zz, n] of [[0.5, 33], [2.2, 8], [1, 40], [0.3, 1]]) {
+    await t2.eval(([zz, n]) => { window.__ls.setZoom(zz, null, true); window.__ls.goToPage(n); }, [zz, n]);
+    await agree(t2, `at ${zz} after a jump to ${n}`);
+  }
   const errs = [...t2.errors()].filter((e) => !/Warning: /.test(e));
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 };

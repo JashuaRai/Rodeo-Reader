@@ -620,8 +620,9 @@ function buildViews() {
 // Boxes in groups of 8 with content-visibility: auto, so Chrome skips the
 // groups that are off screen. Without that, every pointer event after any DOM
 // change walks all 1000 page and thumbnail boxes (0.3 ms per event at 600 pages).
-// A skipped group is as big as its contain-intrinsic-size, which is set to its
-// exact size here (in the gap and padding geometry of styles.css).
+// Every group, spacer or not, gets its exact height here (in the gap and padding geometry
+// of styles.css) as an explicit height: a skipped group otherwise keeps the size Chrome
+// last laid it out at (a zoom that skips it on the way left it at the old zoom's height).
 const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margins
 // Groups far from what is on screen are not in the DOM at all: a spacer of the
 // same size stands in (windowChunks). Even skipped, 1000 page and thumbnail
@@ -638,6 +639,7 @@ function sizeChunks() {
     c._w = w;
     c._h = h;
     c.style.containIntrinsicSize = `${w}px ${h}px`;
+    c.style.height = h + 'px';
     Object.assign(c._spacer.style, { width: w + 'px', height: h + 'px' });
   }
   for (const c of u.tchunks) {
@@ -645,8 +647,10 @@ function sizeChunks() {
     for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
     c._h = h;
     c.style.containIntrinsicSize = `auto ${h}px`;
+    c.style.height = h + 'px';
     c._spacer.style.height = h + 'px';
   }
+  layoutOf(u); // (the geometry as laid out now: a later layout change anchors on it)
   windowChunks();
 }
 const CHUNK = 8; // boxes per group (the groups near the screen are all that is in the DOM)
@@ -719,16 +723,74 @@ function windowChunks() {
 // so positions, hit tests and anchors all come from here, never from a box.
 function layoutOf(u) {
   if (u.geo) return u.geo;
-  const pages = app.doc.pages, tops = new Float64Array(pages.length), index = new Map();
+  const pages = app.doc.pages, tops = new Float64Array(pages.length), hs = new Float64Array(pages.length), index = new Map();
   let y = PAGES_PAD, maxW = 0;
   pages.forEach((p, i) => {
     const v = u.views.get(p);
     index.set(p, i);
     tops[i] = y;
+    hs[i] = v.bh;
     y += v.bh + PAGE_GAP;
     maxW = Math.max(maxW, v.bw);
   });
-  return (u.geo = { tops, index, maxW });
+  return (u.geo = { pages, tops, hs, index, maxW });
+}
+// ---------- layout changes ----------
+// Any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a window or
+// sidebar resize) keeps the viewport on a page that was visible before it, at the same
+// relative offset within it (the current page if it was visible, else the top visible
+// page; one that is gone gives way to the next page left, else the one before), then the
+// current page is worked out from what is visible: a jump's page stays current only while
+// it is still in the viewport. page-current is announced once, with the final answer.
+function viewAnchor() {
+  const u = app.doc && uiOf(app.doc), g = u?.geo; // (the geometry as it was laid out before the change)
+  if (!g?.pages.length) return null;
+  const st = viewport.scrollTop, h = viewport.clientHeight;
+  const vis = (i) => i != null && i >= 0 && g.tops[i] < st + h && g.tops[i] + g.hs[i] > st;
+  let i = g.index.get(app.current);
+  if (!vis(i)) {
+    i = Math.max(0, pageIndexIn(g, st));
+    if (!vis(i) && vis(i + 1)) i++;
+  }
+  return { g, i, frac: (st - g.tops[i]) / (g.hs[i] || 1) };
+}
+function restoreAnchor(a) {
+  if (!a || !app.doc) return;
+  const live = new Set(app.doc.pages);
+  let k = a.i;
+  while (k < a.g.pages.length && !live.has(a.g.pages[k])) k++;
+  if (k >= a.g.pages.length) for (k = a.i; k >= 0 && !live.has(a.g.pages[k]); k--);
+  if (k < 0) return;
+  const g = layoutOf(uiOf(app.doc)), i = g.index.get(a.g.pages[k]);
+  // a page that took a gone page's place starts where that page started
+  const top = g.tops[i] + (k === a.i ? a.frac * g.hs[i] : Math.min(0, a.frac * g.hs[i]));
+  if (Math.abs(viewport.scrollTop - top) >= 1) {
+    viewport.scrollTop = top;
+    scrollKeeps = true; // (its scroll event keeps the answer below)
+  }
+  windowChunks();
+}
+function settleCurrent() {
+  if (!app.doc) return;
+  if (jumpPage && !(app.doc.pages.includes(jumpPage) && inViewport(app.views.get(jumpPage)))) jumpPage = null;
+  updateCurrentPage(false, true);
+}
+function relayout(fn) {
+  const a = viewAnchor();
+  holdCurrent++;
+  try {
+    fn();
+    restoreAnchor(a);
+  } finally {
+    holdCurrent--;
+  }
+  settleCurrent();
+}
+// does any of the page show in the viewport (by the layout model)?
+function inViewport(v) {
+  if (!v) return false;
+  const b = modelRect(v), r = viewport.getBoundingClientRect();
+  return b.bottom > r.top && b.top < r.bottom;
 }
 // A page view's box in client coordinates. A view on screen (shown, mounted,
 // its group in the DOM and laid out) answers from its own box, to the layout
@@ -748,6 +810,7 @@ function modelRect(v) {
 }
 app.pageRect = (i) => pageRect(app.views.get(app.doc.pages[i])); // tests
 app.pageRectModel = (i) => modelRect(app.views.get(app.doc.pages[i])); // tests: the layout model alone
+app.pageAtPoint = (x, y) => { const v = viewFromPoint(x, y); return v ? app.doc.pages.indexOf(v.page) : -1; }; // tests: the model's page under a point
 const pageTop = (v) => pageRect(v).top;
 // does any of the page show in the viewport?
 function onScreen(v) {
@@ -756,7 +819,9 @@ function onScreen(v) {
 }
 // index of the last page whose top is at or above content y `ys` (-1: above all)
 function pageIndexAt(ys) {
-  const { tops } = layoutOf(uiOf(app.doc));
+  return pageIndexIn(layoutOf(uiOf(app.doc)), ys);
+}
+function pageIndexIn({ tops }, ys) {
   let lo = 0, hi = tops.length - 1, k = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -830,13 +895,15 @@ function refresh(page) {
 // After an edit that may touch any page (undo, page operations): views follow
 // doc.pages, boxes follow rotations, and the views on screen recompose.
 function refreshAll() {
-  buildViews();
-  let resized = false;
-  for (const v of app.views.values()) resized = v.layout() || resized;
-  if (resized) {
-    for (const p of app.doc.pages) sizeThumb(thumbOf(p));
-    sizeChunks();
-  }
+  relayout(() => {
+    buildViews();
+    let resized = false;
+    for (const v of app.views.values()) resized = v.layout() || resized;
+    if (resized) {
+      for (const p of app.doc.pages) sizeThumb(thumbOf(p));
+      sizeChunks();
+    }
+  });
   for (const v of shown) {
     v.compose();
     v.syncObjects();
@@ -1109,6 +1176,8 @@ function setZoom(z, anchor, now = false) {
     viewport.scrollTop += p.y - pin.ay;
   }
   windowChunks();
+  if (pin) scrollKeeps = true;
+  if (!holdCurrent) settleCurrent(); // (a tab switch works its current page out once its scroll is back)
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1230,13 +1299,17 @@ function updateCurrentPage(force, keepOnScreen = false) {
       }
     }
   }
-  noteCurrent();
+  if (!holdCurrent) noteCurrent(); // (a holder announces once, when done)
 }
+let scrollKeeps = false; // the next scroll event is a layout change's own: it keeps a current page still in view
 viewport.addEventListener('scroll', () => {
   windowSoon();
   refreshPins();
-  updateCurrentPage();
+  updateCurrentPage(false, scrollKeeps);
+  scrollKeeps = false;
 });
+// a window or sidebar resize: the current page from what is visible now
+new ResizeObserver(() => app.doc && settleCurrent()).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -3179,37 +3252,32 @@ const pagesOp = (fn) => (pages, ...a) =>
   }, here());
 const rotatePages = pagesOp((pages, deg) => {
   app.history.push();
-  for (const page of pages) {
-    page.userRotation = (page.userRotation + deg) % 360;
-    app.views.get(page)?.layout();
-    scheduleThumb(page);
-  }
-  sizeChunks();
+  relayout(() => {
+    for (const page of pages) {
+      page.userRotation = (page.userRotation + deg) % 360;
+      app.views.get(page)?.layout();
+      sizeThumb(thumbOf(page));
+      scheduleThumb(page);
+    }
+    sizeChunks();
+  });
 });
 const rotatePage = (page, deg) => rotatePages([page], deg);
-// The page that becomes current is the first one left after the old current
-// page (else the last before it), and it takes that page's place on screen, so
-// the viewport stays where the user was; page-current is announced once.
+// A deleted current page gives way to the first page left after it (else the last before
+// it), which takes its place on screen (refreshAll: layout changes keep the viewport on
+// the page that was visible); page-current is announced once.
 const deletePages = pagesOp((pages) => {
   if (pages.length >= app.doc.pages.length) return toast(pages.length > 1 ? "Can't delete every page." : "Can't delete the only page.");
   app.history.push();
   const old = app.doc.pages, gone = new Set(pages), ci = old.indexOf(app.current);
-  let keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
-  const ref = app.views.get(gone.has(app.current) ? app.current : keep);
-  const top0 = ref && modelRect(ref).top; // (the model: right after the rebuild a box can be stale)
+  const keep = old.slice(Math.max(0, ci)).find((p) => !gone.has(p)) || old.slice(0, Math.max(0, ci)).reverse().find((p) => !gone.has(p));
   holdCurrent++;
   try {
     app.doc.pages = old.filter((p) => !gone.has(p));
-    app.current = keep;
     if (gone.has(app.sel?.page)) app.sel = null;
     if (gone.has(app.selObj?.page)) app.selObj = null;
-    refreshAll();
-    const kv = app.views.get(keep);
-    if (top0 != null && kv) {
-      viewport.scrollTop += modelRect(kv).top - top0;
-      windowChunks();
-      jumpPage = keep; // current until the user scrolls
-    }
+    refreshAll(); // (anchored on the old current page: `keep` takes its place)
+    if (gone.has(old[ci])) app.current = keep;
   } finally {
     holdCurrent--;
   }

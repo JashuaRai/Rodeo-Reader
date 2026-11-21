@@ -333,6 +333,16 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   and don't read a far page's position from its box. In a group the browser still
   skips (`content-visibility: auto`), a page box can report a stale position right
   after its group comes in; `offsetTop` is relative to the group.
+- Every group and spacer has an explicit height from the layout model (`sizeChunks`), so a
+  group the browser skips can't keep the height it was last laid out at (p119 checks the
+  model's page under a point against `elementFromPoint` after zooms and jumps).
+- After any layout change (zoom, rotate, reorder, delete, insert, undo/redo of those, a
+  window or sidebar resize), `relayout` keeps the viewport on a page that was visible
+  before it, at the same relative offset (the current page if it was visible, else the
+  top visible page; a deleted one gives way to the next page left), then works the current
+  page out from what is visible. A jump's page (Go to Page, the page box, the navigation
+  keys) stays current only while it is in the viewport. `page-current` is announced once,
+  with the final answer (p122).
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
   analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after
