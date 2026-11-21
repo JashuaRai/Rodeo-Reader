@@ -3,6 +3,12 @@
 import { statSync, writeFileSync } from 'node:fs';
 import { BUDGET as B, fileHoldMB, memory, gcMemory, openTimed, scrollPass, thumbPass, editCosts, pointerCost, tabSwitch, zoomCost, median } from './bigdoc.mjs';
 
+// the slowest landing (vector / scan page) and the longest task over a set of scroll passes
+export function scrollWorst(passes) {
+  const js = passes.flatMap((p) => p.jumps);
+  const worst = (scan) => Math.max(0, ...js.filter((j) => j.scan === scan).map((j) => j.ms));
+  return { vector: worst(false), scan: worst(true), longMs: Math.max(0, ...js.map((j) => j.longMs)) };
+}
 export async function runBudgets(launch, file, { small, label = file.split('/').pop(), editPage = 399, log = console.log } = {}) {
   const size = statSync(file).size;
   const huge = size > 100 * 2 ** 20;
@@ -47,8 +53,7 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
     const mem = await memory(t);
     return { jumps, mem, gc: await gcMemory(t) };
   };
-  const worst = (js, scan) => Math.max(0, ...js.filter((j) => j.scan === scan).map((j) => j.ms));
-  const evalPass = (p) => ({ vector: worst(p.jumps, false), scan: worst(p.jumps, true), longMs: Math.max(...p.jumps.map((j) => j.longMs)) });
+  const evalPass = (p) => scrollWorst([p]);
   const badScroll = (s) => s.vector > B.landVectorMs || s.scan > B.landScanMs || s.longMs > B.longTaskMs;
   let p1 = await pass(), p2 = await pass();
   const first = evalPass(p1);
@@ -61,13 +66,15 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
     p1 = await pass();
     p2 = await pass();
   }
-  const best = evalPass(p1);
-  num.scroll = { ...best, firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
-  if (best.vector > B.landVectorMs) miss('vector landing ms', best.vector, B.landVectorMs);
-  if (best.scan > B.landScanMs) miss('scan landing ms', best.scan, B.landScanMs);
-  if (best.longMs > B.longTaskMs) miss('scroll long task ms', best.longMs, B.longTaskMs);
+  num.scroll = { firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
   if (Math.max(p1.mem.tab, p2.mem.tab) > B.scrollTabMB) miss('tab MB after scrolling', Math.max(p1.mem.tab, p2.mem.tab), B.scrollTabMB);
   const p3 = await pass(), p4 = await pass();
+  // landings and long tasks: the worst over all four passes
+  const all = scrollWorst([p1, p2, p3, p4]);
+  Object.assign(num.scroll, all, { perPass: [p1, p2, p3, p4].map(evalPass) });
+  if (all.vector > B.landVectorMs) miss('vector landing ms (worst of 4 passes)', all.vector, B.landVectorMs);
+  if (all.scan > B.landScanMs) miss('scan landing ms (worst of 4 passes)', all.scan, B.landScanMs);
+  if (all.longMs > B.longTaskMs) miss('scroll long task ms (worst of 4 passes)', all.longMs, B.longTaskMs);
   const gcs = [p1, p2, p3, p4].map((p) => p.gc.tab);
   const growth = median([gcs[1] - gcs[0], gcs[2] - gcs[1], gcs[3] - gcs[2]]);
   num.scroll.afterGC = gcs;
