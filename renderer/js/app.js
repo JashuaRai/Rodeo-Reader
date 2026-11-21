@@ -13,7 +13,7 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen } from './features.js';
 import './features/index.js';
 
 const host = window.host;
@@ -2218,11 +2218,13 @@ document.addEventListener('copy', (e) => {
 document.addEventListener('cut', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (dialogOpen()) return;
   guard(copySelection)(true);
 });
 document.addEventListener('paste', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (dialogOpen()) return;
   const items = [...(e.clipboardData?.items || [])];
   const img = items.find((i) => i.type.startsWith('image/'));
   const text = e.clipboardData?.getData('text/plain');
@@ -2580,6 +2582,16 @@ function runCommand(cmd, arg) {
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
   lastCmd = { cmd, at: now };
+  // a dialog is open: edit commands act on its field, nothing reaches the document
+  if (dialogOpen() && cmd !== 'save-and-close') {
+    if (['undo', 'redo', 'selectAll'].includes(cmd) && isTyping(document.activeElement)) document.execCommand(cmd);
+    return;
+  }
+  // typing in a field (the find bar, a panel field): undo/redo are the field's, never the document's
+  if ((cmd === 'undo' || cmd === 'redo') && isTyping(document.activeElement) && !document.activeElement.closest('.text-editor') && document.activeElement !== typeAhead?.ta) {
+    document.execCommand(cmd);
+    return;
+  }
   if (isTyping(document.activeElement) && ['selectAll', 'deselect', 'delete'].includes(cmd)) {
     // ⌘A while text loads (the menu takes the key): select all once it opens
     if (cmd === 'selectAll' && typeAhead && document.activeElement === typeAhead.ta) typeAhead.ops.push({ selectAll: true });
