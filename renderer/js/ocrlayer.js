@@ -221,7 +221,7 @@ export function ocrOps(ocr, toPdf, font) {
 
 // registerPageExportHook callback (features/ocr.js passes the page's current OCR).
 export function writeOcrLayer({ out, pg, page, fontCache, ocr }) {
-  if (!ocr?.lines.length) return;
+  if (!ocr?.lines.some((l) => l.words.length)) return;
   let ref = fontCache.get('lasso-ocr');
   if (!ref) fontCache.set('lasso-ocr', (ref = glyphlessFont(out)));
   const name = String(pg.node.newFontDictionary('LsOcr', ref)); // normalizes: page content is wrapped in q/Q

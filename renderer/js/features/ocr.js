@@ -18,7 +18,7 @@ import { writeOcrLayer } from '../ocrlayer.js';
 // page.layers) bring the words back, and tab switches keep them (it's the page).
 // It's an own property (page._ocr), so Save's frozen page copies (app.js
 // frozenDoc, Object.assign) carry it, with their own layers.
-// page._ocr = { raw, base: Set(layer), hadText, view, viewLayers }
+// page._ocr = { raw, base: Set(layer), existing: [text boxes already in the file], view, viewLayers }
 const store = { get: (p) => p._ocr, has: (p) => !!p._ocr, set: (p, r) => (p._ocr = r) };
 Object.defineProperty(Page.prototype, 'ocr', {
   configurable: true,
@@ -26,7 +26,7 @@ Object.defineProperty(Page.prototype, 'ocr', {
     return this._ocr && viewOf(this, this._ocr);
   },
   set(v) {
-    this._ocr = v ? { raw: v, base: new Set(this.layers), hadText: false } : undefined;
+    this._ocr = v ? { raw: v, base: new Set(this.layers), existing: [] } : undefined;
   },
 });
 export const ocrInfo = (page) => page._ocr;
@@ -112,11 +112,12 @@ function shrink(ln, words) {
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results) | 'vector' (raster covers < 15%) | 'text' (has an invisible text layer)
+// else { raster(x, y), existing: [boxes of the invisible text already there] }
 async function plan(page, redo) {
   if (page.source.type === 'blank') return { skip: 'blank' };
   // (read again when pixels changed since)
   if (store.has(page) && !redo && page.layers.every((l) => page._ocr.base.has(l))) return { skip: 'done' };
-  if (page.source.type === 'image') return { raster: null, hadText: false };
+  if (page.source.type === 'image') return { raster: null, existing: [] };
   await rasterInfo(page);
   const ims = (page.images || []).map((im) => im.vis || im);
   const inRaster = (x, y) => ims.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
@@ -128,16 +129,27 @@ async function plan(page, redo) {
   const tc = await textContent(page.pdfPage);
   const vp = baseViewport(page.pdfPage);
   const shown = page.vectorText || [];
-  let chars = 0;
+  const existing = [];
+  let chars = 0, area = 0;
   for (const it of tc.items) {
     if (!it.str?.trim()) continue;
-    const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
-    if (!inRaster(x, y) || shown.some((b) => x >= b.x - 1 && x <= b.x + b.w + 1 && y >= b.y - 1 && y <= b.y + b.h + 1)) continue;
+    const [a, b, c, d, e, f] = it.transform;
+    const [x, y] = vp.convertToViewportPoint(e, f);
+    if (!inRaster(x, y) || shown.some((r) => x >= r.x - 1 && x <= r.x + r.w + 1 && y >= r.y - 1 && y <= r.y + r.h + 1)) continue;
+    const la = Math.hypot(a, b) || 1, lc = Math.hypot(c, d) || 1, hgt = it.height || lc;
+    const q = [[e, f], [e + (a / la) * it.width, f + (b / la) * it.width], [e + (c / lc) * hgt, f + (d / lc) * hgt]].map(([u, v]) => vp.convertToViewportPoint(u, v));
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs) + Math.abs(xs[2] - xs[0]), h: Math.max(...ys) - Math.min(...ys) };
+    existing.push(box);
     chars += it.str.replace(/\s+/g, '').length;
+    area += box.w * box.h;
   }
-  const hadText = chars >= 20 && !page.layers.some((l) => l.scanFix); // (a full-page patch drops it on save)
-  if (hadText && !redo) return { skip: 'text' };
-  return { raster: inRaster, hadText };
+  // a layer worth keeping covers 2% of the raster area (three or so lines); a fax
+  // header or stamp alone doesn't make a page "done"
+  const full = chars >= 20 && area >= 0.02 * (hit / 400) * page.width * page.height;
+  const lost = page.layers.some((l) => l.scanFix); // (a full-page patch drops it on save)
+  if (full && !lost && !redo) return { skip: 'text' };
+  return { raster: inRaster, existing: lost ? [] : existing };
 }
 
 // px per unit to read a page at: the scan's own resolution, between 150 and 300 dpi
@@ -255,7 +267,7 @@ async function onePage(ctx, j, page, redo) {
   j.waitMs += performance.now() - t1; // queue + Vision + IPC
   j.visionMs += res.ms;
   if (j.cancelled || !j.doc.pages.includes(page)) return;
-  const r = { raw: { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, base: new Set(layers), hadText: p.hadText };
+  const r = { raw: { lines: toUnits(page, res, p.raster), source: 'vision', scale: s }, base: new Set(layers), existing: p.existing };
   store.set(page, r);
   viewOf(page, r); // (edits made while it was read already drop their words)
   j.ocred++;
@@ -455,7 +467,7 @@ async function scanFix(ctx, pages, make, verb) {
   const doc = ctx.app.doc;
   // pages whose text would be lost on save under a full-page patch: read again after
   const hadText = [];
-  for (const p of pages) if (p._ocr || (p.source.type === 'pdf' && (await plan(p, false)).skip === 'text')) hadText.push(p);
+  for (const p of pages) if (p._ocr || (p.source.type === 'pdf' && (await plan(p, true)).existing?.length)) hadText.push(p);
   let changed = 0;
   await ctx.mutate(() => ctx.busy(`${verb}…`, async () => {
     if (ctx.app.doc !== doc) return;
@@ -536,8 +548,12 @@ registerFeature({
     });
     registerPageExportHook((a) => {
       const r = store.get(a.page);
-      // a page that already had a text layer keeps it, and gets no second one
-      if (r && !r.hadText) return writeOcrLayer({ ...a, ocr: viewOf(a.page, r) });
+      if (!r) return;
+      // text the file already has stays, and gets no second copy: only words outside it
+      const ex = r.existing || [], v = viewOf(a.page, r);
+      const fresh = (w) => !ex.some((b) => w.x + w.w / 2 > b.x - 1 && w.x + w.w / 2 < b.x + b.w + 1 && w.y + w.h / 2 > b.y - 1 && w.y + w.h / 2 < b.y + b.h + 1);
+      const ocr = ex.length ? { ...v, lines: v.lines.map((l) => ({ ...l, words: l.words.filter(fresh) })) } : v;
+      return writeOcrLayer({ ...a, ocr });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: ocrInfo, plan, ocrScale, grayPixels, warm: () => warm(ctx), skewOf }; // tests, probes
   },

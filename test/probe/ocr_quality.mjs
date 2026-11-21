@@ -37,6 +37,7 @@ export default async ({ launch }) => {
         const [x0, y0] = vp.convertToViewportPoint(e, f), [x1, y1] = vp.convertToViewportPoint(e + (a / Math.hypot(a, b)) * it.width, f + (b / Math.hypot(a, b)) * it.width);
         const [x2, y2] = vp.convertToViewportPoint(e + c, f + d);
         if (Math.abs(y1 - y0) > 1) continue; // upright items only (reference boxes are rough)
+        if (!p.images.some((r) => x0 >= r.x && x0 <= r.x + r.w && y0 >= r.y && y0 <= r.y + r.h)) continue; // OCR reads the images only
         const h = Math.abs(y2 - y0) || it.height, n = it.str.length;
         let k = 0;
         for (const m of it.str.matchAll(/\S+/g)) {
