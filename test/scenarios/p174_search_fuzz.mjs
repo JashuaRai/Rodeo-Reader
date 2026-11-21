@@ -1,17 +1,23 @@
 // Search text (renderer/js/features/search-text.js, pure): exact source spans,
-// block boundaries, code-point-aware matching, and a fuzz run (random text and
-// queries with surrogates, combining marks, soft hyphens, ligatures, control
-// and zero-width characters) in a worker with a time limit, so a match loop
-// that never ends fails the test instead of hanging it. Runs in node only.
+// block boundaries, code-point-aware matching, normalization that keeps what a
+// query means (scripts, case folding, soft hyphens, word boundaries, grapheme
+// clusters), and a fuzz run (random text and queries with surrogates,
+// combining marks, soft hyphens, ligatures, control and zero-width characters)
+// in a worker with a time limit, checked against a reference implementation
+// written separately (string-level normalization, brute-force matching).
+// Runs in node only.
 import { Worker } from 'node:worker_threads';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const MOD = new URL('../../renderer/js/features/search-text.js', import.meta.url).href;
+// SEARCH_TEXT_MOD: another copy of the module (fail-first checks against older code)
+const MOD = process.env.SEARCH_TEXT_MOD ? new URL(process.env.SEARCH_TEXT_MOD, 'file://' + process.cwd() + '/').href : new URL('../../renderer/js/features/search-text.js', import.meta.url).href;
+const REF = new URL('../search_reference.mjs', import.meta.url).href;
 
 // the worker: unit checks, then the fuzz loop; posts { ok, n, ms } or { err }
 const WORKER = `
 const { parentPort, workerData } = require('node:worker_threads');
 (async () => {
   const T = await import(workerData.mod);
+  const R = await import(workerData.ref);
   const assert = (c, m) => { if (!c) throw new Error(m); };
   const entryOf = (parts) => { // parts: strings (segments), '\\n' = line wrap, '|' = block boundary
     const b = new T.Builder(); const segs = [];
@@ -58,6 +64,34 @@ const { parentPort, workerData } = require('node:worker_threads');
   assert(find(e, 'one block').length === 0, 'matched across a block boundary');
   assert(find(e, 'here and wraps').length === 2, 'line wrap inside a block');
 
+  // 3b. what a query means
+  e = entryOf(['\\u0915\\u0948 \\u0915\\u093E']); // कै का
+  assert(find(e, '\\u0915\\u0948', { matchCase: true }).length === 2 && find(e, '\\u0915\\u0948').length === 2, 'Devanagari vowel signs are not accents');
+  assert(find(e, '\\u0915').length === 0, 'a match must not cut a grapheme cluster');
+  e = entryOf(['\\u03BB\\u03BF\\u03B3\\u03BF\\u03C2']); // λογος (final sigma)
+  assert(find(e, '\\u039B\\u039F\\u0393\\u039F\\u03A3').length === 2, 'ΛΟΓΟΣ vs λογος');
+  assert(find(entryOf(['\\u039B\\u039F\\u0393\\u039F\\u03A3']), '\\u03BB\\u03BF\\u03B3\\u03BF\\u03C2').length === 2, 'λογος vs ΛΟΓΟΣ');
+  e = entryOf(['inter\\u00AD', '\\n', 'national']);
+  assert(find(e, 'international').length === 2 && find(e, 'inter-national').length === 2, 'soft hyphen at a wrap');
+  assert(find(entryOf(['co\\u00ADop']), 'co-op').length === 0, 'a soft hyphen inside a line is invisible');
+  e = entryOf(['inter-', '\\n', 'national']);
+  assert(find(e, 'national', { wholeWord: true }).length === 0 && find(e, 'inter', { wholeWord: true }).length === 0, 'whole word inside a wrapped word');
+  assert(find(e, 'international', { wholeWord: true }).length === 2, 'the wrapped word is one word');
+  e = entryOf(["the patient\\u2019s chart, 'quoted' abc123 abc_x pre-audit"]);
+  assert(find(e, 'patient', { wholeWord: true }).length === 0 && find(e, "patient's", { wholeWord: true }).length === 2, 'an apostrophe between letters is inside the word');
+  assert(find(e, 'quoted', { wholeWord: true }).length === 2, 'quote marks are not part of the word');
+  assert(find(e, 'abc', { wholeWord: true }).length === 0, 'digits and underscores are word characters');
+  assert(find(e, 'audit', { wholeWord: true }).length === 2, 'a hyphen inside a line separates words');
+  e = entryOf(['r\\u00E9sum\\u00E9 resume']);
+  assert(find(e, 'resume').length === 4 && find(e, 'r\\u00E9sum\\u00E9').length === 2 && find(e, 're\\u0301sume\\u0301').length === 2, 'accents: ignored only when the query has none');
+  e = entryOf(['cafe', '\\u0301 noir']); // a letter and its accent in two runs
+  m = find(e, 'caf\\u00E9');
+  assert(m.length === 2 && src(e, m[0], m[1]).join('|') === 'cafe|\\u0301', 'grapheme across runs: ' + JSON.stringify(src(e, m[0], m[1])));
+  e = entryOf(['a ', ' b']); // whitespace split across runs
+  m = find(e, 'a b');
+  assert(m.length === 2 && src(e, m[0], m[1]).join('|') === 'a |' + ' b', 'whitespace across runs keeps both parts: ' + JSON.stringify(src(e, m[0], m[1])));
+  assert(find(entryOf(['\\u00F8 sl\\u00F8r']), 'slor').length === 2, 'stroked letters fold');
+
   // 4. fuzz
   const ALPHA = ['a', 'b', 'e', 'f', 'i', 'A', 'É', '\\u00e9', 'e\\u0301', 'i\\u0308', '\\u0301', '\\u0308', 'İ', 'ß', '\\u{10400}', '\\u{10428}', '\\u{1F600}', '\\uD800', '\\uDC00',
     '\\uFB01', '\\uFB00', '\\uFB03', ' ', '  ', '\\u00A0', '\\t', '\\n', '-', '\\u2010', '\\u00AD', '\\u200B', '\\u200D', '\\u200E', '\\uFEFF', '\\x00', '\\x01', '\\x07', '\\u2019', '\\u201C', '_', '1', '.'];
@@ -71,6 +105,9 @@ const { parentPort, workerData } = require('node:worker_threads');
     const b = new T.Builder(); const segs = [];
     for (const p of parts) { if (p === '\\n') b.eol(); else if (p === '|') b.bound(); else b.add(p, segs.push(p) - 1); }
     const e = b.done();
+    // the same text as blocks of lines of segments, for the reference
+    const blocks = [[[]]];
+    for (const p of parts) { if (p === '\\n') blocks[blocks.length - 1].push([]); else if (p === '|') blocks.push([[]]); else blocks[blocks.length - 1].at(-1).push(p); }
     assert(e.seg.length === e.text.length && e.off.length === e.text.length && e.len.length === e.text.length, 'span arrays');
     for (let k = 0; k < e.text.length; k++) if (e.seg[k] >= 0) assert(e.off[k] >= 0 && e.off[k] + e.len[k] <= segs[e.seg[k]].length, 'span out of its segment');
     const all = e.text.replace(/[\\x00\\x01]/g, '');
@@ -84,6 +121,12 @@ const { parentPort, workerData } = require('node:worker_threads');
         assert(T.fold(e.text, key).length === e.text.length, 'folding changed the length');
         const m = T.matchEntry(e, T.compileQuery(nq.text, key), key, !!opts.wholeWord);
         worst = Math.max(worst, Date.now() - t1);
+        // the reference finds exactly the same matches
+        const v = T.fold(e.text, key);
+        const got = [];
+        for (let j = 0; j < m.length; j += 2) got.push(v.slice(m[j], m[j + 1]).replace(/[\\x01\\x02]/g, ''));
+        const want = R.searchRef(blocks, query, opts).flat();
+        if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error('differs from the reference: ' + JSON.stringify({ blocks, query, opts, got, want }));
         for (let j = 0; j < m.length; j += 2) {
           assert(m[j] < m[j + 1] && m[j + 1] <= e.text.length && (j === 0 || m[j] >= m[j - 1]), 'bad match range');
           assert(!e.text.slice(m[j], m[j + 1]).includes('\\x00'), 'match crosses a block boundary');
@@ -102,7 +145,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 export default async () => {
   for (const seed of [1, 7, 4242]) {
     const r = await new Promise((resolve) => {
-      const w = new Worker(WORKER, { eval: true, workerData: { mod: MOD, seed, ms: 3000 } });
+      const w = new Worker(WORKER, { eval: true, workerData: { mod: MOD, ref: REF, seed, ms: 3000 } });
       const timer = setTimeout(() => { w.terminate(); resolve({ err: 'timed out: a search loop did not finish' }); }, 20000);
       w.on('message', (m) => { clearTimeout(timer); w.terminate(); resolve(m); });
       w.on('error', (e) => { clearTimeout(timer); resolve({ err: e.stack || String(e) }); });
