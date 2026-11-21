@@ -43,7 +43,7 @@ export default async ({ launch }) => {
   assert((await find('apples')) === 2, 'other column changed');
 
   // 2. undo brings the original back
-  await t.eval(() => window.__ls.run('undo'));
+  await t.eval(() => (document.getElementById('viewport').focus(), window.__ls.run('undo')));
   await t.idle();
   assert((await find('Zebra')) === 1 && (await find('Giraffe')) === 0, 'undo not reflected');
 
@@ -115,7 +115,7 @@ export default async ({ launch }) => {
   s = await state();
   console.log('after delete', s.total, s.count);
   assert(s.total === 0, 'deleted page still matched');
-  await t.eval(() => window.__ls.run('undo'));
+  await t.eval(() => (document.getElementById('viewport').focus(), window.__ls.run('undo')));
   await t.idle();
   await settle();
   assert((await state()).total === 14, 'undo of delete: ' + (await state()).total);

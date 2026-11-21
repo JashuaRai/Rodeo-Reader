@@ -47,7 +47,7 @@ export default async ({ launch }) => {
     const a = await snap(pi);
     assert(a.objects.length === 1 && a.objects[0].lines.some((l) => l.runs.some((u) => u.text.includes(rep))), `${word}: no edited object`);
     // B. undo, then retype it with the text tool
-    await t.eval(() => window.__ls.run('undo'));
+    await t.eval(() => (document.getElementById('viewport').focus(), window.__ls.run('undo')));
     await t.idle();
     assert((await snap(pi)).objects.length === 0, 'undo left the object');
     await t.tool('text');
@@ -81,10 +81,10 @@ export default async ({ launch }) => {
   const r = await t.eval(() => window.__ls.search.replaceAll('review'));
   await t.idle();
   console.log('replace all', JSON.stringify(r));
-  assert(r.done === 14 && !r.skipped, 'replace all: ' + JSON.stringify(r));
+  assert(r.done === 14 && !Object.keys(r.skipped).length && !r.cancelled, 'replace all: ' + JSON.stringify(r));
   assert((await find('audit')) === 0 && (await find('review')) === 14, 'after replace all');
   assert((await find('pre-review')) === 1 && (await find('reviews')) === 1, 'replaced inside words');
-  await t.eval(() => window.__ls.run('undo'));
+  await t.eval(() => (document.getElementById('viewport').focus(), window.__ls.run('undo')));
   await t.idle();
   assert((await find('audit')) === 14 && (await find('review')) === 0, 'one undo did not restore every replacement');
 
