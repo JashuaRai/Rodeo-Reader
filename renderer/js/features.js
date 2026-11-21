@@ -1,7 +1,7 @@
 // Feature registry: features plug in from their own files (renderer/js/features/<id>.js)
 // instead of editing app.js. See docs/ARCHITECTURE.md for the API.
 import { ICONS } from './icons.js';
-import { parseAccel, comboOf } from './accel.js';
+import { parseAccel, comboOf } from './accel.mjs';
 
 const features = [];
 const listeners = new Map(); // event -> Set(fn)
