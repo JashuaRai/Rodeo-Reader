@@ -17,6 +17,8 @@ export const SPECS = [
   { text: 'Chancery fake bold slant', fam: 'Apple Chancery', bold: true, italic: true },
   { text: 'Mixed 中文 Привет Ελλάδα', fam: 'Helvetica Neue' },
   { text: 'Carlito bundled AV To', fam: 'Carlito', bold: true },
+  // one line, three runs: a bold word, then a fallback-only character
+  { text: 'Runs: plain bold ✓ end', fam: 'Times New Roman', runs: [['Runs: plain ', false], ['bold', true], [' ✓ end', false]] },
 ];
 export async function addObjects(t, specs, page = 0, y0 = 60, step = 40) {
   return t.eval(async ([specs, page, y0, step]) => {
@@ -28,7 +30,8 @@ export async function addObjects(t, specs, page = 0, y0 = 60, step = 40) {
     const objs = specs.map((s, i) => {
       const style = { ...familyStyle(s.fam, s.bold, s.italic), size: s.size || 16, color: s.color || '#111111', ...(s.spacing ? { spacing: s.spacing } : {}), ...(s.wordSpacing ? { wordSpacing: s.wordSpacing } : {}), ...(s.underline ? { underline: true } : {}), ...(s.stroke ? { stroke: s.stroke } : {}) };
       const o = newTextObject(s.x ?? 40, y0 + i * step, style);
-      return withBox({ ...o, rot: s.rot || 0, opacity: s.opacity ?? 1, lines: [{ dx: 0, runs: [{ text: s.text, style }] }] });
+      const runs = s.runs ? s.runs.map(([text, bold]) => ({ text, style: { ...style, ...familyStyle(s.fam, bold, s.italic) } })) : [{ text: s.text, style }];
+      return withBox({ ...o, rot: s.rot || 0, opacity: s.opacity ?? 1, lines: [{ dx: 0, runs }] });
     });
     // fonts load lazily: draw once, wait for them, then compose
     for (const o of objs) for (const r of o.lines[0].runs) await document.fonts.load(`${r.style.italic ? 'italic ' : ''}${r.style.weight} 16px ${r.style.family}`, r.text).catch(() => {});

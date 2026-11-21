@@ -45,11 +45,10 @@ function parseOnce(ps, bytes) {
   if (!parsed.has(ps)) {
     const font = opentype.parse(toAB(bytes));
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const n = v.getUint16(4);
-    for (let i = 0; i < n; i++) {
-      const tag = String.fromCharCode(...bytes.subarray(12 + 16 * i, 16 + 16 * i));
-      if (['sbix', 'CBDT', 'COLR', 'SVG ', 'EBDT', 'bdat'].includes(tag)) font.bitmap = true;
-    }
+    const n = v.getUint16(4), tags = new Set();
+    for (let i = 0; i < n; i++) tags.add(String.fromCharCode(...bytes.subarray(12 + 16 * i, 16 + 16 * i)));
+    // color glyphs, or bitmaps without outlines (strikes next to outlines are fine)
+    font.bitmap = ['sbix', 'CBDT', 'COLR', 'SVG '].some((k) => tags.has(k)) || !['glyf', 'CFF ', 'CFF2'].some((k) => tags.has(k));
     parsed.set(ps, font);
   }
   return parsed.get(ps);
