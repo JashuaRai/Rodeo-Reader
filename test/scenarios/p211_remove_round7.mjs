@@ -5,7 +5,7 @@
 // - Small marks inside a scanned digit's soft edge (10 and 40 levels off
 //   white paper, 127 on gray paper 207): refused, every saved page as it was.
 // - Clean scans at 150, 200 and 300 dpi, plain and turned: rendered by
-//   Poppler at 150, 216 and 300 dpi, a saved page changes no pixel outside
+//   Poppler at 100, 150, 216 and 300 dpi, a saved page changes no pixel outside
 //   the footprint the preview shows, and nothing of the number is left. Two
 //   JPEG pages: refused (their ringing beside the glyphs), saved unchanged.
 import { execFileSync } from 'node:child_process';
@@ -62,7 +62,7 @@ export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/pn7_scans.pdf');
   const found = await t.eval(async () => {
     const { series } = await window.__ls.features.pagenumbers.scan();
-    window.__items = series.flatMap((s) => s.items).filter((c) => /\/ ?8$/.test(c.text));
+    window.__items = series.flatMap((s) => s.items).filter((c) => /\/ ?10$/.test(c.text));
     return window.__items.map((c) => {
       const pl = c.plan, o = { page: window.__ls.doc.pages.indexOf(c.pg) + 1, exact: !!c.exact, why: c.why, box: [c.x, c.y, c.w, c.h] };
       if (c.exact && pl?.kind === 'raster') Object.assign(o, { s: pl.s, x: pl.px.x, y: pl.px.y, w: pl.px.w, h: pl.px.h, foot: [...pl.foot].flatMap((v, i) => (v > 4 ? [i] : [])) });
@@ -84,11 +84,11 @@ r=lambda f,p,d:np.asarray(Image.open(io.BytesIO(subprocess.check_output(['pdftop
 bad=[]
 for c in json.load(open(sys.argv[3])):
   if not c['exact']:
-    for dpi in (150,216,300):
+    for dpi in (100,150,216,300):
       n=int((np.abs(r(sys.argv[1],c['page'],dpi)-r(sys.argv[2],c['page'],dpi)).max(axis=2)>0).sum())
       if n: bad.append([c['page'],dpi,'refused but changed',n])
     continue
-  for dpi in (150,216,300):
+  for dpi in (100,150,216,300):
     A,B=r(sys.argv[1],c['page'],dpi),r(sys.argv[2],c['page'],dpi); diff=np.abs(A-B).max(axis=2)>0
     rat=c['s']/(dpi/72); H,W=diff.shape
     ys=np.floor((np.arange(H)+0.5)*rat).astype(int)-c['y']; xs=np.floor((np.arange(W)+0.5)*rat).astype(int)-c['x']
@@ -102,8 +102,8 @@ print(json.dumps(bad))`, 'test/fixtures/pn7_scans.pdf', out, spec);
   console.log('scans problems', JSON.stringify(bad));
   // (the recognizer doesn't read page 6's turned 300 dpi footer: when it does, it must be removable too)
   const ok = found.filter((c) => c.exact).map((c) => c.page).sort((a, b) => a - b).join();
-  const jpeg = found.filter((c) => c.page >= 7);
-  assert(/^1,2,3,4,5(,6)?$/.test(ok) && jpeg.length === 2 && jpeg.every((c) => !c.exact), 'scans: the clean lossless pages must be removable, the JPEG ones refused: ' + JSON.stringify(found.map((c) => [c.page, c.why])));
+  const jpeg2 = found.filter((c) => c.page === 7 || c.page === 8);
+  assert(/^1,2,3,4,5(,6)?(,9)?(,10)?$/.test(ok) && jpeg2.length === 2 && jpeg2.every((c) => !c.exact), 'scans: the clean lossless pages must be removable, the JPEG ones refused: ' + JSON.stringify(found.map((c) => [c.page, c.why])));
   assert(!bad.length, 'scans: ' + JSON.stringify(bad));
   console.log('p211 ok');
 };

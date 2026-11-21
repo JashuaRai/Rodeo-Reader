@@ -64,7 +64,9 @@ pn7_tiltgap.pdf   a hidden copy turned 5 degrees: [(Printed 11/21/2026) -1000 (P
 pn7_uprightkern.pdf an upright hidden copy spaced by TJ kerning only: [(Pg.) -300 (N) -300 (/) -300 (3)] TJ
 pn7_tiltkern.pdf  the same turned 5 degrees, after a date
 pn7_ringmark.pdf  marks inside the scanned digit's soft edge (10, 40 levels; 127 on gray paper)
-pn7_scans.pdf     clean lossless scans "N / 8" at 150, 200, 300 dpi, plain and turned; two JPEG pages
+pn7_scans.pdf     clean lossless scans "N / 10" at 150, 200, 300 dpi, plain and turned; two JPEG pages; two noisy 300 dpi
+Round 8:
+pn8_tracked.pdf   hidden copies "Pg. N / 10" with letter spacing 0-0.4 em and a kern inside "Pg.", upright and turned
 """
 import sys, os
 from PIL import Image, ImageDraw, ImageFont
@@ -618,22 +620,27 @@ def ringmark(c, p):
 make("pn7_ringmark", 3, ringmark)
 
 
-# clean lossless scans "N / 8" at 150, 200 and 300 dpi, plain (pages 1-3)
+# clean lossless scans "N / 10" at 150, 200 and 300 dpi, plain (pages 1-3)
 # and turned 0.85 degrees (4-6): the saved patch may change only what the
 # preview shows, at any render resolution; pages 7-8: JPEG quality 75 at
-# 216 dpi (its ringing near the glyphs is refused, the page saved unchanged)
+# 216 dpi (its ringing near the glyphs is refused, the page saved unchanged);
+# pages 9-10: 300 dpi with light noise, plain and turned
 def scanpage(c, p):
-    import io
-    dpi = (150, 200, 300, 150, 200, 300, 216, 216)[p - 1]
+    import io, numpy as np
+    dpi = (150, 200, 300, 150, 200, 300, 216, 216, 300, 300)[p - 1]
     k = dpi / 72
     W, H = round(612 * k), round(792 * k)
     im = Image.new("L", (W, H), 250)
     f = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", round(14 * k))
-    ImageDraw.Draw(im).text((W // 2, round(756 * k)), f"{p} / 8", font=f, fill=20, anchor="ms")
+    ImageDraw.Draw(im).text((W // 2, round(756 * k)), f"{p} / 10", font=f, fill=20, anchor="ms")
     ImageDraw.Draw(im).text((round(80 * k), round(400 * k)), "Synthetic body record", font=f, fill=20)
-    if 4 <= p <= 6:
+    if 4 <= p <= 6 or p == 10:
         im = im.rotate(0.85, resample=Image.Resampling.BICUBIC, fillcolor=250)
-    if p >= 7:
+    if p >= 9:
+        # (light noise: 2 levels darker on average, spread 1.5)
+        a = np.asarray(im, np.int16) - np.random.default_rng(p).normal(2, 1.5, (H, W)).round().astype(np.int16)
+        im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+    if p in (7, 8):
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=75)
         buf.seek(0)
@@ -641,4 +648,33 @@ def scanpage(c, p):
     c.drawImage(ImageReader(im), 0, 0, 612, 792)
 
 
-make("pn7_scans", 8, scanpage)
+make("pn7_scans", 10, scanpage)
+
+
+# ---- round 8 ----
+# a hidden copy "11/21/26  Pg. N / 10" after a visible "Page N of
+# 10": upright (pages 1-5) and turned 5 degrees (6-10), with letter spacing
+# 0, 0.1, 0.2, 0.3 and 0.4 em (Tc), and a kern inside the page word
+def tracked(c, p):
+    c.setFont("Helvetica", 14)
+    c.drawString(72, 40, f"Page {p} of 10")
+    c.saveState()
+    c.translate(250, 40)
+    c.rotate(0 if p <= 5 else 5)
+    t = c.beginText(0, 0)
+    t.setFont("Helvetica", 14)
+    t.setTextRenderMode(3)
+    t.textOut(f"COPY{p}")
+    c.drawText(t)
+    c.restoreState()
+
+
+trk = make("pn8_tracked", 10, tracked)
+with pikepdf.open(trk, allow_overwriting_input=True) as pdf:
+    for p, pg in enumerate(pdf.pages, 1):
+        b = pg.Contents.read_bytes()
+        old = f"(COPY{p}) Tj".encode()
+        assert old in b
+        tc = 14 * 0.1 * ((p - 1) % 5)
+        pg.Contents = pdf.make_stream(b.replace(old, f"{tc:.2f} Tc [(11/21/26  P) -175 (g. {p} / 10)] TJ 0 Tc".encode()))
+    pdf.save(trk)

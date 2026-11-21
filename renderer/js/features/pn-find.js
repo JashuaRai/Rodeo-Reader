@@ -602,12 +602,25 @@ function copiesElsewhere(page, glyphs, c) {
   if (!want) return out;
   const same = (n) => n && n.kind === want.kind && n.value === want.value && n.of === want.of && (n.kind === 'page' || n.fam === want.fam);
   const top = c.y + c.h / 2 < page.height / 2;
+  // Gaps are optional boundaries: letter spacing or a kern inside a word
+  // reads as spaces, so the text is also matched with all spacing removed
+  // (the page word, the number and the total in order). When in doubt it is
+  // a copy: "still present" too often is harmless, "removed" wrongly is not.
+  const n = String(want.value), m = want.of != null ? `(?:of|\\/)${want.of}` : '';
+  const bare = want.kind === 'page' ? new RegExp(`(?:page|pg\\.?|p\\.)${n}${m}(?!\\d)`, 'gi')
+    : want.of != null ? new RegExp(`(?<!\\d)${n}${m}(?!\\d)`, 'gi')
+    : want.fam === '- n -' ? new RegExp(`-${n}-`, 'g') : null;
+  const take = (gs) => {
+    gs = [...new Set(gs.filter(Boolean))];
+    if (gs.length && !gs.some((g) => mine.has(g))) out.push(...gs);
+  };
   const look = (text, chars) => {
-    for (const [i, j] of spansOf(text, true)) {
-      if (!same(parseNumbering(text.slice(i, j), true))) continue;
-      const gs = [...new Set(chars.slice(i, j).filter(Boolean))];
-      if (gs.length && !gs.some((g) => mine.has(g))) out.push(...gs);
-    }
+    for (const [i, j] of spansOf(text, true)) if (same(parseNumbering(text.slice(i, j), true))) take(chars.slice(i, j));
+    if (!bare) return;
+    let flat = '';
+    const at = [];
+    for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) (flat += text[i]), at.push(chars[i]);
+    for (const hit of fixOcr(flat).matchAll(bare)) take(at.slice(hit.index, hit.index + hit[0].length));
   };
   for (const seg of glyphSegments(page, glyphs)) {
     if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
