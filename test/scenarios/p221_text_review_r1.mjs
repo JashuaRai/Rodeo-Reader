@@ -194,12 +194,17 @@ export default async ({ launch }) => {
 
   // --- minor: resting briefly and leaving warms nothing ---
   t = await launch(FIX);
+  // (the hover's own warm-up: Show Editable Boxes, w4-h, reads every page in view by design)
+  const boxesOn = await t.eval(() => window.__lsEditBoxes?.on());
+  if (boxesOn) await t.eval(() => window.__ls.run('editboxes.toggle'));
   await t.tool('text');
   await go(t, P, 300);
   await t.move(P, 115, 300);
   await t.eval(() => document.getElementById('viewport').dispatchEvent(new PointerEvent('pointerleave')));
   await t.win.waitForTimeout(400);
-  assert(!(await t.eval((p) => window.__ls.doc.pages[p]._textModel, P)), 'no model for a page the pointer only passed over');
+  const passed = await t.eval((p) => !!window.__ls.doc.pages[p]._textModel, P);
+  if (boxesOn) await t.eval(() => window.__ls.run('editboxes.toggle'));
+  assert(!passed, 'no model for a page the pointer only passed over');
   console.log(t.errors().join('\n'));
   await t.close();
 };

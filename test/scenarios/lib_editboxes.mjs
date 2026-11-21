@@ -1,5 +1,7 @@
 // Helpers for the editable-box scenarios (p290-p299).
 export function assert(c, msg) { if (!c) throw new Error(msg); }
+// boxes as rectangles and kinds (recognized lines get new ids after an edit)
+export const rects = (b) => JSON.stringify(b.map(({ x, y, w, h, kind }) => [kind, x, y, w, h]));
 export const near = (a, b, e = 0.05) => a && b && ['x', 'y', 'w', 'h'].every((k) => Math.abs(a[k] - b[k]) <= e);
 
 // wait until page i's boxes are drawn and nothing is waiting for a model
@@ -78,7 +80,7 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
     } else if (r.kind !== 'object') throw new Error(`${what}: line ${k} at ${cx},${cy} opened ${JSON.stringify(r)}`);
     // boxes are the same after the editor closed
     const again = await boxesOf(t, i);
-    assert(JSON.stringify(again) === JSON.stringify(boxes), `${what}: boxes changed after a click and Escape`);
+    assert(rects(again) === rects(boxes), `${what}: boxes changed after a click and Escape`);
   }
   // each box was hit by at least one of the clicked lines
   return { boxes: text.length, clicks: n, lines: lines.length };

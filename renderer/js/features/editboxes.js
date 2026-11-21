@@ -65,11 +65,13 @@ function paint(v, model) {
   rec.el.innerHTML = rec.boxes.map((b) => `<div class="eb-${b.kind}" style="left:calc(${pc(b.x, W)} - 2px);top:calc(${pc(b.y, H)} - 2px);width:calc(${pc(b.w, W)} + 4px);height:calc(${pc(b.h, H)} + 4px)"></div>`).join('');
   if (picked?.v === v) mark(v);
 }
+// (and the text model this feature caused, by the warm list's rule: textmodel.js releaseModel)
 function drop(v) {
   want.delete(v);
   const rec = layers.get(v);
   if (rec) rec.el.remove(), layers.delete(v);
   if (picked?.v === v) picked = null;
+  if (asked.has(v.page)) asked.delete(v.page), releaseModel(app, v.page);
 }
 function dropAll() {
   for (const v of [...layers.keys()]) drop(v);
@@ -206,10 +208,7 @@ registerFeature({
     ctx = c;
     app = c.app;
     c.on('view-visible', (page, v) => active() && update(v));
-    c.on('view-hidden', (page, v) => {
-      drop(v);
-      if (asked.has(page)) asked.delete(page), releaseModel(app, page);
-    });
+    c.on('view-hidden', (page, v) => drop(v));
     c.on('tool', () => (pick(null), updateAll()));
     c.on('tab-switch', () => (pick(null), updateAll()));
     c.on('page-edited', (page) => (picked?.page === page && pick(null), updatePage(page)));

@@ -3,7 +3,7 @@
 // back; the Organize grid drops them and closing it brings them back; the View menu item
 // is checked, turns them off and on, and is remembered at the next launch; with it off
 // the Text tool opens text as before; closing a tab keeps nothing of its document.
-import { assert, boxesOf, showPage, clickOpens } from './lib_editboxes.mjs';
+import { assert, boxesOf, showPage, clickOpens, rects } from './lib_editboxes.mjs';
 import { TMP } from '../tmp.mjs';
 
 const shownLayers = (t) => t.eval(() => document.querySelectorAll('.eb-layer').length);
@@ -27,20 +27,20 @@ export default async ({ launch }) => {
   await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc?.name?.includes('word_letter'), null, { timeout: 20000 });
   await t.idle(500);
   const b = await boxesOf(t, 0);
-  assert(b.length > 0 && JSON.stringify(b) !== JSON.stringify(a), 'the second tab shows its own boxes');
+  assert(b.length > 0 && rects(b) !== rects(a), 'the second tab shows its own boxes');
   const docB = await t.eval(() => window.__ls.doc.pages.length);
   for (const i of await inDom(t)) assert(i >= 0 && i < docB, 'only boxes of the tab in front are in the page');
   assert((await t.eval(() => window.__lsEditBoxes.layers())) === (await shownLayers(t)), 'every layer held is on screen');
   await t.eval(() => window.__ls.showTab(0));
   await t.idle(500);
-  assert(JSON.stringify(await boxesOf(t, 1)) === JSON.stringify(a), 'back to the first tab: its boxes again');
+  assert(rects(await boxesOf(t, 1)) === rects(a), 'back to the first tab: its boxes again');
 
   // tool change
   await t.tool('move');
   await t.idle(100);
   assert((await shownLayers(t)) === 0 && (await t.eval(() => window.__lsEditBoxes.held())) === 0, 'Select tool: no box left');
   await t.key('t');
-  assert(JSON.stringify(await boxesOf(t, 1)) === JSON.stringify(a), 'T: the boxes are back');
+  assert(rects(await boxesOf(t, 1)) === rects(a), 'T: the boxes are back');
 
   // Organize grid
   await t.eval(() => window.__lsOrganize.open());
@@ -48,7 +48,7 @@ export default async ({ launch }) => {
   assert((await shownLayers(t)) === 0, 'Organize grid open: no box left behind it');
   await t.eval(() => window.__lsOrganize.close());
   await t.idle(300);
-  assert(JSON.stringify(await boxesOf(t, 1)) === JSON.stringify(a), 'grid closed: the boxes are back');
+  assert(rects(await boxesOf(t, 1)) === rects(a), 'grid closed: the boxes are back');
 
   // the toggle, from the menu
   const click = () => t.app.evaluate(({ Menu, BrowserWindow }) => {

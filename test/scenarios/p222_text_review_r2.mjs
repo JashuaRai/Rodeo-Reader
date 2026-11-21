@@ -161,11 +161,16 @@ export default async ({ launch }) => {
 
   // --- 8. the gutter warms nothing ---
   await t.win.waitForFunction(() => window.__ls.doc.pages[0]._textWarmed, null, { timeout: 15000 }); // (one warm-up at a time)
+  // (the hover's own warm-up: Show Editable Boxes, w4-h, reads every page in view by design)
+  const boxesOn = await t.eval(() => window.__lsEditBoxes?.on());
+  if (boxesOn) await t.eval(() => window.__ls.run('editboxes.toggle'));
   await go(t, 1, 200);
   await t.move(1, 115, 200);
   await t.move(1, -8, 200);
   await t.win.waitForTimeout(1500);
-  assert(!(await t.eval(() => window.__ls.doc.pages[1]._textModel || window.__ls.doc.pages[1]._textWarm)), 'no model for a page the pointer left for the gutter');
+  const gutterModel = await t.eval(() => !!(window.__ls.doc.pages[1]._textModel || window.__ls.doc.pages[1]._textWarm));
+  if (boxesOn) await t.eval(() => window.__ls.run('editboxes.toggle'));
+  assert(!gutterModel, 'no model for a page the pointer left for the gutter');
 
   // --- 9. closing a tab ends its edit copy (also one opened only in idle time) ---
   const pdfWorkers = () => t.win.workers().filter((w) => /pdf\.worker/.test(w.url())).length;

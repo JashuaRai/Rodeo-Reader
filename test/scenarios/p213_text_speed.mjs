@@ -58,8 +58,9 @@ export default async ({ launch }) => {
   await t.move(600, 300, 300);
   await t.move(600, 302, 301);
   await t.win.waitForFunction(() => !!window.__ls.doc.pages[600]._textModel, null, { timeout: 10000 });
-  const others = await t.eval(() => window.__ls.doc.pages.filter((p, i) => p._textModel && ![0, 1, 2, 250, 251, 499, 500, 750, 751, 998, 997, 600].includes(i)).length);
-  assert(others === 0, `models computed for ${others} pages nobody rested on`);
+  // (pages in the render window are read too: Show Editable Boxes outlines them, w4-h; none further away)
+  const others = await t.eval(() => window.__ls.doc.pages.filter((p, i) => p._textModel && !window.__ls.views.get(p)?.visible && ![0, 1, 2, 250, 251, 499, 500, 750, 751, 998, 997, 600].includes(i)).length);
+  assert(others === 0, `models computed for ${others} pages nobody rested on, outside the view`);
   const n = await t.eval(() => window.__tm.length);
   await t.click(600, 100, 104);
   const hovered = await t.eval((n) => window.__tm[n], n);

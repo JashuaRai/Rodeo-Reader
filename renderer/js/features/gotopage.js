@@ -21,14 +21,16 @@ function show() {
   for (const btn of document.querySelectorAll('#tb-pages .pg-step')) btn.disabled = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
 }
 // Jump to page `value` (a number or the typed text). False (and the toast) for no such page.
-async function jump(value) {
+async function jump(value, settle = true) {
   if (!app.doc) return false;
   const n = app.doc.pages.length, i = Math.round(Number(String(value).trim()));
   if (!String(value).trim() || !Number.isFinite(i) || i < 1 || i > n) {
     ctx.toast(`No page ${value}. This file has ${n} pages.`);
     return false;
   }
-  await ctx.pageOps.settleText(); // (an open or loading text edit first, as other jumps)
+  // (the page boxes: an open or loading text edit is settled first, as Organize does;
+  // page.goto with a number jumps as the navigation keys do, the edit left as it is)
+  if (settle) await ctx.pageOps.settleText();
   return app.goToPage(i);
 }
 const step = (d) => app.doc && jump(Math.min(app.doc.pages.length, Math.max(1, pageNo() + d)));
@@ -88,7 +90,7 @@ registerFeature({
   menu: [{ menu: 'View', label: 'Go to Page…', accelerator: 'CmdOrCtrl+Alt+G', cmd: 'page.goto', separatorBefore: true }],
   commands: {
     'page.goto': async (c, arg) => {
-      if (typeof arg === 'number') return jump(arg);
+      if (typeof arg === 'number') return jump(arg, false);
       // the title-bar box, selected, ready for a number; the prompt only when it can't show
       const input = document.getElementById('tb-page-box');
       if (input && !input.closest('[hidden]') && input.getClientRects().length) {

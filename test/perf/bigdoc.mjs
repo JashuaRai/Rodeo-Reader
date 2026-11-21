@@ -246,7 +246,8 @@ export async function editCosts(t, pageIdx, reps = 9) {
   // typing into a new text box, in batches of 50 keys (one key is too cheap to
   // time against a ratio); the text must grow by 50
   await win.evaluate(() => window.__ls.setTool('text'));
-  const tp = await pt(200, 60);
+  // (blank paper above the heading: a press within 3 px of a block's outline picks the block, w4-h)
+  const tp = await pt(200, 20);
   await win.mouse.click(tp.x, tp.y);
   await win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });
   await finish();
