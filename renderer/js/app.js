@@ -2155,7 +2155,7 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (app.tool === 'text' && !app.drag) !app.spaceDown && pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff(); // (Space held: a press pans)
+    if (app.tool === 'text' && !app.drag) !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff(); // (Space held: a press pans; a Text press may be drawing out a box)
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
@@ -2981,12 +2981,16 @@ function trackPress(e, hit) {
   // while it may still turn out to be a click on text)
   let last = u, done = false, frame = null, resolve, showing = false;
   const up = new Promise((r) => (resolve = r));
+  // (while the button is down no hover is made, and drawing a box out counts as a drag)
+  textPressing = true;
+  clearTextHover();
   const rect = () => ({ x: Math.min(u.x, last.x), y: Math.min(u.y, last.y), w: Math.abs(last.x - u.x), h: Math.abs(last.y - u.y) });
   const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
   const move = (ev) => {
     if (ev.pointerId !== id || done) return;
     if (ev.clientX != null) last = v.toUnits(ev.clientX, ev.clientY);
     if (!showing || !dragged() || !v.inner.isConnected) return;
+    if (!frame) emit('drag', { page: v.page, textBox: true });
     frame ||= v.inner.appendChild(Object.assign(document.createElement('div'), { className: 'text-drag-box' }));
     const r = rect();
     Object.assign(frame.style, { left: r.x * app.zoom + 'px', top: r.y * app.zoom + 'px', width: r.w * app.zoom + 'px', height: Math.max(r.h, 1) * app.zoom + 'px' });
@@ -3000,6 +3004,8 @@ function trackPress(e, hit) {
   const stop = () => {
     if (done) return;
     done = true;
+    textPressing = false;
+    if (frame) emit('drag', null);
     frame?.remove();
     window.removeEventListener('pointermove', move, true);
     window.removeEventListener('pointerup', end, true);
@@ -3026,7 +3032,7 @@ function trackPress(e, hit) {
 // paragraph or text object under the pointer gets its box outlined before
 // the click, from the page's text model (only pages the tool rested on have
 // one: nothing is computed for pages off screen).
-let textHoverTimer = 0, hoverBox = null, lastHover = null;
+let textHoverTimer = 0, hoverBox = null, lastHover = null, textPressing = false;
 let hoverAlt = false;
 function textHover(hit, alt = hoverAlt) {
   clearTimeout(textHoverTimer);
@@ -4454,8 +4460,12 @@ Object.defineProperty(app, 'drag', {
       if (!d.start && dragFrom) d.start = dragFrom; // provisional: the snapshot from pointer-down
     }
     dragFrom = null;
+    const was = dragNow;
     dragNow = d;
     if (!d) queueMicrotask(wake);
+    // (every drag's start and end, cancels included: the registry hears it as 'drag'; Show
+    // Editable Boxes hides the boxes while one is in progress, the hover is cleared: w4-h)
+    if (!!was !== !!d) queueMicrotask(() => emit('drag', dragNow));
   },
 });
 function dragStartState(page) {

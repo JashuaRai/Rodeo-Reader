@@ -37,6 +37,12 @@
 // 14. Space held (a press pans): no hover, at rest or moving;
 // 15. an image placed over a heading: the page's boxes and hover are dropped at once, and
 //     the heading's box doesn't come back (the image covers it).
+// Review round 10 (16 fails on 93e8673):
+// 16. while a drag is held (an image resized by its handle, a pasted text box resized, a
+//     turn handle), no box of the page and no hover; after release the boxes are those a
+//     fresh paint gives; after Escape mid-drag, the boxes from before;
+// 17. no hover while panning with the middle button, nor while a new text box is drawn out
+//     over a line.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -600,5 +606,112 @@ export default async ({ launch }) => {
     const e15 = w.errors();
     await w.close();
     assert(!e15.length, 'console errors: ' + e15.join('\n'));
+  }
+  if (on(16) || on(17)) {
+    // (a copy on the app's clipboard: an opaque image, or a text box)
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    const P = 0;
+    const rectsNow = () => w.eval((i) => (window.__lsEditBoxes.boxes(i) || []).map(({ x, y, w, h, kind }) => [kind, x, y, w, h].map((v) => (typeof v === 'number' ? +v.toFixed(2) : v))), P);
+    const hoverOn = () => w.eval(() => !!document.querySelector('.text-hover:not([hidden])'));
+    const fresh = async () => { await w.tool('move'); await w.tool('text'); await boxesOf(w, P); return rectsNow(); };
+    const handle = (h) => w.eval((h) => { const e = document.querySelector(`.handles [data-h="${h}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, h);
+    const pasteAt = async (x, y) => {
+      await w.tool('text');
+      await showPage(w, P);
+      const c = await w.pt(P, x, y);
+      await w.win.mouse.move(c.x, c.y);
+      await w.win.waitForTimeout(300);
+      const n0 = await w.eval((i) => window.__ls.doc.pages[i].objects.length, P);
+      await w.win.keyboard.press('Meta+v');
+      await w.win.waitForFunction(([i, n0]) => window.__ls.doc.pages[i].objects.length > n0, [P, n0], { timeout: 10000 });
+      await w.idle(300);
+      await boxesOf(w, P);
+    };
+    const holdDrag = async (from, dx, dy, what) => {
+      await w.win.mouse.move(from.x, from.y);
+      await w.win.mouse.down();
+      for (let k = 1; k <= 5; k++) await w.win.mouse.move(from.x + (dx * k) / 5, from.y + (dy * k) / 5);
+      await w.win.waitForTimeout(400);
+      const mid = await rectsNow(), hv = await hoverOn();
+      assert(!mid.length && !hv, `${what}, held: no box of the page and no hover: ${JSON.stringify({ boxes: mid.length, hover: hv })}`);
+    };
+    if (on(16)) {
+      // an image, 40 x 16, copied
+      await w.eval(async () => { const a = window.__ls, cv = document.createElement('canvas'); cv.width = 80; cv.height = 32; const g = cv.getContext('2d'); g.fillStyle = '#3366aa'; g.fillRect(0, 0, 80, 32); await a.features.addImageObject(cv, 40, 16, { page: a.doc.pages[0], x: 520, y: 770 }); });
+      await w.idle(200);
+      await w.win.keyboard.press('Meta+c');
+      await pasteAt(140, 300);
+      // 1. its corner handle dragged 100 px right and 47 px down, held, released
+      const se = await handle('se');
+      assert(se, 'setup: the pasted image is selected, with handles');
+      await holdDrag(se, 100, 47, 'an image resized');
+      await w.win.mouse.up();
+      await w.idle(300);
+      await boxesOf(w, P);
+      const after = await rectsNow(), img = await w.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return [o.x, o.y, o.w, o.h].map((v) => +v.toFixed(2)); }, P);
+      assert(after.some((b) => b[0] === 'object' && Math.abs(b[3] - img[2]) < 0.05 && Math.abs(b[4] - img[3]) < 0.05), 'after release: the image’s box has its new size: ' + JSON.stringify({ img, after: after.filter((b) => b[0] === 'object') }));
+      assert(JSON.stringify(after) === JSON.stringify(await fresh()), 'after release: the boxes are those a fresh paint gives');
+      // 2. a turn handle held, then Escape: the boxes from before
+      await w.tool('text');
+      await w.eval((i) => { const p = window.__ls.doc.pages[i]; window.__ls.selectObject(p, p.objects.find((o) => o.kind === 'image' && o.w > 60)); }, P);
+      await w.idle(200);
+      const pre = await rectsNow(), rot = await handle('rot');
+      if (rot) {
+        await holdDrag(rot, 40, 20, 'a turn handle');
+        await w.win.keyboard.press('Escape');
+        await w.win.mouse.up();
+        await w.idle(300);
+        await boxesOf(w, P);
+        assert(JSON.stringify(await rectsNow()) === JSON.stringify(pre), 'after Escape mid-drag: the boxes from before');
+      } else throw new Error('setup: the resized image selected, with its turn handle');
+      // 3. a pasted text box resized by its side handle
+      await w.click(P, 90, 775);
+      await w.type('TEXT BOX');
+      await w.key('Escape');
+      await w.tool('move');
+      const tb = await w.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { x: o.x + o.w / 2, y: o.y + o.h / 2 }; }, P);
+      await w.click(P, tb.x, tb.y);
+      await w.win.keyboard.press('Meta+c');
+      await w.idle(200);
+      await pasteAt(200, 420);
+      const e = await handle('e');
+      assert(e, 'setup: the pasted text box is selected, with side handles');
+      await holdDrag(e, 80, 0, 'a text box resized');
+      await w.win.mouse.up();
+      await w.idle(300);
+      await boxesOf(w, P);
+      assert(JSON.stringify(await rectsNow()) === JSON.stringify(await fresh()), 'after the text box resize: the boxes are those a fresh paint gives');
+    }
+    if (on(17)) {
+      await w.tool('text');
+      const b = (await showPage(w, P)).filter((x) => x.ids).sort((p, q) => q.w - p.w)[0];
+      // a new text box drawn out over a line: no hover while the button is down
+      const a0 = await w.pt(P, b.x + 10, b.y + b.h / 2);
+      await w.win.mouse.move(a0.x, a0.y);
+      await w.win.waitForTimeout(300);
+      await w.win.mouse.down();
+      for (let k = 1; k <= 5; k++) await w.win.mouse.move(a0.x + 12 * k, a0.y + 2);
+      await w.win.waitForTimeout(300);
+      const hvDraw = await hoverOn();
+      await w.win.mouse.up();
+      await w.idle(300);
+      await w.win.keyboard.press('Escape');
+      await w.idle(200);
+      assert(!hvDraw, 'drawing out a new text box over a line: no hover');
+      // the middle button panning: no hover while it pans (at the scroll limit too)
+      await w.eval(() => (document.getElementById('viewport').scrollTop = 0));
+      const m0 = await w.pt(P, b.x + 10, b.y + b.h / 2);
+      await w.win.mouse.move(m0.x, m0.y);
+      await w.win.waitForTimeout(300);
+      await w.win.mouse.down({ button: 'middle' });
+      for (let k = 1; k <= 5; k++) await w.win.mouse.move(m0.x + 3 * k, m0.y + 20 * k);
+      await w.win.waitForTimeout(300);
+      const hvPan = await hoverOn();
+      await w.win.mouse.up({ button: 'middle' });
+      assert(!hvPan, 'panning with the middle button: no hover');
+    }
+    const e16 = w.errors();
+    await w.close();
+    assert(!e16.length, 'console errors: ' + e16.join('\n'));
   }
 };

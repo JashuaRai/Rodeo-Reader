@@ -223,6 +223,7 @@ await ctx.mutate(() => {
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
 | `zoom` | zoom | the zoom on screen changed: setting the same zoom again fires nothing, and a tab switch fires it only when the new tab shows another zoom than the old one |
 | `sidebar-tab` | id | a sidebar tab was shown |
+| `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag`, and the Text tool drawing out a new box (`{ page, textBox: true }`) |
 | `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
 
 Listener errors are caught and logged with `console.error`, so one feature can't

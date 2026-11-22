@@ -81,6 +81,23 @@ function drop(v) {
   if (rec) rec.el.remove(), layers.delete(v);
   releaseModel(app, v.page); // (a model still being read goes when the read is done)
 }
+// (a page's boxes taken off, its layer kept)
+function hide(v) {
+  const rec = layers.get(v);
+  if (rec) (rec.el.innerHTML = ''), (rec.boxes = []);
+}
+// A drag in progress (a move, a resize or turn handle, a text box's side handle, a lasso or
+// marquee, the remove brush, a box being drawn out with the Text tool, a pan): the boxes in
+// view are hidden, since what lies under the drag is changing (a carried piece can land on
+// another page: all of them); when it ends or is cancelled they are drawn again from the
+// pages as they are then.
+let dragging = false;
+function onDrag(d) {
+  const was = dragging;
+  dragging = !!d;
+  if (dragging) for (const v of layers.keys()) hide(v);
+  else if (was) updateAll();
+}
 function dropAll() {
   for (const v of [...layers.keys()]) drop(v);
   want.clear();
@@ -89,6 +106,7 @@ function dropAll() {
 // A page's boxes now if its model is ready, else once it is read.
 function update(v) {
   if (!active() || !v.visible) return drop(v);
+  if (dragging) return hide(v); // (drawn again when the drag ends, from the page as it is then)
   v.page._dropWanted = false; // (back in view: a release still waiting on a read is off)
   const m = hasText(v.page) ? readyModel(v.page) : null;
   if (m || !hasText(v.page)) return paint(v, m);
@@ -125,7 +143,7 @@ async function pump() {
       const model = await textModelFor(app, page, { ink: pixelEdited(page) }).catch(() => null);
       // (the view was dropped while the model was read: let the model go now, w4-h r2)
       // (still wanted, and nothing changed meanwhile that needs another read)
-      if (active() && v.visible && !want.has(v)) {
+      if (active() && v.visible && !want.has(v) && !dragging) {
         if (model && readyModel(page) !== model && (tries.get(v) || 0) < 3) want.add(v), tries.set(v, (tries.get(v) || 0) + 1);
         else paint(v, model), tries.delete(v);
       }
@@ -166,6 +184,7 @@ registerFeature({
       if (active()) updatePage(page);
       app.clearTextHover?.(page); // (no hover from before the new model; the pointer's next move brings it)
     });
+    c.on('drag', (d) => (app.clearTextHover?.(), onDrag(d)));
     c.on('tool', updateAll);
     c.on('tab-switch', updateAll);
     c.on('page-edited', (page) => {

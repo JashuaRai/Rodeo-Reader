@@ -57,7 +57,10 @@ without hovering (Acrobat's edit mode).
   change; a model install only re-draws the hover the pointer's last move made, from the
   new model, as the release does after its warm-up; Option switches the outline to single
   lines as released); review round 9 took out the refresh at rest.
-  A page that changes drops its boxes at once until its model reflects the change. Lines without
+  A page that changes drops its boxes at once until its model reflects the change.
+  While any drag is in progress (`app.drag`'s setter emits a `drag` event; the Text tool's
+  drag-out emits it too) the boxes in view are hidden and no hover is made; they are drawn
+  again from the pages as they are when it ends or is cancelled. Lines without
   a box never win the first step: they come last, after a text object's margin, as
   released. Choosing Text drops an object selection (its handles would take the click).
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
