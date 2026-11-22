@@ -3286,16 +3286,8 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   addContent(out, pg, draw);
 }
 
-// Exports run one at a time (shareStreams is global; Find's in-memory page saves and a
-// real Save may overlap otherwise)
-let exportChain = Promise.resolve();
-export function exportPdf(doc, opts = {}) {
-  const run = exportChain.then(() => exportNow(doc, opts));
-  exportChain = run.catch(() => {});
-  return run;
-}
-async function exportNow(doc, opts) {
-  shareStreams(true);
+export async function exportPdf(doc, opts = {}) {
+  shareStreams(true); // (counted: exports may overlap, Find's in-memory page saves with a Save)
   // edit copies this export opens (to find the glyphs edits hide) are closed after it
   const had = new Set(doc.sources.filter((s) => s.pdf && hasEditDoc(s.pdf)).map((s) => s.pdf));
   try {
