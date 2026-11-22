@@ -24,6 +24,7 @@ const r = await t.eval(async () => {
   po.observe({ entryTypes: ['longtask'] });
   const t1 = performance.now();
   a.run('search.find');
+  while (!document.getElementById('find-q')) await new Promise((r) => setTimeout(r, 20));
   const input = document.getElementById('find-q');
   input.value = 'schedule';
   input.dispatchEvent(new Event('input'));
