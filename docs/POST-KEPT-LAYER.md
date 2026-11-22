@@ -17,8 +17,14 @@ and Find on the saved file read the same items by construction.
   sweep drops an entry whose saved form is out of date, and the build reads that page
   again. If the saved form can't be made, the file's text stands in, tagged all the
   same, so the page isn't asked for again until it changes.
-- **Exports queue.** `exportPdf` runs one export at a time (`shareStreams` is global), so
-  a real Save waits behind any in-memory page saves already queued.
+- **Exports overlap.** `shareStreams` is reference-counted, so an in-memory page save
+  and a real Save can run at once. There is no export queue: an earlier one kept its
+  slot when a Save stalled and was abandoned, so no Save could follow (p145).
+- **Edits while saving.** A saved form made for a result or layers the page no longer has
+  is dropped, and the page is read again (p265).
+- **Geometry.** The saved form's text is mapped into the page's own units, as the
+  exporter placed it: a PDF page by its source's base viewport (whatever rotation the
+  app added), an image or blank page by `ptPerUnit` (p265).
 - **Highlights.** A word of an item that is a recognized word Save wrote is drawn on
   that word's own box (`savedPositions`: same text, in order along the line where
   `placeWords` put it). The page's own text is drawn as its whole item.
@@ -57,6 +63,16 @@ and Find on the saved file read the same items by construction.
 - **p264:** the older findings: tilted partial erase, IT beside a painted IT, a kept
   word in two fonts, painted labels with repeated tiles, accents carried, short words,
   NOW on a rotated scan. Two fonts, short words and NOW already pass on `dabfceb`.
+
+## Settled, and still open
+
+- **Phrases across blocks.** A phrase found across unrelated blocks or columns
+  (`post_paragraph_gap` p4 "warehouse address change", `post_fresh_clean` p7 "schedule
+  keep inspection") is Find's rule for any file, recall over precision. The release
+  (e7df612) reading its own saved files finds 4 and 1 hits, the same as this branch.
+  The session now agrees with the file.
+- **A stale kept word under its replacement** (`post_matrix_kept`, "keep this
+  replacement"): still open, listed in README Known limits.
 
 ## Measurements
 

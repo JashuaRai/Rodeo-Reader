@@ -33,8 +33,12 @@ export default async ({ launch, OUT }) => {
   const state = async (t, k) => {
     const bags = {};
     for (const i of k.pages) bags[i] = await findWords(t, i);
+    // (each phrase's hits per page)
     const hits = {};
-    for (const q of k.phrases) hits[q] = await findCount(t, q);
+    for (const q of k.phrases) {
+      await findCount(t, q);
+      hits[q] = await t.eval((pages) => pages.map((i) => window.__ls.search.quads(i).length), k.pages);
+    }
     await t.eval(() => window.__ls.run('search.close'));
     return { bags, hits };
   };
@@ -65,7 +69,7 @@ export default async ({ launch, OUT }) => {
         const pop = fileWords(file, i);
         if (!sameBag(live.bags[i], pop)) console.log(`  (poppler ${name} ${k.file} p${i + 1} ${what}: ${bagDiff(live.bags[i], pop)})`);
       }
-      for (const q of k.phrases) if (live.hits[q] !== r.hits[q]) fails.push(`${k.file} ${what}: "${q}" ${live.hits[q]} in the session, ${r.hits[q]} in ${name} reopened`);
+      for (const q of k.phrases) if (JSON.stringify(live.hits[q]) !== JSON.stringify(r.hits[q])) fails.push(`${k.file} ${what}: "${q}" ${live.hits[q]} in the session, ${r.hits[q]} in ${name} reopened`);
     }
     console.log(`${k.file} ${what}: ${JSON.stringify(live.hits)}`);
   };

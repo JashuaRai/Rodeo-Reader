@@ -61,6 +61,7 @@ Recognize Text
 - On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
+- A stale word in an old layer that Redo could not replace can keep a phrase printed in its place from being found.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers
