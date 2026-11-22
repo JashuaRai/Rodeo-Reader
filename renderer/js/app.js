@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
-import { getTextModel, hitBlock, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
+import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -2228,8 +2228,7 @@ function objLocal(o, u) {
   const dx = u.x - cx, dy = u.y - cy;
   return { x: cx + dx * Math.cos(a) - dy * Math.sin(a), y: cy + dx * Math.sin(a) + dy * Math.cos(a) };
 }
-function hitObject(page, u, pred = () => true) {
-  const pad = 3 / app.zoom;
+function hitObject(page, u, pred = () => true, pad = 3 / app.zoom) {
   for (let i = page.objects.length - 1; i >= 0; i--) {
     const o = page.objects[i];
     if (!pred(o)) continue;
@@ -2891,17 +2890,26 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   // (a click on a text object that was there already: as always, the caret at
   // its end; gone by its turn (an earlier click deleted it), a click on
   // whatever is there now)
-  if (textAt()) {
-    const r = await openNow(() => { const o = textAt(); return o ? openTextObject(page, o, req.ops, u, burst(o)) : 'gone'; });
+  // (an object right under the point, no margin: opened before anything is read; one
+  // whose margin only covers the point waits for the page's boxes, textTarget)
+  const openObject = async (o0) => openNow(() => { const o = page.objects.find((x) => x.id === o0.id); return o ? openTextObject(page, o, req.ops, u, burst(o)) : 'gone'; });
+  const onObject = hitObject(page, u, (x) => x.kind === 'text', 0);
+  if (onObject) {
+    const r = await openObject(onObject);
     if (r !== 'gone') return r;
   }
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
-  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom);
-  if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
+  let tgt = live() && textTarget(page, model, u, e.altKey);
+  if (live() && !tgt && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
-    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom);
+    tgt = live() && textTarget(page, model, u, e.altKey);
   }
+  if (tgt?.obj) {
+    const r = await openObject(tgt.obj);
+    if (r !== 'gone') return r;
+  }
+  let ln = tgt?.line;
   if (!live() || textGone(page, req.ops)) return;
   // after each wait: the page is still here and nobody took these lines
   // meanwhile (a second click on the same paragraph)
@@ -2914,8 +2922,9 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     let refused = false;
     await openNow(async () => {
       // (an earlier click made it an object while this one waited: the caret at this click's point)
-      if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-      const at = hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom), lines = at && editableRun(page, at, e.altKey);
+      const now = textTarget(page, model, u, e.altKey);
+      if (now?.obj) return openTextObject(page, now.obj, req.ops, u, burst(now.obj));
+      const at = now?.line, lines = at && editableRun(page, at, e.altKey);
       // (no editable text here: a box at the point, keys or not, so typing
       // after the click is never lost; left empty, it goes again unrecorded)
       // (the message only for erased or covered text: a line an earlier edit took is no news)
@@ -3032,12 +3041,11 @@ function showTextHover(hit) {
   const { page, u, v } = hit;
   let r = null;
   if (app.tool === 'text' && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
-    const ed = editor.active;
-    const o = hitObject(page, u, (x) => x.kind === 'text');
-    if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
-    else if (page._textModel) {
-      // exactly what a click here would open (nothing, if it would open nothing)
-      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt, 3 / app.zoom, 2 / app.zoom), run = ln && editableRun(page, ln, hoverAlt);
+    // exactly what a click here would open (nothing, if it would open nothing)
+    const ed = editor.active, t = textTarget(page, freshModel(page), u, hoverAlt);
+    if (t?.obj) r = ed?.obj.id === t.obj.id ? null : objectBounds(t.obj);
+    else if (t?.line) {
+      const run = editableRun(page, t.line, hoverAlt);
       if (run) r = linesBox(run);
     }
   }
@@ -3053,11 +3061,25 @@ function showTextHover(hit) {
 // { run } (the lines), or null)
 app.refreshTextHover = () => (lastHover ? showTextHover(lastHover) : hideTextHover());
 app.textHitAt = (page, u, alt = false) => {
-  const obj = hitObject(page, u, (x) => x.kind === 'text');
-  if (obj) return { obj };
-  const ln = page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt, 3 / app.zoom, 2 / app.zoom), run = ln && editableRun(page, ln, alt);
+  const t = textTarget(page, freshModel(page), u, alt);
+  if (t?.obj) return { obj: t.obj };
+  const run = t?.line && editableRun(page, t.line, alt);
   return run ? { run } : null;
 };
+// What a Text click at page point u opens, in one order for the click and the hover: a
+// text object right under the point (no margin); an editable line under the point or the
+// nearest line of the boxes that contain it (hitBlock); only then a text object's outside
+// margin, then a line's. { obj }, { line } or null. model: the page's text model, or null.
+function textTarget(page, model, u, alt) {
+  const isText = (x) => x.kind === 'text';
+  const on = hitObject(page, u, isText, 0);
+  if (on) return { obj: on };
+  const near = () => hitObject(page, u, isText);
+  const line = model && hitBlock(page, model, u.x, u.y, alt, 3 / app.zoom, 2 / app.zoom, near);
+  if (line) return { line };
+  const o = near();
+  return o ? { obj: o } : null;
+}
 function hideTextHover() {
   if (hoverBox) hoverBox.hidden = true;
 }

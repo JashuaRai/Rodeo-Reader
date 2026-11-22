@@ -3,7 +3,7 @@
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
 import { registerFeature } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, boxed } from '../textmodel.js';
+import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, boxed, modelListeners, hitLine } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -157,6 +157,12 @@ registerFeature({
     app = c.app;
     c.on('view-visible', (page, v) => active() && update(v));
     c.on('view-hidden', (page, v) => drop(v));
+    // (every read that installs a page's model: after Undo, Redo, a recognition result or a
+    // rebuild, that page's boxes and the hover under a resting pointer follow it)
+    modelListeners.add((page) => {
+      if (active()) updatePage(page);
+      app.refreshTextHover?.();
+    });
     c.on('tool', updateAll);
     c.on('tab-switch', updateAll);
     c.on('page-edited', (page) => {
@@ -203,6 +209,12 @@ registerFeature({
       clickBox: (i, x, y, single = false) => {
         const page = app.doc.pages[i], h = app.textHitAt(page, { x, y }, single);
         return h ? (h.obj ? objectBounds(page.objects.find((o) => o.id === h.obj.id)) : linesBox(h.run)) : null;
+      },
+      // what the release's hit test (hitLine, its own margin, no boxes) opens at (x, y) on
+      // a page whose lines have no box: the run's box, or null
+      releaseBox: (i, x, y) => {
+        const page = app.doc.pages[i], m = page._textModel, l = m && hitLine(page, m, x, y), r = l && editableRun(page, l);
+        return r ? linesBox(r) : null;
       },
       // each model line in its own frame (turned text: x, top, w, bottom along its angle)
       frames: (i) => (app.doc.pages[i]._textModel?.lines || []).map((l) => ({ id: l.id, x: l.x, top: l.top, w: l.w, bottom: l.bottom, angle: l.angle || 0, text: l.text })),

@@ -590,6 +590,7 @@ export function textModelFor(app, page, opts = {}) {
     // (each line's glyph ink, for wordErased; `ink: false` (editboxes.js) skips it on a
     // page without pixel edits, where erasedPart can't be true; the same lines either way)
     if (opts.ink !== false) await readInk(page, m.lines);
+    for (const f of modelListeners) try { f(page, m); } catch (err) { console.error(err); }
     return m;
   }).finally(() => {
     page._tmBusy--;
@@ -1000,12 +1001,13 @@ function paintedShare(l, b) {
   return hit / n;
 }
 
-// maxPad: the click's margin around a line, at most this many page units (the Text tool
-// passes 3 CSS px at the current zoom, so the margin never grows past 3 px zoomed in)
+// maxPad: the click's margin around a boxed line, at most this many page units (the Text
+// tool passes 3 CSS px at the current zoom, so the margin never grows past 3 px zoomed in).
+// Lines without a box (a single click's recognition) keep the release's margin.
 export function hitLine(page, model, px, py, maxPad = Infinity) {
   let best = null, bestD = Infinity;
   for (const ln of model.lines) {
-    const pad = Math.min(ln.size * 0.15, maxPad);
+    const pad = boxed(page, [ln]) ? Math.min(ln.size * 0.15, maxPad) : ln.size * 0.15;
     const { x: ux, y: uy } = deskew(px, py, ln.angle);
     if (ux < ln.x - pad || ux > ln.x + ln.w + pad || uy < ln.top - pad || uy > ln.bottom + pad) continue;
     const d = Math.abs(uy - (ln.top + ln.bottom) / 2);
@@ -1046,7 +1048,9 @@ function inRun(run, px, py, pad = 0) {
   return p.x >= f.x && p.x <= f.x + f.w && p.y >= f.top && p.y <= f.top + f.h;
 }
 export const reskewPoint = reskew;
-export function hitBlock(page, model, px, py, single = false, maxPad = Infinity, boxPad = 0) {
+// nearObject: whether a text object's outside margin covers the point (the Text tool's
+// hitObject); it comes before a line's outside margin, after the boxes.
+export function hitBlock(page, model, px, py, single = false, maxPad = Infinity, boxPad = 0, nearObject = null) {
   const under = hitLine(page, model, px, py, 0);
   if (under && editableRun(page, under, single)) return under;
   const inside = [];
@@ -1065,8 +1069,20 @@ export function hitBlock(page, model, px, py, single = false, maxPad = Infinity,
     const d = Math.hypot(dx, dy) + 1e-3 * Math.abs(py - (c.y + c.h / 2));
     if (d < bd) (bd = d), (best = x);
   }
-  return best || hitLine(page, model, px, py, maxPad);
+  if (best) return best;
+  if (nearObject?.()) return null;
+  return hitLine(page, model, px, py, maxPad);
 }
+// The page's model if it describes the page now: its recognized lines come from the
+// Recognize Text results the page has (none, a click's own, or page.ocr's); else null
+// (an Undo or Redo changed page.ocr: the next read replaces the model). (w4-h)
+export function freshModel(page) {
+  const m = page._textModel;
+  return m && (page.ocr ? m.ocrOf === page.ocr : !m.ocrOf) ? m : null;
+}
+// Called with (page, model) each time a read installs a page's model (textModelFor):
+// Show Editable Boxes repaints that page and the hover under a resting pointer.
+export const modelListeners = new Set();
 
 // ---------- building the editable object ----------
 function lumaOf(d, i) {

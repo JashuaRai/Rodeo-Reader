@@ -45,7 +45,11 @@ without hovering (Acrobat's edit mode).
   On scans, boxes come only from Recognize Text (`page.ocr`); lines a single click
   recognized open as in the release but get no box (review round 4 took out the kept
   click recognition of rounds 2 and 3). The click's order, hover alike: an editable line
-  under the point, then the boxes containing it, then the outside margin.
+  under the point (a text object or a line, no margin), then the boxes containing it, then
+  the outside margins (a text object's, then a line's; the 3 px cap is for boxed lines only,
+  unboxed lines keep the release's margin). Boxes and a resting pointer's hover follow every
+  model install (`modelListeners` in textmodel.js), and the hover never uses a model whose
+  recognized lines no longer match `page.ocr` (`freshModel`).
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is
