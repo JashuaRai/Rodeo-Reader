@@ -4,8 +4,8 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { settleFindLines } from '../ocrpage.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
+import { settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -43,6 +43,13 @@ class DocIndex {
     for (const p of this.doc.pages) {
       const e = this.entries.get(p);
       if (e && isStale(e, p)) {
+        // (a recognized page whose saved form is out of date: read again by build)
+        const R = currentOcr(p);
+        if (R ? !(e.raw && e.raw.forR === R && e.raw.forLayers === p.layers) : !!e.raw?.forR) {
+          this.entries.delete(p);
+          this.order = null; // (the build's walk has passed this page: it starts again)
+          continue;
+        }
         this.entries.set(p, safeEntry(p, e.raw));
         changed.push(p);
       }
@@ -78,7 +85,10 @@ class DocIndex {
         this.inflight.add(p);
         let raw = null;
         try {
-          raw = await pdfText(p);
+          // (a recognized page: its saved form; if that can't be made, the file's text,
+          // tagged all the same so the sweep doesn't ask again until the page changes)
+          const R = currentOcr(p), layers = p.layers;
+          raw = R ? await savedText(this.doc, p).catch(async (e) => (console.debug('search: saved form not made', e), Object.assign((await pdfText(p)) || {}, { forR: R, forLayers: layers }))) : await pdfText(p);
         } catch {
           raw = null; // a page pdf.js can't read has no PDF text
         }
