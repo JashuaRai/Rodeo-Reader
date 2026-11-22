@@ -3,6 +3,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/text_columns.pdf');
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   await t.click(0, 85, 86);
   await t.type('!');

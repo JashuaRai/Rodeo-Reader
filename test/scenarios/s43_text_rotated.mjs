@@ -4,6 +4,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/text_rotated.pdf');
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   // truth from the generator: baseline start, angle (y-down degrees), size
   const ROT = { x: 72, y: 792 - 560, rot: -12, size: 20 };

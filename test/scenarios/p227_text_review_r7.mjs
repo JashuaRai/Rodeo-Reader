@@ -98,6 +98,7 @@ export default async ({ launch }) => {
   }
   writeFileSync(file, await d.save());
   let t = await launch(file);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   for (const [p, c] of cases.entries()) {
     await t.eval(([p, y]) => { const a = window.__ls; a.features.scrollToPage(a.doc.pages[p], false); document.querySelector('#viewport').scrollBy(0, a.toClient(p, 100, y).y - 330); }, [p, by]);
     await t.idle(50);
@@ -158,6 +159,7 @@ export default async ({ launch }) => {
   }
   writeFileSync(bfile, await bd.save());
   t = await launch(bfile);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   const ww = (s) => hf.widthOfTextAtSize(s, 12);
   // a 40% highlight over line 1
   await t.eval(([x, w]) => {
@@ -199,6 +201,7 @@ export default async ({ launch }) => {
   qd.addPage([612, 650]);
   writeFileSync(qfile, await qd.save());
   t = await launch(qfile);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   const hold = (ms) => t.eval((ms) => (window.__ls.textDelay = ms), ms);
   // 5. a keyless click on blank paper: a box opens; left empty, nothing stays

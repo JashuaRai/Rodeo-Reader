@@ -578,8 +578,12 @@ export function textModelFor(app, page, opts = {}) {
     return m;
   }).finally(() => {
     page._tmBusy--;
-    // (the last read done: the chain lets go, so a dropped model isn't kept by a settled promise)
-    if (page._tmChain === run && !page._tmBusy) page._tmChain = null;
+    // (the last read done: the chain lets go, so a dropped model isn't kept by a settled
+    // promise, and a release asked for while it was being read happens now)
+    if (page._tmChain === run && !page._tmBusy) {
+      page._tmChain = null;
+      if (page._dropWanted) releaseModel(app, page);
+    }
   });
   page._tmChain = run;
   return run;
@@ -624,10 +628,11 @@ export function warmText(app, page) {
   return page._textWarm || null;
 }
 
-// A model read for something other than a click (editboxes.js), for a page that left the
-// view: dropped by the warm list's own rule (an edited page, the page in front, the one
+// The model of a page that left the view (editboxes.js): dropped by the warm list's own rule (an edited page, the page in front, the one
 // being edited and one still being read keep theirs; a warmed page is the list's).
 export function releaseModel(app, page) {
+  if (page.source.type !== 'pdf' && !page.ocr) return; // (lines a click's OCR read on an image file are kept: reading them again runs OCR)
+  page._dropWanted = !!page._tmBusy; // (still being read: again when the read is done)
   if (warmed.includes(page) || page._textWarm || page.layers.some((l) => l.srcLines) || page === app.current || app.editor?.active?.page === page || page._tmBusy) return;
   page._textModel = null;
 }

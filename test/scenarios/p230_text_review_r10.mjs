@@ -29,6 +29,7 @@ export default async ({ launch }) => {
     const file = TMP + 'p230_owner.pdf';
     writeFileSync(file, await d.save());
     const t = await launch(file);
+    await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
     const blue = () => t.eval(async (x) => {
       const { renderComposite } = await import('./js/render.js');
       const c = await renderComposite(window.__ls.doc.pages[0], 8), px = c.getContext('2d').getImageData(x * 8, 97.5 * 8, 5.8 * 8, 4 * 8).data;
@@ -73,6 +74,7 @@ export default async ({ launch }) => {
   }
   writeFileSync(file, await d.save());
   const t = await launch(file);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   for (const [p, c] of cases.entries()) {
     await t.eval((p) => { const a = window.__ls; a.features.scrollToPage(a.doc.pages[p], false); }, p);

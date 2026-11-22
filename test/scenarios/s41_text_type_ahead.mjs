@@ -6,6 +6,7 @@ export default async ({ launch }) => {
   // the scan types during the real OCR step; the PDF during a slowed load
   for (const [file, x, y, wait, kept] of [['test/fixtures/scanned.pdf', 120, 185, 'OCR', 'Whitfie'], ['test/fixtures/text_columns.pdf', 80, 158, '', 'second li']]) {
     const t = await launch(file);
+    await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
     await t.tool('text');
     if (!wait) await t.eval(() => (window.__ls.textDelay = 1500));
     const c = await t.pt(0, x, y);
@@ -41,6 +42,7 @@ export default async ({ launch }) => {
   // and after it, must come out the same
   const run = async (slow, keys) => {
     const t = await launch('test/fixtures/text_columns.pdf');
+    await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
     await t.tool('text');
     if (slow) await t.eval(() => (window.__ls.textDelay = 1300));
     const c = await t.pt(0, 80, 158);

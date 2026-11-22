@@ -13,7 +13,6 @@ try { on = localStorage.getItem(KEY) !== '0'; } catch {}
 let alt = false; // ⌥ held: single lines, as the click and the hover
 const layers = new Map(); // view -> { el, boxes: [{ x, y, w, h, kind }] }, mounted views only
 const want = new Set(); // views waiting for their boxes
-const asked = new WeakSet(); // pages whose text model this feature caused (released when they leave the view)
 let running = false;
 const tries = new WeakMap(); // view -> reads in a row that found the page changed again
 
@@ -72,7 +71,7 @@ function drop(v) {
   const rec = layers.get(v);
   if (rec) rec.el.remove(), layers.delete(v);
   if (picked?.v === v) picked = null;
-  if (asked.has(v.page)) asked.delete(v.page), releaseModel(app, v.page);
+  releaseModel(app, v.page); // (a model still being read goes when the read is done)
 }
 function dropAll() {
   for (const v of [...layers.keys()]) drop(v);
@@ -82,6 +81,7 @@ function dropAll() {
 // A page's boxes now if its model is ready, else once it is read.
 function update(v) {
   if (!active() || !v.visible) return drop(v);
+  v.page._dropWanted = false; // (back in view: a release still waiting on a read is off)
   const m = hasText(v.page) ? readyModel(v.page) : null;
   if (m || !hasText(v.page)) return paint(v, m);
   want.add(v);
@@ -111,10 +111,8 @@ async function pump() {
       want.delete(v);
       if (!v.visible) continue;
       const page = v.page;
-      if (!page._textModel && !page._tmBusy) asked.add(page);
       const model = await textModelFor(app, page, { ink: pixelEdited(page) }).catch(() => null);
       // (the view was dropped while the model was read: let the model go now, w4-h r2)
-      if ((!active() || !v.visible) && !layers.has(v) && asked.has(page)) asked.delete(page), releaseModel(app, page);
       // (still wanted, and nothing changed meanwhile that needs another read)
       if (active() && v.visible && !want.has(v)) {
         if (model && readyModel(page) !== model && (tries.get(v) || 0) < 3) want.add(v), tries.set(v, (tries.get(v) || 0) + 1);

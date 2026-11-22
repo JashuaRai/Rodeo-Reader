@@ -3404,15 +3404,17 @@ function openTextObject(page, o, ops, at = null, amend = false) {
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
   if (amend) Object.assign(editor.active, { amend: true, amendFrom: cur, amendFresh: !!req0Fresh(o.id) });
-  if (at) caretAt(page, at); // the caret where the click was (its keys go there)
+  if (at) caretAt(page, at, amend); // the caret where the click was (its keys go there)
   flushTypeAhead(ops);
 }
 // The open editor's caret at page point `at`: the nearest place in its text (a point in
 // blank space inside the box: the end of the nearest line). Stays where the editor put it
 // when the point isn't on the editor.
-function caretAt(page, at) {
+function caretAt(page, at, always = false) {
   const v = app.views.get(page), el = editor.active?.el;
-  if (!v || !el) return;
+  // (textCaretAtEnd: scenarios written for the caret at the end; a click into the box an
+  // earlier click of the same burst made always had its caret at the click)
+  if (!v || !el || (app.textCaretAtEnd && !always)) return;
   let c = unitsToClient(v, at.x, at.y);
   const box = el.getBoundingClientRect();
   // (clamped into the editor's box, so a point beside a line still finds that line)

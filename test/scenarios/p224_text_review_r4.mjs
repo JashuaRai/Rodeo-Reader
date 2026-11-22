@@ -22,6 +22,7 @@ export default async ({ launch }) => {
 
   // --- 1. the first edit shortens the paragraph; the second click keeps its keys ---
   let t = await launch(FIX);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   await t.eval(() => (window.__ls.textMatchDelay = 700));
   await clickAt(t, 0, 135, Y(R.ragged[0].y) - 3);
@@ -86,6 +87,7 @@ export default async ({ launch }) => {
     writeFileSync(efile, await doc.save());
   }
   t = await launch(efile);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
   const wd = (s) => [...s].reduce((w, c) => w + font.widthOfTextAtSize(c, 12), 0);
   const x = 108 + wd('Record '), xend = x + wd('ERASE');
@@ -161,6 +163,7 @@ export default async ({ launch }) => {
     writeFileSync(mfile, await doc.save());
   }
   t = await launch(mfile);
+  await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
   await t.tool('text');
   const runsAt = async (p, px, py) => {
     await t.eval((p) => window.__ls.features.scrollToPage(window.__ls.doc.pages[p], false), p);
