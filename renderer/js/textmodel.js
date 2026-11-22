@@ -377,7 +377,7 @@ async function visibleOnly(page, lines) {
 async function ocrLines(app, page) {
   // Recognize Text results (features/ocr.js) are already in page units
   const known = page.ocr;
-  const res = known || (await window.host.ocr(await ocrPng(page)));
+  const res = known || page._clickOcr || (page._clickOcr = await window.host.ocr(await ocrPng(page)));
   const U = known ? (v) => v : (v, total) => v * total; // normalized -> units
   const lines = res.lines
     .filter((l) => l.text.trim())
@@ -532,11 +532,26 @@ function detectAlign(b, all) {
   return 'left';
 }
 
+// A line's id names where it is and what it says, so a model read again (after the page
+// left the view, or the warm list let it go) gives the same line the same id, and the
+// record of which lines an edit took (a patch's srcLines, isConsumed) still matches it
+// after Undo and Redo (w4-h r2). Identical lines at the same spot get a count.
+function stableIds(lines) {
+  const seen = new Map();
+  for (const l of lines) {
+    const key = [l.source === 'ocr' ? 'o' : 'v', Math.round(l.x * 10), Math.round(l.baseline * 10), Math.round((l.angle || 0) * 1000), l.text].join(':');
+    const n = seen.get(key) || 0;
+    seen.set(key, n + 1);
+    l.id = n ? `${key}#${n}` : key;
+  }
+  return lines;
+}
+
 export async function getTextModel(app, page, { ocr = false } = {}) {
   if (!page._textModel) {
     let lines = await vectorLines(page);
     if (lines.length) lines = await visibleOnly(page, lines);
-    page._textModel = { lines, blocks: groupBlocks(lines), ocrDone: false };
+    page._textModel = { lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
   // Recognize Text results replace earlier OCR lines whenever page.ocr changes
@@ -548,7 +563,9 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     m.ocrDone = false;
     m.ocrOf = null;
   }
-  if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
+  // (lines a Text click recognized earlier are kept on the page, page._clickOcr: a model read
+  // again takes them without recognizing the page twice, w4-h r2)
+  if (known ? m.ocrOf !== known : (ocr || page._clickOcr) && !m.ocrDone) {
     const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
@@ -557,7 +574,7 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
         return b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h;
       });
     });
-    m.lines = [...vec, ...o];
+    m.lines = stableIds([...vec, ...o]);
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
     m.ocrOf = known;
@@ -984,10 +1001,12 @@ function paintedShare(l, b) {
   return hit / n;
 }
 
-export function hitLine(page, model, px, py) {
+// maxPad: the click's margin around a line, at most this many page units (the Text tool
+// passes 3 CSS px at the current zoom, so the margin never grows past 3 px zoomed in)
+export function hitLine(page, model, px, py, maxPad = Infinity) {
   let best = null, bestD = Infinity;
   for (const ln of model.lines) {
-    const pad = ln.size * 0.15;
+    const pad = Math.min(ln.size * 0.15, maxPad);
     const { x: ux, y: uy } = deskew(px, py, ln.angle);
     if (ux < ln.x - pad || ux > ln.x + ln.w + pad || uy < ln.top - pad || uy > ln.bottom + pad) continue;
     const d = Math.abs(uy - (ln.top + ln.bottom) / 2);
@@ -1000,25 +1019,44 @@ export function hitLine(page, model, px, py) {
 }
 
 // What a Text-tool click at (px, py) opens among the page's lines: the line under it
-// (hitLine), else, in blank space inside a block's box (right of a short last line,
-// between its lines), the nearest line of that block. Show Editable Boxes draws exactly
-// these boxes (features/editboxes.js), so inside a box means that block. (w4-h)
-export function hitBlock(page, model, px, py, single = false) {
-  const ln = hitLine(page, model, px, py);
+// (hitLine), else, in blank space inside exactly one block's box (right of a short last
+// line, between its lines), the nearest line of that block. Show Editable Boxes draws
+// these boxes (features/editboxes.js), so inside a box means that block. Where two boxes
+// overlap, and for turned blocks (not a multiple of 90 degrees: their box is turned),
+// only hitLine decides. (w4-h)
+export const upright = (run) => run.every((l) => Math.abs(Math.sin(2 * (l.angle || 0))) < 0.02);
+// A run's box as drawn: upright, its page-space box (linesBox); turned, the rectangle in
+// its own frame, { x, top, w, h, angle } (x, top in that frame: reskew to place it)
+export function runFrame(run) {
+  const a = run[0].angle || 0, x = Math.min(...run.map((l) => l.x)), top = Math.min(...run.map((l) => l.top));
+  return { x, top, w: Math.max(...run.map((l) => l.x + l.w)) - x, h: Math.max(...run.map((l) => l.bottom)) - top, angle: a };
+}
+function inRun(run, px, py) {
+  if (upright(run)) {
+    const b = linesBox(run);
+    return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
+  }
+  const f = runFrame(run), p = deskew(px, py, f.angle);
+  return p.x >= f.x && p.x <= f.x + f.w && p.y >= f.top && p.y <= f.top + f.h;
+}
+export const reskewPoint = reskew;
+export function hitBlock(page, model, px, py, single = false, maxPad = Infinity) {
+  const ln = hitLine(page, model, px, py, maxPad);
   if (ln) return ln;
-  let best = null, bd = Infinity;
+  const inside = [];
   const seen = new Set();
   for (const l of model.lines) {
     if (seen.has(l) || isConsumed(page, l)) continue;
     const run = editableRun(page, l, single);
     if (!run) continue;
     for (const x of run) seen.add(x);
-    const b = linesBox(run);
-    if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h) continue;
-    for (const x of run) {
-      const c = pageBox(x), d = Math.abs(py - (c.y + c.h / 2));
-      if (d < bd) (bd = d), (best = x);
-    }
+    if (inRun(run, px, py)) inside.push(run);
+  }
+  if (inside.length !== 1 || !upright(inside[0])) return null;
+  let best = null, bd = Infinity;
+  for (const x of inside[0]) {
+    const c = pageBox(x), d = Math.abs(py - (c.y + c.h / 2));
+    if (d < bd) (bd = d), (best = x);
   }
   return best;
 }

@@ -1,7 +1,6 @@
-// Review round 1 of W4-H, one check per finding (each failed on 10c64ba): the outline pick
-// never takes a click the Text tool would open (a note's 3 px margin), its keys do nothing
-// under a dialog or once a press lands anywhere else (the gutter), and no hover is left
-// over a deleted block or around an open editor; blank space inside a box opens that
+// Review round 1 of W4-H, one check per finding (each failed on 10c64ba): a click within a
+// note's 3 px margin opens it; no hover is left over an emptied paragraph or around an
+// open editor; blank space inside a box opens that
 // block; a click places the caret where it was and keys typed at once go there; lines a
 // Text click recognized on an image file get boxes; models of pages that left the view
 // are let go, also when their read finished after they left; the setting follows another
@@ -20,50 +19,27 @@ export default async ({ launch }) => {
   const orig = await showPage(t, P);
   const z = await t.eval(() => window.__ls.zoom);
   const para = orig.find((b) => b.kind === 'text' && b.h > 60);
-  const edge = { x: para.x - 3 / z, y: para.y + para.h / 2 };
   const s0 = await state(t);
 
-  // finding 2: Backspace with a dialog open does nothing to the picked block
-  await t.click(P, edge.x, edge.y);
-  assert(await t.eval(() => !!window.__lsEditBoxes.picked()), 'setup: the block is picked');
-  await t.eval(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal-bg', { timeout: 5000 });
-  await t.win.keyboard.press('Backspace');
-  await t.win.keyboard.press('Delete');
-  await t.win.keyboard.press('Escape');
-  await t.idle(300);
-  assert(JSON.stringify(await state(t)) === JSON.stringify(s0) && !(await t.eval(() => window.__lsEditBoxes.picked())), 'a dialog: Backspace left the block alone, the pick is gone');
-
-  // finding 4: a press in the gutter lets the pick go
-  await t.click(P, edge.x, edge.y);
-  const g = await t.eval((i) => { const c = window.__ls.toClient(i, 0, 100), r = document.getElementById('viewport').getBoundingClientRect(); return { x: Math.max(r.left + 4, c.x - 14), y: c.y }; }, P);
-  await t.win.mouse.click(g.x, g.y);
-  await t.idle(200);
-  await t.win.keyboard.press('Backspace');
-  await t.idle(300);
-  assert(JSON.stringify(await state(t)) === JSON.stringify(s0), 'gutter press then Backspace: nothing removed');
-
-  // finding 6: Delete on a picked block leaves no hover; an open editor has none around it
-  await t.click(P, edge.x, edge.y);
+  // finding 6: an emptied paragraph leaves no hover; an open editor has none around it
   const lines = await t.eval((i) => window.__lsEditBoxes.lines(i), P);
   const l1 = lines.find((l) => l.y >= para.y - 0.1 && l.y + l.h <= para.y + para.h + 0.1);
   await t.move(P, l1.x + 40, l1.y + l1.h / 2);
   await t.win.waitForTimeout(300);
   assert(await hoverShown(t), 'setup: the hover shows over the paragraph');
-  await t.win.keyboard.press('Delete');
-  await t.idle(300);
-  assert((await state(t)).undo === s0.undo + 1, 'setup: Delete removed the block');
-  assert(!(await hoverShown(t)), 'after Delete: no hover outline on the blank paper');
-  await t.eval(() => window.__ls.run('undo'));
-  await t.idle(300);
-  await t.move(P, l1.x + 40, l1.y + l1.h / 2);
-  await t.win.waitForTimeout(300);
   await t.win.mouse.down();
   await t.win.mouse.up();
   await t.idle(300);
   assert(await t.eval(() => !!window.__ls.editor.active), 'setup: the editor is open');
   assert(!(await hoverShown(t)), 'an open editor: no hover outline around it');
-  await t.key('Escape');
+  await t.win.keyboard.press('Meta+a');
+  await t.win.keyboard.press('Backspace');
+  await t.win.keyboard.press('Escape');
+  await t.idle(300);
+  assert((await state(t)).undo === s0.undo + 1, 'setup: the paragraph was emptied');
+  assert(!(await hoverShown(t)), 'after emptying it, pointer still there: no hover outline on the blank paper');
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle(300);
 
   // finding 9: blank space inside a box opens that block; finding 15: the caret is at the click
   const now = await boxesOf(t, P);
@@ -100,7 +76,7 @@ export default async ({ launch }) => {
   await t.key('Escape');
   const note = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
   const r3 = await clickOpens(t, P, note.x - 2.25 / z, note.y + note.h / 2);
-  assert(r3.kind === 'object' && r3.id === note.id && !(await t.eval(() => window.__lsEditBoxes.picked())), 'a click 2.25 px left of the note opens it: ' + JSON.stringify(r3));
+  assert(r3.kind === 'object' && r3.id === note.id, 'a click 2.25 px left of the note opens it: ' + JSON.stringify(r3));
 
   // finding 12: another window turned the boxes off (the shared storage event)
   await t.eval(() => { localStorage.setItem('editBoxes', '0'); window.dispatchEvent(new StorageEvent('storage', { key: 'editBoxes', newValue: '0' })); });
@@ -130,7 +106,7 @@ export default async ({ launch }) => {
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 
   // finding 10: models of pages that left the view are let go (fast jumps: reads finish late)
-  const file = await makeBig(TMP + 'big40.pdf', 40, { scanEvery: 0 });
+  const file = await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 }); // (its own name: p117 caches big40.pdf with scans)
   t = await launch(file);
   await t.tool('text');
   await t.idle(500);

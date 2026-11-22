@@ -30,12 +30,17 @@ without hovering (Acrobat's edit mode).
   Acrobat, where it just stays off"); a click there still starts a new text box. Lines an
   edit took (`isConsumed`) get no box: their replacement object has one. Whatever the user
   takes out (an emptied paragraph, a deleted object, an erase or lasso) leaves nothing.
-- A press within 3 CSS px of a text block's outline, where a caret click would not land in
-  text (no `hitLine`, no text object), picks the block (the hover's stronger style, no
-  editor). Delete or Backspace removes it in one Undo step, as open / select all / delete /
-  commit does (PDF lines: the edit's patches from `buildTextEdit`, no object; a text
-  object: removed). Escape, a click elsewhere, a tool change or an edit of the page lets
-  it go. The hook is one line at the top of `textToolDown` (`app.textOutlinePress`).
+- A click anywhere inside a block's box opens that block, with the caret at the click
+  (`hitBlock`); where two boxes overlap, and for turned text (not a multiple of 90
+  degrees, drawn as its own turned rectangle), only the line under the point opens, as
+  before (`hitLine`), and turned text keeps the caret at its end. The hover follows the
+  same function, so hover and click agree at every point (p290 checks a grid on every
+  fixture). Hit margins are at most 3 screen px at any zoom. (Review round 2: the outline
+  pick of round 1 was taken out; it is on `parked/outline-pick`. A block is taken out by
+  opening it, selecting all, deleting and committing.)
+- Line ids name the line's place and text, so a model read again gives the same ids and
+  the edits' record of which lines they took (srcLines) still holds after Undo and Redo.
+  Lines a Text click recognized are kept on the page (`page._clickOcr`) and reused.
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is
@@ -87,4 +92,4 @@ same run; nothing held after the tab closes.
 p290 boxes = clicks on nine fixtures and a recognized scan, and with Option; p291 edits,
 Undo, Redo, an erase, zoom, rotate, reorder; p292 tabs, tool change, grid, the toggle,
 nothing kept after close; p293 the page control; p294 performance; p295 what is taken
-out leaves nothing, and the outline pick.
+out leaves nothing; p296, p297 the review rounds' checks.

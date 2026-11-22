@@ -2,7 +2,7 @@
 // inside it opens, and every line's click opens a run that has a box (letter, justified
 // report, two columns, a table, a form, raised and lowered marks, turned text, a /Rotate
 // page, a scan with recognized text). ⌥ makes the boxes single lines, as the click.
-import { assert, boxesEqualClicks, showPage } from './lib_editboxes.mjs';
+import { assert, boxesEqualClicks, showPage, hoverEqualsClick } from './lib_editboxes.mjs';
 
 export default async ({ launch }) => {
   const cases = [
@@ -27,7 +27,8 @@ export default async ({ launch }) => {
       await t.tool('text');
     }
     const r = await boxesEqualClicks(t, page, what);
-    console.log(`${what}: ${JSON.stringify(r)}`);
+    console.log(`${what}: ${JSON.stringify(r)}, hover = click: ${JSON.stringify(await hoverEqualsClick(t, page, what))}`);
+    await t.eval(() => window.__ls.setZoom(1));
     if (what.startsWith('lists')) {
       // a list item's marker is in its item's box, for every item ("1.", "2.", "3.")
       const L = await t.eval(() => window.__ls.doc.pages[0]._textModel.lines.map((l) => ({ id: l.id, text: l.text })));
@@ -67,7 +68,7 @@ export default async ({ launch }) => {
   });
   await t.tool('text');
   const s = await boxesEqualClicks(t, 0, 'scan, recognized', { max: 20 });
-  console.log('scan:', JSON.stringify(s));
+  console.log('scan:', JSON.stringify(s), JSON.stringify(await hoverEqualsClick(t, 0, 'scan, recognized')));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

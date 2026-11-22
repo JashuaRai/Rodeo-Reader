@@ -72,6 +72,18 @@ export default async ({ launch }) => {
     if (bad) assert(s.toast === `No page ${bad}. This file has 1200 pages.`, `"${bad}": the toast: ` + s.toast);
   }
 
+  // a second click on the focused field selects the number again (no caret in the draft)
+  await typeIn(t, 'tb-page-box', '23');
+  const fc = await t.eval(() => { const r = document.getElementById('tb-page-box').getBoundingClientRect(); return { l: r.left + r.width * 0.25, r: r.left + r.width * 0.8, y: r.top + r.height / 2 }; });
+  await t.win.mouse.click(fc.l, fc.y);
+  await t.win.keyboard.type('2');
+  await t.win.mouse.click(fc.r, fc.y);
+  await t.win.keyboard.type('4');
+  await t.win.keyboard.press('Enter');
+  await t.idle(200);
+  assert((await state(t)).cur === 4, 'click, 2, click again, 4, Enter: page 4: ' + JSON.stringify(await state(t)));
+  await typeIn(t, 'tb-page-box', '7');
+
   // ↑ / ↓ and the buttons
   await t.eval(() => document.getElementById('tb-page-box').focus());
   await t.win.keyboard.press('ArrowDown');

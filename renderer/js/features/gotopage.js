@@ -72,8 +72,15 @@ function bind(input, count, wrap, fmt) {
       input.select();
     }
   });
-  // a click selects the number, so typing replaces it (mouseup would undo a focus-time select)
+  // every click selects the number, so typing replaces it (also a second click on the
+  // focused field: the press would place a caret in the draft)
   input.addEventListener('focus', () => input.select());
+  input.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    input.focus();
+    input.select();
+  });
   input.addEventListener('mouseup', (e) => e.preventDefault());
   input.addEventListener('blur', () => ((b.draft = false), show()));
   return b;

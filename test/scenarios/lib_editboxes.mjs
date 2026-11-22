@@ -43,20 +43,15 @@ export async function clickOpens(t, i, x, y, mods = []) {
 // Every text box on page i is what a click inside it opens, and every line opens a run that
 // has a box. Clicks go to each line's middle (the lines of the model).
 // The boxes partition the lines: for every line L and every M in run(L), run(M) = run(L);
-// every line that opens is in exactly one box; no box covers the middle of a line of
-// another box.
+// every line that opens is in exactly one box.
 export async function partition(t, i, what, single = false) {
   const runs = await t.eval(([i, s]) => window.__lsEditBoxes.runs(i, s), [i, single]);
   const by = new Map(runs.map((r) => [r.id, r.run]));
   for (const r of runs) if (r.run) for (const m of r.run) assert(String(by.get(m)) === String(r.run), `${what}: line ${r.id} opens ${r.run}, but ${m} in it opens ${by.get(m)}`);
   const boxes = (await t.eval((i) => window.__lsEditBoxes.boxes(i), i)).filter((b) => b.ids);
-  const lines = await t.eval((i) => window.__lsEditBoxes.lines(i), i);
   for (const r of runs) if (r.run) assert(boxes.filter((b) => b.ids.includes(r.id)).length === 1, `${what}: line ${r.id} is in exactly one box`);
-  for (const b of boxes) for (const l of lines) {
-    if (b.ids.includes(l.id) || !by.get(l.id)) continue;
-    const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
-    assert(!(cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h), `${what}: the box ${JSON.stringify([b.x, b.y, b.w, b.h].map(Math.round))} covers another block's line ${JSON.stringify([l.x, l.y, l.w].map(Math.round))}`);
-  }
+  // (boxes may overlap where blocks crowd each other: there the hover and the click both go
+  // by the line under the point, hoverEqualsClick checks that they agree)
 }
 
 export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {}) {
@@ -119,4 +114,56 @@ export async function boxesOnScreen(t, i) {
     });
     return { n: els.length, boxes: boxes.length, worst };
   }, i);
+}
+
+// At a grid of points over page i (every `step` page units, the page fitted in the view),
+// the block the hover outlines is the block a click opens (app.textHitAt, the click's own
+// order), and a sample of those points clicked for real opens that block.
+export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}) {
+  await t.eval((i) => { const a = window.__ls, vp = document.getElementById('viewport'), p = a.doc.pages[i]; a.setZoom(Math.min((vp.clientWidth - 64) / p.width, (vp.clientHeight - 64) / p.height)); a.scrollToPage(p, false); }, i);
+  await t.idle(300);
+  await boxesOf(t, i);
+  const r = await t.eval(([i, step]) => {
+    const a = window.__ls, page = a.doc.pages[i], v = a.views.get(page), z = a.zoom, vr = document.getElementById('viewport').getBoundingClientRect();
+    const out = { n: 0, bad: [], inside: [] };
+    for (let gy = step / 2; gy < page.height; gy += step) for (let gx = step / 2; gx < page.width; gx += step) {
+      let x = gx, y = gy;
+      // (a synthetic event's client point is whole pixels: the expected block is the one at
+      // that same point, as the hover sees it)
+      const c0 = a.toClient(i, gx, gy), c = { x: Math.round(c0.x), y: Math.round(c0.y) };
+      if (c.x < vr.left + 2 || c.x > vr.right - 18 || c.y < vr.top + 2 || c.y > vr.bottom - 18) continue;
+      ({ x, y } = v.toUnits(c.x, c.y));
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: c.x, clientY: c.y, pointerId: 1, bubbles: true }));
+      const h = document.querySelector('.text-hover');
+      let hov = null;
+      if (h && !h.hidden && h.isConnected) {
+        const rr = h.getBoundingClientRect(), p = v.toUnits(rr.left, rr.top), q = v.toUnits(rr.right, rr.bottom), pad = 2 / z;
+        hov = { x: Math.min(p.x, q.x) + pad, y: Math.min(p.y, q.y) + pad, w: Math.abs(q.x - p.x) - 2 * pad, h: Math.abs(q.y - p.y) - 2 * pad };
+      }
+      const want = window.__lsEditBoxes.clickBox(i, x, y);
+      out.n++;
+      const same = !hov && !want ? true : hov && want && ['x', 'y', 'w', 'h'].every((k) => Math.abs(hov[k] - want[k]) < 1.5 / z + 0.05);
+      if (!same && out.bad.length < 5) out.bad.push({ x, y, hov, want });
+      if (want && out.inside.length < 400) out.inside.push({ x, y, want });
+    }
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 1, clientY: 1, pointerId: 1, bubbles: true }));
+    return out;
+  }, [i, step]);
+  assert(r.n > 100, `${what}: grid points on screen: ${r.n}`);
+  assert(!r.bad.length, `${what}: the hover and the click disagree at ${JSON.stringify(r.bad)}`);
+  // real clicks at a spread of points inside boxes
+  const pts = r.inside.filter((_, k) => k % Math.max(1, Math.floor(r.inside.length / clicks)) === 0).slice(0, clicks);
+  for (const p of pts) {
+    const now = (await t.eval((i) => window.__lsEditBoxes.lines(i), i)).filter((x) => !x.consumed);
+    const want = await t.eval(([i, x, y]) => window.__lsEditBoxes.clickBox(i, x, y), [i, p.x, p.y]);
+    const o = await clickOpens(t, i, p.x, p.y);
+    let got = null;
+    if (o.kind === 'run') {
+      const L = now.filter((x) => o.ids.includes(x.id));
+      const x0 = Math.min(...L.map((b) => b.x)), y0 = Math.min(...L.map((b) => b.y));
+      got = { x: x0, y: y0, w: Math.max(...L.map((b) => b.x + b.w)) - x0, h: Math.max(...L.map((b) => b.y + b.h)) - y0 };
+    } else if (o.kind === 'object') got = await t.eval(([i, id]) => { const ob = window.__ls.doc.pages[i].objects.find((x) => x.id === id); return { x: ob.x, y: ob.y, w: ob.w, h: ob.h }; }, [i, o.id]);
+    assert(got && near(got, want, 0.05), `${what}: a click at ${p.x},${p.y} opened ${JSON.stringify(got)} (${o.kind}), the hover showed ${JSON.stringify(want)}`);
+  }
+  return { points: r.n, clicks: pts.length };
 }

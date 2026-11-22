@@ -1762,7 +1762,6 @@ function settlePendingText(doc) {
 }
 app.settlePendingText = settlePendingText;
 async function textToolDown(e, hit, opts) {
-  if (!opts && app.textOutlinePress?.(e, hit)) return; // (a press on a block's outline picks it: features/editboxes.js)
   const req = newTextRequest();
   const press = trackPress(e, hit);
   startTypeAhead(req.ops);
@@ -2898,10 +2897,10 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   }
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
-  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey);
+  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom);
   if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
-    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey);
+    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom);
   }
   if (!live() || textGone(page, req.ops)) return;
   // after each wait: the page is still here and nobody took these lines
@@ -2916,7 +2915,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     await openNow(async () => {
       // (an earlier click made it an object while this one waited: the caret at this click's point)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-      const at = hitBlock(page, model, u.x, u.y, e.altKey), lines = at && editableRun(page, at, e.altKey);
+      const at = hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom), lines = at && editableRun(page, at, e.altKey);
       // (no editable text here: a box at the point, keys or not, so typing
       // after the click is never lost; left empty, it goes again unrecorded)
       // (the message only for erased or covered text: a line an earlier edit took is no news)
@@ -3038,7 +3037,7 @@ function showTextHover(hit) {
     if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
     else if (page._textModel) {
       // exactly what a click here would open (nothing, if it would open nothing)
-      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt), run = ln && editableRun(page, ln, hoverAlt);
+      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt, 3 / app.zoom), run = ln && editableRun(page, ln, hoverAlt);
       if (run) r = linesBox(run);
     }
   }
@@ -3049,10 +3048,16 @@ function showTextHover(hit) {
   Object.assign(hoverBox.style, { left: (r.x - pad) * z + 'px', top: (r.y - pad) * z + 'px', width: (r.w + 2 * pad) * z + 'px', height: (r.h + 2 * pad) * z + 'px' });
   hoverBox.hidden = false;
 }
-// (features/editboxes.js: the hover recomputed after an edit, the editor opening or closing,
-// a block picked or let go; and what a Text click at a point would open)
+// (features/editboxes.js: the hover recomputed after an edit or the editor opening or
+// closing; and what a Text click at a point opens, in the click's order: { obj } or
+// { run } (the lines), or null)
 app.refreshTextHover = () => (lastHover ? showTextHover(lastHover) : hideTextHover());
-app.textHitAt = (page, u, alt = false) => !!(hitObject(page, u, (x) => x.kind === 'text') || (page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt)));
+app.textHitAt = (page, u, alt = false) => {
+  const obj = hitObject(page, u, (x) => x.kind === 'text');
+  if (obj) return { obj };
+  const ln = page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt, 3 / app.zoom), run = ln && editableRun(page, ln, alt);
+  return run ? { run } : null;
+};
 function hideTextHover() {
   if (hoverBox) hoverBox.hidden = true;
 }
@@ -3413,8 +3418,11 @@ function openTextObject(page, o, ops, at = null, amend = false) {
 function caretAt(page, at, always = false) {
   const v = app.views.get(page), el = editor.active?.el;
   // (textCaretAtEnd: scenarios written for the caret at the end; a click into the box an
-  // earlier click of the same burst made always had its caret at the click)
-  if (!v || !el || (app.textCaretAtEnd && !always)) return;
+  // earlier click of the same burst made always had its caret at the click. Turned text,
+  // not a multiple of 90 degrees, keeps the caret at its end, as before w4-h: a point
+  // beside a turned line has no nearest place the browser can find)
+  const rot = editor.active.obj.rot || 0;
+  if (!v || !el || (app.textCaretAtEnd && !always) || (Math.abs(Math.sin((rot * Math.PI) / 90)) > 0.02 && !always)) return;
   let c = unitsToClient(v, at.x, at.y);
   const box = el.getBoundingClientRect();
   // (clamped into the editor's box, so a point beside a line still finds that line)

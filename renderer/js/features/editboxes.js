@@ -2,8 +2,8 @@
 // outlined on the pages in view, as Acrobat's edit mode does. What a box is comes from
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
-import { registerFeature, dialogOpen } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, buildTextEdit } from '../textmodel.js';
+import { registerFeature } from '../features.js';
+import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -42,13 +42,18 @@ function boxesOf(page, model) {
       const run = editableRun(page, ln, alt);
       if (!run) continue;
       for (const l of run) seen.add(l);
-      out.push({ ...linesBox(run), kind: 'text', ids: run.map((l) => l.id) });
+      // (turned text, not a multiple of 90 degrees: its own turned rectangle, as the click
+      // only opens it on its lines; turn: { x, y, w, h, deg } placed from its top-left corner)
+      const f = !upright(run) && runFrame(run), o = f && reskewPoint(f.x, f.top, f.angle);
+      out.push({ ...linesBox(run), kind: 'text', ids: run.map((l) => l.id), ...(f && { turn: { x: o.x, y: o.y, w: f.w, h: f.h, deg: (f.angle * 180) / Math.PI, origin: '0 0' } }) });
     }
   }
   const ed = app.editor?.active;
   for (const o of page.objects) {
     if (ed?.page === page && ed.obj?.id === o.id) continue; // (the editor has its own frame)
-    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...(o.kind === 'text' && { obj: o.id }) });
+    // (a turned object: its own turned box, turned about its middle as the object is)
+    const turned = o.rot && Math.abs(Math.sin((o.rot * Math.PI) / 90)) > 0.02;
+    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...(o.kind === 'text' && { obj: o.id }), ...(turned && { turn: { x: o.x, y: o.y, w: o.w, h: o.h, deg: o.rot, origin: 'center' } }) });
   }
   return out;
 }
@@ -61,16 +66,18 @@ function paint(v, model) {
   rec.boxes = boxesOf(page, model);
   const W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
   // (percent of the page: zoom moves nothing; 2 CSS px around, like the hover outline)
-  if (picked?.v === v && !rec.boxes.some((b) => sameBox(b, picked.box))) picked = null; // (gone from the page)
-  rec.el.innerHTML = rec.boxes.map((b) => `<div class="eb-${b.kind}" style="left:calc(${pc(b.x, W)} - 2px);top:calc(${pc(b.y, H)} - 2px);width:calc(${pc(b.w, W)} + 4px);height:calc(${pc(b.h, H)} + 4px)"></div>`).join('');
-  if (picked?.v === v) mark(v);
+  rec.el.innerHTML = rec.boxes.map((b) => {
+    const r = b.turn || b;
+    // (a turned box: placed unturned, then turned about its corner or middle; 2 px around in its own frame)
+    const turn = b.turn ? `;transform-origin:${b.turn.origin === 'center' ? 'center' : '2px 2px'};transform:rotate(${b.turn.deg.toFixed(3)}deg)` : '';
+    return `<div class="eb-${b.kind}" style="left:calc(${pc(r.x, W)} - 2px);top:calc(${pc(r.y, H)} - 2px);width:calc(${pc(r.w, W)} + 4px);height:calc(${pc(r.h, H)} + 4px)${turn}"></div>`;
+  }).join('');
 }
 // (and the text model this feature caused, by the warm list's rule: textmodel.js releaseModel)
 function drop(v) {
   want.delete(v);
   const rec = layers.get(v);
   if (rec) rec.el.remove(), layers.delete(v);
-  if (picked?.v === v) picked = null;
   releaseModel(app, v.page); // (a model still being read goes when the read is done)
 }
 function dropAll() {
@@ -125,73 +132,6 @@ async function pump() {
   }
 }
 
-// ---------- a block picked by its outline ----------
-// With the Text tool, a press within 3 CSS px of a text block's outline, outside the block
-// itself (where the caret click would not land in text), picks the block: its box takes
-// the hover's stronger style and no editor opens. Delete or Backspace removes it in one
-// Undo step, as opening it, selecting all, deleting and committing does (the PDF's lines:
-// the edit's patches, no object; a text object: gone). Escape, a click elsewhere, a tool
-// change or any edit of the page lets it go.
-let picked = null; // { v, page, box }
-function pick(p) {
-  const was = picked;
-  picked = p;
-  for (const x of new Set([was?.v, p?.v])) if (x && layers.has(x)) mark(x);
-  if (was || p) app.refreshTextHover?.();
-}
-function mark(v) {
-  const rec = layers.get(v);
-  [...rec.el.children].forEach((e, k) => e.classList.toggle('eb-picked', picked?.v === v && sameBox(rec.boxes[k], picked.box)));
-}
-const sameBox = (a, b) => !!a && !!b && a.kind === b.kind && (a.obj ? a.obj === b.obj : String(a.ids) === String(b.ids));
-function outlinePress(e, hit) {
-  const v = hit.v, rec = v && layers.get(v);
-  let found = rec && !e.shiftKey && !e.altKey && e.button === 0 && active() ? outlineAt(rec.boxes, hit.u) : null;
-  // (only where the Text click's own hit test finds nothing to open: app.textHitAt, the
-  // click's object test with its margin and turn, and its line and block test)
-  if (found && app.textHitAt(v.page, hit.u, e.altKey)) found = null;
-  pick(found ? { v, page: v.page, box: found } : null);
-  return !!found;
-}
-function outlineAt(boxes, u) {
-  const pad = 2 / app.zoom, near = 3 / app.zoom;
-  for (const b of boxes) {
-    if (b.kind !== 'text') continue;
-    const inside = u.x >= b.x && u.x <= b.x + b.w && u.y >= b.y && u.y <= b.y + b.h;
-    const x0 = b.x - pad, x1 = b.x + b.w + pad, y0 = b.y - pad, y1 = b.y + b.h + pad;
-    const dx = Math.max(x0 - u.x, 0, u.x - x1), dy = Math.max(y0 - u.y, 0, u.y - y1);
-    const outside = Math.hypot(dx, dy), edge = Math.min(Math.abs(u.x - x0), Math.abs(u.x - x1), Math.abs(u.y - y0), Math.abs(u.y - y1));
-    if (!inside && (outside > 0 ? outside <= near : edge <= near)) return b;
-  }
-  return null;
-}
-async function removePicked() {
-  const { page, box } = picked;
-  pick(null);
-  await ctx.mutate(async () => {
-    if (!app.doc?.pages.includes(page)) return;
-    if (box.obj) {
-      if (!page.objects.some((o) => o.id === box.obj)) return;
-      ctx.history().push();
-      page.objects = page.objects.filter((o) => o.id !== box.obj);
-      return ctx.refresh(page);
-    }
-    // the same lines, still a whole run a click would open
-    const lines = (page._textModel?.lines || []).filter((l) => box.ids.includes(l.id));
-    const run = lines[0] && editableRun(page, lines[0], box.ids.length === 1 && alt);
-    if (lines.length !== box.ids.length || !run || String(run.map((l) => l.id)) !== String(box.ids)) return;
-    ctx.history().push();
-    try {
-      const { patches } = await ctx.busy('Removing text…', () => buildTextEdit(page, lines));
-      page.layers = [...page.layers, ...patches];
-      ctx.refresh(page);
-    } catch (err) {
-      ctx.history().revertLast();
-      throw err;
-    }
-  });
-}
-
 function toggle() {
   setOn(!on);
   try { localStorage.setItem(KEY, on ? '1' : '0'); } catch {}
@@ -216,10 +156,9 @@ registerFeature({
     app = c.app;
     c.on('view-visible', (page, v) => active() && update(v));
     c.on('view-hidden', (page, v) => drop(v));
-    c.on('tool', () => (pick(null), updateAll()));
-    c.on('tab-switch', () => (pick(null), updateAll()));
+    c.on('tool', updateAll);
+    c.on('tab-switch', updateAll);
     c.on('page-edited', (page) => {
-      if (picked?.page === page) pick(null);
       updatePage(page);
       app.refreshTextHover?.(); // (no hover left over what an edit took away)
     });
@@ -246,33 +185,10 @@ registerFeature({
       if (active()) for (const v of layers.keys()) update(v);
     }, true);
     window.addEventListener('blur', () => alt && ((alt = false), active() && updateAll()));
-    // a click on a block's outline selects the block (app.js textToolDown asks first)
-    app.textOutlinePress = outlinePress;
-    // (its keys act only while the page area has the keyboard: a dialog, a menu, the Find
-    // bar, a page field, the Organize grid or any other focused control suspends them, and
-    // any press that isn't on its outline, or focus moving elsewhere, lets it go)
-    const pageFocused = () => { const a = document.activeElement; return !a || a === document.body || a.id === 'viewport'; };
-    window.addEventListener('pointerdown', () => picked && pick(null), true); // (outlinePress picks again on an outline)
-    document.addEventListener('focusin', () => picked && !pageFocused() && pick(null));
-    window.addEventListener('keydown', (e) => {
-      if (!picked) return;
-      if (dialogOpen() || !pageFocused()) return pick(null);
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        removePicked();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        pick(null);
-      }
-    }, true);
     // tests
     window.__lsEditBoxes = {
       on: () => on,
       busy: () => running || want.size > 0,
-      picked: () => (picked ? { page: app.doc.pages.indexOf(picked.page), ...picked.box } : null),
       boxes: (i) => {
         const v = app.views.get(app.doc?.pages[i]), rec = v && layers.get(v);
         return rec && rec.el.isConnected ? rec.boxes.map((b) => ({ ...b })) : null;
@@ -281,6 +197,14 @@ registerFeature({
       held: () => layers.size + want.size,
       // each model line of page i: its id and box (page units); the box of some lines by id
       lines: (i) => (app.doc.pages[i]._textModel?.lines || []).map((l) => ({ id: l.id, consumed: isConsumed(app.doc.pages[i], l), ...linesBox([l]) })),
+      // what a Text click at (x, y) on page i opens (app.textHitAt, the click's own order):
+      // its box as the hover draws it (linesBox, objectBounds), or null
+      clickBox: (i, x, y, single = false) => {
+        const page = app.doc.pages[i], h = app.textHitAt(page, { x, y }, single);
+        return h ? (h.obj ? objectBounds(page.objects.find((o) => o.id === h.obj.id)) : linesBox(h.run)) : null;
+      },
+      // each model line in its own frame (turned text: x, top, w, bottom along its angle)
+      frames: (i) => (app.doc.pages[i]._textModel?.lines || []).map((l) => ({ id: l.id, x: l.x, top: l.top, w: l.w, bottom: l.bottom, angle: l.angle || 0, text: l.text })),
       // each untouched line's run (ids), as the click would open it
       runs: (i, single = false) => {
         const page = app.doc.pages[i];
