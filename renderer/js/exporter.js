@@ -183,7 +183,7 @@ async function flatTextLayer(out, st, pg, page) {
     const dx = len ? (ex - sx) / len : 1, dy = len ? (ey - sy) / len : 0, vx = (ux - sx) / size, vy = (uy - sy) / size;
     mine.push({ text: w.text, s: [sx, sy], e: [ex, ey], ux: [dx, dy], vy: [vx, vy], size, src: true });
     const top = (x, y) => [x + vx * size * 0.8, y + vy * size * 0.8];
-    words.push({ text: w.text, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
+    words.push({ text: w.text, inv: !!w.inv, quad: [[sx, sy], [ex, ey], top(ex, ey), top(sx, sy)].map((p) => p.map((v) => +v.toFixed(3))) });
   }
   const typed = [];
   for (const o of texts) {
@@ -320,6 +320,8 @@ async function wordsOf(page, boxes, gone, geom) {
       }
       if (vis[jj] === null) vis[jj] = true; // (carry when in doubt)
     }
+    // (a combining mark paints next to nothing of its own: it shows when its letter does)
+    for (let k = 0, n = -1; k < v.parts.length; k++) if (v.glyph[k] && ++n > 0 && /^\p{M}+$/u.test(uni[k] ?? '')) vis[n] = vis[n - 1];
     const { m, x, y, fs, th } = b.geo;
     const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
     let pen = 0, j = 0;
@@ -338,7 +340,7 @@ async function wordsOf(page, boxes, gone, geom) {
   // (an exact overprint, the same text from the same start to the same end, is one word)
   const words = [], seen = new Set();
   for (const w of glyphWords(glyphs)) {
-    const word = { text: w.text, s: w.first.s, e: w.last.e, up: w.first.up };
+    const word = { text: w.text, s: w.first.s, e: w.last.e, up: w.first.up, inv: w.inv };
     const key = `${word.text}|${word.s.map((v) => Math.round(v * 2)).join()}|${word.e.map((v) => Math.round(v * 2)).join()}`;
     if (!seen.has(key)) seen.add(key), words.push(word);
   }
@@ -3284,7 +3286,15 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   addContent(out, pg, draw);
 }
 
-export async function exportPdf(doc, opts = {}) {
+// Exports run one at a time (shareStreams is global; Find's in-memory page saves and a
+// real Save may overlap otherwise)
+let exportChain = Promise.resolve();
+export function exportPdf(doc, opts = {}) {
+  const run = exportChain.then(() => exportNow(doc, opts));
+  exportChain = run.catch(() => {});
+  return run;
+}
+async function exportNow(doc, opts) {
   shareStreams(true);
   // edit copies this export opens (to find the glyphs edits hide) are closed after it
   const had = new Set(doc.sources.filter((s) => s.pdf && hasEditDoc(s.pdf)).map((s) => s.pdf));

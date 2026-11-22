@@ -9,7 +9,7 @@ import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, wi
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm, ownWords } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -531,7 +531,9 @@ registerFeature({
         strip = !!(info && !info.unreadable && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip });
-      writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [] });
+      // (a normal Save keeps the page's own text beside the layer: its words, for the gaps)
+      const others = flat ? [] : (await ownWords(page)).filter((w) => !(strip && w.inv)).map((w) => w.quad);
+      writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [], others });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
   },

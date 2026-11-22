@@ -258,7 +258,8 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
       e0 = Math.min(e0, v[0]);
       e1 = Math.max(e1, v[0]);
     }
-    return e1 < e0 ? 0 : Math.min(1, (Math.min(e1, hi) - Math.max(e0, lo) + 1) / Math.max(1, hi - lo + 1));
+    const share = e1 < e0 ? 0 : Math.min(1, (Math.min(e1, hi) - Math.max(e0, lo) + 1) / Math.max(1, hi - lo + 1));
+    return { share, inside: (p) => inside(t(p)) };
   };
 
   // (every word's box, so cut down, by 64 px grid cell: a pixel is checked against its
@@ -277,8 +278,12 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
     // (the word's real ink: what differs from the paper expected there, striped or plain)
     const ex = paperInk(area, r, isText).expected || null;
     const M = scanInk(area, r, null, undefined, ex);
-    if (span(w, quads[n] || [w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h], scanInk(area, px(w), null, undefined, ex)) < 0.5) return false;
-    return inkGone(area, M, GONE_OCR, null, { expected: ex });
+    const sp = span(w, quads[n] || [w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h], scanInk(area, px(w), null, undefined, ex));
+    if (sp.share < 0.5) return false;
+    // (its ink share inside the word's own turned box: on tilted text the upright box
+    // around it holds ink of its neighbours; post/kept-layer)
+    const own = M.box ? M : M.filter(sp.inside);
+    return inkGone(area, own.length >= 0.3 * M.length ? own : M, GONE_OCR, null, { expected: ex });
   });
 }
 
@@ -504,45 +509,39 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
   // page, page units otherwise
   let own, at, kept = [];
   if (flat) {
-    // (pieces that butt end to start on one baseline also count as the word they spell
-    // together: the carried text can split a word at a combining accent; c-ocr 24ee6f5)
-    // (each own word names the pieces it is made of: a match uses them all up; c-ocr ed17fd8)
-    // (assembled first: a piece of a joined word never pairs on its own, so a shifted
-    // fragment can't claim a separately printed word; post/kept-layer)
-    const st = sourceText || [], joined = [];
-    for (let i = 0; i < st.length; i++) {
-      let q = st[i].quad, text = st[i].text, j = i;
-      while (j + 1 < st.length && Math.hypot(st[j + 1].quad[0][0] - st[j].quad[1][0], st[j + 1].quad[0][1] - st[j].quad[1][1]) < 0.5) (text += st[++j].text), (q = [q[0], st[j].quad[1], st[j].quad[2], q[3]]);
-      joined.push({ text, quad: q, parts: Array.from({ length: j - i + 1 }, (_, n) => i + n) });
-      i = j;
-    }
-    own = joined.map((w) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: w.parts }));
+    // (the exporter's carried words: already whole, by glyphWords, the one word rule)
+    const st = sourceText || [];
+    own = st.map((w, i) => ({ key: norm(w.text), c: [(w.quad[0][0] + w.quad[2][0]) / 2, (w.quad[0][1] + w.quad[2][1]) / 2], parts: [i], inv: w.inv }));
     at = (x, y) => toPdf(x, y);
     if (!R.replaces) {
       // the kept layer: its invisible words (by render mode) the exporter didn't carry
       const carried = (w) => {
         const [x, y] = toPdf(...w.c), k = norm(w.text);
-        return [...st, ...joined].some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
+        return st.some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
       };
       const inv = (await ownWords(page)).filter((w) => w.inv && !carried(w));
       kept = inv.map((w) => {
         const b = boxOf(w.quad);
         return { text: w.text, ...b, quad: [w.quad[3], w.quad[2], w.quad[1], w.quad[0]].flat(), words: [{ text: w.text, ...b }] }; // (quad: top-left, top-right, bottom-right, bottom-left)
       });
-      inv.forEach((w, n) => own.push({ key: norm(w.text), c: toPdf(...w.c), parts: ['k' + n] }));
+      inv.forEach((w, n) => own.push({ key: norm(w.text), c: toPdf(...w.c), parts: ['k' + n], inv: true }));
     }
   } else {
-    own = (await ownWords(page)).map((w, n) => ({ key: norm(w.text), c: w.c, parts: [n] }));
+    own = (await ownWords(page)).map((w, n) => ({ key: norm(w.text), c: w.c, parts: [n], inv: w.inv }));
     at = (x, y) => [x, y];
   }
-  // matched one to one, closest first (c-ocr's pairing)
+  // matched one to one, closest first (c-ocr's pairing): a kept invisible word within
+  // two text heights (an old layer can be out of register); a painted word only when its
+  // centre lies in the recognized word's box (the word read again from the print), so a
+  // scanned word beside a printed one of the same letters stays
   const pairs = [];
   for (const l of lines) for (const w of l.words) {
     const [cx, cy] = at(w.x + w.w / 2, w.y + w.h / 2), [tx, ty] = at(w.x + w.w / 2, w.y + w.h / 2 + w.h);
     const reach = 2 * Math.hypot(tx - cx, ty - cy), k = norm(w.text);
+    const box = [at(w.x, w.y), at(w.x + w.w, w.y), at(w.x + w.w, w.y + w.h), at(w.x, w.y + w.h)];
     if (k) for (const o of own) {
       const d = Math.hypot(o.c[0] - cx, o.c[1] - cy);
-      if (o.key === k && d <= reach) pairs.push({ w, o, d });
+      if (o.key === k && (o.inv ? d <= reach : inQuad(box, o.c[0], o.c[1]))) pairs.push({ w, o, d });
     }
   }
   pairs.sort((a, b) => a.d - b.d);
