@@ -13,6 +13,13 @@
 //    follow the same order: under the point, then the boxes, then margins);
 // 6. on a scan only a single click recognized (no boxes), every point opens what the
 //    release's hit test opens, at 50%, 100%, 300% and 600%.
+// Review round 6 (7 and 8 fail on 259fa33):
+// 7. with the pointer at rest, the hover is what a click there opens after a jump away and
+//    back, and after the page is rotated;
+// 8. on a scan a single click recognized, a typed box's margin comes before a scan line,
+//    as released (lines without a box never win the first step);
+// 9. a typed box left selected: choosing Text drops the selection, so its handle doesn't
+//    take the Text tool's click.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -152,5 +159,90 @@ export default async ({ launch }) => {
     const e3 = s.errors();
     await s.close();
     assert(!e3.length, 'console errors: ' + e3.join('\n'));
+  }
+  // the hover at rest (its box, page units) and what a click at the resting point opens
+  const restHover = (t, p) => t.eval((p) => {
+    const a = window.__ls, v = a.views.get(a.doc.pages[p]), h = document.querySelector('.text-hover'), c = a.pointerClient;
+    const u = v.toUnits(c.x, c.y), want = window.__lsEditBoxes.clickBox(p, u.x, u.y);
+    if (!h || h.hidden || !h.isConnected) return { hover: null, want };
+    const r = h.getBoundingClientRect(), q1 = v.toUnits(r.left, r.top), q2 = v.toUnits(r.right, r.bottom), pad = 2 / a.zoom;
+    const x = Math.min(q1.x, q2.x), y = Math.min(q1.y, q2.y);
+    return { hover: { x: x + pad, y: y + pad, w: Math.abs(q2.x - q1.x) - 2 * pad, h: Math.abs(q2.y - q1.y) - 2 * pad }, want };
+  }, p);
+  const agree = (r) => (!r.hover && !r.want) || (r.hover && r.want && ['x', 'y', 'w', 'h'].every((k) => Math.abs(r.hover[k] - r.want[k]) < 1));
+  if (on(7)) {
+    const file = await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 });
+    const s7 = await launch(file);
+    await s7.tool('text');
+    const b = (await showPage(s7, 0)).filter((x) => x.ids).sort((p, q) => q.h - p.h)[0];
+    await s7.move(0, b.x + 40, b.y + 30);
+    await s7.win.waitForTimeout(400);
+    let r = await restHover(s7, 0);
+    assert(r.hover && agree(r), 'setup: the hover at rest: ' + JSON.stringify(r));
+    await s7.eval(() => window.__ls.run('page.goto', 12));
+    await s7.idle(400);
+    await s7.eval(() => window.__ls.run('page.goto', 1));
+    await s7.idle(600);
+    await boxesOf(s7, 0);
+    await s7.win.waitForTimeout(300);
+    r = await restHover(s7, 0);
+    assert(r.hover && agree(r), 'a jump away and back, pointer at rest: the hover is back, what a click opens: ' + JSON.stringify(r));
+    await s7.eval(() => window.__ls.run('rotatePage'));
+    await s7.idle(600);
+    await s7.win.waitForTimeout(300);
+    r = await restHover(s7, 0);
+    assert(agree(r), 'the page rotated, pointer at rest: the hover is what a click there opens: ' + JSON.stringify(r));
+    const e7 = s7.errors();
+    await s7.close();
+    assert(!e7.length, 'console errors: ' + e7.join('\n'));
+  }
+  if (on(8)) {
+    const file = await makeBig(TMP + 'big40.pdf', 40), P = 2;
+    const s8 = await launch(file);
+    await s8.tool('text');
+    await s8.eval((p) => window.__ls.scrollToPage(window.__ls.doc.pages[p], false), P);
+    await s8.idle(400);
+    await s8.click(P, 171.36, 79.2);
+    await s8.key('Escape');
+    const h = (await s8.eval((p) => window.__lsEditBoxes.lines(p), P)).sort((a, b) => a.y - b.y)[0]; // the heading (no box)
+    await s8.click(P, 30, 700);
+    await s8.type('TYPED');
+    await s8.key('Escape');
+    let o = await s8.eval((p) => { const o = window.__ls.doc.pages[p].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
+    // moved so its right edge sits just left of the heading's start, centred on it
+    await s8.tool('move');
+    const dx = h.x + 0.16 - (o.x + o.w), dy = h.y + h.h / 2 - (o.y + o.h / 2), c0 = [o.x + o.w / 2, o.y + o.h / 2];
+    await s8.drag(P, [c0, [c0[0] + dx / 2, c0[1] + dy / 2], [c0[0] + dx, c0[1] + dy]]);
+    await s8.key('Escape'); // (deselected: no handles in the way)
+    assert(!(await s8.eval(() => window.__ls.selObj)), 'setup: deselected');
+    await s8.tool('text');
+    await s8.eval(() => window.__ls.setZoom(6));
+    await s8.idle(300);
+    o = await s8.eval(([p, id]) => { const o = window.__ls.doc.pages[p].objects.find((x) => x.id === id); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, [P, o.id]);
+    const x = o.x + o.w + 0.32, y = o.y + o.h / 2;
+    assert(x > h.x && x < h.x + 2 && y > h.y && y < h.y + h.h, 'setup: the point is on the heading and within the typed box’s margin: ' + JSON.stringify({ x, y, o, h }));
+    const r = await clickOpens(s8, P, x, y);
+    assert(r.kind === 'object' && r.id === o.id, 'a scan line with no box comes after a typed box’s margin, as released: ' + JSON.stringify(r).slice(0, 160));
+    const e8 = s8.errors();
+    await s8.close();
+    assert(!e8.length, 'console errors: ' + e8.join('\n'));
+  }
+  if (on(9)) {
+    const s9 = await launch('test/fixtures/clean_mixed.pdf');
+    await s9.tool('text');
+    await showPage(s9, 1);
+    await s9.click(1, 100, 560);
+    await s9.type('NOTE');
+    await s9.key('Escape');
+    const o = await s9.eval(() => { const o = window.__ls.doc.pages[1].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; });
+    await s9.tool('move');
+    await s9.click(1, o.x + o.w / 2, o.y + o.h / 2);
+    assert(await s9.eval(() => !!window.__ls.selObj), 'setup: the note is selected');
+    await s9.tool('text');
+    const r = await clickOpens(s9, 1, o.x - 1.5, o.y - 1.6); // (where its top-left handle was)
+    assert(r.kind === 'object' && r.id === o.id, 'Text after a selection: the handle no longer takes the click, the note opens: ' + JSON.stringify(r));
+    const e9 = s9.errors();
+    await s9.close();
+    assert(!e9.length, 'console errors: ' + e9.join('\n'));
   }
 };

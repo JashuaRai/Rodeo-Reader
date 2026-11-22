@@ -1004,10 +1004,14 @@ function paintedShare(l, b) {
 // maxPad: the click's margin around a boxed line, at most this many page units (the Text
 // tool passes 3 CSS px at the current zoom, so the margin never grows past 3 px zoomed in).
 // Lines without a box (a single click's recognition) keep the release's margin.
-export function hitLine(page, model, px, py, maxPad = Infinity) {
+// boxedOnly: lines Show Editable Boxes draws (hitBlock's first step), at their own box when
+// maxPad is 0.
+export function hitLine(page, model, px, py, maxPad = Infinity, boxedOnly = false) {
   let best = null, bestD = Infinity;
   for (const ln of model.lines) {
-    const pad = boxed(page, [ln]) ? Math.min(ln.size * 0.15, maxPad) : ln.size * 0.15;
+    const isBoxed = boxed(page, [ln]);
+    if (boxedOnly && !isBoxed) continue;
+    const pad = isBoxed ? Math.min(ln.size * 0.15, maxPad) : ln.size * 0.15;
     const { x: ux, y: uy } = deskew(px, py, ln.angle);
     if (ux < ln.x - pad || ux > ln.x + ln.w + pad || uy < ln.top - pad || uy > ln.bottom + pad) continue;
     const d = Math.abs(uy - (ln.top + ln.bottom) / 2);
@@ -1020,14 +1024,15 @@ export function hitLine(page, model, px, py, maxPad = Infinity) {
 }
 
 // What a Text-tool click at (px, py) opens among the page's lines, in this order (the
-// hover asks the same): an editable line actually under the point; else the upright boxes
+// hover asks the same): an editable boxed line whose own box holds the point; else the upright boxes
 // that contain the point as painted (boxPad around them, the border included: Show
 // Editable Boxes draws these, editboxes.js), the nearest editable line among them, so a
 // point inside a box never starts a new text box, whatever else lies under it; only then,
-// for a point inside no box, hitLine with its outside margin (maxPad), which may find a
-// line that won't open (a click there starts a new text box). Turned blocks (not a
-// multiple of 90 degrees: their box is turned) and lines a click recognized on a page
-// without Recognize Text (they get no box) open only on their lines. (w4-h)
+// for a point inside no box and no text object's margin (nearObject), hitLine with its
+// outside margin (maxPad), which may find a line that won't open (a click there starts a
+// new text box). Turned blocks (not a multiple of 90 degrees: their box is turned) open
+// only on their lines; lines a click recognized on a page without Recognize Text (no box)
+// come only in that last step, with the release's margin, as the release ordered them. (w4-h)
 // A run Show Editable Boxes draws: not lines a single click recognized on a page without
 // Recognize Text's results (those keep the release's behaviour and get no box)
 export const boxed = (page, run) => !!page.ocr || run[0].source !== 'ocr';
@@ -1051,7 +1056,9 @@ export const reskewPoint = reskew;
 // nearObject: whether a text object's outside margin covers the point (the Text tool's
 // hitObject); it comes before a line's outside margin, after the boxes.
 export function hitBlock(page, model, px, py, single = false, maxPad = Infinity, boxPad = 0, nearObject = null) {
-  const under = hitLine(page, model, px, py, 0);
+  // (first: a boxed line whose own box holds the point; lines without a box, a single
+  // click's recognition, come only at the end, after a text object's margin, as released)
+  const under = hitLine(page, model, px, py, 0, true);
   if (under && editableRun(page, under, single)) return under;
   const inside = [];
   const seen = new Set();

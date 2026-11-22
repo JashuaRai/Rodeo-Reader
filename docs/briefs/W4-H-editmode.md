@@ -50,6 +50,10 @@ without hovering (Acrobat's edit mode).
   unboxed lines keep the release's margin). Boxes and a resting pointer's hover follow every
   model install (`modelListeners` in textmodel.js), and the hover never uses a model whose
   recognized lines no longer match `page.ocr` (`freshModel`).
+  The hover under a resting pointer is recomputed from its last client point after a scroll
+  or jump settles, a layout change (`relayout`), an edit and a model install. Lines without
+  a box never win the first step: they come last, after a text object's margin, as
+  released. Choosing Text drops an object selection (its handles would take the click).
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is
