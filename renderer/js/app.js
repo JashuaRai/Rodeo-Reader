@@ -3313,9 +3313,12 @@ function outsideControl(el = document.activeElement) {
   if (!el || el === document.body || el === viewport || el === typeAhead?.ta || el.closest('.text-editor, .text-box')) return false;
   return el.matches('input, textarea, select, button, [contenteditable="true"]') || !!el.closest('.modal-bg');
 }
+// (a dialog: a click with keys waits for it and opens afterwards, as released; the dialog
+// owns the keyboard meanwhile)
 document.addEventListener('focusin', (e) => {
   if (!outsideControl(e.target)) return;
-  for (const r of pendingText) if (!r.ops.length) r.cancelled = true; else r.escaped = true;
+  const dialog = !!e.target.closest('.modal-bg');
+  for (const r of pendingText) if (!r.ops.length) r.cancelled = true; else if (!dialog) r.escaped = true;
   wake();
 });
 function startTypeAhead(buf = []) {
