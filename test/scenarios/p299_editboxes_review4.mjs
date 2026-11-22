@@ -52,6 +52,12 @@
 //     the boxes are those a fresh paint gives, the next move makes a hover and the next
 //     press works.
 // 19. a press in the gutter dragged onto text, held: no hover while a button is down.
+// Review round 12 (20 fails on 88c5159):
+// 20. a Text click still loading, then the focus moves to a control outside the page (the
+//     toolbar page field by Option+Cmd+G and by a click, the status page field, Find): what
+//     is typed goes to that control, nothing into the document, the control acts (the jump,
+//     the search); a click that had keys commits them without taking the focus.
+// 21. a lost pointer capture cancels a text box being drawn out, and an image resize.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -821,5 +827,121 @@ export default async ({ launch }) => {
     const e19 = w.errors();
     await w.close();
     assert(!e19.length, 'console errors: ' + e19.join('\n'));
+  }
+  if (on(20)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    const b = (await showPage(w, 0)).filter((x) => x.ids?.length > 1).sort((p, q) => q.h - p.h)[0];
+    const page0 = () => w.eval(() => { const p = window.__ls.doc.pages[0]; return JSON.stringify({ o: p.objects.map((o) => o.id), l: p.layers.length }); });
+    const fieldClick = (id) => w.eval((id) => { const r = document.getElementById(id).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, id);
+    const problems = [];
+    // the click waits ~1.5 s ("Reading text…", the tests' slow load)
+    const pendingClick = async (keys = '') => {
+      await w.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[0], false));
+      await w.idle(200);
+      await w.eval(() => (window.__ls.textDelay = 1500));
+      const c = await w.pt(0, b.x + 30, b.y + 6);
+      await w.win.mouse.click(c.x, c.y);
+      if (keys) await w.win.keyboard.type(keys);
+      await w.win.waitForTimeout(150);
+    };
+    const settle = async () => { await w.eval(() => (window.__ls.textDelay = 0)); await w.win.waitForTimeout(1800); await w.idle(300); };
+    const ways = {
+      'toolbar field, Option+Cmd+G': async () => { await w.eval(() => window.__ls.run('page.goto')); },
+      'toolbar field, a click': async () => { const c = await fieldClick('tb-page-box'); await w.win.mouse.click(c.x, c.y); },
+      'status field, a click': async () => { const c = await fieldClick('page-box'); await w.win.mouse.click(c.x, c.y); },
+    };
+    for (const [how, focus] of Object.entries(ways)) {
+      const before = await page0();
+      await pendingClick();
+      await focus();
+      await w.win.waitForTimeout(1700); // (the click's text would be ready by now)
+      await w.win.keyboard.type('2');
+      await w.win.keyboard.press('Enter');
+      await settle();
+      const st = await w.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, ed: !!window.__ls.editor.active }));
+      if (st.cur !== 2 || st.ed || (await page0()) !== before) problems.push(`${how}: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
+    }
+    // Find (Cmd+F, a query, Enter)
+    {
+      const before = await page0();
+      await pendingClick();
+      await w.eval(() => window.__ls.run('search.find'));
+      await w.win.waitForTimeout(1700);
+      await w.win.keyboard.type('Customer');
+      await w.win.keyboard.press('Enter');
+      await settle();
+      const st = await w.eval(() => ({ ed: !!window.__ls.editor.active, q: document.activeElement?.value || '' }));
+      if (st.ed || !/Customer/.test(st.q) || (await page0()) !== before) problems.push(`Find: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
+      await w.eval(() => window.__ls.run('search.close'));
+    }
+    // the Combine Files and Header & Footer dialogs: opened while the click waits, closed by
+    // Escape: no editor, nothing in the document
+    for (const cmd of ['combine.open', 'hf.dialog']) {
+      const before = await page0();
+      await pendingClick();
+      await w.eval((cmd) => { window.__ls.run(cmd); }, cmd);
+      await w.win.waitForSelector('.modal-bg', { timeout: 5000 });
+      await w.win.waitForTimeout(1700);
+      await w.win.keyboard.press('Escape');
+      await settle();
+      const st = await w.eval(() => ({ ed: !!window.__ls.editor.active, modal: !!document.querySelector('.modal-bg') }));
+      if (st.ed || st.modal || (await page0()) !== before) problems.push(`${cmd}: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
+    }
+    // a click that already has keys: they are committed, the field keeps the focus and jumps
+    {
+      await pendingClick('XY');
+      await w.eval(() => window.__ls.run('page.goto'));
+      await w.win.waitForTimeout(1700);
+      const focus = await w.eval(() => document.activeElement?.id);
+      await w.win.keyboard.type('2');
+      await w.win.keyboard.press('Enter');
+      await settle();
+      const st = await w.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, ed: !!window.__ls.editor.active, typed: window.__ls.doc.pages[0].objects.some((o) => o.kind === 'text' && JSON.stringify(o.lines).includes('XY')), two: window.__ls.doc.pages[0].objects.some((o) => o.kind === 'text' && /XY2|2XY/.test(o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' '))) }));
+      if (focus !== 'tb-page-box' || st.cur !== 2 || st.ed || !st.typed || st.two) problems.push(`a click with keys: ${JSON.stringify({ focus, ...st })}`);
+    }
+    assert(!problems.length, 'keys typed into a control while a Text click waits: ' + problems.join('; '));
+    const e20 = w.errors();
+    await w.close();
+    assert(!e20.length, 'console errors: ' + e20.join('\n'));
+  }
+  if (on(21)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    await showPage(w, 0);
+    const page0 = () => w.eval(() => { const p = window.__ls.doc.pages[0]; return JSON.stringify({ o: p.objects.map((o) => [o.id, o.w, o.h]), l: p.layers.length }); });
+    const lose = () => w.eval(() => window.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: window.__ls.drag?.pointerId ?? 1, bubbles: true })));
+    // a text box being drawn out
+    const before = await page0();
+    const a = await w.pt(0, 300, 500);
+    await w.win.mouse.move(a.x, a.y);
+    await w.win.mouse.down();
+    for (let k = 1; k <= 4; k++) await w.win.mouse.move(a.x + 15 * k, a.y + 6 * k);
+    await w.win.waitForFunction(() => !!document.querySelector('.text-drag-box'), null, { timeout: 5000 });
+    await lose();
+    await w.win.waitForTimeout(150);
+    const frame = await w.eval(() => !!document.querySelector('.text-drag-box'));
+    await w.win.mouse.up();
+    await w.idle(300);
+    const ed = await w.eval(() => !!window.__ls.editor.active);
+    assert(!frame && !ed && (await page0()) === before, 'a lost capture cancels the drawn-out text box: ' + JSON.stringify({ frame, ed }));
+    // an image resize
+    await w.eval(async () => { const a = window.__ls, cv = document.createElement('canvas'); cv.width = 80; cv.height = 32; cv.getContext('2d').fillRect(0, 0, 80, 32); await a.features.addImageObject(cv, 40, 16, { page: a.doc.pages[0], x: 420, y: 760 }); });
+    await w.idle(200);
+    const b0 = await page0();
+    const se = await w.eval(() => { const e = document.querySelector('.handles [data-h="se"]'); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await w.win.mouse.move(se.x, se.y);
+    await w.win.mouse.down();
+    for (let k = 1; k <= 4; k++) await w.win.mouse.move(se.x + 15 * k, se.y + 8 * k);
+    await w.win.waitForTimeout(150);
+    await lose();
+    await w.win.waitForTimeout(150);
+    const dragging = await w.eval(() => !!window.__ls.drag);
+    await w.win.mouse.up();
+    await w.idle(300);
+    assert(!dragging && (await page0()) === b0, 'a lost capture cancels the image resize: ' + JSON.stringify({ dragging, changed: (await page0()) !== b0 }));
+    const e21 = w.errors();
+    await w.close();
+    assert(!e21.length, 'console errors: ' + e21.join('\n'));
   }
 };

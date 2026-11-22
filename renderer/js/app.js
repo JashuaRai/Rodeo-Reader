@@ -2860,19 +2860,23 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     for (;;) {
       await req.prev?.done;
       await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
-      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : fn()), owner);
+      // (a control outside the page holding the keyboard when the editor opens keeps it:
+      // the editor commits at once and gives the focus back, w4-h)
+      let ctl = null;
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : ((ctl = outsideControl() ? document.activeElement : null), fn())), owner);
       if (r === 'wait') continue;
       if (!editor.isOpen || !live() || r === 'none') return r;
       // a newer click is waiting (or the Text tool was left): this one has its
       // keys, it commits now and the focus goes back to the latest click's keys
       const latest = [...pendingText].at(-1) === req;
-      if (!latest || app.tool !== 'text' || req.escaped) {
+      if (!latest || app.tool !== 'text' || req.escaped || ctl) {
         req.madeId = editor.active.obj.id;
         req.madeFresh = editor.active.fresh || !!editor.active.amendFresh;
         lastMadeFresh = req.madeFresh ? req.madeId : null;
         commitText();
         req.stateAfter = app.history.stateId;
-        if (!latest) typeAhead?.ta.focus({ preventScroll: true });
+        if (ctl?.isConnected) ctl.focus({ preventScroll: true });
+        else if (!latest) typeAhead?.ta.focus({ preventScroll: true });
       } else if (!inView(page)) toast(`Text added on page ${app.doc.pages.indexOf(page) + 1}.`);
       return r;
     }
@@ -3011,6 +3015,7 @@ function trackPress(e, hit, cancelled = () => {}) {
     stop();
   };
   const onKey = (ev) => ev.key === 'Escape' && !done && (ev.preventDefault(), ev.stopImmediatePropagation(), cancel());
+  const lost = (ev) => ev.pointerId === id && cancel(); // (as a pointer cancel)
   const stop = () => {
     if (done) return;
     done = true;
@@ -3021,12 +3026,14 @@ function trackPress(e, hit, cancelled = () => {}) {
     window.removeEventListener('pointerup', end, true);
     window.removeEventListener('pointercancel', end, true);
     window.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('lostpointercapture', lost, true);
     resolve();
   };
   window.addEventListener('pointermove', move, true);
   window.addEventListener('pointerup', end, true);
   window.addEventListener('pointercancel', end, true);
   window.addEventListener('keydown', onKey, true);
+  window.addEventListener('lostpointercapture', lost, true);
   // (a press whose button is no longer down when we look is over)
   if (!(e.buttons & 1)) stop();
   return {
@@ -3297,6 +3304,20 @@ function editView(page) {
 // list of edits (it stays empty itself) and they're replayed on the text once
 // the editor opens, so they act on the existing text just like after loading.
 let typeAhead = null;
+// A control outside the page holding the keyboard: a page field, the Find bar, a sidebar
+// input, a dialog's field or button, a toolbar button. The Text tool's waiting clicks and
+// their type-ahead belong to the page: when such a control takes the focus, as when another
+// command starts, a waiting click with no keys is cancelled and one with keys commits as
+// soon as it opens, without taking the focus (the dialogs' rule; Escape's too). (w4-h)
+function outsideControl(el = document.activeElement) {
+  if (!el || el === document.body || el === viewport || el === typeAhead?.ta || el.closest('.text-editor, .text-box')) return false;
+  return el.matches('input, textarea, select, button, [contenteditable="true"]') || !!el.closest('.modal-bg');
+}
+document.addEventListener('focusin', (e) => {
+  if (!outsideControl(e.target)) return;
+  for (const r of pendingText) if (!r.ops.length) r.cancelled = true; else r.escaped = true;
+  wake();
+});
 function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
@@ -4546,7 +4567,7 @@ function cancelDrag(restore = false, d = app.drag) {
 viewport.addEventListener('scroll', () => waitingDrag && cancelDrag());
 const dragPointer = (e) => e.pointerId === (app.drag?.pointerId ?? waitingDrag?.pointerId);
 window.addEventListener('pointercancel', (e) => dragPointer(e) && cancelDrag(true));
-viewport.addEventListener('lostpointercapture', (e) => dragPointer(e) && cancelDrag(true)); // pointerup clears app.drag first
+window.addEventListener('lostpointercapture', (e) => dragPointer(e) && cancelDrag(true), true); // (wherever the capture was; pointerup clears app.drag first)
 // external opens (open-path IPC, dropped files) wait for no drag and no dialog, then run in order
 let externalChain = Promise.resolve();
 const isFree = () => !app.drag && !waitingDrag && !dialogOpen();
