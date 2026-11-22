@@ -1,7 +1,7 @@
 // Review round 2 of W4-H, one check per finding (each fails on b63f2cc):
 // - Redo after the page's text model was read again keeps the replaced, emptied or erased
 //   text taken (line ids are stable), also after Save and reopen;
-// - lines a Text click recognized on a scan come back with the page (no second OCR);
+// - a scan page gets boxes after Recognize Text, none for a single click's recognition;
 // - a click 4.5 px outside a box opens nothing at 50%, 100%, 300% and 600% (margins are
 //   at most 3 screen px);
 // - turned text: blank space inside its turned box opens nothing, its edited box opens
@@ -79,25 +79,20 @@ export default async ({ launch }) => {
   }
 
   if (on(2)) {
-  // --- 2. lines a click recognized on a scan page come back with the page ---
+  // --- 2. (withdrawn in review round 4: a click's recognition is no longer kept beyond the
+  // page's model) a scan page: no boxes until Recognize Text; then its paragraphs ---
   const sfile = await makeBig(TMP + 'big40.pdf', 40);
   t = await launch(sfile);
   await t.tool('text');
   await showPage(t, 2);
   await t.click(2, 171.36, 79.2);
   await t.key('Escape');
-  const n0 = (await boxesOf(t, 2)).filter((b) => b.ids).length;
-  assert(n0 > 10, 'setup: the click recognized the scan: ' + n0);
-  // (no second recognition allowed from here)
-  await t.app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('ocr'); ipcMain.handle('ocr', () => { throw new Error('recognized twice'); }); });
-  await t.eval(() => (window.__m0 = window.__ls.doc.pages[2]._textModel));
-  await t.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[39], false));
+  assert(!(await boxesOf(t, 2)).some((b) => b.ids), 'recognized by a single click: no boxes');
+  await t.eval(async () => (await window.__lsOcr.start([window.__ls.doc.pages[2]])).promise);
   await t.idle(500);
-  await t.eval(() => { const p = window.__ls.doc.pages[2]; if (p._textModel === window.__m0) p._textModel = null; });
-  const back = await showPage(t, 2);
-  assert(await t.eval(() => window.__ls.doc.pages[2]._textModel !== window.__m0), 'setup: the model was read again');
-  assert(back.filter((b) => b.ids).length === n0, `back on the page: its ${n0} recognized boxes again, got ${back.filter((b) => b.ids).length}`);
-  errs = t.errors().filter((e) => !/recognized twice/.test(e));
+  const n0 = (await boxesOf(t, 2)).filter((b) => b.ids).length;
+  assert(n0 > 10, 'after Recognize Text: its boxes: ' + n0);
+  errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
   }

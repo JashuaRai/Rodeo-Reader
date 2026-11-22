@@ -42,8 +42,10 @@ without hovering (Acrobat's edit mode).
   opening it, selecting all, deleting and committing.)
 - Line ids name the line's place and text, so a model read again gives the same ids and
   the edits' record of which lines they took (srcLines) still holds after Undo and Redo.
-  Lines a Text click recognized are kept on the page (`page._clickOcr`) with the layers
-  they were read from, and reused only while all of those layers are still on the page.
+  On scans, boxes come only from Recognize Text (`page.ocr`); lines a single click
+  recognized open as in the release but get no box (review round 4 took out the kept
+  click recognition of rounds 2 and 3). The click's order, hover alike: an editable line
+  under the point, then the boxes containing it, then the outside margin.
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is

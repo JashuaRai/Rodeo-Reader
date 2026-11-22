@@ -3,7 +3,7 @@
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
 import { registerFeature } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, ocrSource } from '../textmodel.js';
+import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, boxed } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -20,13 +20,13 @@ const active = () => on && app.tool === 'text' && !!app.doc;
 // the pixel edits erasedPart looks at (textmodel.js coreEdited / wordErased): without
 // any, no line can be refused, so the model is read without its ink pass
 const pixelEdited = (page) => page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
-// the page has (or may get) model lines: PDF pages, image pages with Recognize Text's
-// results, and any page whose model already holds lines (a Text click recognized them)
-const hasText = (page) => page.source.type === 'pdf' || !!ocrSource(page) || !!page._textModel?.lines.length;
+// the page has (or may get) model lines that get boxes: PDF pages, and image pages with
+// Recognize Text's results (lines a single click recognized get no box: release behaviour)
+const hasText = (page) => page.source.type === 'pdf' || !!page.ocr;
 // the model as the click would see it now, without waiting (null: not read yet)
 function readyModel(page) {
   const m = page._textModel;
-  if (!m || (m.ocrOf || null) !== (ocrSource(page) || null)) return null; // (recognized lines from what applies now)
+  if (!m || (page.ocr && m.ocrOf !== page.ocr) || (!page.ocr && m.ocrOf)) return null;
   return !pixelEdited(page) || m.lines.every((l) => l._ink) ? m : null;
 }
 
@@ -42,6 +42,7 @@ function boxesOf(page, model) {
       const run = editableRun(page, ln, alt);
       if (!run) continue;
       for (const l of run) seen.add(l);
+      if (!boxed(page, run)) continue; // (recognized by a single click: no box, as released)
       // (turned text, not a multiple of 90 degrees: its own turned rectangle, as the click
       // only opens it on its lines; turn: { x, y, w, h, deg } placed from its top-left corner)
       const f = !upright(run) && runFrame(run), o = f && reskewPoint(f.x, f.top, f.angle);

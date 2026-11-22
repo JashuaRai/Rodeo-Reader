@@ -2,11 +2,7 @@
 // 1. a click just inside a box's painted border opens that block, at 50%, 100% and 300%;
 // 2. blank space shared by two upright boxes (no line under it) shows a hover and opens
 //    the nearest line's block, never a new text box;
-// 3. a Text click's recognition stands only while the page keeps the layers it read: a
-//    heading moved away, recognized, then brought back by Undo opens again; recognize,
-//    move, Undo; recognize, erase, Undo, Redo.
 import { assert, boxesOf, showPage, clickOpens, makeOverlap } from './lib_editboxes.mjs';
-import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 
 export default async ({ launch }) => {
@@ -53,62 +49,6 @@ export default async ({ launch }) => {
     await t.close();
     assert(!errs.length, 'console errors: ' + errs.join('\n'));
   }
-  if (on(3)) {
-    const file = await makeBig(TMP + 'big40.pdf', 40); // (page 3 is a scan; its heading is at (171, 79))
-    const P = 2, head = [171, 83];
-    const fresh = async () => {
-      t = await launch(file);
-      await t.eval((i) => window.__ls.scrollToPage(window.__ls.doc.pages[i], false), P);
-      await t.idle(400);
-    };
-    const opensHeading = async (what) => {
-      await t.tool('text');
-      const r = await clickOpens(t, P, ...head);
-      assert(r.kind === 'run', `${what}: a click on the heading opens it: ${JSON.stringify(r).slice(0, 160)}`);
-    };
-    const moveHeading = async () => {
-      await t.tool('lasso');
-      await t.lassoRect(P, 63, 69, 275, 32);
-      await t.drag(P, [[171, 83], [171, 400], [171, 745]]);
-      await t.idle(300);
-    };
-    // a. moved away, recognized, Undo: the heading opens
-    await fresh();
-    await moveHeading();
-    await t.tool('text');
-    await t.click(P, 120, 180);
-    await t.key('Escape');
-    await t.eval(() => window.__ls.run('undo'));
-    await t.idle(400);
-    await opensHeading('moved away, recognized, Undo');
-    await t.close();
-    // b. recognized, moved away, Undo
-    await fresh();
-    await t.tool('text');
-    await t.click(P, 120, 180);
-    await t.key('Escape');
-    await moveHeading();
-    await t.eval(() => window.__ls.run('undo'));
-    await t.idle(400);
-    await opensHeading('recognized, moved, Undo');
-    await t.close();
-    // c. recognized, erased, Undo, Redo
-    await fresh();
-    await t.tool('text');
-    await t.click(P, 120, 180);
-    await t.key('Escape');
-    await t.tool('heal');
-    await t.drag(P, [[110, 83], [130, 83]]);
-    await t.eval(() => window.__ls.run('undo'));
-    await t.idle(400);
-    await opensHeading('recognized, erased, Undo');
-    await t.eval(() => window.__ls.run('redo'));
-    await t.idle(400);
-    await t.tool('text');
-    const r = await clickOpens(t, P, 115, 83);
-    assert(r.kind !== 'run', 'recognized, erased, Undo, Redo: the erased heading does not open: ' + JSON.stringify(r).slice(0, 160));
-    errs = t.errors();
-    await t.close();
-    assert(!errs.length, 'console errors: ' + errs.join('\n'));
-  }
+  // (3. a click's recognition across Undo and Redo: withdrawn in review round 4 with the
+  // kept recognition itself; a click on a scan recognizes as released)
 };

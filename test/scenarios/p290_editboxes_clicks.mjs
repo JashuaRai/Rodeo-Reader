@@ -2,7 +2,7 @@
 // inside it opens, and every line's click opens a run that has a box (letter, justified
 // report, two columns, a table, a form, raised and lowered marks, turned text, a /Rotate
 // page, a scan with recognized text). ⌥ makes the boxes single lines, as the click.
-import { assert, boxesEqualClicks, showPage, hoverEqualsClick, ringAtZooms, makeOverlap } from './lib_editboxes.mjs';
+import { assert, boxesEqualClicks, showPage, hoverEqualsClick, ringAtZooms, makeOverlap, makeNested } from './lib_editboxes.mjs';
 import { TMP } from '../tmp.mjs';
 
 export default async ({ launch }) => {
@@ -20,6 +20,7 @@ export default async ({ launch }) => {
     ['test/fixtures/search_layouts.pdf', 0, 'a two-column table'],
     ['test/fixtures/search_layouts.pdf', 1, 'search layouts, page 2'],
     [await makeOverlap(TMP + 'eb_overlap.pdf'), 0, 'two boxes overlapping over blank paper'],
+    [await makeNested(TMP + 'eb_nested.pdf'), 0, 'a small line inside a paragraph\u2019s box'],
   ];
   let t = null, last = null;
   for (const [f, page, what] of process.env.EB_SKIP ? [] : cases) {

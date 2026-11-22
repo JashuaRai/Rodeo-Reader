@@ -2,7 +2,7 @@
 // note's 3 px margin opens it; no hover is left over an emptied paragraph or around an
 // open editor; blank space inside a box opens that
 // block; a click places the caret where it was and keys typed at once go there; lines a
-// Text click recognized on an image file get boxes; models of pages that left the view
+// single Text click recognized on an image file get no box but open (review round 4); models of pages that left the view
 // are let go, also when their read finished after they left; the setting follows another
 // window's change.
 import { assert, near, boxesOf, showPage, clickOpens, rects } from './lib_editboxes.mjs';
@@ -90,17 +90,19 @@ export default async ({ launch }) => {
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 
-  // finding 7: lines a Text click recognized on an image file get boxes
+  // finding 7 (withdrawn in review round 4): lines a single Text click recognized on an
+  // image file get no box, as released; a click on one of them still opens it
   t = await launch('test/fixtures/scanned_page.jpg');
   await t.tool('text');
-  const pg = await t.eval(() => ({ w: window.__ls.doc.pages[0].width, h: window.__ls.doc.pages[0].height }));
   await t.click(0, 476 * 72 / 200, 220 * 72 / 200);
   await t.key('Escape');
   await t.idle(500);
   const n = await t.eval(() => window.__ls.doc.pages[0]._textModel?.lines.length || 0);
   const jb = await boxesOf(t, 0);
-  console.log(`image file: ${n} recognized lines, ${jb.length} boxes (page ${pg.w}x${pg.h})`);
-  assert(n > 10 && jb.filter((b) => b.kind === 'text').length > 5, 'recognized by a click: boxes for its lines');
+  assert(n > 10 && !jb.some((b) => b.kind === 'text'), `recognized by a click: ${n} lines, no boxes (got ${jb.length})`);
+  const l0 = (await t.eval(() => window.__lsEditBoxes.lines(0)))[2];
+  const r7 = await clickOpens(t, 0, l0.x + l0.w / 2, l0.y + l0.h / 2);
+  assert(r7.kind === 'run', 'and a click on a recognized line opens it: ' + JSON.stringify(r7).slice(0, 160));
   errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

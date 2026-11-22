@@ -226,3 +226,18 @@ export async function makeOverlap(path) {
   writeFileSync(path, await doc.save());
   return path;
 }
+
+// A paragraph with wide leading and, between its lines and inside its box, a short line in
+// small type (another block): the reviewer's angles.pdf case. Made with pdf-lib.
+export async function makeNested(path) {
+  const { PDFDocument, StandardFonts } = await import('pdf-lib');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  if (existsSync(path)) return path;
+  const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), pg = doc.addPage([612, 792]);
+  const at = (text, x, base, size) => pg.drawText(text, { x, y: 792 - base, size, font });
+  at('Long horizontal block crossing the page up here, first line', 72, 70, 11);
+  at('and its second line further down with wide leading', 72, 94, 11);
+  at('OTHER TOP ROW', 260, 82, 7);
+  writeFileSync(path, await doc.save());
+  return path;
+}
