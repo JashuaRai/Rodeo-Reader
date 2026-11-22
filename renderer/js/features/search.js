@@ -94,6 +94,12 @@ class DocIndex {
         }
         this.inflight.delete(p);
         if (this.dead || !this.doc.pages.includes(p)) continue;
+        // (made for a recognition result or layers the page no longer has, an edit while it
+        // was being saved: dropped, and the page read again)
+        if (raw?.forR && (raw.forR !== currentOcr(p) || raw.forLayers !== p.layers)) {
+          this.order = null;
+          continue;
+        }
         const t0 = performance.now();
         this.entries.set(p, safeEntry(p, raw));
         this.entryMs += performance.now() - t0;

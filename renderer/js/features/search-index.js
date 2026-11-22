@@ -6,7 +6,7 @@
 //
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
-import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf } from '../pdfengine.js';
+import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewport } from '../pdfengine.js';
 import { layoutText, textWidth } from '../render.js';
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
@@ -38,14 +38,19 @@ export async function savedText(doc, page) {
   const bytes = await exportPdf(Object.create(doc, { pages: { value: [view] } }), { warnings: [] });
   const pdf = await openPdf(bytes);
   try {
-    return Object.assign(await textOf(await pdf.getPage(1)), { saved: true, forR: R, forLayers: layers, lines });
+    // (into the page's own units, as the exporter placed it: a PDF page by its source's
+    // base viewport, whatever rotation the app added; an image or blank page by its scale)
+    const k = page.ptPerUnit || 1;
+    const M = page.source.type === 'pdf' ? baseViewport(page.pdfPage).transform : [1 / k, 0, 0, -1 / k, 0, page.height];
+    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, lines });
   } finally {
     pdf.loadingTask?.destroy?.();
   }
 }
-async function textOf(pp) {
+// (M: PDF space -> page units; the page's own viewport when not given)
+async function textOf(pp, M = null) {
   const tc = await pp.getTextContent();
-  const vp = pp.getViewport({ scale: 1 });
+  const vp = M ? { transform: M } : pp.getViewport({ scale: 1 });
   const items = tc.items.filter((it) => 'str' in it);
   const n = items.length;
   const str = new Array(n), font = new Uint16Array(n), flags = new Uint8Array(n), geo = new Float32Array(n * G);
