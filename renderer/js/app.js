@@ -2155,12 +2155,11 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    pointerOnPage = true; // (the hover at rest is recomputed from this point: hoverAtRest)
     if (app.tool === 'text' && !app.drag) textHover(hit, e.altKey);
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
-  } else if ((pointerOnPage = false), app.tool === 'text') textHoverOff(); // in the gutter: nothing warms, nothing is outlined
+  } else if (app.tool === 'text') textHoverOff(); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -3027,7 +3026,7 @@ function trackPress(e, hit) {
 // paragraph or text object under the pointer gets its box outlined before
 // the click, from the page's text model (only pages the tool rested on have
 // one: nothing is computed for pages off screen).
-let textHoverTimer = 0, hoverBox = null, lastHover = null, pointerOnPage = false;
+let textHoverTimer = 0, hoverBox = null, lastHover = null;
 let hoverAlt = false;
 function textHover(hit, alt = hoverAlt) {
   clearTimeout(textHoverTimer);
@@ -3059,18 +3058,39 @@ function showTextHover(hit) {
   Object.assign(hoverBox.style, { left: (r.x - pad) * z + 'px', top: (r.y - pad) * z + 'px', width: (r.w + 2 * pad) * z + 'px', height: (r.h + 2 * pad) * z + 'px' });
   hoverBox.hidden = false;
 }
-// The hover under a resting pointer, recomputed from the pointer's last client point
-// whenever what lies under it can have changed: a scroll or jump settling, a layout change
-// (relayout: zoom, rotate, reorder, resize), an edit, the editor opening or closing, a
-// page's model installed (features/editboxes.js). Nothing when the pointer is off the pages.
-function hoverAtRest() {
-  const c = app.pointerClient;
-  if (app.tool !== 'text' || app.drag || !pointerOnPage || !c || !app.doc) return textHoverOff();
-  const hit = pagePoint({ clientX: c.x, clientY: c.y });
-  if (!hit) return textHoverOff();
-  textHover(hit, hoverAlt);
+// The hover under a resting pointer: one rule. The pointer's last position over the
+// window (restPt, client coordinates; null once it left the window) is hit-tested again,
+// 120 ms after anything that can change what lies under it (every registry event, every
+// viewport scroll, every relayout, a model installed, the editor opening or closing, every
+// key released; a pointer move cancels it and does its own hover), against whatever is
+// there now: the page view under it in the tab in front, with the current tool. No page
+// there (the gutter, the Organize grid, the sidebar) or another tool: no hover. It reads
+// only a model that is already there: a resting pointer never starts a read (a pointer
+// move warms, as before). altHeld: the Option key, from key events and each pointer event.
+let restPt = null, altHeld = false, restTimer = 0;
+window.addEventListener('pointermove', (e) => {
+  restPt = { x: e.clientX, y: e.clientY };
+  altHeld = e.altKey;
+  clearTimeout(restTimer);
+}, true);
+document.documentElement.addEventListener('mouseleave', () => ((restPt = null), clearTimeout(restTimer)));
+window.addEventListener('blur', () => (altHeld = false));
+window.addEventListener('keyup', () => scheduleRest(), true);
+function scheduleRest() {
+  clearTimeout(restTimer);
+  restTimer = setTimeout(hoverAtRest, 120);
 }
-app.refreshTextHover = hoverAtRest;
+function hoverAtRest() {
+  if (!restPt || app.tool !== 'text' || app.drag || !app.doc) return textHoverOff();
+  const el = document.elementFromPoint(restPt.x, restPt.y);
+  const hit = el && viewport.contains(el) && pagePoint({ clientX: restPt.x, clientY: restPt.y });
+  if (!hit) return textHoverOff();
+  clearTimeout(textHoverTimer); // (no warm-up)
+  lastHover = hit;
+  hoverAlt = altHeld;
+  showTextHover(hit);
+}
+app.refreshTextHover = scheduleRest;
 // (and what a Text click at a point opens, in the click's order: { obj } or { run } (the
 // lines), or null)
 app.textHitAt = (page, u, alt = false) => {
@@ -3101,20 +3121,20 @@ function textHoverOff() {
   lastHover = null;
   hideTextHover();
 }
-viewport.addEventListener('pointerleave', () => ((pointerOnPage = false), textHoverOff()));
+viewport.addEventListener('pointerleave', textHoverOff);
 // ⌥ changes what a click opens (one line): the outline follows the key
 for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
-  if (e.key !== 'Alt' || !lastHover || app.tool !== 'text') return;
-  hoverAlt = type === 'keydown';
+  if (e.key !== 'Alt') return;
+  altHeld = type === 'keydown';
+  if (!lastHover || app.tool !== 'text') return;
+  hoverAlt = altHeld;
   showTextHover(lastHover);
 }, true);
-let restTimer = 0;
 viewport.addEventListener('scroll', () => {
   clearTimeout(textHoverTimer);
   lastHover = null;
   hideTextHover();
-  clearTimeout(restTimer);
-  restTimer = setTimeout(hoverAtRest, 120); // (once the scroll or jump settles)
+  scheduleRest(); // (once the scroll or jump settles)
 }, { passive: true });
 
 // spelling is checked in the text editor only (it sets its own spellcheck)
@@ -5132,6 +5152,8 @@ function flushEdits() {
   for (const [p, d] of out) emitPageEdited(p, d, base.get(p));
 }
 startFeatures(featureCtx);
+// (the hover under a resting pointer is hit-tested again after every registry event: hoverAtRest)
+for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, scheduleRest);
 featureCtx.on('pages-changed', (doc) => {
   // a page back in the document (undo of a delete) may hold arrays it got while it was
   // out: every page that has ever changed is checked again, per subscriber

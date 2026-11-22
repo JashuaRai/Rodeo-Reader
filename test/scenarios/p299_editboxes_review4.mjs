@@ -20,6 +20,13 @@
 //    as released (lines without a box never win the first step);
 // 9. a typed box left selected: choosing Text drops the selection, so its handle doesn't
 //    take the Text tool's click.
+// Review round 7 (10 fails on 2d2a48f):
+// 10. with the pointer at rest on text, on blank paper and in the gutter, after each of a
+//     list of actions (wheel, keys, Page Down, page field, Find, zoom, rotate, reorder,
+//     window resize, tab switch, Organize grid, Undo, Redo, erase, Recognize Text, the
+//     editor opened and closed), the hover is what textHitAt gives at that point;
+// 11. Option released after a scroll: the hover follows the key's state;
+// 12. with boxes off, a resting pointer never reads a page's text model.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -244,5 +251,157 @@ export default async ({ launch }) => {
     const e9 = s9.errors();
     await s9.close();
     assert(!e9.length, 'console errors: ' + e9.join('\n'));
+  }
+  // the hover now against what a click at the resting point opens (textHitAt), or nothing
+  // when the point is on no page of the tab in front (the gutter, the grid) or not Text
+  const restCheck = (t, what) => t.eval((what) => {
+    const a = window.__ls, pt = window.__restPt; // (the resting point the test put the pointer at)
+    let want = null, where = 'none';
+    const el = pt && document.elementFromPoint(pt.x, pt.y);
+    if (pt && a.tool === 'text' && el && document.getElementById('viewport').contains(el)) {
+      for (const v of a.views.values()) {
+        if (!v.visible) continue;
+        const r = v.el.getBoundingClientRect();
+        if (pt.x < r.left || pt.x > r.right || pt.y < r.top || pt.y > r.bottom) continue;
+        const u = v.toUnits(pt.x, pt.y), i = a.doc.pages.indexOf(v.page);
+        want = window.__lsEditBoxes.clickBox(i, u.x, u.y);
+        where = `page ${i + 1} at ${u.x.toFixed(1)},${u.y.toFixed(1)}`;
+      }
+    }
+    const h = [...document.querySelectorAll('.text-hover')].find((e) => !e.hidden && e.isConnected);
+    let hover = null;
+    if (h) {
+      const v = h.closest('.page')._view, r = h.getBoundingClientRect(), q1 = v.toUnits(r.left, r.top), q2 = v.toUnits(r.right, r.bottom), pad = 2 / a.zoom;
+      hover = { x: Math.min(q1.x, q2.x) + pad, y: Math.min(q1.y, q2.y) + pad, w: Math.abs(q2.x - q1.x) - 2 * pad, h: Math.abs(q2.y - q1.y) - 2 * pad };
+    }
+    const ok = (!hover && !want) || (hover && want && ['x', 'y', 'w', 'h'].every((k) => Math.abs(hover[k] - want[k]) < 1.5 / a.zoom + 0.05));
+    return { ok, what, where, hover, want };
+  }, what);
+  if (on(10)) {
+    const file = await makeBig(TMP + 'big40.pdf', 40);
+    const other = new URL('../fixtures/clean_mixed.pdf', import.meta.url).pathname;
+    const results = [];
+    for (const rest of ['text', 'blank', 'gutter']) {
+      const w = await launch(file);
+      await w.tool('text');
+      await showPage(w, 0);
+      // a typed note far from the resting points, for the editor open and close
+      await w.click(0, 400, 20);
+      await w.type('NOTE');
+      await w.key('Escape');
+      const pt = await w.eval((rest) => {
+        const a = window.__ls, c = (x, y) => a.toClient(0, x, y);
+        if (rest === 'text') return c(120, 702);
+        if (rest === 'blank') return c(585, 300);
+        const p = c(0, 300);
+        return { x: p.x - 40, y: p.y };
+      }, rest);
+      const settle = async () => {
+        await w.idle(250);
+        await w.win.waitForFunction(() => !window.__lsEditBoxes.busy(), null, { timeout: 15000 }).catch(() => {});
+        await w.win.waitForTimeout(250);
+      };
+      const toRest = async () => { await w.win.mouse.move(pt.x, pt.y); await w.eval((p) => (window.__restPt = p), pt); await w.win.waitForTimeout(250); };
+      await toRest();
+      const check = async (what) => {
+        await settle();
+        const r = await restCheck(w, `${rest}: ${what}`);
+        results.push(r);
+      };
+      await check('at rest');
+      await w.win.mouse.wheel(0, 240); await check('wheel scroll');
+      await w.win.mouse.wheel(0, -240); await check('wheel back');
+      await w.eval(() => document.getElementById('viewport').focus());
+      for (let k = 0; k < 4; k++) await w.win.keyboard.press('ArrowDown');
+      await check('arrow keys');
+      await w.win.keyboard.press('PageDown'); await check('Page Down');
+      await w.win.keyboard.press('PageUp'); await check('Page Up');
+      await w.eval(() => { const e = document.getElementById('tb-page-box'); e.focus(); e.select(); });
+      await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); await check('page field jump');
+      await w.eval(() => { const e = document.getElementById('tb-page-box'); e.focus(); e.select(); });
+      await w.win.keyboard.type('1'); await w.win.keyboard.press('Enter'); await check('page field jump back');
+      await w.eval(() => window.__ls.run('search.find'));
+      await w.win.keyboard.type('oxygen'); await w.win.keyboard.press('Enter'); await check('Find jump');
+      await w.eval(() => window.__ls.run('search.close'));
+      await w.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[0], false)); await check('Find closed, page 1');
+      await w.eval(() => window.__ls.run('zoomIn')); await check('zoom in');
+      await w.eval(() => window.__ls.run('zoomOut')); await check('zoom out');
+      await w.eval(() => window.__ls.run('rotatePage')); await check('rotate');
+      await w.eval(() => window.__ls.run('rotatePageLeft')); await check('rotate back');
+      await w.eval(() => window.__ls.movePagesTo([window.__ls.doc.pages[1]], window.__ls.doc.pages[0])); await check('reorder');
+      await w.win.keyboard.press('Meta+z'); await check('Undo (the reorder)');
+      await w.win.keyboard.press('Meta+Shift+z'); await check('Redo');
+      await w.win.keyboard.press('Meta+z'); await check('Undo again');
+      await w.win.setViewportSize({ width: 1300, height: 860 }); await check('window resize');
+      await w.win.setViewportSize({ width: 1440, height: 900 }); await check('window resize back');
+      await w.eval((f) => window.__ls.openPath(f), other);
+      await w.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc?.pages.length === 2, null, { timeout: 20000 });
+      await check('another tab opened');
+      await w.win.keyboard.press('Control+Tab'); await check('Ctrl+Tab');
+      await w.win.keyboard.press('Control+Tab'); await check('Ctrl+Tab again');
+      await w.win.keyboard.press('Control+Tab'); await check('Ctrl+Tab back');
+      await w.eval(() => window.__lsOrganize.open()); await check('Organize grid open');
+      await w.eval(() => window.__lsOrganize.close()); await check('Organize grid closed');
+      // an erase (a drag elsewhere), then back to rest, Undo and Redo by keys
+      await w.tool('marquee');
+      await w.drag(0, [[60, 120], [200, 140]]);
+      await w.win.keyboard.press('Backspace');
+      await w.key('t');
+      await toRest(); await check('erase, back at rest');
+      await w.win.keyboard.press('Meta+z'); await check('Undo the erase');
+      await w.win.keyboard.press('Meta+Shift+z'); await check('Redo the erase');
+      // Recognize Text finishing on the pages in view
+      await w.eval(async () => (await window.__lsOcr.start([...window.__ls.views.values()].filter((v) => v.visible).map((v) => v.page))).promise); await check('Recognize Text finished');
+      // the editor opened (a feature path, no pointer) and closed by Escape
+      await w.eval(() => { const a = window.__ls, p = a.doc.pages[0], o = p.objects.find((x) => x.kind === 'text'); return a.features.editTextObject(p, o); });
+      await check('editor opened');
+      await w.win.keyboard.press('Escape'); await check('editor closed (Escape)');
+      const e10 = w.errors();
+      await w.close();
+      assert(!e10.length, 'console errors: ' + e10.join('\n'));
+    }
+    console.log(`at rest: ${results.length} checks, ${results.filter((r) => r.hover).length} with a hover`);
+    const bad = results.filter((r) => !r.ok);
+    assert(!bad.length, `the hover at rest is not what a click there opens (${bad.length}): ` + bad.map((r) => `${r.what} [${r.where}] hover ${JSON.stringify(r.hover)} want ${JSON.stringify(r.want)}`).join('; '));
+  }
+  if (on(11)) {
+    // Option held, a 4 px scroll, Option released 40 ms later: the paragraph again
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    const b = (await showPage(w, 1)).filter((x) => x.ids?.length > 1).sort((p, q) => q.h - p.h)[0];
+    const c11 = await w.pt(1, b.x + 40, b.y + 6);
+    await w.win.mouse.move(c11.x, c11.y);
+    await w.eval((p) => (window.__restPt = p), c11);
+    await w.win.waitForTimeout(300);
+    await w.win.keyboard.down('Alt');
+    await w.win.waitForTimeout(100);
+    await w.eval(() => document.getElementById('viewport').scrollBy(0, 4));
+    await w.win.waitForTimeout(40);
+    await w.win.keyboard.up('Alt');
+    await w.win.waitForTimeout(500);
+    const r = await restCheck(w, 'Option released after a scroll');
+    assert(r.ok && r.hover && r.hover.h > 30, 'the hover follows the released Option key (the paragraph): ' + JSON.stringify(r));
+    const e11 = w.errors();
+    await w.close();
+    assert(!e11.length, 'console errors: ' + e11.join('\n'));
+  }
+  if (on(12)) {
+    // boxes off: a resting pointer never reads a page's model (End jumps under it)
+    const file = await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 });
+    const w = await launch(file, { userData: TMP + 'profile-p299-12' });
+    if (await w.eval(() => window.__lsEditBoxes.on())) await w.eval(() => window.__ls.run('editboxes.toggle'));
+    await w.tool('text');
+    await w.move(0, 90, 95);
+    await w.win.waitForTimeout(400);
+    await w.eval(() => document.getElementById('viewport').focus());
+    await w.win.keyboard.press('End');
+    await w.idle(800);
+    await w.win.waitForTimeout(600);
+    const read = await w.eval(() => window.__ls.doc.pages.slice(30).filter((p) => p._textModel || p._tmBusy).map((p) => window.__ls.doc.pages.indexOf(p) + 1));
+    await w.eval(() => window.__ls.run('editboxes.toggle'));
+    assert(!read.length, 'boxes off, pointer at rest, End: no page near the end was read: ' + read.join(' '));
+    const e12 = w.errors();
+    await w.close();
+    assert(!e12.length, 'console errors: ' + e12.join('\n'));
   }
 };
