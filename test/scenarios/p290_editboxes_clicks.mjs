@@ -2,7 +2,8 @@
 // inside it opens, and every line's click opens a run that has a box (letter, justified
 // report, two columns, a table, a form, raised and lowered marks, turned text, a /Rotate
 // page, a scan with recognized text). ⌥ makes the boxes single lines, as the click.
-import { assert, boxesEqualClicks, showPage, hoverEqualsClick } from './lib_editboxes.mjs';
+import { assert, boxesEqualClicks, showPage, hoverEqualsClick, ringAtZooms, makeOverlap } from './lib_editboxes.mjs';
+import { TMP } from '../tmp.mjs';
 
 export default async ({ launch }) => {
   const cases = [
@@ -18,6 +19,7 @@ export default async ({ launch }) => {
     ['test/fixtures/text_reflow.pdf', 0, 'lists, an address beside a paragraph'],
     ['test/fixtures/search_layouts.pdf', 0, 'a two-column table'],
     ['test/fixtures/search_layouts.pdf', 1, 'search layouts, page 2'],
+    [await makeOverlap(TMP + 'eb_overlap.pdf'), 0, 'two boxes overlapping over blank paper'],
   ];
   let t = null, last = null;
   for (const [f, page, what] of process.env.EB_SKIP ? [] : cases) {
@@ -28,7 +30,7 @@ export default async ({ launch }) => {
     }
     const r = await boxesEqualClicks(t, page, what);
     console.log(`${what}: ${JSON.stringify(r)}, hover = click: ${JSON.stringify(await hoverEqualsClick(t, page, what))}`);
-    await t.eval(() => window.__ls.setZoom(1));
+    await ringAtZooms(t, page, what);
     if (what.startsWith('lists')) {
       // a list item's marker is in its item's box, for every item ("1.", "2.", "3.")
       const L = await t.eval(() => window.__ls.doc.pages[0]._textModel.lines.map((l) => ({ id: l.id, text: l.text })));

@@ -377,7 +377,14 @@ async function visibleOnly(page, lines) {
 async function ocrLines(app, page) {
   // Recognize Text results (features/ocr.js) are already in page units
   const known = page.ocr;
-  const res = known || page._clickOcr || (page._clickOcr = await window.host.ocr(await ocrPng(page)));
+  // (a Text click's result is kept with the layers it was read with, page._clickOcr; it
+  // stands while all of those are still on the page, as Recognize Text's results do)
+  let click = clickOcr(page);
+  if (!known && !click) {
+    const layers = page.layers, res = await window.host.ocr(await ocrPng(page));
+    click = page._clickOcr = { res, layers };
+  }
+  const res = known || click.res;
   const U = known ? (v) => v : (v, total) => v * total; // normalized -> units
   const lines = res.lines
     .filter((l) => l.text.trim())
@@ -393,7 +400,7 @@ async function ocrLines(app, page) {
         angle: Math.atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x),
         words: l.words,
         domFont: 'ocr',
-        after: known && new Set(known.baseLayers), // layers already there when it was read
+        after: new Set(known ? known.baseLayers : click.layers), // layers already there when it was read
       };
     });
   clusterAngles(lines);
@@ -414,6 +421,19 @@ async function ocrLines(app, page) {
   }
   return lines;
 }
+
+// A Text click's recognition, if it still describes the page: every layer the page had
+// when it was read is still there (an Undo that takes one of them back, or a Redo of
+// something it never saw, means the pixels it read are gone: it is dropped, and the next
+// click recognizes again). New layers since are fine: they consume lines as edits do.
+export function clickOcr(page) {
+  const c = page._clickOcr;
+  if (c && !c.layers.every((l) => page.layers.includes(l))) page._clickOcr = null;
+  return page._clickOcr || null;
+}
+// What a model's recognized lines must come from now: Recognize Text's results, else a
+// click's that still stand (null: none)
+export const ocrSource = (page) => page.ocr || clickOcr(page);
 
 async function ocrPng(page) {
   const ws = page.workScale;
@@ -554,9 +574,10 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     page._textModel = { lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
-  // Recognize Text results replace earlier OCR lines whenever page.ocr changes
-  const known = page.ocr;
-  if (!known && m.ocrOf) {
+  // Recognize Text results replace earlier OCR lines whenever page.ocr changes; a click's
+  // recognition stands while the page keeps the layers it read (clickOcr)
+  const known = page.ocr, src = ocrSource(page);
+  if (m.ocrOf && m.ocrOf !== src) {
     // the results it used no longer apply (an undo took their pixels away)
     m.lines = m.lines.filter((l) => l.source !== 'ocr');
     m.blocks = groupBlocks(m.lines);
@@ -565,7 +586,7 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
   }
   // (lines a Text click recognized earlier are kept on the page, page._clickOcr: a model read
   // again takes them without recognizing the page twice, w4-h r2)
-  if (known ? m.ocrOf !== known : (ocr || page._clickOcr) && !m.ocrDone) {
+  if (src ? m.ocrOf !== src : ocr && !m.ocrDone) {
     const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
@@ -577,7 +598,7 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     m.lines = stableIds([...vec, ...o]);
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = true; // only after success, so a failed OCR can be retried
-    m.ocrOf = known;
+    m.ocrOf = known || page._clickOcr;
   }
   return m;
 }
@@ -648,7 +669,6 @@ export function warmText(app, page) {
 // The model of a page that left the view (editboxes.js): dropped by the warm list's own rule (an edited page, the page in front, the one
 // being edited and one still being read keep theirs; a warmed page is the list's).
 export function releaseModel(app, page) {
-  if (page.source.type !== 'pdf' && !page.ocr) return; // (lines a click's OCR read on an image file are kept: reading them again runs OCR)
   page._dropWanted = !!page._tmBusy; // (still being read: again when the read is done)
   if (warmed.includes(page) || page._textWarm || page.layers.some((l) => l.srcLines) || page === app.current || app.editor?.active?.page === page || page._tmBusy) return;
   page._textModel = null;
@@ -1019,11 +1039,11 @@ export function hitLine(page, model, px, py, maxPad = Infinity) {
 }
 
 // What a Text-tool click at (px, py) opens among the page's lines: the line under it
-// (hitLine), else, in blank space inside exactly one block's box (right of a short last
-// line, between its lines), the nearest line of that block. Show Editable Boxes draws
-// these boxes (features/editboxes.js), so inside a box means that block. Where two boxes
-// overlap, and for turned blocks (not a multiple of 90 degrees: their box is turned),
-// only hitLine decides. (w4-h)
+// (hitLine), else, in blank space inside upright blocks' boxes as painted (boxPad around
+// them, the border included: Show Editable Boxes draws these boxes, editboxes.js), the
+// nearest line of those blocks, so a point inside a box never starts a new text box; where
+// boxes overlap, that is the nearest line of any of them. Turned blocks (not a multiple of
+// 90 degrees: their box is turned) open only on their lines. (w4-h)
 export const upright = (run) => run.every((l) => Math.abs(Math.sin(2 * (l.angle || 0))) < 0.02);
 // A run's box as drawn: upright, its page-space box (linesBox); turned, the rectangle in
 // its own frame, { x, top, w, h, angle } (x, top in that frame: reskew to place it)
@@ -1031,16 +1051,17 @@ export function runFrame(run) {
   const a = run[0].angle || 0, x = Math.min(...run.map((l) => l.x)), top = Math.min(...run.map((l) => l.top));
   return { x, top, w: Math.max(...run.map((l) => l.x + l.w)) - x, h: Math.max(...run.map((l) => l.bottom)) - top, angle: a };
 }
-function inRun(run, px, py) {
+// (pad: the box as painted, 2 screen px around it, the border included)
+function inRun(run, px, py, pad = 0) {
   if (upright(run)) {
     const b = linesBox(run);
-    return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
+    return px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad;
   }
   const f = runFrame(run), p = deskew(px, py, f.angle);
   return p.x >= f.x && p.x <= f.x + f.w && p.y >= f.top && p.y <= f.top + f.h;
 }
 export const reskewPoint = reskew;
-export function hitBlock(page, model, px, py, single = false, maxPad = Infinity) {
+export function hitBlock(page, model, px, py, single = false, maxPad = Infinity, boxPad = 0) {
   const ln = hitLine(page, model, px, py, maxPad);
   if (ln) return ln;
   const inside = [];
@@ -1050,12 +1071,13 @@ export function hitBlock(page, model, px, py, single = false, maxPad = Infinity)
     const run = editableRun(page, l, single);
     if (!run) continue;
     for (const x of run) seen.add(x);
-    if (inRun(run, px, py)) inside.push(run);
+    if (upright(run) && inRun(run, px, py, boxPad)) inside.push(run);
   }
-  if (inside.length !== 1 || !upright(inside[0])) return null;
+  // (the nearest line: distance to its box, then to its middle height)
   let best = null, bd = Infinity;
-  for (const x of inside[0]) {
-    const c = pageBox(x), d = Math.abs(py - (c.y + c.h / 2));
+  for (const x of inside.flat()) {
+    const c = pageBox(x), dx = Math.max(c.x - px, 0, px - c.x - c.w), dy = Math.max(c.y - py, 0, py - c.y - c.h);
+    const d = Math.hypot(dx, dy) + 1e-3 * Math.abs(py - (c.y + c.h / 2));
     if (d < bd) (bd = d), (best = x);
   }
   return best;

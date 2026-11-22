@@ -3,7 +3,7 @@
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
 import { registerFeature } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint } from '../textmodel.js';
+import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, ocrSource } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -22,11 +22,11 @@ const active = () => on && app.tool === 'text' && !!app.doc;
 const pixelEdited = (page) => page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
 // the page has (or may get) model lines: PDF pages, image pages with Recognize Text's
 // results, and any page whose model already holds lines (a Text click recognized them)
-const hasText = (page) => page.source.type === 'pdf' || !!page.ocr || !!page._textModel?.lines.length;
+const hasText = (page) => page.source.type === 'pdf' || !!ocrSource(page) || !!page._textModel?.lines.length;
 // the model as the click would see it now, without waiting (null: not read yet)
 function readyModel(page) {
   const m = page._textModel;
-  if (!m || (page.ocr && m.ocrOf !== page.ocr) || (!page.ocr && m.ocrOf)) return null;
+  if (!m || (m.ocrOf || null) !== (ocrSource(page) || null)) return null; // (recognized lines from what applies now)
   return !pixelEdited(page) || m.lines.every((l) => l._ink) ? m : null;
 }
 

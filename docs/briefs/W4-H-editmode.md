@@ -30,8 +30,10 @@ without hovering (Acrobat's edit mode).
   Acrobat, where it just stays off"); a click there still starts a new text box. Lines an
   edit took (`isConsumed`) get no box: their replacement object has one. Whatever the user
   takes out (an emptied paragraph, a deleted object, an erase or lasso) leaves nothing.
-- A click anywhere inside a block's box opens that block, with the caret at the click
-  (`hitBlock`); where two boxes overlap, and for turned text (not a multiple of 90
+- A click anywhere inside a block's box as painted (border and its 2 px padding included)
+  opens that block, with the caret at the click (`hitBlock`); in blank space shared by
+  overlapping upright boxes the nearest editable line of those blocks decides, so a point
+  inside a box never starts a new text box; for turned text (not a multiple of 90
   degrees, drawn as its own turned rectangle), only the line under the point opens, as
   before (`hitLine`), and turned text keeps the caret at its end. The hover follows the
   same function, so hover and click agree at every point (p290 checks a grid on every
@@ -40,7 +42,8 @@ without hovering (Acrobat's edit mode).
   opening it, selecting all, deleting and committing.)
 - Line ids name the line's place and text, so a model read again gives the same ids and
   the edits' record of which lines they took (srcLines) still holds after Undo and Redo.
-  Lines a Text click recognized are kept on the page (`page._clickOcr`) and reused.
+  Lines a Text click recognized are kept on the page (`page._clickOcr`) with the layers
+  they were read from, and reused only while all of those layers are still on the page.
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
   single lines, as the click and the hover are.
 - The block open in the editor has no box (its lines are consumed; the edited object is

@@ -125,8 +125,19 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
   await boxesOf(t, i);
   const r = await t.eval(([i, step]) => {
     const a = window.__ls, page = a.doc.pages[i], v = a.views.get(page), z = a.zoom, vr = document.getElementById('viewport').getBoundingClientRect();
-    const out = { n: 0, bad: [], inside: [] };
-    for (let gy = step / 2; gy < page.height; gy += step) for (let gx = step / 2; gx < page.width; gx += step) {
+    const out = { n: 0, bad: [], inside: [], fresh: [], ring: 0 };
+    // the boxes as painted (2 px around, border included): upright text boxes only
+    const boxes = (window.__lsEditBoxes.boxes(i) || []).filter((b) => b.kind === 'text' && !b.turn);
+    const pad = 2 / z, painted = (x, y) => boxes.some((b) => x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad);
+    // grid points, then a ring just inside every box's painted border (0.5 px in, 5 a side)
+    const pts = [];
+    for (let gy = step / 2; gy < page.height; gy += step) for (let gx = step / 2; gx < page.width; gx += step) pts.push([gx, gy]);
+    const e = pad - 0.5 / z;
+    for (const b of boxes) for (let k = 0; k < 5; k++) {
+      const fx = b.x - e + ((b.w + 2 * e) * (k + 0.5)) / 5, fy = b.y - e + ((b.h + 2 * e) * (k + 0.5)) / 5;
+      pts.push([fx, b.y - e], [fx, b.y + b.h + e], [b.x - e, fy], [b.x + b.w + e, fy]);
+    }
+    for (const [gx, gy] of pts) {
       let x = gx, y = gy;
       // (a synthetic event's client point is whole pixels: the expected block is the one at
       // that same point, as the hover sees it)
@@ -142,6 +153,7 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
       }
       const want = window.__lsEditBoxes.clickBox(i, x, y);
       out.n++;
+      if (!want && painted(x, y) && out.fresh.length < 5) out.fresh.push({ x, y });
       const same = !hov && !want ? true : hov && want && ['x', 'y', 'w', 'h'].every((k) => Math.abs(hov[k] - want[k]) < 1.5 / z + 0.05);
       if (!same && out.bad.length < 5) out.bad.push({ x, y, hov, want });
       if (want && out.inside.length < 400) out.inside.push({ x, y, want });
@@ -151,6 +163,7 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
   }, [i, step]);
   assert(r.n > 100, `${what}: grid points on screen: ${r.n}`);
   assert(!r.bad.length, `${what}: the hover and the click disagree at ${JSON.stringify(r.bad)}`);
+  assert(!r.fresh.length, `${what}: inside a painted box, a click would start a new text box at ${JSON.stringify(r.fresh)}`);
   // real clicks at a spread of points inside boxes
   const pts = r.inside.filter((_, k) => k % Math.max(1, Math.floor(r.inside.length / clicks)) === 0).slice(0, clicks);
   for (const p of pts) {
@@ -166,4 +179,50 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
     assert(got && near(got, want, 0.05), `${what}: a click at ${p.x},${p.y} opened ${JSON.stringify(got)} (${o.kind}), the hover showed ${JSON.stringify(want)}`);
   }
   return { points: r.n, clicks: pts.length };
+}
+
+// Just inside every upright box's painted border (0.5 px in, along all four sides), at each
+// zoom, a click opens a block (the click's own hit test, app.textHitAt); at the largest
+// zoom, a few of those points are clicked for real.
+export async function ringAtZooms(t, i, what, zooms = [0.5, 1, 3]) {
+  for (const zz of zooms) {
+    await t.eval((zz) => window.__ls.setZoom(zz), zz);
+    await t.idle(200);
+    await t.eval((i) => window.__ls.scrollToPage(window.__ls.doc.pages[i], false), i);
+    await boxesOf(t, i);
+    const r = await t.eval((i) => {
+      const a = window.__ls, z = a.zoom, e = 2 / z - 0.5 / z, miss = [], pts = [];
+      for (const b of window.__lsEditBoxes.boxes(i).filter((b) => b.kind === 'text' && !b.turn)) for (let k = 0; k < 8; k++) {
+        const fx = b.x - e + ((b.w + 2 * e) * (k + 0.5)) / 8, fy = b.y - e + ((b.h + 2 * e) * (k + 0.5)) / 8;
+        for (const [x, y] of [[fx, b.y - e], [fx, b.y + b.h + e], [b.x - e, fy], [b.x + b.w + e, fy]]) {
+          pts.push([x, y]);
+          if (!window.__lsEditBoxes.clickBox(i, x, y) && miss.length < 5) miss.push([x, y]);
+        }
+      }
+      return { n: pts.length, miss, sample: pts.filter((_, k) => k % 37 === 5).slice(0, 4) };
+    }, i);
+    assert(!r.miss.length, `${what} at ${zz * 100}%: just inside a painted border, nothing opens at ${JSON.stringify(r.miss)}`);
+    if (zz === Math.max(...zooms)) for (const [x, y] of r.sample) {
+      const o = await clickOpens(t, i, x, y);
+      assert(o.kind === 'run' || o.kind === 'object', `${what} at ${zz * 100}%: a real click just inside the border at ${x},${y} opened ${JSON.stringify(o)}`);
+    }
+  }
+  await t.eval(() => window.__ls.setZoom(1));
+}
+
+// Two upright blocks whose boxes overlap over blank space: A, a long line over a short one;
+// B, a short line then a long one, to the right of A's short line, so B's box reaches into
+// A's box over paper with no line under it. Made with pdf-lib.
+export async function makeOverlap(path) {
+  const { PDFDocument, StandardFonts } = await import('pdf-lib');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  if (existsSync(path)) return path;
+  const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), pg = doc.addPage([612, 792]);
+  const at = (text, x, top) => pg.drawText(text, { x, y: 792 - top, size: 11, font });
+  at('Alpha block first line runs a long way to the right of the page', 72, 100);
+  at('short', 72, 114);
+  at('Beta', 300, 114);
+  at('Beta second line runs further right', 300, 128);
+  writeFileSync(path, await doc.save());
+  return path;
 }

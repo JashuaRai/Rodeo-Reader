@@ -2897,10 +2897,10 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   }
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
-  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom);
+  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom);
   if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
-    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom);
+    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom);
   }
   if (!live() || textGone(page, req.ops)) return;
   // after each wait: the page is still here and nobody took these lines
@@ -2915,7 +2915,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     await openNow(async () => {
       // (an earlier click made it an object while this one waited: the caret at this click's point)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-      const at = hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom), lines = at && editableRun(page, at, e.altKey);
+      const at = hitBlock(page, model, u.x, u.y, e.altKey, 3 / app.zoom, 2 / app.zoom), lines = at && editableRun(page, at, e.altKey);
       // (no editable text here: a box at the point, keys or not, so typing
       // after the click is never lost; left empty, it goes again unrecorded)
       // (the message only for erased or covered text: a line an earlier edit took is no news)
@@ -3037,7 +3037,7 @@ function showTextHover(hit) {
     if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
     else if (page._textModel) {
       // exactly what a click here would open (nothing, if it would open nothing)
-      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt, 3 / app.zoom), run = ln && editableRun(page, ln, hoverAlt);
+      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt, 3 / app.zoom, 2 / app.zoom), run = ln && editableRun(page, ln, hoverAlt);
       if (run) r = linesBox(run);
     }
   }
@@ -3055,7 +3055,7 @@ app.refreshTextHover = () => (lastHover ? showTextHover(lastHover) : hideTextHov
 app.textHitAt = (page, u, alt = false) => {
   const obj = hitObject(page, u, (x) => x.kind === 'text');
   if (obj) return { obj };
-  const ln = page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt, 3 / app.zoom), run = ln && editableRun(page, ln, alt);
+  const ln = page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt, 3 / app.zoom, 2 / app.zoom), run = ln && editableRun(page, ln, alt);
   return run ? { run } : null;
 };
 function hideTextHover() {
