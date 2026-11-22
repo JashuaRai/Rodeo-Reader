@@ -15,6 +15,9 @@ export default async ({ launch }) => {
     ['test/fixtures/text_reflow.pdf', 5, 'raised and lowered marks, lists'],
     ['test/fixtures/text_reflow.pdf', 2, 'turned text'],
     ['test/fixtures/text_reflow.pdf', 3, 'a /Rotate 90 page'],
+    ['test/fixtures/text_reflow.pdf', 0, 'lists, an address beside a paragraph'],
+    ['test/fixtures/search_layouts.pdf', 0, 'a two-column table'],
+    ['test/fixtures/search_layouts.pdf', 1, 'search layouts, page 2'],
   ];
   let t = null, last = null;
   for (const [f, page, what] of process.env.EB_SKIP ? [] : cases) {
@@ -25,6 +28,20 @@ export default async ({ launch }) => {
     }
     const r = await boxesEqualClicks(t, page, what);
     console.log(`${what}: ${JSON.stringify(r)}`);
+    if (what.startsWith('lists')) {
+      // a list item's marker is in its item's box, for every item ("1.", "2.", "3.")
+      const L = await t.eval(() => window.__ls.doc.pages[0]._textModel.lines.map((l) => ({ id: l.id, text: l.text })));
+      const B = await t.eval(() => window.__lsEditBoxes.boxes(0));
+      for (const n of ['1.', '2.', '3.']) {
+        const l = L.find((x) => x.text.startsWith(n + ' '));
+        assert(l && B.some((b) => b.ids?.includes(l.id)), `list item ${n}: the marker starts its item's line: ${JSON.stringify(L.filter((x) => /^\d\.|item/i.test(x.text)).map((x) => x.text.slice(0, 30)))}`);
+        assert(!L.some((x) => x.text === n), `list item ${n}: no box of its own for the marker`);
+      }
+    }
+    if (what === 'a two-column table') {
+      const L = await t.eval(() => window.__ls.doc.pages[0]._textModel.lines.map((l) => l.text));
+      assert(!L.some((x) => /mouth Potassium/.test(x)), 'the table row is two lines, one per column: ' + JSON.stringify(L));
+    }
   }
   // ⌥: single lines; the click with ⌥ opens one line, which is a box then
   if (t) await t.close();

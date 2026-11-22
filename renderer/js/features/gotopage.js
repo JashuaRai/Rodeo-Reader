@@ -6,15 +6,22 @@
 import { registerFeature } from '../features.js';
 
 let ctx, app;
-const boxes = []; // { input, count, wrap, fmt }
+const boxes = []; // { input, count, wrap, fmt, draft } (draft: the user typed in it since it last showed the page)
 
 const pageNo = () => (app.doc ? app.doc.pages.indexOf(app.current) + 1 : 0);
-function show() {
+// fresh: the document behind the boxes changed (tab switch, close, pages added or removed):
+// a typed draft is dropped. Otherwise a box follows the page unless the user is typing in it.
+function show(fresh = false) {
   const n = app.doc?.pages.length || 0, i = pageNo();
   for (const b of boxes) {
+    if (fresh) b.draft = false;
     b.wrap.hidden = !n;
     if (!n) continue;
-    if (document.activeElement !== b.input) b.input.value = String(i);
+    if (!b.draft && b.input.value !== String(i)) {
+      const all = document.activeElement === b.input && b.input.selectionStart === 0 && b.input.selectionEnd === b.input.value.length;
+      b.input.value = String(i);
+      if (all) b.input.select(); // (focused, nothing typed: still all selected, so typing replaces it)
+    }
     b.input.style.width = String(n).length + 1 + 'ch';
     b.count.textContent = b.fmt(n);
   }
@@ -23,8 +30,9 @@ function show() {
 // Jump to page `value` (a number or the typed text). False (and the toast) for no such page.
 async function jump(value, settle = true) {
   if (!app.doc) return false;
-  const n = app.doc.pages.length, i = Math.round(Number(String(value).trim()));
-  if (!String(value).trim() || !Number.isFinite(i) || i < 1 || i > n) {
+  // (a decimal whole number only: "0x10", "21.6" or "1e1" is no page)
+  const n = app.doc.pages.length, text = String(value).trim(), i = /^\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isInteger(i) || i < 1 || i > n) {
     ctx.toast(`No page ${value}. This file has ${n} pages.`);
     return false;
   }
@@ -38,7 +46,9 @@ const step = (d) => app.doc && jump(Math.min(app.doc.pages.length, Math.max(1, p
 function bind(input, count, wrap, fmt) {
   const b = { input, count, wrap, fmt };
   boxes.push(b);
+  input.addEventListener('input', () => (b.draft = true));
   const back = (focusPage) => {
+    b.draft = false;
     input.value = String(pageNo() || '');
     if (focusPage) document.getElementById('viewport').focus({ preventScroll: true });
     else input.blur();
@@ -56,6 +66,7 @@ function bind(input, count, wrap, fmt) {
       back(true);
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
+      b.draft = false;
       await step(e.key === 'ArrowUp' ? -1 : 1);
       input.value = String(pageNo());
       input.select();
@@ -64,7 +75,7 @@ function bind(input, count, wrap, fmt) {
   // a click selects the number, so typing replaces it (mouseup would undo a focus-time select)
   input.addEventListener('focus', () => input.select());
   input.addEventListener('mouseup', (e) => e.preventDefault());
-  input.addEventListener('blur', () => show());
+  input.addEventListener('blur', () => ((b.draft = false), show()));
   return b;
 }
 
@@ -111,7 +122,8 @@ registerFeature({
     app = c.app;
     buildToolbar();
     bind(document.getElementById('page-box'), document.getElementById('page-count'), document.getElementById('status-page'), (n) => `/ ${n}`);
-    for (const ev of ['page-current', 'pages-changed', 'tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => show());
+    c.on('page-current', () => show());
+    for (const ev of ['pages-changed', 'tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => show(true));
     show();
     app.pageBoxJump = jump; // tests
   },

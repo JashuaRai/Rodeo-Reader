@@ -257,9 +257,11 @@ async function findColumns(page, bands) {
     const gaps = its.slice(1).map((it, i) => it.x - (its[i].x + its[i].w)).filter((g) => g > 0 && g < its[0].size);
     const placed = gaps.length >= 3 ? 1.5 * median(gaps) : 0;
     let start = its[0], end = its[0].x + its[0].w, cur = null;
-    for (const it of its.slice(1)) {
+    for (const [k, it] of its.slice(1).entries()) {
       const g = it.x - end;
-      if (g >= Math.max(0.45 * it.size, space + 0.05 * it.size, placed)) b.cands.push((cur = { it, x: it.x, right: it.x + it.w, left: start.x, size: it.size }));
+      // (a list marker alone before the gap, "2." or "•", is its item's start, not a column: w4-h)
+      const marker = its[k] === start && MARKER.test(start.str.trim());
+      if (!marker && g >= Math.max(0.45 * it.size, space + 0.05 * it.size, placed)) b.cands.push((cur = { it, x: it.x, right: it.x + it.w, left: start.x, size: it.size }));
       else if (cur) cur.right = Math.max(cur.right, it.x + it.w);
       if (g > 1.6 * it.size) start = it;
       end = Math.max(end, it.x + it.w);
@@ -284,6 +286,31 @@ async function findColumns(page, bands) {
       }
     }
   });
+  // A column whose text runs right up to the next one on one row (a gap of a fraction of
+  // an em, under the gutter test): that row is cut where a text op starts at the x where a
+  // neighbouring row (within 2.5 em) starts its second column after a gutter or a big gap,
+  // when both rows start at the same left edge (w4-h: a table row read as one line made
+  // a box across the column rule)
+  const starts = bands.map((b) => {
+    const its = words(b), out = [];
+    let end = its[0] ? its[0].x + its[0].w : 0;
+    for (const it of its.slice(1)) {
+      if (cuts.has(it) || it.x - end > 1.6 * it.size) out.push({ x: it.x, left: its[0].x, size: it.size });
+      end = Math.max(end, it.x + it.w);
+    }
+    return out;
+  });
+  for (const [i, band] of bands.entries()) {
+    if (starts[i].length || !words(band).length) continue;
+    const near = bands.flatMap((b, j) => (j !== i && Math.abs(b.base - band.base) <= 2.5 * band.size ? starts[j] : []));
+    if (!near.length) continue;
+    band.items = await splitAtOps(page, band, 0.1);
+    const its = words(band);
+    for (let k = 1; k < its.length; k++) {
+      const it = its[k], gap = it.x - (its[k - 1].x + its[k - 1].w);
+      if (gap > 0.1 * it.size && near.some((c) => Math.abs(c.x - it.x) < 0.35 * c.size && Math.abs(c.left - its[0].x) < 0.35 * c.size)) cuts.add(it);
+    }
+  }
   return cuts;
 }
 
@@ -292,7 +319,7 @@ async function findColumns(page, bands) {
 // from the item's end with its own font): one op is one string the producer
 // wrote. The pieces join up again unless they turn out to be columns.
 // ponytail: only on pages with some visible gap, which is where columns are
-async function splitAtOps(page, band) {
+async function splitAtOps(page, band, minGap = 0.4) {
   const size = Math.max(...band.items.map((it) => it.size));
   const ops = (await textOpBoxes(page)).filter((b) => b.y0 < band.base && b.y1 > band.base - 0.5 * size).sort((a, b) => a.x0 - b.x0);
   const out = [];
@@ -308,7 +335,7 @@ async function splitAtOps(page, band) {
           // op boxes are approximate; the cut's x is measured
           const x = it.x + it.w - measure(it.str.slice(k + 1), style), d = Math.abs(x - op.x0);
           const gap = x - it.x - measure(it.str.slice(0, k).replace(/\s+$/, ''), style);
-          if (d < 0.3 * it.size && gap >= 0.4 * it.size && (!cut || d < cut.d)) cut = { k, d, x };
+          if (d < 0.3 * it.size && gap >= minGap * it.size && (!cut || d < cut.d)) cut = { k, d, x };
         }
         if (cut) break;
       }
@@ -549,7 +576,11 @@ export function textModelFor(app, page, opts = {}) {
     // page without pixel edits, where erasedPart can't be true; the same lines either way)
     if (opts.ink !== false) await readInk(page, m.lines);
     return m;
-  }).finally(() => page._tmBusy--);
+  }).finally(() => {
+    page._tmBusy--;
+    // (the last read done: the chain lets go, so a dropped model isn't kept by a settled promise)
+    if (page._tmChain === run && !page._tmBusy) page._tmChain = null;
+  });
   page._tmChain = run;
   return run;
 }
@@ -958,6 +989,30 @@ export function hitLine(page, model, px, py) {
     if (d < bestD && !isConsumed(page, ln)) {
       best = ln;
       bestD = d;
+    }
+  }
+  return best;
+}
+
+// What a Text-tool click at (px, py) opens among the page's lines: the line under it
+// (hitLine), else, in blank space inside a block's box (right of a short last line,
+// between its lines), the nearest line of that block. Show Editable Boxes draws exactly
+// these boxes (features/editboxes.js), so inside a box means that block. (w4-h)
+export function hitBlock(page, model, px, py, single = false) {
+  const ln = hitLine(page, model, px, py);
+  if (ln) return ln;
+  let best = null, bd = Infinity;
+  const seen = new Set();
+  for (const l of model.lines) {
+    if (seen.has(l) || isConsumed(page, l)) continue;
+    const run = editableRun(page, l, single);
+    if (!run) continue;
+    for (const x of run) seen.add(x);
+    const b = linesBox(run);
+    if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h) continue;
+    for (const x of run) {
+      const c = pageBox(x), d = Math.abs(py - (c.y + c.h / 2));
+      if (d < bd) (bd = d), (best = x);
     }
   }
   return best;

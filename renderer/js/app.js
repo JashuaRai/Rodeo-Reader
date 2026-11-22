@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
-import { getTextModel, hitLine, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
+import { getTextModel, hitBlock, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -2893,15 +2893,15 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   // its end; gone by its turn (an earlier click deleted it), a click on
   // whatever is there now)
   if (textAt()) {
-    const r = await openNow(() => { const o = textAt(); return o ? openTextObject(page, o, req.ops, null, burst(o)) : 'gone'; });
+    const r = await openNow(() => { const o = textAt(); return o ? openTextObject(page, o, req.ops, u, burst(o)) : 'gone'; });
     if (r !== 'gone') return r;
   }
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
-  let ln = live() && hitLine(page, model, u.x, u.y);
+  let ln = live() && hitBlock(page, model, u.x, u.y, e.altKey);
   if (live() && !ln && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
-    ln = live() && hitLine(page, model, u.x, u.y);
+    ln = live() && hitBlock(page, model, u.x, u.y, e.altKey);
   }
   if (!live() || textGone(page, req.ops)) return;
   // after each wait: the page is still here and nobody took these lines
@@ -2916,7 +2916,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     await openNow(async () => {
       // (an earlier click made it an object while this one waited: the caret at this click's point)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-      const at = hitLine(page, model, u.x, u.y), lines = at && editableRun(page, at, e.altKey);
+      const at = hitBlock(page, model, u.x, u.y, e.altKey), lines = at && editableRun(page, at, e.altKey);
       // (no editable text here: a box at the point, keys or not, so typing
       // after the click is never lost; left empty, it goes again unrecorded)
       // (the message only for erased or covered text: a line an earlier edit took is no news)
@@ -2932,6 +2932,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
         page.objects = [...page.objects, obj];
         refresh(page);
         editor.open(page, editView(page), obj);
+        caretAt(page, u); // (the caret where the click was, as in Acrobat; its keys go there)
         flushTypeAhead(req.ops);
       } catch (err) {
         app.history.revertLast();
@@ -3037,7 +3038,7 @@ function showTextHover(hit) {
     if (o) r = ed?.obj.id === o.id ? null : objectBounds(o);
     else if (page._textModel) {
       // exactly what a click here would open (nothing, if it would open nothing)
-      const ln = hitLine(page, page._textModel, u.x, u.y), run = ln && editableRun(page, ln, hoverAlt);
+      const ln = hitBlock(page, page._textModel, u.x, u.y, hoverAlt), run = ln && editableRun(page, ln, hoverAlt);
       if (run) r = linesBox(run);
     }
   }
@@ -3048,6 +3049,10 @@ function showTextHover(hit) {
   Object.assign(hoverBox.style, { left: (r.x - pad) * z + 'px', top: (r.y - pad) * z + 'px', width: (r.w + 2 * pad) * z + 'px', height: (r.h + 2 * pad) * z + 'px' });
   hoverBox.hidden = false;
 }
+// (features/editboxes.js: the hover recomputed after an edit, the editor opening or closing,
+// a block picked or let go; and what a Text click at a point would open)
+app.refreshTextHover = () => (lastHover ? showTextHover(lastHover) : hideTextHover());
+app.textHitAt = (page, u, alt = false) => !!(hitObject(page, u, (x) => x.kind === 'text') || (page._textModel && hitBlock(page, page._textModel, u.x, u.y, alt)));
 function hideTextHover() {
   if (hoverBox) hoverBox.hidden = true;
 }
@@ -3399,12 +3404,21 @@ function openTextObject(page, o, ops, at = null, amend = false) {
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
   if (amend) Object.assign(editor.active, { amend: true, amendFrom: cur, amendFresh: !!req0Fresh(o.id) });
-  // the caret where the click was (its keys go there)
-  if (at) {
-    const c = unitsToClient(app.views.get(page), at.x, at.y), r = document.caretRangeFromPoint?.(c.x, c.y);
-    if (r && editor.active.el.contains(r.startContainer)) getSelection().collapse(r.startContainer, r.startOffset);
-  }
+  if (at) caretAt(page, at); // the caret where the click was (its keys go there)
   flushTypeAhead(ops);
+}
+// The open editor's caret at page point `at`: the nearest place in its text (a point in
+// blank space inside the box: the end of the nearest line). Stays where the editor put it
+// when the point isn't on the editor.
+function caretAt(page, at) {
+  const v = app.views.get(page), el = editor.active?.el;
+  if (!v || !el) return;
+  let c = unitsToClient(v, at.x, at.y);
+  const box = el.getBoundingClientRect();
+  // (clamped into the editor's box, so a point beside a line still finds that line)
+  c = { x: Math.min(Math.max(c.x, box.left + 1), box.right - 1), y: Math.min(Math.max(c.y, box.top + 1), box.bottom - 1) };
+  const r = document.caretRangeFromPoint?.(c.x, c.y);
+  if (r && el.contains(r.startContainer)) getSelection().collapse(r.startContainer, r.startOffset);
 }
 function editTextObject(page, o) {
   const ops = startTypeAhead([]);

@@ -29,6 +29,10 @@ const typeIn = async (t, id, text, key = 'Enter') => {
 export default async ({ launch }) => {
   const file = await makeBig(TMP + 'big1200.pdf', 1200);
   const t = await launch(file);
+  // out of the window-drag region (Electron gives a drag region's clicks to the window; a
+  // test's synthetic click doesn't show it, the computed style does)
+  const regions = await t.eval(() => ['#tb-pages', '#tb-page-box', '#tb-page-count', '#tb-pages .pg-step'].map((q) => getComputedStyle(document.querySelector(q)).webkitAppRegion || getComputedStyle(document.querySelector(q)).appRegion));
+  assert(regions.every((r) => r === 'no-drag'), 'the page control is no-drag: ' + regions);
   let s = await state(t);
   assert(!s.hidden && s.of === 'of 1200' && s.tb === '1' && s.sb === '1' && s.slash === '/ 1200', 'title bar and status bar show page 1 of 1200: ' + JSON.stringify(s));
 
@@ -60,8 +64,8 @@ export default async ({ launch }) => {
   s = await state(t);
   assert(s.cur === 7 && s.tb === '7' && s.focus === 'viewport', 'Escape: the number back, focus on the page: ' + JSON.stringify(s));
 
-  // bad numbers
-  for (const bad of ['abc', '5000', '0', '']) {
+  // bad numbers (a decimal whole number only)
+  for (const bad of ['abc', '5000', '0', '', '0x10', '21.6', '1e1', '-3']) {
     await typeIn(t, 'tb-page-box', bad);
     s = await state(t);
     assert(s.cur === 7 && s.tb === '7', `"${bad}": stays on page 7, the number back: ` + JSON.stringify(s));
@@ -85,6 +89,16 @@ export default async ({ launch }) => {
   await t.eval(() => document.querySelector('#tb-pages .pg-step[data-step="-1"]').click());
   await t.idle(200);
   assert((await state(t)).cur === 8, 'previous button: page 8');
+
+  // focused with nothing typed: the box still follows scrolling, and Enter stays put
+  await t.eval(() => window.__ls.run('page.goto'));
+  await t.eval(() => document.getElementById('viewport').scrollBy(0, 792 * 2));
+  await t.idle(400);
+  s = await state(t);
+  assert(s.focus === 'tb-page-box' && s.tb === String(s.cur) && s.cur > 8, 'focused, nothing typed: follows the scroll: ' + JSON.stringify(s));
+  await t.win.keyboard.press('Enter');
+  await t.idle(200);
+  assert((await state(t)).cur === s.cur, 'Enter on the followed number stays there');
 
   // scrolling: both boxes follow
   await t.eval(() => document.getElementById('viewport').scrollBy(0, 792 * 3));
@@ -149,6 +163,19 @@ export default async ({ launch }) => {
   await t.idle(400);
   s = await state(t);
   assert(s.of === 'of 1200' && s.tb === '901' && s.sb === '901', 'first tab again: page 901 of 1200: ' + JSON.stringify(s));
+  // a focused field (and a typed draft) never carries into the next tab
+  await t.eval(() => window.__ls.run('page.goto'));
+  await t.win.keyboard.type('5');
+  await t.eval(() => window.__ls.showTab(1));
+  await t.idle(400);
+  s = await state(t);
+  assert(s.of === 'of 2' && s.tb === '2' && s.sb === '2', 'tab switch with the field focused and typed in: the new tab’s page: ' + JSON.stringify(s));
+  await t.eval(() => document.getElementById('tb-page-box').focus());
+  await t.win.keyboard.press('Enter');
+  await t.idle(200);
+  assert((await state(t)).cur === 2, 'Enter there stays on page 2');
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(400);
 
   // no document: hidden
   await t.eval(() => window.__ls.features.runCommand('closeTab'));

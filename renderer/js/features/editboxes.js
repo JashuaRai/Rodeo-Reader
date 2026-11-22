@@ -2,8 +2,8 @@
 // outlined on the pages in view, as Acrobat's edit mode does. What a box is comes from
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
-import { registerFeature } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, buildTextEdit, hitLine } from '../textmodel.js';
+import { registerFeature, dialogOpen } from '../features.js';
+import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, buildTextEdit } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -21,8 +21,9 @@ const active = () => on && app.tool === 'text' && !!app.doc;
 // the pixel edits erasedPart looks at (textmodel.js coreEdited / wordErased): without
 // any, no line can be refused, so the model is read without its ink pass
 const pixelEdited = (page) => page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
-// the page has (or may get) model lines: PDF pages, and image pages with recognized text
-const hasText = (page) => page.source.type === 'pdf' || !!page.ocr;
+// the page has (or may get) model lines: PDF pages, image pages with Recognize Text's
+// results, and any page whose model already holds lines (a Text click recognized them)
+const hasText = (page) => page.source.type === 'pdf' || !!page.ocr || !!page._textModel?.lines.length;
 // the model as the click would see it now, without waiting (null: not read yet)
 function readyModel(page) {
   const m = page._textModel;
@@ -112,6 +113,8 @@ async function pump() {
       const page = v.page;
       if (!page._textModel && !page._tmBusy) asked.add(page);
       const model = await textModelFor(app, page, { ink: pixelEdited(page) }).catch(() => null);
+      // (the view was dropped while the model was read: let the model go now, w4-h r2)
+      if ((!active() || !v.visible) && !layers.has(v) && asked.has(page)) asked.delete(page), releaseModel(app, page);
       // (still wanted, and nothing changed meanwhile that needs another read)
       if (active() && v.visible && !want.has(v)) {
         if (model && readyModel(page) !== model && (tries.get(v) || 0) < 3) want.add(v), tries.set(v, (tries.get(v) || 0) + 1);
@@ -136,6 +139,7 @@ function pick(p) {
   const was = picked;
   picked = p;
   for (const x of new Set([was?.v, p?.v])) if (x && layers.has(x)) mark(x);
+  if (was || p) app.refreshTextHover?.();
 }
 function mark(v) {
   const rec = layers.get(v);
@@ -145,9 +149,9 @@ const sameBox = (a, b) => !!a && !!b && a.kind === b.kind && (a.obj ? a.obj === 
 function outlinePress(e, hit) {
   const v = hit.v, rec = v && layers.get(v);
   let found = rec && !e.shiftKey && !e.altKey && e.button === 0 && active() ? outlineAt(rec.boxes, hit.u) : null;
-  // (only where a caret click would not open text: no line, no text object under the point)
-  const m = v?.page._textModel;
-  if (found && ((m && hitLine(v.page, m, hit.u.x, hit.u.y)) || rec.boxes.some((b) => b.obj && hit.u.x >= b.x && hit.u.x <= b.x + b.w && hit.u.y >= b.y && hit.u.y <= b.y + b.h))) found = null;
+  // (only where the Text click's own hit test finds nothing to open: app.textHitAt, the
+  // click's object test with its margin and turn, and its line and block test)
+  if (found && app.textHitAt(v.page, hit.u, e.altKey)) found = null;
   pick(found ? { v, page: v.page, box: found } : null);
   return !!found;
 }
@@ -191,11 +195,16 @@ async function removePicked() {
 }
 
 function toggle() {
-  on = !on;
+  setOn(!on);
   try { localStorage.setItem(KEY, on ? '1' : '0'); } catch {}
+  ctx.toast(on ? 'Editable boxes shown with the Text tool.' : 'Editable boxes hidden.', 1600);
+}
+// (one setting for the app: every window follows the one that changed it, through the
+// shared storage's event, and sends the same menu check)
+function setOn(v) {
+  on = v;
   ctx.setMenuChecked('editboxes.toggle', on);
   updateAll();
-  ctx.toast(on ? 'Editable boxes shown with the Text tool.' : 'Editable boxes hidden.', 1600);
 }
 
 registerFeature({
@@ -211,7 +220,12 @@ registerFeature({
     c.on('view-hidden', (page, v) => drop(v));
     c.on('tool', () => (pick(null), updateAll()));
     c.on('tab-switch', () => (pick(null), updateAll()));
-    c.on('page-edited', (page) => (picked?.page === page && pick(null), updatePage(page)));
+    c.on('page-edited', (page) => {
+      if (picked?.page === page) pick(null);
+      updatePage(page);
+      app.refreshTextHover?.(); // (no hover left over what an edit took away)
+    });
+    window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     c.on('ocr-page', (page) => updatePage(page));
     c.on('doc-close', (doc) => {
       for (const v of [...layers.keys(), ...want]) if (doc.pages.includes(v.page) || !app.doc?.pages.includes(v.page)) drop(v);
@@ -224,6 +238,7 @@ registerFeature({
         const before = ed.active?.page;
         const r = fn(...a);
         for (const p of new Set([before, ed.active?.page])) if (p) updatePage(p);
+        app.refreshTextHover?.();
         return r;
       };
     }
@@ -235,10 +250,16 @@ registerFeature({
     window.addEventListener('blur', () => alt && ((alt = false), active() && updateAll()));
     // a click on a block's outline selects the block (app.js textToolDown asks first)
     app.textOutlinePress = outlinePress;
+    // (its keys act only while the page area has the keyboard: a dialog, a menu, the Find
+    // bar, a page field, the Organize grid or any other focused control suspends them, and
+    // any press that isn't on its outline, or focus moving elsewhere, lets it go)
+    const pageFocused = () => { const a = document.activeElement; return !a || a === document.body || a.id === 'viewport'; };
+    window.addEventListener('pointerdown', () => picked && pick(null), true); // (outlinePress picks again on an outline)
+    document.addEventListener('focusin', () => picked && !pageFocused() && pick(null));
     window.addEventListener('keydown', (e) => {
       if (!picked) return;
-      const typing = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
-      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (dialogOpen() || !pageFocused()) return pick(null);
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -262,6 +283,11 @@ registerFeature({
       held: () => layers.size + want.size,
       // each model line of page i: its id and box (page units); the box of some lines by id
       lines: (i) => (app.doc.pages[i]._textModel?.lines || []).map((l) => ({ id: l.id, consumed: isConsumed(app.doc.pages[i], l), ...linesBox([l]) })),
+      // each untouched line's run (ids), as the click would open it
+      runs: (i, single = false) => {
+        const page = app.doc.pages[i];
+        return (page._textModel?.lines || []).filter((l) => !isConsumed(page, l)).map((l) => ({ id: l.id, run: editableRun(page, l, single)?.map((x) => x.id) || null }));
+      },
       runBox: (i, ids) => {
         const L = (app.doc.pages[i]._textModel?.lines || []).filter((l) => ids.includes(l.id));
         return L.length ? linesBox(L) : null;

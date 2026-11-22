@@ -42,8 +42,26 @@ export async function clickOpens(t, i, x, y, mods = []) {
 
 // Every text box on page i is what a click inside it opens, and every line opens a run that
 // has a box. Clicks go to each line's middle (the lines of the model).
+// The boxes partition the lines: for every line L and every M in run(L), run(M) = run(L);
+// every line that opens is in exactly one box; no box covers the middle of a line of
+// another box.
+export async function partition(t, i, what, single = false) {
+  const runs = await t.eval(([i, s]) => window.__lsEditBoxes.runs(i, s), [i, single]);
+  const by = new Map(runs.map((r) => [r.id, r.run]));
+  for (const r of runs) if (r.run) for (const m of r.run) assert(String(by.get(m)) === String(r.run), `${what}: line ${r.id} opens ${r.run}, but ${m} in it opens ${by.get(m)}`);
+  const boxes = (await t.eval((i) => window.__lsEditBoxes.boxes(i), i)).filter((b) => b.ids);
+  const lines = await t.eval((i) => window.__lsEditBoxes.lines(i), i);
+  for (const r of runs) if (r.run) assert(boxes.filter((b) => b.ids.includes(r.id)).length === 1, `${what}: line ${r.id} is in exactly one box`);
+  for (const b of boxes) for (const l of lines) {
+    if (b.ids.includes(l.id) || !by.get(l.id)) continue;
+    const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
+    assert(!(cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h), `${what}: the box ${JSON.stringify([b.x, b.y, b.w, b.h].map(Math.round))} covers another block's line ${JSON.stringify([l.x, l.y, l.w].map(Math.round))}`);
+  }
+}
+
 export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {}) {
   const boxes = await showPage(t, i);
+  await partition(t, i, what, mods.includes('Alt'));
   // (with ⌥ the clicks are compared with the boxes shown while ⌥ is held)
   let held = boxes;
   if (mods.includes('Alt')) {

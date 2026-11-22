@@ -74,7 +74,7 @@ Page numbers
 
 Text editing
 - A line does not open for editing once any part of it has been erased, even a speck inside its letters; clicking it starts a new text box. Erase the whole line and retype it instead.
-- Show Editable Boxes outlines only what a click opens: such a line gets no outline at all. On a scan without recognized text nothing is outlined (a click there still runs OCR); run Recognize Text to see its paragraphs. Boxes are axis-aligned, so turned text gets the box around it, as the hover outline does.
+- Show Editable Boxes outlines only what a click opens: such a line gets no outline at all. On a scan without recognized text nothing is outlined until a click or Recognize Text reads it (a click there runs OCR). Boxes are axis-aligned, so turned text gets the box around it, as the hover outline does. A table column whose rows the editor groups into one block is one box; its lines stay fixed lines, so retyping one row does not re-wrap the others. Pictures that are part of the PDF page itself get no box (only pictures, signatures and pieces the user placed do). The last page can't scroll its top to the top of the view, so a jump to it shows it lower down.
 - Raised and lowered marks: a subscript or superscript preceded by a space can open as its own piece; when a mark lies between two lines that could both claim it, it can go to the wrong one; editing a line can clip a few edge pixels of the line directly below at very tight leading.
 - In a document set in a Type 3 font whose letters are drawn outside the box the font declares, erasing only the overhanging part of a letter and then editing that line keeps the letter.
 
