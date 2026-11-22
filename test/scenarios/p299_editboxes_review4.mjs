@@ -421,7 +421,9 @@ export default async ({ launch }) => {
     await w.win.keyboard.up('Alt');
     await w.win.waitForTimeout(500);
     const r0 = await restCheck(w, 'Option released after a scroll');
-    assert(!r0.hover, 'Option released after a scroll, at rest: no hover: ' + JSON.stringify(r0));
+    // (no hover, or, if the hidden window delivers the scroll after the key, the one a click
+    // opens: never a single row while the click opens the paragraph)
+    assert(r0.ok, 'Option released after a scroll, at rest: no hover, or what a click opens: ' + JSON.stringify(r0));
     await w.win.mouse.move(c11.x + 1, c11.y);
     await w.eval((p) => (window.__restPt = p), { x: c11.x + 1, y: c11.y });
     await w.win.waitForTimeout(400);

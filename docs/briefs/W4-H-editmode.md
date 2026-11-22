@@ -53,8 +53,10 @@ without hovering (Acrobat's edit mode).
   The hover comes only from a pointer move, as released (Text tool, no drag, Space not
   held, the page's own surface under the pointer, and `textTarget`'s order). Anything that
   can change what lies under a resting pointer only clears it (registry events, scroll,
-  relayout, editor open or close, a model install other than the hover's own warm-up, key
-  presses and releases, paste, tool change); review round 9 took out the refresh at rest.
+  relayout, editor open or close, key presses and releases but Option, paste, tool
+  change; a model install only re-draws the hover the pointer's last move made, from the
+  new model, as the release does after its warm-up; Option switches the outline to single
+  lines as released); review round 9 took out the refresh at rest.
   A page that changes drops its boxes at once until its model reflects the change. Lines without
   a box never win the first step: they come last, after a text object's margin, as
   released. Choosing Text drops an object selection (its handles would take the click).

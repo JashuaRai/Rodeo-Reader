@@ -3036,13 +3036,7 @@ function textHover(hit, alt = hoverAlt) {
   showTextHover(hit);
   textHoverTimer = setTimeout(() => {
     if (lastHover !== hit || app.tool !== 'text' || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
-    const warm = warmText(app, page);
-    if (!warm) return;
-    warmingFor = page;
-    warm.then(() => {
-      if (warmingFor === page) warmingFor = null;
-      if (lastHover === hit) showTextHover(hit);
-    });
+    warmText(app, page)?.then(() => lastHover === hit && showTextHover(hit));
   }, 120);
 }
 function showTextHover(hit) {
@@ -3066,18 +3060,26 @@ function showTextHover(hit) {
 }
 // The hover comes only from a pointer move, as in the release. Anything that can change
 // what lies under a resting pointer only clears it (every registry event, a viewport
-// scroll, a relayout, the editor opening or closing, a model installed, any key pressed or
-// released, a paste, a tool change); it comes back with the next pointer move. (w4-h: a
+// scroll, a relayout, the editor opening or closing, any key pressed or released but ⌥, a
+// paste, a tool change); it comes back with the next pointer move. (w4-h: a
 // hover recomputed for a resting pointer could show where a press does something else.)
-// page: a model installed for it, which keeps the hover when it is that hover's own
-// warm-up (the release shows the hover once the warm-up has read the page).
-let warmingFor = null;
+// page: a model was installed for it. That changes nothing under the pointer: a hover the
+// pointer's last move made on that page (every other change has cleared it already) is
+// drawn again from the new model at the same point, as the release does when its warm-up
+// has read the page; a cleared hover stays cleared.
 function clearTextHover(page) {
-  if (page && page === warmingFor) return;
-  textHoverOff();
+  if (!page) return textHoverOff();
+  if (lastHover?.page === page) showTextHover(lastHover);
 }
 app.clearTextHover = clearTextHover;
-for (const type of ['keydown', 'keyup', 'paste']) window.addEventListener(type, () => clearTextHover(), true);
+for (const type of ['keydown', 'keyup', 'paste']) window.addEventListener(type, (e) => e.key !== 'Alt' && clearTextHover(), true);
+// ⌥ changes what a click opens (one line): the outline follows the key (as released: the
+// hover the pointer made, at the same point; a scroll or any change has cleared it already)
+for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
+  if (e.key !== 'Alt' || !lastHover || app.tool !== 'text') return;
+  hoverAlt = type === 'keydown';
+  showTextHover(lastHover);
+}, true);
 // Is the element under client point (x, y) the page's own surface, what a press there
 // hands to the tool? Not the open editor or its handles (.text-box), not a selection's
 // handles (data-h: the press resizes; the .handles layer itself is page), and not anything over or beside the
