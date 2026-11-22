@@ -78,3 +78,52 @@ and Find on the saved file read the same items by construction.
 
 - `test/probe/find_saved_cover.mjs` times a 60-page scan recognized in the session: the
   time per page and Find's full coverage.
+
+## Where it stopped (2026-11-21, review r5 of `1a96de1`: FAIL)
+
+The extension ended here. Nothing from the branch shipped; the installed build is
+`7a68340`. Review notes: `/tmp/lasso-review-post-r5.md`. Fixtures and probes are in
+`/tmp/lasso-post-r5/`: `fresh-image.png`, `recognize-while-indexing.mjs`,
+`watchdog-concurrency.mjs`, `erase-reindex.mjs` and `typed-seam.mjs` (copy what you
+need into `test/fixtures` first; `/tmp` may be gone).
+
+What the branch does now is described above. Round 5 passed:
+- the stalled-Save retry (p145);
+- the erase-during-indexing race;
+- all 54 highlight checks on PDF pages, every rotation included;
+- concurrent saves, with `qpdf --check` clean;
+- 66 of 66 scenarios, and 217 of 217 in the reviewer's shards.
+
+### Open, in the order I would do them
+
+1. **Major: Find misses newly recognized text** (`search.js:99`). Find `schedule` on
+   `fresh-clean.pdf` and let recognition finish on page 1 while Find's first text read
+   of that page is still pending (`recognize-while-indexing.mjs`). Find says Done with
+   0 hits, and the word is found only after Save and reopen.
+   - Fix: check every response against the page's current result and layers before it
+     is accepted, the file-text read too, not only saved forms. Drop anything stale and
+     read the page again. This is the same rule as the `forR`/`forLayers` check in the
+     worker, extended to plain `pdfText` reads.
+2. **Major: highlights off their word on an image opened as a document**
+   (`search-index.js:66`). On `fresh-image.png`, `schedule`'s highlight ends at x 532 px
+   while the word starts at x 650 px. All 24 image checks fail; the release passes.
+   - Cause: `savedText`'s matrix converts item positions to image pixels, but
+     `textOf` keeps item widths (advances) in PDF points.
+   - Fix: scale `it.width`/`it.height` by the same matrix (divide by `ptPerUnit`), or
+     carry the matrix's scale into geo[6].
+3. **Minor: an in-memory export can clear a Save's progress callback**
+   (`exporter.js:3318`). The progress callback is module state, so a Find export
+   started during a Save can clear it, and the watchdog can fire on a Save that is
+   still writing (`watchdog-concurrency.mjs`; shown at 2 s, unverified at 60 s).
+   - Fix: give each export its own callback (pass it through the export's state, not a
+     module variable).
+4. **Minor: the hit count keeps an erased word until re-indexing finishes**
+   (`search.js:49`). The highlight is already gone (`erase-reindex.mjs`).
+   - Fix: when the sweep drops a stale entry, clear that page's hits from the
+     displayed results (`S.res`, total, list) at once.
+5. **Older, on both builds: typed text beside a recognized word**
+   (`search-index.js:453`, `typed-seam.mjs`). `schedule today` isn't found as a phrase
+   in the session, only after reopening.
+   - Fix: put a recognized page's typed text objects through the saved form too (export
+     the view with its objects), and leave the object path for pages without
+     recognized text.
