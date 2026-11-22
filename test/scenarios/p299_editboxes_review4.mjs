@@ -27,10 +27,16 @@
 //     editor opened and closed), the hover is what textHitAt gives at that point;
 // 11. Option released after a scroll: the hover follows the key's state;
 // 12. with boxes off, a resting pointer never reads a page's text model.
+// Review round 9 took the refresh at rest out: after any action the resting pointer shows
+// no hover; the next pointer move brings it (10, 4, 7, 11, 13 assert both).
 // Review round 8 (13 fails on 3a6298e):
 // 13. resting on an open editor's body and on each of its handles (page text under them),
 //     on a selected box's handle when Text is chosen, and under an open dialog and menu:
 //     no hover where a press doesn't hand the point to the Text tool, else the click's block.
+// Review round 9 (15 fails on caec304):
+// 14. Space held (a press pans): no hover, at rest or moving;
+// 15. an image placed over a heading: the page's boxes and hover are dropped at once, and
+//     the heading's box doesn't come back (the image covers it).
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -123,6 +129,11 @@ export default async ({ launch }) => {
     await s.win.keyboard.press('Meta+z');
     await s.idle(800);
     await s.win.waitForFunction(() => !window.__lsEditBoxes.busy(), null, { timeout: 15000 });
+    // (review round 9: a resting pointer shows no hover after the Undo; the next move brings it)
+    const none = await s.eval(() => !document.querySelector('.text-hover:not([hidden])'));
+    assert(none, 'after Undo, pointer at rest: no hover until the pointer moves');
+    await s.move(P, 230.5, 83);
+    await s.win.waitForTimeout(400);
     const hv = await s.eval((p) => { const h = document.querySelector('.text-hover'); if (!h || h.hidden) return null; const v = window.__ls.views.get(window.__ls.doc.pages[p]), r = h.getBoundingClientRect(), a = v.toUnits(r.left, r.top), b = v.toUnits(r.right, r.bottom), pad = 2 / window.__ls.zoom; return { x: a.x + pad, y: a.y + pad, w: b.x - a.x - 2 * pad, h: b.y - a.y - 2 * pad }; }, P);
     const cur = await s.eval(() => { const c = window.__ls.pointerClient; return c; });
     const lines = (await s.eval((p) => window.__lsEditBoxes.lines(p), P)).filter((l) => !l.consumed);
@@ -197,12 +208,20 @@ export default async ({ launch }) => {
     await boxesOf(s7, 0);
     await s7.win.waitForTimeout(300);
     r = await restHover(s7, 0);
-    assert(r.hover && agree(r), 'a jump away and back, pointer at rest: the hover is back, what a click opens: ' + JSON.stringify(r));
+    assert(!r.hover, 'a jump away and back, pointer at rest: no hover until the pointer moves: ' + JSON.stringify(r));
+    await s7.move(0, b.x + 41, b.y + 30);
+    await s7.win.waitForTimeout(400);
+    r = await restHover(s7, 0);
+    assert(r.hover && agree(r), 'then a pointer move: the hover is what a click opens: ' + JSON.stringify(r));
     await s7.eval(() => window.__ls.run('rotatePage'));
     await s7.idle(600);
     await s7.win.waitForTimeout(300);
     r = await restHover(s7, 0);
-    assert(agree(r), 'the page rotated, pointer at rest: the hover is what a click there opens: ' + JSON.stringify(r));
+    assert(!r.hover, 'the page rotated, pointer at rest: no hover: ' + JSON.stringify(r));
+    await s7.win.mouse.move(...(await s7.eval(() => { const c = window.__ls.pointerClient; return [c.x + 1, c.y]; })));
+    await s7.win.waitForTimeout(400);
+    r = await restHover(s7, 0);
+    assert(agree(r), 'then a pointer move: the hover is what a click there opens: ' + JSON.stringify(r));
     const e7 = s7.errors();
     await s7.close();
     assert(!e7.length, 'console errors: ' + e7.join('\n'));
@@ -310,10 +329,23 @@ export default async ({ launch }) => {
       };
       const toRest = async () => { await w.win.mouse.move(pt.x, pt.y); await w.eval((p) => (window.__restPt = p), pt); await w.win.waitForTimeout(250); };
       await toRest();
+      let side = 1;
       const check = async (what) => {
         await settle();
         const r = await restCheck(w, `${rest}: ${what}`);
-        results.push(r);
+        // (review round 9: after an action that can change what lies under the pointer, at
+        // rest, no hover; not after the first rest, a move back to rest, or a Find bar closing
+        // over an unchanged page)
+        const unchanged = /^(at rest|erase, back at rest|Find closed)/.test(what) || (/^Recognize/.test(what) && !(await w.eval(() => window.__ocrEvents)));
+        if (!unchanged) results.push({ ...r, ok: !r.hover, what: r.what + ' (at rest: no hover)' });
+        // then a one-pixel move: the hover is what a press there hands to the Text tool
+        pt.x += side;
+        side = -side;
+        await w.win.mouse.move(pt.x, pt.y);
+        await w.eval((p) => (window.__restPt = p), pt);
+        await w.win.waitForTimeout(250);
+        await settle();
+        results.push(await restCheck(w, `${rest}: ${what}, then a 1 px move`));
       };
       await check('at rest');
       await w.win.mouse.wheel(0, 240); await check('wheel scroll');
@@ -357,7 +389,9 @@ export default async ({ launch }) => {
       await toRest(); await check('erase, back at rest');
       await w.win.keyboard.press('Meta+z'); await check('Undo the erase');
       await w.win.keyboard.press('Meta+Shift+z'); await check('Redo the erase');
-      // Recognize Text finishing on the pages in view
+      // Recognize Text finishing on the pages in view (with nothing recognized there, nothing
+      // under the pointer changed: the hover stays)
+      await w.eval(() => { window.__ocrEvents = 0; window.__ls.features.on('ocr-page', () => window.__ocrEvents++); });
       await w.eval(async () => (await window.__lsOcr.start([...window.__ls.views.values()].filter((v) => v.visible).map((v) => v.page))).promise); await check('Recognize Text finished');
       // the editor opened (a feature path, no pointer) and closed by Escape
       await w.eval(() => { const a = window.__ls, p = a.doc.pages[0], o = p.objects.find((x) => x.kind === 'text'); return a.features.editTextObject(p, o); });
@@ -386,8 +420,13 @@ export default async ({ launch }) => {
     await w.win.waitForTimeout(40);
     await w.win.keyboard.up('Alt');
     await w.win.waitForTimeout(500);
-    const r = await restCheck(w, 'Option released after a scroll');
-    assert(r.ok && r.hover && r.hover.h > 30, 'the hover follows the released Option key (the paragraph): ' + JSON.stringify(r));
+    const r0 = await restCheck(w, 'Option released after a scroll');
+    assert(!r0.hover, 'Option released after a scroll, at rest: no hover: ' + JSON.stringify(r0));
+    await w.win.mouse.move(c11.x + 1, c11.y);
+    await w.eval((p) => (window.__restPt = p), { x: c11.x + 1, y: c11.y });
+    await w.win.waitForTimeout(400);
+    const r = await restCheck(w, 'then a pointer move without Option');
+    assert(r.ok && r.hover && r.hover.h > 30, 'then a move without Option: the paragraph: ' + JSON.stringify(r));
     const e11 = w.errors();
     await w.close();
     assert(!e11.length, 'console errors: ' + e11.join('\n'));
@@ -418,8 +457,23 @@ export default async ({ launch }) => {
     const bad = [];
     const restAt = async (c) => { await w.win.mouse.move(c.x, c.y); await w.eval((p) => (window.__restPt = p), c); await w.win.waitForTimeout(200); };
     // (a key released triggers the refresh at rest)
-    const checkHere = async (what) => { await w.win.keyboard.press('Shift'); await w.win.waitForTimeout(500); // (no idle(): a dialog keeps its command pending)
-      const r = await restCheck(w, what); if (!r.ok) bad.push(r); return r; };
+    // (a key press clears any hover; then a 1 px move shows what a press there does)
+    let side13 = 1;
+    const checkHere = async (what) => {
+      await w.win.keyboard.press('Shift');
+      await w.win.waitForTimeout(300); // (no idle(): a dialog keeps its command pending)
+      const r0 = await restCheck(w, what + ' (at rest)');
+      if (r0.hover) bad.push({ ...r0, ok: false });
+      const c = await w.eval(() => window.__restPt);
+      c.x += side13;
+      side13 = -side13;
+      await w.win.mouse.move(c.x, c.y);
+      await w.eval((p) => (window.__restPt = p), c);
+      await w.win.waitForTimeout(400);
+      const r = await restCheck(w, what);
+      if (!r.ok) bad.push(r);
+      return r;
+    };
     // a wrapped note (dragged out, so its editor has side handles, which reach past its
     // text) moved onto the paragraph's first line, so its handles sit over page text
     await w.drag(P, [[100, 560], [120, 566], [133, 575]]);
@@ -477,5 +531,72 @@ export default async ({ launch }) => {
     const e13 = w.errors();
     await w.close();
     assert(!e13.length, 'console errors: ' + e13.join('\n'));
+  }
+  if (on(14)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    const b = (await showPage(w, 1)).filter((x) => x.ids?.length > 1).sort((p, q) => q.h - p.h)[0];
+    const c = await w.pt(1, b.x + 40, b.y + 6);
+    await w.win.mouse.move(c.x, c.y);
+    await w.eval((p) => (window.__restPt = p), c);
+    await w.win.waitForTimeout(400);
+    assert((await restCheck(w, 'on the paragraph')).hover, 'setup: the hover shows');
+    await w.eval(() => document.getElementById('viewport').focus());
+    await w.win.keyboard.down('Space');
+    await w.eval(() => document.getElementById('viewport').scrollBy(0, 4));
+    await w.win.waitForTimeout(500);
+    assert(!(await restCheck(w, 'Space held, scrolled')).hover, 'Space held, scrolled 4 px: no hover');
+    await w.win.mouse.move(c.x + 1, c.y);
+    await w.win.waitForTimeout(400);
+    assert(!(await w.eval(() => !!document.querySelector('.text-hover:not([hidden])'))), 'Space held, the pointer moving: no hover (a press pans)');
+    await w.win.keyboard.up('Space');
+    await w.win.mouse.move(c.x, c.y);
+    await w.eval((p) => (window.__restPt = p), c);
+    await w.win.waitForTimeout(400);
+    const r = await restCheck(w, 'Space released, a move');
+    assert(r.ok && r.hover, 'Space released, a move: the hover again: ' + JSON.stringify(r));
+    const e14 = w.errors();
+    await w.close();
+    assert(!e14.length, 'console errors: ' + e14.join('\n'));
+  }
+  if (on(15)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await showPage(w, 0).catch(() => {});
+    // an opaque 70 x 22 image placed on blank paper and copied (the app's own clipboard)
+    await w.eval(async () => {
+      const a = window.__ls, page = a.doc.pages[0], cv = document.createElement('canvas');
+      cv.width = 140; cv.height = 44;
+      const g = cv.getContext('2d'); g.fillStyle = '#3366aa'; g.fillRect(0, 0, 140, 44);
+      await a.features.addImageObject(cv, 70, 22, { page, x: 450, y: 760 });
+    });
+    await w.idle(200);
+    await w.win.keyboard.press('Meta+c');
+    await w.idle(200);
+    // Text, the pointer resting on the heading, then paste there
+    await w.tool('text');
+    const boxes = await showPage(w, 0);
+    const head = boxes.filter((x) => x.ids).sort((p, q) => p.y - q.y)[0];
+    const c = await w.pt(0, head.x + 30, head.y + head.h / 2);
+    await w.win.mouse.move(c.x, c.y);
+    await w.win.waitForTimeout(400);
+    assert(await w.eval(() => !!document.querySelector('.text-hover:not([hidden])')), 'setup: the hover over the heading');
+    const n0 = await w.eval(() => window.__ls.doc.pages[0].objects.length);
+    await w.win.keyboard.press('Meta+v');
+    await w.win.waitForFunction((n0) => window.__ls.doc.pages[0].objects.length > n0, n0, { timeout: 10000, polling: 1 });
+    const now = await w.eval(async () => {
+      await new Promise((r) => queueMicrotask(r));
+      return { tool: window.__ls.tool, boxes: window.__lsEditBoxes.boxes(0), hover: !!document.querySelector('.text-hover:not([hidden])'), o: (() => { const o = window.__ls.doc.pages[0].objects.at(-1); return [o.x, o.y, o.w, o.h].map(Math.round); })() };
+    });
+    console.log('right after the paste:', JSON.stringify({ tool: now.tool, boxes: now.boxes?.length, hover: now.hover, pasted: now.o }));
+    assert(now.tool === 'text', 'setup: the Text tool still in use');
+    const stale = (now.boxes || []).filter((b) => b.ids && String(b.ids) === String(head.ids));
+    assert(!stale.length && !now.hover, 'the moment the image is pasted over the heading: no box or hover from before: ' + JSON.stringify({ stale: stale.length, hover: now.hover }));
+    const after = await boxesOf(w, 0);
+    assert(!after.some((b) => b.ids && String(b.ids) === String(head.ids)), 'once read again: the covered heading has no box');
+    const r = await clickOpens(w, 0, head.x + 30, head.y + head.h / 2);
+    assert(r.kind !== 'run', 'a press on the covered heading does not open it: ' + JSON.stringify(r).slice(0, 160));
+    const e15 = w.errors();
+    await w.close();
+    assert(!e15.length, 'console errors: ' + e15.join('\n'));
   }
 };

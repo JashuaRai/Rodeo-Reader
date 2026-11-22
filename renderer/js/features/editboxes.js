@@ -92,6 +92,9 @@ function update(v) {
   v.page._dropWanted = false; // (back in view: a release still waiting on a read is off)
   const m = hasText(v.page) ? readyModel(v.page) : null;
   if (m || !hasText(v.page)) return paint(v, m);
+  // (the page changed and its model is being read: no boxes from before the change meanwhile)
+  const rec = layers.get(v);
+  if (rec) (rec.el.innerHTML = ''), (rec.boxes = []);
   want.add(v);
   pump();
 }
@@ -161,13 +164,13 @@ registerFeature({
     // rebuild, that page's boxes and the hover under a resting pointer follow it)
     modelListeners.add((page) => {
       if (active()) updatePage(page);
-      app.refreshTextHover?.();
+      app.clearTextHover?.(page); // (no hover from before the new model; the pointer's next move brings it)
     });
     c.on('tool', updateAll);
     c.on('tab-switch', updateAll);
     c.on('page-edited', (page) => {
       updatePage(page);
-      app.refreshTextHover?.(); // (no hover left over what an edit took away)
+      app.clearTextHover?.(); // (no hover left over what an edit took away)
     });
     window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     c.on('ocr-page', (page) => updatePage(page));
@@ -182,7 +185,7 @@ registerFeature({
         const before = ed.active?.page;
         const r = fn(...a);
         for (const p of new Set([before, ed.active?.page])) if (p) updatePage(p);
-        app.refreshTextHover?.();
+        app.clearTextHover?.();
         return r;
       };
     }
