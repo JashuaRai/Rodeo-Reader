@@ -2863,7 +2863,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       // (a control outside the page holding the keyboard when the editor opens keeps it:
       // the editor commits at once and gives the focus back, w4-h)
       let ctl = null;
-      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : ((ctl = outsideControl() ? document.activeElement : null), fn())), owner);
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : ((ctl = outsideControl() ? keepControl() : null), fn())), owner);
       if (r === 'wait') continue;
       if (!editor.isOpen || !live() || r === 'none') return r;
       // a newer click is waiting (or the Text tool was left): this one has its
@@ -2875,8 +2875,8 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
         lastMadeFresh = req.madeFresh ? req.madeId : null;
         commitText();
         req.stateAfter = app.history.stateId;
-        if (ctl?.isConnected) ctl.focus({ preventScroll: true });
-        else if (!latest) typeAhead?.ta.focus({ preventScroll: true });
+        if (ctl) ctl.restore();
+        else if (!latest && !req.ops.sealed) typeAhead?.ta.focus({ preventScroll: true });
       } else if (!inView(page)) toast(`Text added on page ${app.doc.pages.indexOf(page) + 1}.`);
       return r;
     }
@@ -3309,18 +3309,46 @@ let typeAhead = null;
 // their type-ahead belong to the page: when such a control takes the focus, as when another
 // command starts, a waiting click with no keys is cancelled and one with keys commits as
 // soon as it opens, without taking the focus (the dialogs' rule; Escape's too). (w4-h)
+// The focused control as it is now (its value and selection), and a restore() that puts it
+// back exactly: the focus, the value (announced by an input event, so a field's draft
+// follows) and the selection. For a commit made in the background (sealPendingText).
+function keepControl(el = document.activeElement) {
+  const value = 'value' in el ? el.value : null;
+  let s0 = null, s1 = null;
+  try { (s0 = el.selectionStart), (s1 = el.selectionEnd); } catch {}
+  return {
+    el,
+    restore() {
+      if (!el.isConnected) return;
+      el.focus({ preventScroll: true });
+      if (value != null && el.value !== value) {
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      try { if (s0 != null) el.setSelectionRange(s0, s1); } catch {}
+    },
+  };
+}
 function outsideControl(el = document.activeElement) {
   if (!el || el === document.body || el === viewport || el === typeAhead?.ta || el.closest('.text-editor, .text-box')) return false;
   return el.matches('input, textarea, select, button, [contenteditable="true"]') || !!el.closest('.modal-bg');
 }
-// (a dialog: a click with keys waits for it and opens afterwards, as released; the dialog
-// owns the keyboard meanwhile)
-document.addEventListener('focusin', (e) => {
-  if (!outsideControl(e.target)) return;
-  const dialog = !!e.target.closest('.modal-bg');
-  for (const r of pendingText) if (!r.ops.length) r.cancelled = true; else if (!dialog) r.escaped = true;
+// Seal on leaving the page: the moment a press lands outside the pages (a toolbar control,
+// the sidebar, the panel, a menu), the focus moves into a control outside them, or a command
+// comes from the menu bar, every waiting click's keys are closed: one without keys is
+// cancelled; one with keys opens (off screen if need be), takes its keys at its click point,
+// commits, and leaves the focused control as it was (focus, value, selection). No later
+// key goes into it, whatever has the focus. Under a dialog the released rule stays: a click
+// with keys waits for it and opens afterwards (the dialog owns the keyboard meanwhile).
+function sealPendingText(dialog = false) {
+  for (const r of pendingText) {
+    if (!r.ops.length) r.cancelled = true;
+    else if (!dialog) (r.escaped = true), (r.ops.sealed = true);
+  }
   wake();
-});
+}
+document.addEventListener('focusin', (e) => outsideControl(e.target) && sealPendingText(!!e.target.closest('.modal-bg')));
+window.addEventListener('pointerdown', (e) => pendingText.size && !viewport.contains(e.target) && sealPendingText(!!e.target.closest?.('.modal-bg')), true);
 function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
@@ -3328,7 +3356,7 @@ function startTypeAhead(buf = []) {
     Object.assign(ta.style, { position: 'fixed', left: '-200px', top: '0', width: '100px', height: '20px', opacity: 0 });
     document.body.appendChild(ta);
     // the keys go to the buffer of the latest click (typeAhead.buf)
-    const ops = { push: (op) => typeAhead.buf.push(op) };
+    const ops = { push: (op) => !typeAhead.buf.sealed && typeAhead.buf.push(op) }; // (sealed: sealPendingText)
     ta.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       // Escape while clicks load: the ones nothing was typed for open nothing
@@ -3516,12 +3544,29 @@ function caretAt(page, at, always = false) {
   // beside a turned line has no nearest place the browser can find)
   const rot = editor.active.obj.rot || 0;
   if (!v || !el || (app.textCaretAtEnd && !always) || (Math.abs(Math.sin((rot * Math.PI) / 90)) > 0.02 && !always)) return;
-  let c = unitsToClient(v, at.x, at.y);
-  const box = el.getBoundingClientRect();
-  // (clamped into the editor's box, so a point beside a line still finds that line)
-  c = { x: Math.min(Math.max(c.x, box.left + 1), box.right - 1), y: Math.min(Math.max(c.y, box.top + 1), box.bottom - 1) };
-  const r = document.caretRangeFromPoint?.(c.x, c.y);
-  if (r && el.contains(r.startContainer)) getSelection().collapse(r.startContainer, r.startOffset);
+  // (from the editor's own laid-out text, not a hit test of the screen: the page may have
+  // scrolled away before the click's text was ready, w4-h)
+  const c = unitsToClient(v, at.x, at.y), best = caretFromPoint(el, c.x, c.y);
+  if (best) getSelection().collapse(best.node, best.offset);
+}
+// The place in el's text nearest a client point: the nearest line first, then the nearest
+// character boundary along it. Measured from the text's own ranges, which have their layout
+// whether or not they are on screen.
+function caretFromPoint(el, x, y) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+  let best = null, bd = Infinity;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    for (let i = 0; i < n.data.length; i++) {
+      range.setStart(n, i);
+      range.setEnd(n, i + 1);
+      const r = range.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0, dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      const d = dy * 1e4 + dx;
+      if (d < bd) (bd = d), (best = { node: n, offset: x > (r.left + r.right) / 2 ? i + 1 : i });
+    }
+  }
+  return best;
 }
 function editTextObject(page, o) {
   const ops = startTypeAhead([]);
@@ -4662,7 +4707,7 @@ function runCommand(cmd, arg) {
   if (fn) guard(fn)(arg);
 }
 app.run = runCommand;
-host.onMenu((cmd) => runCommand(cmd));
+host.onMenu((cmd) => (sealPendingText(), runCommand(cmd))); // (a menu command leaves the page: sealPendingText)
 host.onOpenPath((p) => guard(() => external(() => openPath(p)))());
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
@@ -4710,7 +4755,7 @@ window.addEventListener('keydown', (e) => {
     editor.refocus();
     return;
   }
-  if (typeAhead && !e.metaKey && !e.ctrlKey) return typeAhead.ta.focus({ preventScroll: true });
+  if (typeAhead && !typeAhead.buf.sealed && !e.metaKey && !e.ctrlKey) return typeAhead.ta.focus({ preventScroll: true });
   // Text still loading ("Reading text…", "Matching the font…"): a typed
   // letter must not switch tools out from under it.
   if (busyCount && TOOL_KEYS[k]) return e.preventDefault();

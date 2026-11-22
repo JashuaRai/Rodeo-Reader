@@ -58,6 +58,14 @@
 //     is typed goes to that control, nothing into the document, the control acts (the jump,
 //     the search); a click that had keys commits them without taking the focus.
 // 21. a lost pointer capture cancels a text box being drawn out, and an image resize.
+// Review round 13 (22 fails on 0e86cd3: the field's draft lost, keys after a button press
+// going into the edit, the caret at the end when the page scrolled away):
+// 22. a Text click still loading, with keys or without, then a control outside the page
+//     (toolbar and status page fields, the Next page, Zoom In, Undo and tool buttons, Find,
+//     a menu-bar command), the page in view, scrolled away, or the tab switched: the keys
+//     typed for the document are in it once, at the click; nothing typed afterwards is; the
+//     control does its job; the focus stays where the user put it. And the click's keys,
+//     the page scrolled away, then Escape: at the click.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -943,5 +951,110 @@ export default async ({ launch }) => {
     const e21 = w.errors();
     await w.close();
     assert(!e21.length, 'console errors: ' + e21.join('\n'));
+  }
+  if (on(22)) {
+    const file = await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 });
+    const other = new URL('../fixtures/clean_mixed.pdf', import.meta.url).pathname;
+    const w = await launch(file);
+    await w.eval((f) => window.__ls.openPath(f), other);
+    await w.win.waitForFunction(() => window.__ls.tabs.length === 2, null, { timeout: 20000 });
+    await w.eval(() => window.__ls.showTab(0));
+    await w.idle(400);
+    await w.tool('text');
+    await showPage(w, 0);
+    const L = (await w.eval(() => window.__lsEditBoxes.lines(0))).filter((l) => l.w > 300).sort((a, b) => a.y - b.y)[2]; // a long line of page 1
+    // (the paragraph the click opens: its lines' text, joined as a committed object's are)
+    const runBox = (await w.eval(() => window.__lsEditBoxes.boxes(0))).find((b) => b.ids?.includes(L.id));
+    const norm = (t) => t.replace(/\s+/g, ' ').trim();
+    const runText = norm((await w.eval(() => window.__lsEditBoxes.frames(0))).filter((f) => runBox.ids.includes(f.id)).map((f) => f.text).join(' '));
+    const st = () => w.eval(() => {
+      const a = window.__ls, p = a.doc.pages[0];
+      const texts = p.objects.filter((o) => o.kind === 'text').map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' '));
+      return { cur: a.doc.pages.indexOf(a.current) + 1, zoom: a.zoom, tool: a.tool, objs: p.objects.length, layers: p.layers.length, texts, focus: document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName, ed: !!a.editor.active };
+    });
+    const centre = (sel) => w.eval((sel) => { const e = document.querySelector(sel); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel);
+    const clickSel = async (sel) => { const c = await centre(sel); await w.win.mouse.click(c.x, c.y); };
+    const settle = async () => { await w.eval(() => (window.__ls.textDelay = 0)); await w.win.waitForTimeout(1900); await w.idle(300); };
+    const problems = [];
+    let n = 0;
+    // each control: what to do once the click waits, and how to tell it did its job
+    const controls = {
+      'toolbar field': { act: async () => { await clickSel('#tb-page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); return f === 'tb-page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 12 || `page ${a.cur}, not 12` },
+      'status field': { act: async () => { await clickSel('#page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('3'); await w.win.keyboard.press('Enter'); return f === 'page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 13 || `page ${a.cur}, not 13` },
+      'Next page button': { act: async () => { await clickSel('#tb-pages .pg-step[data-step="1"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.cur > b.cur || `page ${a.cur} after ${b.cur}` },
+      'Zoom In button': { act: async () => { await clickSel('[data-cmd="zoomIn"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.zoom > b.zoom || 'no zoom' },
+      'Undo button': { act: async () => { await clickSel('[data-cmd="undo"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: () => true },
+      'tool button': { act: async () => { await clickSel('.tool[data-tool="lasso"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.tool === 'lasso' || 'tool ' + a.tool },
+      Find: { act: async () => { await w.eval(() => window.__ls.run('search.find')); await w.win.waitForTimeout(1700); await w.win.keyboard.type('nursing'); await w.win.keyboard.press('Enter'); }, ok: (b, a) => true },
+      'a menu-bar command': { act: async () => { await w.app.evaluate(({ Menu, BrowserWindow }) => { const m = Menu.getApplicationMenu().items.find((x) => x.label === 'View'); m.submenu.items.find((i) => i.label.startsWith('Zoom In')).click(undefined, BrowserWindow.getAllWindows()[0]); }); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.zoom > b.zoom || 'no zoom' },
+    };
+    for (const where of ['in view', 'scrolled away', 'tab switched']) {
+      for (const [name, c] of Object.entries(controls)) {
+        for (const keys of ['ZQ', '']) {
+          const what = `${name}, ${keys ? 'with keys' : 'no keys'}, ${where}`;
+          // back to a clean start: page 1 in view, Text, 100%
+          await w.eval(() => { window.__ls.run('search.close'); window.__ls.setZoom(1); window.__ls.scrollToPage(window.__ls.doc.pages[0], false); });
+          await w.tool('text');
+          await w.idle(300);
+          await w.eval(() => (window.__ls.textDelay = 1500));
+          const c0 = await w.pt(0, L.x + L.w * 0.3, L.y + L.h / 2);
+          await w.win.mouse.click(c0.x, c0.y);
+          if (keys) await w.win.keyboard.type(keys);
+          await w.win.waitForTimeout(100);
+          if (where === 'scrolled away') await w.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[10], false));
+          const before = await st();
+          const err = await c.act();
+          if (where === 'tab switched') { await w.win.keyboard.press('Control+Tab'); await w.idle(400); await w.win.keyboard.press('Control+Tab'); await w.idle(400); }
+          await settle();
+          const after = await st();
+          if (err) problems.push(`${what}: ${err}`);
+          const job = c.ok(before, after);
+          if (job !== true) problems.push(`${what}: the control did not act: ${job}`);
+          if (after.ed) problems.push(`${what}: an editor is still open`);
+          const made = after.texts.filter((t) => !before.texts.includes(t));
+          if (keys) {
+            if (name === 'Undo button') {
+              // (the button's Undo took back the edit the click committed just before it)
+              if (made.length) problems.push(`${what}: the Undo left ${JSON.stringify(made)}`);
+            } else {
+              const t = made.find((x) => x.includes('ZQ'));
+              if (!t || made.length !== 1) problems.push(`${what}: the click's keys not committed once: ${JSON.stringify(made)}`);
+              else {
+                const i = norm(t).indexOf('ZQ');
+                if (norm(t).replace('ZQ', '') !== runText) problems.push(`${what}: other keys in the edit: ${t.slice(0, 120)}`);
+                if (!(i > 3 && i < norm(t).length - 6)) problems.push(`${what}: the keys not at the click: ${t.slice(0, 120)}`);
+              }
+              // (the edit taken back for the next case: Find closed and the page focused first,
+              // or Undo acts on the focused field)
+              await w.eval(() => { window.__ls.run('search.close'); document.activeElement?.blur?.(); document.getElementById('viewport').focus(); window.__ls.run('undo'); });
+              await w.idle(300);
+            }
+          } else if (name !== 'Undo button' && (after.objs !== before.objs || after.layers !== before.layers)) problems.push(`${what}: the page changed with no keys typed`);
+          n++;
+        }
+      }
+    }
+    // the click's keys, the page scrolled away, then Escape: the keys at the click
+    {
+      await w.eval(() => { window.__ls.run('search.close'); window.__ls.setZoom(1); window.__ls.scrollToPage(window.__ls.doc.pages[0], false); });
+      await w.tool('text');
+      await w.idle(300);
+      const before = await st();
+      await w.eval(() => (window.__ls.textDelay = 1500));
+      const c0 = await w.pt(0, L.x + L.w * 0.3, L.y + L.h / 2);
+      await w.win.mouse.click(c0.x, c0.y);
+      await w.win.keyboard.type('ZXQ');
+      await w.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[10], false));
+      await w.win.keyboard.press('Escape');
+      await settle();
+      const t = (await st()).texts.filter((x) => !before.texts.includes(x)).find((x) => x.includes('ZXQ'));
+      const i = t ? t.indexOf('ZXQ') : -1;
+      if (!(i > 3 && i < t.length - 7)) problems.push(`scrolled away, then Escape: the keys not at the click: ${t}`);
+    }
+    console.log(`waiting click matrix: ${n} cases, ${problems.length} problems`);
+    assert(!problems.length, 'a waiting Text click and a control outside the page: ' + problems.join('; '));
+    const e22 = w.errors();
+    await w.close();
+    assert(!e22.length, 'console errors: ' + e22.join('\n'));
   }
 };

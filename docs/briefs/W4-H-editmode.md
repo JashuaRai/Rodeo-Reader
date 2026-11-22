@@ -94,6 +94,13 @@ for; scroll landings and the worst long task with the Text tool on, on the 600- 
 long task 100 ms) and no more than 1.25x + 20 ms of the Select tool's numbers in the
 same run; nothing held after the tab closes.
 
+- A Text click still loading is sealed when the user leaves the page (a press outside the
+  pages, the focus moving into a control outside them, a menu-bar command): without keys
+  it is cancelled; with keys it opens (off screen if need be), takes its keys at its click
+  point (the caret measured from the editor's own text, not a screen hit test) and commits,
+  leaving the focused control exactly as it was (focus, value, selection); no later key goes
+  into it. Under a dialog a click with keys waits and opens afterwards, as released.
+
 ## Part 2: the page control
 
 - Title bar, beside the zoom group: previous / next page buttons, the page box and
