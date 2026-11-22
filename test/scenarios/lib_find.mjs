@@ -7,7 +7,7 @@ export const findCount = async (t, q) => {
   return t.eval(() => window.__ls.search.state().total);
 };
 import { execFileSync } from 'node:child_process';
-const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const norm = (w) => w.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); // (canonically equal forms are one word)
 const bag = (words) => {
   const m = {};
   for (const w of words.map(norm).filter(Boolean)) m[w] = (m[w] || 0) + 1;

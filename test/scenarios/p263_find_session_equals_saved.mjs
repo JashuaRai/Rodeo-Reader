@@ -5,18 +5,26 @@
 // fonts, tightly spaced) and actions (Recognize Text, Redo, erase a word, erase part of
 // a word, Undo), after each action the words Find has indexed for each page and the
 // hits of each phrase are the same in the session, on the normal Save reopened and on
-// Export Flattened reopened. Poppler's reading of each file is printed alongside (not
-// asserted: `pdftotext -raw` runs some words together).
+// Export Flattened reopened (Find in the session speaks for a normal Save; Export
+// Flattened is held to it too, but for pages marked flatOpen where its rules differ).
+// Poppler's reading of each file is printed alongside (not asserted).
 import { findCount, findWords, fileWords, sameBag, bagDiff } from './lib_find.mjs';
 
 const KINDS = [
   // (open: pages that still differ, reported, not failed; each is a known open finding)
-  { file: 'post_rotations', pages: [0, 1, 2, 3, 4, 5], redo: false, act: [0, 1, 4], open: { 5: 'skewed 30 degrees: readers run recognized words together (the text layer\'s word gaps)' }, phrases: ['delivery schedule', 'schedule before', 'warehouse coordinator', 'review the delivery'] },
+  { file: 'post_rotations', pages: [0, 1, 2, 3, 4, 5], redo: false, act: [0, 1, 4], phrases: ['delivery schedule', 'schedule before', 'warehouse coordinator', 'review the delivery'] },
   { file: 'post_mixed_labels', pages: [0, 1], redo: true, act: [1], phrases: ['annual report', 'report annual', 'project status', 'silver market', 'market delivery'] },
-  { file: 'post_spacing', pages: [7, 8], redo: true, act: [], open: { 7: 'painted letter-spaced label: reopened Find joins the letters' }, phrases: ['paid'] },
+  // (flatOpen: a page where Export Flattened differs by design, on that page and that save
+  // only: a letter-spaced painted label is carried as one word, as p157 has it)
+  { file: 'post_spacing', pages: [7, 8], redo: true, act: [], flatOpen: { 7: 'letter-spaced label carried whole' }, phrases: ['paid'] },
   { file: 'post_kept_offsets', pages: [0, 1, 2], redo: true, act: [1], phrases: ['silver lantern', 'silver silver', 'silver market', 'file this notice'] },
-  { file: 'post_pieces', pages: [3, 5], redo: true, act: [3], open: { 3: 'kept word split at an accent, shifted: its accent reads differently' }, phrases: ['depart', 'part'] },
+  { file: 'post_pieces', pages: [3, 5], redo: true, act: [3], phrases: ['depart', 'part'] },
   { file: 'post_tj_threshold', pages: [0, 1], redo: true, act: [1], phrases: ['silver silver', 'silver lantern'] },
+  // (review r3 of 2e7f2ae)
+  { file: 'post_small_skew', pages: null, redo: false, act: [0], phrases: ['schedule before', 'delivery schedule'] },
+  { file: 'post_matrix_kept', pages: null, redo: true, act: [], phrases: ['keep this replacement', 'archived replacement'] },
+  { file: 'post_painted_seams', pages: null, redo: true, act: [], phrases: ['silver market delivery', 'market delivery'] },
+  { file: 'post_paragraph_gap', pages: null, redo: false, act: [], phrases: ['warehouse address change', 'address change'] },
 ];
 
 export default async ({ launch, OUT }) => {
@@ -52,13 +60,12 @@ export default async ({ launch, OUT }) => {
     for (const [name, file] of [['Save', a], ['Export Flattened', f]]) {
       const r = await reopened(t, file, k);
       for (const i of k.pages) {
-        if (!sameBag(live.bags[i], r.bags[i])) (k.open?.[i] ? console.log : (m) => fails.push(m))(`${k.open?.[i] ? 'OPEN ' : ''}${k.file} p${i + 1} ${what}: session vs ${name} reopened: ${bagDiff(live.bags[i], r.bags[i])}`);
+        const ex = name === 'Export Flattened' && k.flatOpen?.[i];
+        if (!sameBag(live.bags[i], r.bags[i])) (ex ? console.log : (m) => fails.push(m))(`${ex ? 'BY DESIGN ' : ''}${k.file} p${i + 1} ${what}: session vs ${name} reopened: ${bagDiff(live.bags[i], r.bags[i])}`);
         const pop = fileWords(file, i);
         if (!sameBag(live.bags[i], pop)) console.log(`  (poppler ${name} ${k.file} p${i + 1} ${what}: ${bagDiff(live.bags[i], pop)})`);
       }
-      // (a phrase may differ by at most one hit per open page)
-      const slack = Object.keys(k.open || {}).length;
-      for (const q of k.phrases) if (live.hits[q] !== r.hits[q]) (Math.abs(live.hits[q] - r.hits[q]) <= slack ? console.log : (m) => fails.push(m))(`${k.file} ${what}: "${q}" ${live.hits[q]} in the session, ${r.hits[q]} in ${name} reopened`);
+      for (const q of k.phrases) if (live.hits[q] !== r.hits[q]) fails.push(`${k.file} ${what}: "${q}" ${live.hits[q]} in the session, ${r.hits[q]} in ${name} reopened`);
     }
     console.log(`${k.file} ${what}: ${JSON.stringify(live.hits)}`);
   };
@@ -77,6 +84,7 @@ export default async ({ launch, OUT }) => {
 
   for (const k of KINDS) {
     const t = await launch(`test/fixtures/${k.file}.pdf`);
+    if (!k.pages) k.pages = [...Array(await t.eval(() => window.__ls.doc.pages.length)).keys()];
     await t.eval(async ([pages, redo]) => {
       const j = window.__lsOcr.start(pages.map((i) => window.__ls.doc.pages[i]), { redo });
       await j.promise;
