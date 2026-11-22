@@ -43,6 +43,15 @@
 //     fresh paint gives; after Escape mid-drag, the boxes from before;
 // 17. no hover while panning with the middle button, nor while a new text box is drawn out
 //     over a line.
+// Review round 11 (18 fails on df45b66: the draw-out of a new text box ignores Escape and a
+// move with no button down):
+// 18. every kind of drag (an image moved, resized, turned; a text box's side handle; lasso;
+//     marquee; the remove brush; a new text box drawn out; Space-pan; middle-button pan),
+//     cancelled mid-drag by Escape, by a pointer cancel and by a move with no button down:
+//     the drag is over, the release that follows changes nothing, the page is as before,
+//     the boxes are those a fresh paint gives, the next move makes a hover and the next
+//     press works.
+// 19. a press in the gutter dragged onto text, held: no hover while a button is down.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -713,5 +722,104 @@ export default async ({ launch }) => {
     const e16 = w.errors();
     await w.close();
     assert(!e16.length, 'console errors: ' + e16.join('\n'));
+  }
+  if (on(18)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    const P = 0;
+    await showPage(w, P).catch(() => {});
+    // an image and a text box on blank paper (bottom of page 1)
+    await w.eval(async () => { const a = window.__ls, cv = document.createElement('canvas'); cv.width = 80; cv.height = 32; const g = cv.getContext('2d'); g.fillStyle = '#3366aa'; g.fillRect(0, 0, 80, 32); await a.features.addImageObject(cv, 40, 16, { page: a.doc.pages[0], x: 420, y: 760 }); });
+    await w.idle(200);
+    await w.tool('text');
+    await w.click(P, 90, 770);
+    await w.type('TEXT BOX');
+    await w.key('Escape');
+    const page = () => w.eval((i) => { const p = window.__ls.doc.pages[i]; return JSON.stringify({ o: p.objects.map((o) => [o.id, o.x, o.y, o.w, o.h, o.rot || 0].map((v) => (typeof v === 'number' ? +v.toFixed(2) : v))), l: p.layers.length, sel: !!window.__ls.sel }); }, P);
+    const objAt = (kind) => w.eval(([i, kind]) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.kind === kind); return { id: o.id, x: o.x + o.w / 2, y: o.y + o.h / 2 }; }, [P, kind]);
+    const handle = (h) => w.eval((h) => { const e = document.querySelector(`.handles [data-h="${h}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, h);
+    const select = async (kind) => { await w.tool('move'); const o = await objAt(kind); await w.click(P, o.x, o.y); };
+    const lineB = (await (async () => { await w.tool('text'); return (await showPage(w, P)).filter((x) => x.ids).sort((p, q) => q.w - p.w)[0]; })());
+    // each kind: how to start it (returns the client point the press is at, after the button is down)
+    const kinds = {
+      'image moved': async () => { await select('image'); const o = await objAt('image'); return w.pt(P, o.x, o.y); },
+      'image resized': async () => { await select('image'); return handle('se'); },
+      'image turned': async () => { await select('image'); return handle('rot'); },
+      'text box side handle': async () => { await select('text'); return handle('e'); },
+      lasso: async () => { await w.tool('lasso'); return w.pt(P, 300, 500); },
+      marquee: async () => { await w.tool('marquee'); return w.pt(P, 300, 500); },
+      'remove brush': async () => { await w.tool('heal'); return w.pt(P, 300, 500); },
+      'a new text box drawn out': async () => { await w.tool('text'); return w.pt(P, 300, 500); },
+      'Space-pan': async () => { await w.tool('text'); await w.eval(() => document.getElementById('viewport').focus()); await w.win.keyboard.down('Space'); return w.pt(P, 300, 500); },
+      'middle-button pan': async () => { await w.tool('text'); return w.pt(P, 300, 500); },
+    };
+    const problems = [];
+    for (const [kind, start] of Object.entries(kinds)) {
+      for (const how of ['Escape', 'pointer cancel', 'a move with no button']) {
+        await w.tool('text');
+        await boxesOf(w, P);
+        const before = await page();
+        const at = await start();
+        if (!at) { problems.push(`${kind}: no handle to press`); if (kind === 'Space-pan') await w.win.keyboard.up('Space'); continue; }
+        const button = kind === 'middle-button pan' ? 'middle' : 'left';
+        await w.win.mouse.move(at.x, at.y);
+        await w.win.mouse.down({ button });
+        for (let k = 1; k <= 4; k++) await w.win.mouse.move(at.x + 12 * k, at.y + 6 * k);
+        await w.win.waitForTimeout(150);
+        // (a new text box: its frame shows first, so the cancel meets a box being drawn out)
+        if (kind === 'a new text box drawn out') await w.win.waitForFunction(() => !!document.querySelector('.text-drag-box'), null, { timeout: 5000 });
+        const pid = await w.eval(() => window.__ls.drag?.pointerId ?? 1);
+        const cur = { x: at.x + 48, y: at.y + 24 };
+        if (how === 'Escape') await w.win.keyboard.press('Escape');
+        else if (how === 'pointer cancel') await w.eval(([pid, c]) => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: pid, clientX: c.x, clientY: c.y, bubbles: true })), [pid, cur]);
+        else await w.eval(([pid, c]) => window.dispatchEvent(new PointerEvent('pointermove', { pointerId: pid, clientX: c.x + 1, clientY: c.y + 1, buttons: 0, bubbles: true })), [pid, cur]);
+        await w.win.waitForTimeout(150);
+        const state = await w.eval(() => ({ drag: !!window.__ls.drag, frame: !!document.querySelector('.text-drag-box'), panning: document.getElementById('viewport').classList.contains('panning') }));
+        await w.win.mouse.up({ button });
+        if (kind === 'Space-pan') await w.win.keyboard.up('Space');
+        await w.idle(300);
+        await w.win.keyboard.press('Escape'); // (a text box a click left open, if any)
+        await w.idle(200);
+        const after = await page();
+        const what = `${kind}, cancelled by ${how}`;
+        if (state.drag || state.frame || (state.panning && kind !== 'Space-pan')) problems.push(`${what}: still dragging after the cancel ${JSON.stringify(state)}`);
+        if (after !== before) problems.push(`${what}: the page changed: ${before} -> ${after}`);
+        // the boxes as a fresh paint gives them, and the next move makes a hover
+        await w.tool('text');
+        await boxesOf(w, P);
+        const b1 = JSON.stringify(await w.eval((i) => window.__lsEditBoxes.boxes(i).map(({ x, y, w, h }) => [x, y, w, h].map((v) => +v.toFixed(2))), P));
+        await w.tool('move'); await w.tool('text'); await boxesOf(w, P);
+        const b2 = JSON.stringify(await w.eval((i) => window.__lsEditBoxes.boxes(i).map(({ x, y, w, h }) => [x, y, w, h].map((v) => +v.toFixed(2))), P));
+        if (b1 !== b2) problems.push(`${what}: the boxes are not those a fresh paint gives`);
+        await w.move(P, lineB.x + 30, lineB.y + lineB.h / 2);
+        await w.win.waitForTimeout(300);
+        if (!(await w.eval(() => !!document.querySelector('.text-hover:not([hidden])')))) problems.push(`${what}: the next move made no hover`);
+      }
+      // the next press works: a click on the line opens it
+      await w.tool('text');
+      const r = await clickOpens(w, P, lineB.x + 30, lineB.y + lineB.h / 2);
+      if (r.kind !== 'run') problems.push(`${kind}: the next press did not open the line: ${JSON.stringify(r).slice(0, 120)}`);
+    }
+    console.log(`drag cancels: ${Object.keys(kinds).length} kinds x 3, ${problems.length} problems`);
+    assert(!problems.length, 'drags cancelled mid-drag: ' + problems.join('; '));
+    const e18 = w.errors();
+    await w.close();
+    assert(!e18.length, 'console errors: ' + e18.join('\n'));
+  }
+  if (on(19)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    const b = (await showPage(w, 1)).filter((x) => x.ids).sort((p, q) => q.w - p.w)[0];
+    const on = await w.pt(1, b.x + 30, b.y + b.h / 2);
+    const gutter = await w.eval(() => { const r = window.__ls.views.get(window.__ls.doc.pages[1]).el.getBoundingClientRect(); return { x: r.left - 20, y: r.top + 150 }; });
+    await w.win.mouse.move(gutter.x, gutter.y);
+    await w.win.mouse.down();
+    for (let k = 1; k <= 6; k++) await w.win.mouse.move(gutter.x + ((on.x - gutter.x) * k) / 6, gutter.y + ((on.y - gutter.y) * k) / 6);
+    await w.win.waitForTimeout(300);
+    const hv = await w.eval(() => !!document.querySelector('.text-hover:not([hidden])'));
+    await w.win.mouse.up();
+    assert(!hv, 'a press in the gutter dragged onto text, held: no hover');
+    const e19 = w.errors();
+    await w.close();
+    assert(!e19.length, 'console errors: ' + e19.join('\n'));
   }
 };

@@ -1764,7 +1764,7 @@ function settlePendingText(doc) {
 app.settlePendingText = settlePendingText;
 async function textToolDown(e, hit, opts) {
   const req = newTextRequest();
-  const press = trackPress(e, hit);
+  const press = trackPress(e, hit, () => (req.cancelled = true)); // (a cancelled press makes nothing)
   startTypeAhead(req.ops);
   textPending = hit.page;
   const run = withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
@@ -2155,7 +2155,7 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (app.tool === 'text' && !app.drag) !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff(); // (Space held: a press pans; a Text press may be drawing out a box)
+    if (app.tool === 'text' && !app.drag) !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff(); // (a button down, Space held: a press pans; a Text press may be drawing out a box)
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
@@ -2975,7 +2975,9 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
 // A Text tool press: follows its pointer until it comes up, showing the box
 // being dragged out. box() resolves when the button is up: null for a click,
 // else the dragged rectangle (page units, at least 6 CSS px wide).
-function trackPress(e, hit) {
+// cancelled(): Escape, a pointer cancel or a move with no button down (a release we never
+// saw) ended the press: no box is made, and the release, when it comes, does nothing.
+function trackPress(e, hit, cancelled = () => {}) {
   const { v, u } = hit, id = e.pointerId;
   // (the frame only shows once the press is known to make a new box, not
   // while it may still turn out to be a click on text)
@@ -2988,6 +2990,7 @@ function trackPress(e, hit) {
   const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
   const move = (ev) => {
     if (ev.pointerId !== id || done) return;
+    if (ev.type === 'pointermove' && !(ev.buttons & 1)) return cancel(); // (the release was missed)
     if (ev.clientX != null) last = v.toUnits(ev.clientX, ev.clientY);
     if (!showing || !dragged() || !v.inner.isConnected) return;
     if (!frame) emit('drag', { page: v.page, textBox: true });
@@ -2997,10 +3000,17 @@ function trackPress(e, hit) {
   };
   const end = (ev) => {
     if (ev && ev.pointerId !== id) return;
+    if (ev?.type === 'pointercancel') return cancel();
     if (ev?.type === 'pointerup') move(ev);
-    if (ev?.type === 'pointercancel') last = u; // a cancelled press is a click
     stop();
   };
+  const cancel = () => {
+    if (done) return;
+    last = u;
+    cancelled();
+    stop();
+  };
+  const onKey = (ev) => ev.key === 'Escape' && !done && (ev.preventDefault(), ev.stopImmediatePropagation(), cancel());
   const stop = () => {
     if (done) return;
     done = true;
@@ -3010,11 +3020,13 @@ function trackPress(e, hit) {
     window.removeEventListener('pointermove', move, true);
     window.removeEventListener('pointerup', end, true);
     window.removeEventListener('pointercancel', end, true);
+    window.removeEventListener('keydown', onKey, true);
     resolve();
   };
   window.addEventListener('pointermove', move, true);
   window.addEventListener('pointerup', end, true);
   window.addEventListener('pointercancel', end, true);
+  window.addEventListener('keydown', onKey, true);
   // (a press whose button is no longer down when we look is over)
   if (!(e.buttons & 1)) stop();
   return {
