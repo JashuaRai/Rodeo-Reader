@@ -27,6 +27,10 @@
 //     editor opened and closed), the hover is what textHitAt gives at that point;
 // 11. Option released after a scroll: the hover follows the key's state;
 // 12. with boxes off, a resting pointer never reads a page's text model.
+// Review round 8 (13 fails on 3a6298e):
+// 13. resting on an open editor's body and on each of its handles (page text under them),
+//     on a selected box's handle when Text is chosen, and under an open dialog and menu:
+//     no hover where a press doesn't hand the point to the Text tool, else the click's block.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -258,7 +262,10 @@ export default async ({ launch }) => {
     const a = window.__ls, pt = window.__restPt; // (the resting point the test put the pointer at)
     let want = null, where = 'none';
     const el = pt && document.elementFromPoint(pt.x, pt.y);
-    if (pt && a.tool === 'text' && el && document.getElementById('viewport').contains(el)) {
+    // (what a press there would hand to the tool: the page's own surface, not the open
+    // editor or a handle, nor a dialog, menu or bar over it)
+    const surface = el && document.getElementById('viewport').contains(el) && el.closest('.page') && !el.closest('.text-box, [data-h]');
+    if (pt && a.tool === 'text' && surface) {
       for (const v of a.views.values()) {
         if (!v.visible) continue;
         const r = v.el.getBoundingClientRect();
@@ -403,5 +410,72 @@ export default async ({ launch }) => {
     const e12 = w.errors();
     await w.close();
     assert(!e12.length, 'console errors: ' + e12.join('\n'));
+  }
+  if (on(13)) {
+    const w = await launch('test/fixtures/clean_mixed.pdf');
+    await w.tool('text');
+    const P = 1, b = (await showPage(w, P)).filter((x) => x.ids?.length > 1).sort((p, q) => q.h - p.h)[0];
+    const bad = [];
+    const restAt = async (c) => { await w.win.mouse.move(c.x, c.y); await w.eval((p) => (window.__restPt = p), c); await w.win.waitForTimeout(200); };
+    // (a key released triggers the refresh at rest)
+    const checkHere = async (what) => { await w.win.keyboard.press('Shift'); await w.win.waitForTimeout(500); // (no idle(): a dialog keeps its command pending)
+      const r = await restCheck(w, what); if (!r.ok) bad.push(r); return r; };
+    // a wrapped note (dragged out, so its editor has side handles, which reach past its
+    // text) moved onto the paragraph's first line, so its handles sit over page text
+    await w.drag(P, [[100, 560], [120, 566], [133, 575]]);
+    await w.type('Hi');
+    await w.key('Escape');
+    let o = await w.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
+    await w.tool('move');
+    const c0 = [o.x + o.w / 2, o.y + o.h / 2], to = [300, b.y + 5];
+    await w.drag(P, [c0, [(c0[0] + to[0]) / 2, (c0[1] + to[1]) / 2], to]);
+    // a selected box's handle: the pointer rests on it, then Text is chosen (the selection goes)
+    const hd = await w.eval(() => { const e = document.querySelector('.handles [data-h]'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    assert(hd, 'setup: the moved note is selected, with handles');
+    await restAt(hd);
+    await w.win.keyboard.press('t');
+    await checkHere('a selected box’s handle, then Text');
+    // the note open in the editor: its body and each side handle
+    await w.eval((i) => { const a = window.__ls, p = a.doc.pages[i], ob = p.objects.at(-1); return a.features.editTextObject(p, ob); }, P);
+    await w.idle(300);
+    // (each part's middle, and for the handles their outer corners, 1 px in: the far side
+    // of a handle lies over page text, outside the note's own margin)
+    const parts = await w.eval(() => [...document.querySelectorAll('.text-box .text-editor, .text-box .ed-h')].filter((e) => e.getBoundingClientRect().width > 0).flatMap((e) => {
+      const r = e.getBoundingClientRect(), mid = { cls: e.className, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      if (!e.classList.contains('ed-h')) return [mid];
+      const xo = e.classList.contains('w') ? r.left + 1 : r.right - 1;
+      return [mid, { cls: e.className + ' top', x: xo, y: r.top + 1 }, { cls: e.className + ' bottom', x: xo, y: r.bottom - 1 }];
+    }));
+    assert(parts.length >= 7, 'setup: the editor and its two side handles: ' + JSON.stringify(parts));
+    for (const part of parts) {
+      await restAt(part);
+      const r = await checkHere(`resting on the open editor (${part.cls})`);
+      assert(!r.hover, `on the open editor (${part.cls}): no hover: ` + JSON.stringify(r));
+    }
+    await w.win.keyboard.press('Escape');
+    await w.idle(300);
+    // a dialog over the resting point (on the paragraph)
+    const onText = await w.pt(P, b.x + 40, b.y + 6);
+    await restAt(onText);
+    await checkHere('on the paragraph');
+    await w.eval(() => window.__ls.run('page.prompt'));
+    await w.win.waitForSelector('.modal-bg', { timeout: 5000 });
+    const r1 = await checkHere('under an open dialog');
+    assert(!r1.hover, 'under a dialog: no hover: ' + JSON.stringify(r1));
+    await w.win.keyboard.press('Escape');
+    await w.idle(200);
+    // a menu opened at the resting point (the page menu, from a thumbnail)
+    await w.eval((c) => { const th = document.querySelector('#thumbs .thumb'); th.dispatchEvent(new MouseEvent('contextmenu', { clientX: c.x - 20, clientY: c.y - 10, bubbles: true, cancelable: true })); }, onText);
+    await w.idle(200);
+    const menuUp = await w.eval((c) => { const e = document.elementFromPoint(c.x, c.y); return !!e && !document.getElementById('viewport').contains(e); }, onText);
+    const r2 = await checkHere('under an open menu');
+    assert(menuUp, 'setup: the menu is over the resting point');
+    assert(!r2.hover, 'under a menu: no hover: ' + JSON.stringify(r2));
+    await w.win.keyboard.press('Escape');
+    console.log(`resting on editor, handles, dialog, menu: ${parts.length + 4} checks (menu over the point: ${menuUp})`);
+    assert(!bad.length, 'the hover at rest is not what a press there does: ' + JSON.stringify(bad));
+    const e13 = w.errors();
+    await w.close();
+    assert(!e13.length, 'console errors: ' + e13.join('\n'));
   }
 };

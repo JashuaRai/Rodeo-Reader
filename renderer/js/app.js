@@ -2155,7 +2155,7 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (app.tool === 'text' && !app.drag) textHover(hit, e.altKey);
+    if (app.tool === 'text' && !app.drag) pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff();
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
@@ -3078,19 +3078,28 @@ window.addEventListener('blur', () => (altHeld = false));
 window.addEventListener('keyup', () => scheduleRest(), true);
 function scheduleRest() {
   clearTimeout(restTimer);
-  restTimer = setTimeout(hoverAtRest, 120);
+  if (app.doc) restTimer = setTimeout(hoverAtRest, 120); // (no document: nothing to hover)
 }
 function hoverAtRest() {
-  if (!restPt || app.tool !== 'text' || app.drag || !app.doc) return textHoverOff();
-  const el = document.elementFromPoint(restPt.x, restPt.y);
-  const hit = el && viewport.contains(el) && pagePoint({ clientX: restPt.x, clientY: restPt.y });
-  if (!hit) return textHoverOff();
+  if (!restPt || app.tool !== 'text' || app.drag || !app.doc || !pageSurfaceAt(restPt.x, restPt.y)) return textHoverOff();
+  // (a view already mounted: mounting, and the reads it starts, stay the observer's job)
+  const v = viewFromPoint(restPt.x, restPt.y);
+  if (!v?.visible || !v.mounted) return textHoverOff();
+  const hit = { v, page: v.page, u: v.toUnits(restPt.x, restPt.y) };
   clearTimeout(textHoverTimer); // (no warm-up)
   lastHover = hit;
   hoverAlt = altHeld;
   showTextHover(hit);
 }
 app.refreshTextHover = scheduleRest;
+// Is the element under client point (x, y) the page's own surface, what a press there
+// hands to the tool? Not the open editor or its handles (.text-box), not a selection's
+// handles (data-h: the press resizes; the .handles layer itself is page), and not anything over or beside the
+// pages (a dialog, a menu, the Find bar, the sidebar: outside #viewport or no .page).
+function pageSurfaceAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return !!el && viewport.contains(el) && !!el.closest('.page') && !el.closest('.text-box, [data-h]');
+}
 // (and what a Text click at a point opens, in the click's order: { obj } or { run } (the
 // lines), or null)
 app.textHitAt = (page, u, alt = false) => {

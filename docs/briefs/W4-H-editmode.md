@@ -53,7 +53,10 @@ without hovering (Acrobat's edit mode).
   The hover under a resting pointer follows one rule: the pointer's last position over the
   window is hit-tested again 120 ms after any registry event, viewport scroll, relayout,
   model install, editor open or close, or key release (a pointer move cancels it), against
-  what is there now; it never starts a read, and Option is tracked on its own. Lines without
+  what is there now; it never starts a read, and Option is tracked on its own. The hover
+  (moving or at rest) shows only where the element under the pointer is the page's own
+  surface (not the open editor or its handles, a selection handle, a dialog, menu or bar),
+  only over views already mounted, and nothing is scheduled with no document open. Lines without
   a box never win the first step: they come last, after a text object's margin, as
   released. Choosing Text drops an object selection (its handles would take the click).
 - The hover outline stays as it is (stronger, on top). With Option held the boxes are
