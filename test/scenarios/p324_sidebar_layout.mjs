@@ -58,7 +58,9 @@ export default async ({ launch }) => {
   await t.idle(300);
   await t.eval(() => (window.__pc.length = 0));
   const p0 = await place(t);
-  const same = (a, b, what) => assert(a.cur === b.cur && Math.abs(a.top - b.top) <= 1 && Math.abs(a.gapL - a.gapR) <= 1 && b.events <= 1, `${what}: the document kept its place: ` + JSON.stringify({ before: a, after: b }));
+  // (across: centred where it fits; where it doesn't, its left edge in view, p333)
+  const placed = (x) => (x.gapL + x.gapR >= 0 ? Math.abs(x.gapL - x.gapR) <= 1 : x.gapL >= 0 && x.gapL <= 33);
+  const same = (a, b, what) => assert(a.cur === b.cur && Math.abs(a.top - b.top) <= 1 && placed(a) && placed(b) && b.events <= 1, `${what}: the document kept its place: ` + JSON.stringify({ before: a, after: b }));
 
   // resize by dragging the edge grip; 2 columns, then 4, then back to 1
   const g = await t.eval(() => { const r = document.getElementById('side-grip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });

@@ -75,7 +75,7 @@ function onWheel(e) {
 // (the user's own scrolling, as over the view: app.userWheel ends a jump's hold and lets the
 // lock's rule see it)
 function onRailWheel(e) {
-  if (!app.doc || e.ctrlKey || e.metaKey) return;
+  if (!app.doc || e.ctrlKey || e.metaKey || rail.scrollHeight > rail.clientHeight) return; // (a window so short that the rail itself scrolls)
   e.preventDefault();
   const wide = vp.scrollWidth > vp.clientWidth, held = locked && wide;
   if (e.shiftKey && held) return; // (Shift+wheel: sideways, all of it taken by the lock)
