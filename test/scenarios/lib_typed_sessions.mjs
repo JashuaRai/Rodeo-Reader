@@ -22,6 +22,7 @@ const rng = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
+import { settled } from './lib_find.mjs';
 import { layout, build } from './lib_typed_layouts.mjs';
 
 // layoutMode: the boxes are a generated layout (p361, p362), not two typed boxes
@@ -116,8 +117,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
       const sel = { id: sid, off: first === 'delete after' ? occs[0] : first === 'delete before' ? occs.at(-1) : pick(occs), gone: false };
       const settle = async () => {
         await t.eval(() => window.__ls.run('search.find'));
-        await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 45000, polling: 40 });
-        await t.idle(200);
+        await settled(t);
       };
       await t.eval(() => window.__ls.run('search.find'));
       await t.win.fill('#find-q', WORD);

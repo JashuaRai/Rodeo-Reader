@@ -8,7 +8,7 @@
 // Edits: erase the next word on its line (splits the line's item), erase a word on
 // another line, erase a word on another page, type beside its line, move and delete the
 // other typed box, move its own typed box. Fails on 6256b4a.
-import { findCount } from './lib_find.mjs';
+import { findCount, settled } from './lib_find.mjs';
 import { recognize, typeAt } from './lib_session_saved.mjs';
 
 export default async ({ launch }) => {
@@ -21,8 +21,7 @@ export default async ({ launch }) => {
   await typeAt(t, 0, { x: 320, y: 460 }, 'the tag');
   const settle = async () => {
     await t.eval(() => window.__ls.run('search.find'));
-    await t.win.waitForFunction(() => window.__ls.search.state().done && window.__ls.search.state().last.done, null, { timeout: 30000, polling: 40 });
-    await t.idle(300);
+    await settled(t);
   };
   // the selected hit: its page and its highlight's centre; and every hit's, in list order
   const hits = () => t.eval(async () => {

@@ -4,7 +4,7 @@
 // elsewhere on the page keeps the selection on its hit, as the release (e7df612) did
 // with recognized words. Its own word erased, it goes to the next hit after it.
 // Fails on d97680b: the selection left the page after any edit there.
-import { findCount } from './lib_find.mjs';
+import { findCount, settled } from './lib_find.mjs';
 import { recognize, erase, undo, typeAt, typeSpot } from './lib_session_saved.mjs';
 
 export default async ({ launch }) => {
@@ -16,8 +16,7 @@ export default async ({ launch }) => {
   // the selected hit's word on page 1, and a word elsewhere on the page
   const sel = async () => {
     await t.eval(() => window.__ls.run('search.find'));
-    await t.win.waitForFunction(() => window.__ls.search.state().done, null, { timeout: 30000 });
-    await t.idle(400);
+    await settled(t);
     return t.eval(() => {
       const a = window.__ls, c = a.search.state().cur;
       const q = a.search.quads(c.page)[a.search.list().filter(([p]) => p === c.page).findIndex(([, s]) => s === c.s)]?.[0];

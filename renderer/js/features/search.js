@@ -4,7 +4,7 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { settleFindLines, findLines, current as currentOcr } from '../ocrpage.js';
 import { geomStats, hitBox, positionsOf, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
@@ -34,6 +34,27 @@ class DocIndex {
   get done() {
     return this.doc.pages.every((p) => this.entries.has(p));
   }
+  // Every page read and read as it is now. Worked out from the pages, not marked: an edit, Undo
+  // or Redo replaces a page's layers, objects or recognition, and from that assignment on its
+  // entry is out of date, whoever gets to it when.
+  get settled() {
+    return this.doc.pages.every((p) => {
+      const e = this.entries.get(p);
+      return e && e.rec !== null && !isStale(e, p);
+    });
+  }
+  // An out-of-date entry that has to be read again (a recognized page's saved form, made for
+  // what the page no longer is, or a page that gained or lost its result) goes at once, and
+  // its hits with it; one that can be rebuilt on the spot keeps them until it is. True: gone.
+  drop(p) {
+    const e = this.entries.get(p), R = currentOcr(p);
+    if (!e || !isStale(e, p)) return false;
+    if (R ? e.raw && e.raw.forR === R && e.raw.forLayers === p.layers && (!e.raw.saved || e.raw.forObjects === p.objects) : !e.raw?.forR) return false;
+    this.entries.delete(p);
+    this.order = null; // (the build's walk has passed this page: it starts again)
+    pageDropped(this, p);
+    return true;
+  }
   // Re-index exactly the pages whose layers / objects / OCR changed (their PDF
   // text is kept, so this is synchronous), and forget pages that left.
   sweep() {
@@ -42,15 +63,7 @@ class DocIndex {
     for (const p of [...this.entries.keys()]) if (!live.has(p)) this.entries.delete(p);
     for (const p of this.doc.pages) {
       const e = this.entries.get(p);
-      if (e && isStale(e, p)) {
-        // (a recognized page whose saved form is out of date: read again by build)
-        const R = currentOcr(p);
-        if (R ? !(e.raw && e.raw.forR === R && e.raw.forLayers === p.layers && (!e.raw.saved || e.raw.forObjects === p.objects)) : !!e.raw?.forR) {
-          this.entries.delete(p);
-          this.order = null; // (the build's walk has passed this page: it starts again)
-          pageDropped(this, p);
-          continue;
-        }
+      if (e && isStale(e, p) && !this.drop(p)) { // (dropped: read again by build)
         this.entries.set(p, safeEntry(p, e.raw));
         changed.push(p);
       }
@@ -134,7 +147,7 @@ function safeEntry(page, raw) {
   } catch (e) {
     console.debug('search: page not indexed', e);
     const z = new Int32Array(0);
-    return { text: '', seg: z, off: z, len: z, marker: false, extra: [], nItems: 0, raw, rank: z, layers: page.layers, objects: page.objects, ocr: page.ocr };
+    return { text: '', seg: z, off: z, len: z, marker: false, extra: [], nItems: 0, raw, rank: z, layers: page.layers, objects: page.objects, ocr: page.ocr, rec: findLines(page) };
   }
 }
 function indexFor(doc) {
@@ -153,7 +166,12 @@ const S = {
   doc: null,
   res: new Map(), // page -> Int32Array [s, e, ...] in displayed order (one list: count, steps and the sidebar all index it)
   keys: new Map(), // page -> Float32Array [y, x, ...]: where each listed match starts
-  total: 0,
+  // (the hits stored per page, counted: never a number of its own to fall out of step)
+  get total() {
+    let n = 0;
+    for (const m of S.res.values()) n += m.length / 2;
+    return n;
+  },
   cur: null, // { page, s, e }
   pick: false, // still choosing the first match (results are coming in)
   anchor: null, // { page, s } where this search started
@@ -167,11 +185,22 @@ const clearState = () => {
   S.res = new Map();
   S.keys = new Map();
   S.paths = new Map();
-  S.total = 0;
   S.cur = null;
   S.anchor = null;
   S.pick = false;
 };
+
+// Selection handling that fails says so and drops the selection: the hits, the count, the
+// list and the highlights don't wait on it.
+function guarded(fn) {
+  try {
+    fn();
+  } catch (err) {
+    console.error('search: the selection could not be kept', err);
+    lastMove = null;
+    S.cur = null;
+  }
+}
 
 // (re)search one page; true when its highlights changed
 function searchPage(idx, p) {
@@ -181,9 +210,12 @@ function searchPage(idx, p) {
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
   else S.res.delete(p), S.keys.delete(p);
-  if (!(e && moveBack(p, e, m)) && S.cur?.page === p && !S.cur.lost) reconcileCur(e, m, S.cur.had || had);
-  S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
+  // (the page's hits are in by now: whatever goes wrong with the selection, they count, they
+  // are drawn and the next page is searched)
+  guarded(() => {
+    if (!(e && moveBack(p, e, m)) && S.cur?.page === p && !S.cur.lost) reconcileCur(e, m, S.cur.had || had);
+  });
   return !!(had || m.length);
 }
 
@@ -196,7 +228,6 @@ function pageDropped(idx, p) {
   S.res.delete(p);
   S.keys.delete(p);
   S.paths.delete(p);
-  S.total -= had.length / 2;
   if (S.open) ctx.redrawOverlays(p);
   update();
 }
@@ -231,7 +262,7 @@ function runSearch(quiet = false) {
   S.doc = doc;
   // (with its page's hits as they were, for level 3 of reconcileCur: this
   // rebuild drops them, and idx.sweep() below may refill them from the new entry)
-  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key, had: S.res.get(S.cur.page) } : null;
+  const keepCur = S.cur && S.cur.page && doc?.pages.includes(S.cur.page) ? { ...S.cur, key: keyOf(S.cur) || S.cur.key, had: S.res.get(S.cur.page) || S.cur.had } : null; // (had: kept from before when its page is being read again, pageDropped)
   // a deleted page's selection keeps the page list as it was, to find its place (afterLost)
   const goneCur = S.cur && S.cur.page && !doc?.pages.includes(S.cur.page) ? { ...S.cur, lost: true, list: S.pages } : null;
   S.pages = doc ? doc.pages.slice() : null;
@@ -531,7 +562,7 @@ function moveBack(p, e, m) {
   for (let j = 0; j < m.length; j += 2) {
     if (hitKey(e, m[j], m[j + 1]) !== L.key) continue;
     lastMove = null;
-    if (S.open && c.page !== p) ctx.redrawOverlays(c.page);
+    if (S.open && c && c.page !== p) ctx.redrawOverlays(c.page);
     S.cur = { page: p, s: m[j], e: m[j + 1], entry: e };
     return true;
   }
@@ -633,6 +664,7 @@ function scheduleSweep(doc = ctx.app.doc) {
   if (doc) sweepDocs.add(doc);
   clearTimeout(sweepTimer);
   sweepTimer = setTimeout(() => {
+    sweepTimer = 0;
     const docs = [...sweepDocs];
     sweepDocs.clear();
     for (const d of docs) if (d !== ctx.app.doc) indexes.get(d)?.sweep();
@@ -641,6 +673,7 @@ function scheduleSweep(doc = ctx.app.doc) {
 }
 function sweepNow() {
   clearTimeout(sweepTimer);
+  sweepTimer = 0;
   sweepDocs.delete(ctx.app.doc);
   for (const d of [...sweepDocs]) indexes.get(d)?.sweep();
   sweepDocs.clear();
@@ -650,13 +683,13 @@ function sweepNow() {
   if (S.doc === doc && S.q) {
     // results of removed pages go
     const live = new Set(doc.pages);
-    for (const p of [...S.res.keys()]) if (!live.has(p)) (S.total -= S.res.get(p).length / 2), S.res.delete(p), S.keys.delete(p), S.paths.delete(p);
+    for (const p of [...S.res.keys()]) if (!live.has(p)) S.res.delete(p), S.keys.delete(p), S.paths.delete(p);
   }
   idx.sweep();
   if (!idx.done) idx.build(idx.anchor);
   if (S.doc === doc && S.cur && (S.cur.lost || (idx.entries.has(S.cur.page) && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0))) {
     // the selected hit is gone: the next in document order (else the last before)
-    resolveLost();
+    guarded(resolveLost);
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
 
@@ -671,35 +704,38 @@ function update(now = false) {
   if (now) return flush();
   if (!flushTimer) flushTimer = setTimeout(flush, 16);
 }
+// the first match of a search still coming in: the selection
+function pickFirst() {
+  const { cur, certain } = firstFrom(S.anchor);
+  if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
+    const prev = S.cur?.page;
+    S.cur = identify(cur);
+    if (!S.quiet) autoReveal();
+    if (S.open) {
+      if (prev && prev !== cur.page) ctx.redrawOverlays(prev);
+      ctx.redrawOverlays(cur.page);
+    }
+  }
+  if (certain && cur) S.pick = false;
+}
 function flush() {
   clearTimeout(flushTimer);
   flushTimer = 0;
   listDirty = true;
   const { count, status } = S.ui;
-  if (S.pick && S.q && S.doc) {
-    const { cur, certain } = firstFrom(S.anchor);
-    if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
-      const prev = S.cur?.page;
-      S.cur = identify(cur);
-      if (!S.quiet) autoReveal();
-      if (S.open) {
-        if (prev && prev !== cur.page) ctx.redrawOverlays(prev);
-        ctx.redrawOverlays(cur.page);
-      }
-    }
-    if (certain && cur) S.pick = false;
-  }
+  if (S.pick && S.q && S.doc) guarded(pickFirst);
   const idx = S.doc && indexes.get(S.doc);
-  const indexing = !!(idx && S.q && !idx.done);
+  const indexing = !!(idx && S.q && !idx.done), busy = !!(idx && S.q && !idx.settled);
+  if (busy && idx.done && !sweepTimer) scheduleSweep(S.doc); // (a page changed and said nothing)
   if (S.cur?.lost && S.q && S.last.done !== false) {
     // a selection whose hit (or page) went: the next hit in document order, else the last before
-    resolveLost();
+    guarded(resolveLost);
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
   }
   if (count) {
     const k = curK();
-    count.textContent = !S.q ? '' : S.total ? `${k ?? '–'} of ${S.total}` : indexing ? '' : 'No results';
-    count.classList.toggle('none', !!S.q && !S.total && !indexing);
+    count.textContent = !S.q ? '' : S.total ? `${k ?? '–'} of ${S.total}` : busy ? '' : 'No results';
+    count.classList.toggle('none', !!S.q && !S.total && !busy);
   }
   if (status) {
     status.hidden = !indexing;
@@ -876,10 +912,14 @@ function ensureTab() {
   pane.addEventListener('click', (e) => {
     const r = e.target.closest('.sr-row[data-p]');
     if (!r || navBusy() || !sameDoc()) return;
-    const page = S.doc.pages[+r.dataset.p];
-    const m = page && S.res.get(page);
-    const j = +r.dataset.k * 2;
-    if (!m || j >= m.length) return;
+    // (the hit the row was drawn for, by what it is: its page may have been read again since)
+    const { page, entry, s, e: end } = r.hit;
+    sweepNow();
+    const now = S.q && indexes.get(S.doc)?.entries.get(page), m = S.res.get(page) || [];
+    const want = now && hitKey(entry, s, end);
+    let j = 0;
+    while (j < m.length && !(now === entry ? m[j] === s : hitKey(now, m[j], m[j + 1]) === want)) j += 2;
+    if (!now || j >= m.length) return update(true);
     S.pick = false;
     setCur({ page, s: m[j], e: m[j + 1] }, true);
   });
@@ -932,6 +972,7 @@ function drawRows() {
       div.className = 'sr-row' + (S.cur?.page === page && S.cur.s === m[j * 2] ? ' cur' : '');
       div.dataset.p = pi;
       div.dataset.k = j;
+      div.hit = { page, entry, s: m[j * 2], e: m[j * 2 + 1] };
       const [a, b, c] = snippet(entry, m[j * 2], m[j * 2 + 1]);
       const mark = document.createElement('mark');
       mark.textContent = b;
@@ -961,7 +1002,11 @@ registerFeature({
   init(c) {
     ctx = c;
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
-    ctx.on('page-edited', (page, doc) => indexes.get(doc) && scheduleSweep(doc));
+    ctx.on('ocr-page', (page) => indexes.get(ctx.app.doc)?.drop(page));
+    ctx.on('page-edited', (page, doc) => {
+      const idx = indexes.get(doc);
+      if (idx) (idx.drop(page), scheduleSweep(doc));
+    });
     // a page coming into view gets its highlights (the current match included)
     ctx.on('view-visible', (page) => S.open && S.res.has(page) && ctx.redrawOverlays(page));
     // a page out of view drops its painted geometry and placed glyphs (they come back on demand)
@@ -1029,7 +1074,10 @@ registerFeature({
         total: S.total,
         cur: S.cur && S.doc ? { page: S.doc.pages.indexOf(S.cur.page), s: S.cur.s, k: curK() } : null,
         indexed: S.doc ? indexes.get(S.doc)?.count ?? 0 : 0,
-        done: !!(S.doc && indexes.get(S.doc)?.done && ![...indexes.get(S.doc).entries.values()].some((e) => e.rec === null)), // (and no page's recognized text still being worked out)
+        // settled: every page read as it is now, no edit waiting to be looked at, every page
+        // searched, and what is on screen (the count, the list) is that. The test hooks and
+        // scenarios wait on this.
+        done: !!(S.doc && indexes.get(S.doc)?.settled && !sweepTimer && !inputTimer && !flushTimer && S.last.done !== false),
         buildMs: S.doc ? indexes.get(S.doc)?.ms ?? 0 : 0,
         entryMs: S.doc ? indexes.get(S.doc)?.entryMs ?? 0 : 0,
         pages: S.doc ? [...S.res].map(([p, m]) => [S.doc.pages.indexOf(p), m.length / 2]).sort((a, b) => a[0] - b[0]) : [],
