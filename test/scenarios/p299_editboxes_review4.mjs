@@ -101,8 +101,10 @@ export default async ({ launch }) => {
     await t.idle(200);
     await showPage(t, 0);
     const x = small.x + 20, y = small.y - 2 / z - 0.77 / z;
-    const r = await clickOpens(t, 0, x, y);
-    assert(r.kind === 'run' && r.ids.length === 2, `at ${z * 100}%: inside the paragraph's box, just above the small line's painted box, the click opens the paragraph: ${JSON.stringify(r).slice(0, 200)}`);
+    // (the small line's own edge grabs it, 8 px around: the click selects it and opens nothing; what
+    // a click beyond the band opens there is still the paragraph)
+    const r = await clickOpens(t, 0, x, y), g = await t.eval(([x, y]) => window.__lsBlocks.grabAt(0, x, y), [x, y]);
+    assert(r.kind === 'none' && String(g?.ids) === String(small.ids), `at ${z * 100}%: inside the paragraph's box, just above the small line's painted box, a press grabs the small line: ${JSON.stringify([r, g]).slice(0, 200)}`);
     const h = await t.eval(([x, y]) => window.__lsEditBoxes.clickBox(0, x, y), [x, y]);
     assert(h && Math.abs(h.h - para.h) < 0.5, `at ${z * 100}%: the hover's block there is the paragraph: ${JSON.stringify(h)}`);
   }
@@ -143,8 +145,9 @@ export default async ({ launch }) => {
     assert(y > para.y && y < para.y + para.h, 'setup: the point is inside the paragraph’s box: ' + JSON.stringify({ o, y, para }));
     const want = await t.eval(([x, y]) => window.__lsEditBoxes.clickBox(0, x, y), [x, y]);
     assert(want && Math.abs(want.h - para.h) < 0.5, 'the hover’s block there is the paragraph, not the typed box: ' + JSON.stringify(want));
-    const r = await clickOpens(t, 0, x, y);
-    assert(r.kind === 'run' && r.ids.length === 2, 'and the click opens the paragraph: ' + JSON.stringify(r).slice(0, 200));
+    // (the typed box's own edge grabs it there, 8 px around, p319: the click selects it, opens nothing)
+    const r = await clickOpens(t, 0, x, y), g = await t.eval(([x, y]) => window.__lsBlocks.grabAt(0, x, y), [x, y]);
+    assert(r.kind === 'none' && g?.id === o.id, 'and a press there grabs the typed box: ' + JSON.stringify([r, g]).slice(0, 200));
   }
   const errs = t.errors();
   await t.close();
@@ -316,7 +319,11 @@ export default async ({ launch }) => {
     assert(await s9.eval(() => !!window.__ls.selObj), 'setup: the note is selected');
     await s9.tool('text');
     const r = await clickOpens(s9, 1, o.x - 1.5, o.y - 1.6); // (where its top-left handle was)
-    assert(r.kind === 'object' && r.id === o.id, 'Text after a selection: the handle no longer takes the click, the note opens: ' + JSON.stringify(r));
+    // (the note's own edge takes it, p319: selected, not resized; a click on its words opens it)
+    const sel9 = await s9.eval(() => window.__lsBlocks.grabAt(1, window.__ls.doc.pages[1].objects.at(-1).x - 1.5, window.__ls.doc.pages[1].objects.at(-1).y - 1.6));
+    assert(r.kind === 'none' && sel9?.id === o.id, 'Text after a selection: the handle no longer takes the click, its edge does: ' + JSON.stringify([r, sel9]));
+    const r9 = await clickOpens(s9, 1, o.x + o.w / 2, o.y + o.h / 2);
+    assert(r9.kind === 'object' && r9.id === o.id, 'and a click on the note opens it: ' + JSON.stringify(r9));
     const e9 = s9.errors();
     await s9.close();
     assert(!e9.length, 'console errors: ' + e9.join('\n'));

@@ -121,12 +121,14 @@ input, select, textarea { font: inherit; }
 /* object selection handles */
 .sel-box { position: absolute; border: 1px solid var(--accent); pointer-events: none; transform-origin: 50% 50%; }
 .sel-box .h { position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid var(--accent); border-radius: 2px; pointer-events: auto; }
+/* (a press within 14 px squares gets the handle) */
+.sel-box .h::before { content: ''; position: absolute; inset: -3px; }
 .sel-box .h.nw { left: -6px; top: -6px; cursor: nwse-resize; }
 .sel-box .h.ne { right: -6px; top: -6px; cursor: nesw-resize; }
 .sel-box .h.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
 .sel-box .h.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
 .sel-box .h.rot { left: calc(50% - 6px); top: -30px; border-radius: 50%; cursor: grab; }
-.sel-box .h.rot::after { content: ''; position: absolute; left: 4px; top: 10px; width: 1px; height: 18px; background: var(--accent); }
+.sel-box .h.rot::after { content: ''; position: absolute; left: 4px; top: 10px; width: 1px; height: 18px; background: var(--accent); pointer-events: none; }
 
 /* text editor */
 .text-editor {
@@ -138,6 +140,10 @@ input, select, textarea { font: inherit; }
 .sel-box .h.e, .sel-box .h.w { top: calc(50% - 6px); cursor: ew-resize; }
 .sel-box .h.e { right: -6px; }
 .sel-box .h.w { left: -6px; }
+.sel-box.small .h.nw, .sel-box.small .h.ne { top: -17px; }
+.sel-box.small .h.sw, .sel-box.small .h.se { bottom: -17px; }
+.sel-box.small .h.nw, .sel-box.small .h.sw, .sel-box.small .h.w { left: -17px; }
+.sel-box.small .h.ne, .sel-box.small .h.se, .sel-box.small .h.e { right: -17px; }
 /* Text tool: what a click will open */
 .text-hover { position: absolute; outline: 1px solid rgba(47, 111, 224, .7); background: rgba(47, 111, 224, .05); pointer-events: none; z-index: 4; }
 /* a text box being dragged out with the Text tool */

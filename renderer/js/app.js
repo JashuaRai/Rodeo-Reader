@@ -17,7 +17,7 @@ import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
-import { moveDrag } from './features/dragmove.js';
+import { moveDrag, GRAB, boxDist } from './features/dragmove.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -346,7 +346,8 @@ class PageView {
     const o = this.page.objects.find((x) => x.id === so.id);
     if (!o) return;
     const z = app.zoom;
-    const box = el('div', 'sel-box');
+    // (a box too small to hold its handles has them outside it: it is grabbed from anywhere inside)
+    const box = el('div', 'sel-box' + (Math.min(o.w, o.h) * z < 32 ? ' small' : ''));
     Object.assign(box.style, { left: o.x * z + 'px', top: o.y * z + 'px', width: o.w * z + 'px', height: o.h * z + 'px', transform: o.rot ? `rotate(${o.rot}deg)` : '' });
     for (const h of ['nw', 'ne', 'sw', 'se', 'rot', ...(o.kind === 'text' ? ['w', 'e'] : [])]) {
       const d = el('div', 'h ' + h);
@@ -1795,7 +1796,9 @@ function editOpensNothing(hit, alt) {
 async function textToolDown(e, hit, opts) {
   if (editOpensNothing(hit, e.altKey)) return void clearSelection(); // (a click that opens nothing ends a pixel selection, as with those tools, r1)
   const req = newTextRequest();
-  const press = trackPress(e, hit, () => (req.cancelled = true)); // (a cancelled press makes nothing)
+  // (a cancelled press makes nothing; released: the button is already up, nothing of the press is
+  // left to follow, a click on a selected block that didn't travel)
+  const press = opts?.released ? { box: async () => null, stop() {} } : trackPress(e, hit, () => (req.cancelled = true));
   startTypeAhead(req.ops);
   textPending = hit.page;
   const run = withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
@@ -2202,10 +2205,11 @@ function onPointerMove(e) {
       const ok = !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY);
       ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
     } else app.blockHover?.(e, hit, false);
-    if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
-      viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
+    // (the move cursor wherever a press would move what is selected)
+    if (!app.drag && ['move', 'lasso', 'marquee', 'wand'].includes(app.tool)) {
+      viewport.classList.toggle('over-selection', !!selGrab(hit.page, hit.u) || (app.tool !== 'move' && pixelGrab(hit.page, hit.u)));
     }
-  } else if (isTextTool()) textHoverOff(), app.blockHover?.(e, null, false); // in the gutter: nothing warms, nothing is outlined
+  } else if (!app.drag && (viewport.classList.remove('over-selection'), isTextTool())) textHoverOff(), app.blockHover?.(e, null, false); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -2323,8 +2327,26 @@ function replaceObj(page, o) {
   page.objects = page.objects.map((x) => (x.id === o.id ? o : x));
 }
 
+// The selected object, if a press at page point u grabs it: anywhere in its box or within the
+// grab band around it (dragmove.js GRAB), before anything else there. A press that doesn't
+// travel does what a click there does anyway.
+function selGrab(page, u) {
+  const so = app.selObj?.page === page && getObj();
+  return so && boxDist(so, objLocal(so, u), app.zoom) <= GRAB.out ? so : null;
+}
+// A pixel selection, the same (the wand's: its own pixels only, its box can be the whole page and
+// a click beside them selects elsewhere).
+function pixelGrab(page, u) {
+  if (inSelection(page, u)) return true;
+  const s = app.sel;
+  if (!s || s.page !== page || app.tool === 'wand') return false;
+  const ws = page.workScale, m = s.mask;
+  return boxDist({ x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws }, u, app.zoom) <= GRAB.out;
+}
 function moveToolDown(e, hit) {
-  const o = hitObject(hit.page, hit.u);
+  const so = !e.altKey && selGrab(hit.page, hit.u), under = hitObject(hit.page, hit.u);
+  if (so) return startObjectDrag(e, hit, so, true, () => (under ? selectObject(hit.page, under) : selectObject(null)));
+  const o = under;
   if (!o) {
     selectObject(null);
     return;
@@ -2342,7 +2364,7 @@ function moveToolDown(e, hit) {
   startObjectDrag(e, hit, o, true);
 }
 
-function startObjectDrag(e, hit, o, pushHistory) {
+function startObjectDrag(e, hit, o, pushHistory, click = null) {
   let page = hit.page;
   const view = () => app.views.get(page) || hit.v; // views are rebuilt if the drag visits another tab
   const u0 = hit.u;
@@ -2370,7 +2392,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
       if (carry.tab !== activeTab) return void (md?.end(), (md = null));
       const v = view();
       const u = v.toUnits(ev.clientX, ev.clientY);
-      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 2) return;
+      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < GRAB.start) return;
       moved = true;
       (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
     },
@@ -2380,7 +2402,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
       // something changed since that no event reported: a jump in the same task)
       const L = moved && carry.tab === activeTab ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey) : null;
       md?.end();
-      if (!moved) return;
+      if (!moved) return void click?.();
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
       // released where no page is (the gutter, outside the view): cancelled, an ⌥-copy too (r4)
       if (!L) return void cancelDrag(true, drag);
@@ -2617,13 +2639,14 @@ const pageWork = (page) => ({ W: Math.round(page.width * page.workScale), H: Mat
 
 function selectToolDown(e, hit) {
   const { page, u, v } = hit;
-  if (!e.shiftKey && !e.altKey && inSelection(page, u)) return startSelectionMove(e, hit, e.altKey);
+  const pick = !e.shiftKey && !e.altKey, nothing = () => (selectObject(null), clearSelection()); // (a click beside what is selected)
+  if (pick && pixelGrab(page, u)) return startSelectionMove(e, hit, false, inSelection(page, u) ? null : nothing);
   if (e.altKey && !e.shiftKey && inSelection(page, u) && app.tool !== 'wand') {
     // ⌥ inside selection = duplicate-drag (⌥ outside = subtract)
     return startSelectionMove(e, hit, true);
   }
-  const so = app.selObj && app.selObj.page === page && getObj();
-  if (so && !e.shiftKey && !e.altKey && hitObject(page, u, (o) => o.id === so.id)) return startObjectDrag(e, hit, so, true);
+  const so = pick && selGrab(page, u);
+  if (so) return startObjectDrag(e, hit, so, true, hitObject(page, u, (o) => o.id === so.id) ? null : nothing);
   // any placed piece under the pointer (its visible part, not the see-through
   // box around it): click selects it, drag moves it
   const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
@@ -2827,7 +2850,7 @@ async function liftSelectionNow(sel, copy, { objects = true } = {}) {
 }
 app.liftSelection = liftSelection;
 
-function startSelectionMove(e, hit, copy) {
+function startSelectionMove(e, hit, copy, click = null) {
   const { page } = hit;
   const view = () => app.views.get(page) || hit.v;
   const u0 = hit.u;
@@ -2854,7 +2877,7 @@ function startSelectionMove(e, hit, copy) {
     move: (ev) => {
       if (carry.tab !== activeTab) return void (md?.end(), (md = null));
       const u = view().toUnits(ev.clientX, ev.clientY);
-      if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
+      if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < GRAB.start) return;
       if (!lifting) {
         lifting = liftSelection(copy || ev.altKey);
         lifting.then((o) => {
@@ -2869,7 +2892,7 @@ function startSelectionMove(e, hit, copy) {
       const here = carry.tab === activeTab;
       const L = here && lifting ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey) : null;
       md?.end();
-      if (!lifting) return;
+      if (!lifting) return void click?.();
       const o = await lifting;
       const v = view();
       const rec = v.objEls.get(o.id);
@@ -4637,13 +4660,13 @@ function provisionalKind(e, hit, handle) {
   const { page, u } = hit;
   if (handle && app.selObj) return `${page.id}:handle:${handle}:${app.selObj.id}`;
   if (app.tool === 'move') {
-    const o = hitObject(page, u);
+    const o = (!e.altKey && selGrab(page, u)) || hitObject(page, u);
     return o ? `${page.id}:obj:${o.id}` : null;
   }
   if (!['lasso', 'marquee', 'wand'].includes(app.tool)) return null;
-  if (!e.shiftKey && inSelection(page, u) && !(e.altKey && app.tool === 'wand')) return `${page.id}:sel`;
-  const so = app.selObj && app.selObj.page === page && getObj();
-  if (so && !e.shiftKey && !e.altKey && hitObject(page, u, (o) => o.id === so.id)) return `${page.id}:obj:${so.id}`;
+  if (!e.shiftKey && (e.altKey ? inSelection(page, u) && app.tool !== 'wand' : pixelGrab(page, u))) return `${page.id}:sel`;
+  const so = !e.shiftKey && !e.altKey && selGrab(page, u);
+  if (so) return `${page.id}:obj:${so.id}`;
   const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
   return placed ? `${page.id}:obj:${placed.id}` : null;
 }
@@ -5354,7 +5377,7 @@ const afterCancel = (fn) => {
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)

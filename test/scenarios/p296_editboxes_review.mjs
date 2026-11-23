@@ -77,8 +77,10 @@ export default async ({ launch }) => {
   await t.key('Escape');
   await t.tool('text');
   const note = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
+  // (the edge of a box grabs it, 8 px around: the click selects it, it opens nothing)
   const r3 = await clickOpens(t, P, note.x - 2.25 / z, note.y + note.h / 2);
-  assert(r3.kind === 'object' && r3.id === note.id, 'a click 2.25 px left of the note opens it: ' + JSON.stringify(r3));
+  const g3 = await t.eval(([i, x, y]) => window.__lsBlocks.grabAt(i, x, y), [P, note.x - 2.25 / z, note.y + note.h / 2]);
+  assert(r3.kind === 'none' && g3?.id === note.id, 'a click 2.25 px left of the note grabs it: ' + JSON.stringify([r3, g3]));
 
   // finding 12: another window turned the boxes off (the shared storage event)
   await t.eval(() => { localStorage.setItem('editBoxes', '0'); window.dispatchEvent(new StorageEvent('storage', { key: 'editBoxes', newValue: '0' })); });

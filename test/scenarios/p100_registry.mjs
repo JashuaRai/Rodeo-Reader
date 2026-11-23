@@ -602,7 +602,7 @@ export default async ({ launch, OUT }) => {
   }, i);
   const dragOn = () => t.eval(() => !!window.__ls.drag);
   const startLift = async (alt) => {
-    await t.eval(() => window.__ls.selectObject(null)); // a selected piece under the press would be dragged instead
+    await t.eval(() => (window.__ls.selectObject(null), window.__ls.run('deselect'))); // a selected piece or selection under the press (or 8 px around it) would be dragged instead
     await t.tool('marquee');
     await t.drag(dp, [[100, 100], [180, 180]]);
     const before = await st(dp);
@@ -1064,7 +1064,7 @@ export default async ({ launch, OUT }) => {
   await t.eval((i) => window.__ls.features.scrollToPage(window.__ls.doc.pages[i], false), dp);
   await t.idle();
   for (const how of ['selection replaced', 'space', 'missed release']) {
-    await t.eval(() => window.__ls.selectObject(null));
+    await t.eval(() => (window.__ls.selectObject(null), window.__ls.run('deselect'))); // (the selection the last round left would be moved)
     await t.tool('marquee');
     await t.drag(dp, [[100, 300], [180, 380]]);
     const before = await st(dp);

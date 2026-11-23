@@ -1,7 +1,8 @@
 // Moving a text block with its words (Edit Text; typed boxes in Add Text too), as Acrobat's
-// Edit mode does: the pointer over a box's outline (outside its text) shows a move cursor; a
-// drag there moves the block, a plain click selects it (arrows nudge, Delete removes, Escape
-// or any other press deselects). See docs/briefs/W5-I-edit2.md, Part 2.
+// Edit mode does: the pointer near a box's outline (up to 8 px outside it and 4 inside, never on
+// a glyph) shows a move cursor and a stronger outline; a drag there moves the block, a plain
+// click selects it (arrows nudge, Delete removes, Escape or any other press deselects); a
+// selected block moves from anywhere inside it. See docs/briefs/W5-I-edit2.md, Part 2.
 //
 // The selection is this file's own state (never app.selObj): its keys act only while the
 // page area has the keyboard and no dialog is open, and everything else that happens clears
@@ -9,13 +10,12 @@
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
-import { moveDrag } from './dragmove.js';
-import { freshModel, buildTextEdit, isConsumed } from '../textmodel.js';
+import { moveDrag, GRAB, boxDist } from './dragmove.js';
+import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
-const REACH = 5; // how far beyond it a press still grabs the outline, CSS px
 let ctx = null, app = null, ops = null, viewport = null;
 let sel = null; // { page, v, box, id } (an object) or { page, v, box, ids, scan } (the page's lines)
 let own = false; // one of this file's drags is live
@@ -27,23 +27,56 @@ const nudge = { dx: 0, dy: 0 }; // arrows pressed meanwhile, applied once it is 
 
 const same = (a, b) => !!a && !!b && a.page === b.page && (a.id ? a.id === b.id : !b.id && String(a.ids) === String(b.ids));
 
-// The block whose outline is at page point u of view v: outside its painted box, at most
-// REACH px beyond it, where the caret test takes nothing. null otherwise.
+// is page point u on a glyph box (a line of the page's text, a line of a text object)? The
+// caret's: a press there never grabs an outline.
+function onGlyphs(page, u) {
+  const has = (b) => u.x >= b.x && u.x <= b.x + b.w && u.y >= b.y && u.y <= b.y + b.h;
+  for (const l of freshModel(page)?.lines || []) if (!isConsumed(page, l) && has(linesBox([l]))) return true;
+  for (const o of page.objects) {
+    if (o.kind !== 'text' || !has(objectBounds(o))) continue;
+    if (o.rot) return true;
+    const lay = layoutText(o), n = lay.lines.length;
+    // (each line's own box: down to the next one's top, as wide as its text)
+    for (let i = 0; i < n; i++) {
+      const l = lay.lines[i], top = i ? (lay.lines[i - 1].baseline + l.baseline) / 2 - 0.3 * (l.baseline - lay.lines[i - 1].baseline) : lay.y;
+      const bottom = i + 1 < n ? l.baseline + 0.4 * (lay.lines[i + 1].baseline - l.baseline) : lay.y + lay.h;
+      if (has({ x: l.x, y: top, w: l.width, h: bottom - top })) return true;
+    }
+  }
+  return false;
+}
+const padded = (b) => ({ x: b.x - PAD / app.zoom, y: b.y - PAD / app.zoom, w: b.w + (2 * PAD) / app.zoom, h: b.h + (2 * PAD) / app.zoom });
+// The block whose outline is grabbed at page point u of view v: within the band around its
+// painted outline (dragmove.js GRAB: up to 8 px outside, 4 inside), not on a glyph; of several,
+// the one whose edge is nearest. Deep inside another box is that box's text, unless the block
+// lies in it. null otherwise.
 function outlineAt(v, u) {
   if (!app.isTextTool?.() || !v?.inner.isConnected) return null;
-  const page = v.page, z = app.zoom;
-  if (ops.textTarget(page, freshModel(page), u, false)) return null; // (the caret's: never an outline)
-  const pad = PAD / z, reach = REACH / z;
+  const page = v.page, z = app.zoom, deep = [];
   let best = null, bd = Infinity;
   for (const b of paintedBoxes(v)) {
     if (b.turn || (b.kind === 'object' && !b.block)) continue; // (turned text, pictures: not here)
+    const s = boxDist(padded(b), u, z);
+    if (s < -GRAB.in) deep.push(b);
     if (app.tool === 'addtext' && !b.obj) continue; // (Add Text: the boxes the user made)
-    const x0 = b.x - pad, y0 = b.y - pad, x1 = b.x + b.w + pad, y1 = b.y + b.h + pad;
-    const dx = Math.max(x0 - u.x, 0, u.x - x1), dy = Math.max(y0 - u.y, 0, u.y - y1);
-    const d = Math.hypot(dx, dy);
-    if (d > 0 && d <= reach && d < bd) (bd = d), (best = b);
+    if (s >= -GRAB.in && s <= GRAB.out && Math.abs(s) < bd) (bd = Math.abs(s)), (best = b);
   }
-  return best && blockOf(v, best);
+  if (!best || onGlyphs(page, u)) return null;
+  const within = (a, o) => a.x >= o.x - 0.5 && a.y >= o.y - 0.5 && a.x + a.w <= o.x + o.w + 0.5 && a.y + a.h <= o.y + o.h + 0.5;
+  if (deep.some((o) => !within(best, o))) return null;
+  return blockOf(v, best);
+}
+// What a press at page point u moves: the selected block from anywhere inside it or in its band
+// (another box's glyph there is still the caret's), else the block whose outline is there.
+// { blk, inside: the selected block's interior, where a press that doesn't travel is a Text click }
+function grabAt(v, u) {
+  if (sel && v && sel.page === v.page && app.isTextTool?.() && (app.tool !== 'addtext' || sel.id)) {
+    const s = boxDist(padded(boxOf(sel)), u, app.zoom);
+    if (s <= 0) return { blk: sel, inside: s < -GRAB.in || onGlyphs(v.page, u) };
+    if (s <= GRAB.out && !onGlyphs(v.page, u)) return { blk: sel, inside: false };
+  }
+  const blk = outlineAt(v, u);
+  return blk && { blk, inside: false };
 }
 function blockOf(v, b) {
   const page = v.page, box = { x: b.x, y: b.y, w: b.w, h: b.h };
@@ -237,10 +270,11 @@ function linesPicture(v, b) {
 }
 
 // A press on a block's outline: a pure drag (nothing changes until release; a cancel only
-// drops the preview). Moved less than 3 px: a click, which selects the block. The move across
+// drops the preview). Moved less than 4 px: a click, which selects the block (inside the selected
+// one: a Text click there). The move across
 // the pages is dragmove.js's (r3): guides and the snap on the page under the pointer, the
 // preview in one layer over the pages, the last frame's place is what lands.
-function startMove(e, hit, blk) {
+function startMove(e, hit, blk, click = null) {
   const { page, v } = blk, u0 = hit.u, r0 = boxOf(blk), base = baselineOf(blk);
   let moved = false, md = null;
   const begin = () => {
@@ -259,7 +293,7 @@ function startMove(e, hit, blk) {
     page,
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
-      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
+      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < GRAB.start) return;
       moved = true;
       (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
     },
@@ -267,7 +301,8 @@ function startMove(e, hit, blk) {
       const L = md?.release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
       md?.end();
       own = false;
-      if (!moved) return select(blk);
+      // (at once, its keys taken from the next one typed)
+      if (!moved) return click ? (clear(), void Promise.resolve(click()).catch(ctx.fail)) : select(blk);
       if (!L) return void paintSel(); // (released where no page is: cancelled, nothing changes, r4)
       const to = L.page !== page ? md.hit() : null, dx = L.rect.x - r0.x, dy = L.rect.y - r0.y;
       if (!to && Math.hypot(dx, dy) < 0.5) return select(blk); // (dropped where it was: nothing changes)
@@ -281,7 +316,8 @@ function startMove(e, hit, blk) {
 // on the selected block's side handle
 function press(e, hit) {
   const side = e.target?.dataset?.bm;
-  const blk = side && sel ? sel : outlineAt(hit.v, hit.u);
+  paintHover(null);
+  const g = side && sel ? { blk: sel } : grabAt(hit.v, hit.u), blk = g?.blk;
   if (!blk) return false;
   if (app.editor.isOpen) app.commitText();
   app.current = hit.page;
@@ -305,17 +341,30 @@ function press(e, hit) {
     };
     return true;
   }
-  startMove(e, hit, blk);
+  startMove(e, hit, blk, g.inside ? () => ops.textToolDown(e, hit, { released: true }) : null);
   return true;
 }
 // a pointer move in a Text tool, no button down (app.js onPointerMove): over an outline or
 // the selected block's handle, the move (or resize) cursor and no hover outline
 function hover(e, hit, ask = true) {
-  if (!ask || !hit) return void viewport.classList.remove('over-block'); // (not asked: no move cursor left behind, r1)
+  if (!ask || !hit) return void (viewport.classList.remove('over-block'), paintHover(null)); // (not asked: no move cursor left behind, r1)
   const side = e.target?.dataset?.bm;
-  const on = !side && !!outlineAt(hit.v, hit.u);
-  viewport.classList.toggle('over-block', on);
-  return on || !!side;
+  const g = side ? null : grabAt(hit.v, hit.u);
+  viewport.classList.toggle('over-block', !!g);
+  paintHover(g && g.blk !== sel ? g.blk : null);
+  return !!g || !!side;
+}
+// the stronger outline of the block a press here would move
+let hoverEl = null, hoverBlk = null;
+function paintHover(blk) {
+  if (blk && same(blk, hoverBlk) && hoverEl?.isConnected) return;
+  hoverEl?.remove();
+  (hoverEl = null), (hoverBlk = blk);
+  if (!blk) return;
+  const b = boxOf(blk), W = blk.page.width, H = blk.page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
+  hoverEl = Object.assign(document.createElement('div'), { className: 'bm-hover' });
+  hoverEl.style.cssText = `left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)`;
+  blk.v.inner.appendChild(hoverEl);
 }
 
 // An arrow's move in the page's units: the screen direction (a rotated page turns it), `pt`
@@ -359,10 +408,11 @@ function onKey(e) {
 // A press anywhere that is not this block's outline or handle clears the selection.
 function anyPress(e) {
   viewport.classList.remove('over-block');
+  paintHover(null);
   if (committing) drop(); // (a press while a move is applied: nothing is selected after it)
   if (!sel || e.target?.dataset?.bm) return;
   const hit = viewport.contains(e.target) && ops.pagePoint(e);
-  if (hit && same(outlineAt(hit.v, hit.u), sel)) return;
+  if (hit && same(grabAt(hit.v, hit.u)?.blk, sel)) return;
   drop();
 }
 
@@ -381,9 +431,10 @@ registerFeature({
     // focus anywhere but the page area: no selection (its keys would go elsewhere)
     viewport.addEventListener('focusout', () => drop());
     window.addEventListener('focusin', (e) => e.target !== viewport && drop(), true);
-    for (const ev of ['tool', 'tab-switch', 'pages-changed', 'doc-close']) c.on(ev, () => (drop(), (nudge.dx = nudge.dy = 0), viewport.classList.remove('over-block')));
+    for (const ev of ['tool', 'tab-switch', 'pages-changed', 'doc-close']) c.on(ev, () => (drop(), (nudge.dx = nudge.dy = 0), viewport.classList.remove('over-block'), paintHover(null)));
     // (any checkpoint and any edit of its page, but this file's own move)
     c.on('history', () => !committing && clear());
+    for (const ev of ['history', 'page-edited', 'view-hidden', 'drag']) c.on(ev, () => paintHover(null));
     c.on('page-edited', (page) => !committing && sel?.page === page && clear());
     c.on('drag', (d) => (d ? !own && drop() : ((own = false), paintSel()))); // (own drag over: its selection back, unless it went)
     c.on('view-hidden', (page) => sel?.page === page && clear());
@@ -395,6 +446,11 @@ registerFeature({
     // tests
     window.__lsBlocks = {
       selected: () => sel && { page: app.doc.pages.indexOf(sel.page), id: sel.id || null, ids: sel.ids || null, box: { ...boxOf(sel) }, shown: shown() },
+      grabAt: (i, x, y) => {
+        const g = grabAt(app.views.get(app.doc.pages[i]), { x, y });
+        return g && { id: g.blk.id || null, ids: g.blk.ids || null, inside: !!g.inside };
+      },
+      hovered: () => hoverBlk && hoverEl?.isConnected && { id: hoverBlk.id || null, ids: hoverBlk.ids || null },
       outlineAt: (i, x, y) => {
         const p = app.doc.pages[i], b = outlineAt(app.views.get(p), { x, y });
         return b && { id: b.id || null, ids: b.ids || null, box: b.box, scan: !!b.scan };
