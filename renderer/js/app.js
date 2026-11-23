@@ -600,8 +600,10 @@ async function pumpRender() {
       let late = 0; // (cleared: the timer, and the view its closure holds, lived 15 s past every render)
       await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => (late = setTimeout(r, 15000)))]).catch((e) => e?.name === 'RenderingCancelledException' || fail(e));
       clearTimeout(late);
-      // its thumbnail now, from the picture just painted: rendered by itself later it decodes the page again
+      // its thumbnail now, from the picture just painted: rendered by itself later it decodes the page
+      // again (a task of its own: scaling the picture is a few ms)
       const th = thumbState.get(v.page);
+      if (th?.visible && thumbWant.has(th)) await new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = r; ch.port2.postMessage(0); });
       if (th?.visible && v.visible && v.paintedAt && thumbWant.delete(th)) await renderThumb(th).catch(() => {});
     }
   } finally {

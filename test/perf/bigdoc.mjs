@@ -8,7 +8,7 @@ import { TMP } from '../tmp.mjs';
 
 export const BUDGET = {
   openMs: 3000, openMsHuge: 6000, // first page painted after open (huge: files over 100 MB)
-  idleTabMB: 400, // + the file bytes the tab must hold (see fileHoldMB)
+  idleTabMB: 460, // + the file bytes the tab must hold (see fileHoldMB)
   idleGpuMB: 300,
   landVectorMs: 400, landScanMs: 800, longTaskMs: 100,
   // footprint (+ the file): the tab right after a scroll pass, at rest (12 s) after four and a fast

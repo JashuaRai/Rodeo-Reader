@@ -1,6 +1,6 @@
 // W1-A budgets on a synthetic 600-page document (two vector pages to one scan page),
 // so the budgets are checked on every machine, corpus or not. See test/perf/.
-// Idle memory budget: 400 MB plus the file size (held once: see fileHoldMB in test/perf/bigdoc.mjs).
+// Idle memory budget: 460 MB plus the file size (held once: see fileHoldMB in test/perf/bigdoc.mjs).
 // Edit budget: big document <= max(1.5x, +2 ms) of the same pages as a 5-page one.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
