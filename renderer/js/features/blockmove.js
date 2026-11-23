@@ -1,6 +1,5 @@
 // Moving a text block with its words (Edit Text; typed boxes in Add Text too), as Acrobat's
-// Edit mode does: the pointer near a box's outline (up to 8 px outside it and 4 inside, never on
-// a glyph) shows a move cursor and a stronger outline; a drag there moves the block, a plain
+// Edit mode does: the pointer on a box's outline (or up to 8 px outside it, never on a glyph) shows a move cursor and a stronger outline; a drag there moves the block, a plain
 // click selects it (arrows nudge, Delete removes, Escape or any other press deselects); a
 // selected block moves from anywhere inside it. See docs/briefs/W5-I-edit2.md, Part 2.
 //
@@ -47,7 +46,8 @@ function onGlyphs(page, u) {
 }
 const padded = (b) => ({ x: b.x - PAD / app.zoom, y: b.y - PAD / app.zoom, w: b.w + (2 * PAD) / app.zoom, h: b.h + (2 * PAD) / app.zoom });
 // The block whose outline is grabbed at page point u of view v: within the band around its
-// painted outline (dragmove.js GRAB: up to 8 px outside, 4 inside), not on a glyph; of several,
+// painted outline (dragmove.js GRAB: the 1 px line and up to 8 px outside; inside it every press is
+// the caret's), not on a glyph; of several,
 // the one whose edge is nearest. Deep inside another box is that box's text, unless the block
 // lies in it. null otherwise.
 function outlineAt(v, u) {
@@ -57,9 +57,9 @@ function outlineAt(v, u) {
   for (const b of paintedBoxes(v)) {
     if (b.turn || (b.kind === 'object' && !b.block)) continue; // (turned text, pictures: not here)
     const s = boxDist(padded(b), u, z);
-    if (s < -GRAB.in) deep.push(b);
+    if (s <= -GRAB.in) deep.push(b);
     if (app.tool === 'addtext' && !b.obj) continue; // (Add Text: the boxes the user made)
-    if (s >= -GRAB.in && s <= GRAB.out && Math.abs(s) < bd) (bd = Math.abs(s)), (best = b);
+    if (s > -GRAB.in && s <= GRAB.out && Math.abs(s) < bd) (bd = Math.abs(s)), (best = b);
   }
   if (!best || onGlyphs(page, u)) return null;
   const within = (a, o) => a.x >= o.x - 0.5 && a.y >= o.y - 0.5 && a.x + a.w <= o.x + o.w + 0.5 && a.y + a.h <= o.y + o.h + 0.5;
@@ -72,7 +72,7 @@ function outlineAt(v, u) {
 function grabAt(v, u) {
   if (sel && v && sel.page === v.page && app.isTextTool?.() && (app.tool !== 'addtext' || sel.id)) {
     const s = boxDist(padded(boxOf(sel)), u, app.zoom);
-    if (s <= 0) return { blk: sel, inside: s < -GRAB.in || onGlyphs(v.page, u) };
+    if (s <= 0) return { blk: sel, inside: s <= -GRAB.in || onGlyphs(v.page, u) };
     if (s <= GRAB.out && !onGlyphs(v.page, u)) return { blk: sel, inside: false };
   }
   const blk = outlineAt(v, u);

@@ -20,9 +20,7 @@ export default async ({ launch }) => {
       const L = (await t.eval((i) => window.__lsEditBoxes.lines(i), 1)).filter((l) => b.ids.includes(l.id));
       const last = L.at(-1);
       const r = await clickOpens(t, 1, b.x + b.w + 2 / z - 1 / z, last.y + last.h / 2);
-      // (the edge of a box grabs it, to 4 px inside where no glyph is: the click selects it)
-      const g = await t.eval(([x, y]) => window.__lsBlocks.grabAt(1, x, y), [b.x + b.w + 1 / z, last.y + last.h / 2]);
-      assert(r.kind === 'none' && String(g?.ids) === String(b.ids), `at ${z * 100}%: 1 px inside the painted right border grabs the paragraph: ${JSON.stringify([r, g]).slice(0, 160)}`);
+      assert(r.kind === 'run' && String(r.ids) === String(b.ids), `at ${z * 100}%: 1 px inside the painted right border opens the paragraph: ${JSON.stringify(r).slice(0, 160)}`);
       // (6 px inside it opens, as before)
       const r6 = await clickOpens(t, 1, b.x + b.w + 2 / z - 6 / z, last.y + last.h / 2);
       assert(r6.kind === 'run' && String(r6.ids) === String(b.ids), `at ${z * 100}%: 6 px inside the painted right border opens the paragraph: ${JSON.stringify(r6).slice(0, 160)}`);
