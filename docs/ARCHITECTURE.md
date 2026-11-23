@@ -364,7 +364,11 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   (wheel, momentum, scrollbar thumb or track, keys, touch, a drag's edge scrolling). On the
   user's scrolls a jump's page stops being held, and, locked, the page at the anchor height
   (vertical position alone) is current and gets the rule when it changes (`lockAcross`); a jump
-  sets that page to its target. A
+  sets that page to its target. When the view's own width or left edge changed (the sidebar, the
+  right panel, Find's results, the window; not a zoom), the page is then placed across again
+  (`placeBeside`, locked or not): centred if it fits, else its left edge stays where it was from
+  the view's left edge (or the same page point, if it was out of view) and the rest is cut off on
+  the right. A
   document shown for the first time places its first page across (`placeAcross`) once the
   rail and the sidebar have their sizes. After it, that point of
   A goes back where it was, clamped to the scroll range; a deleted A gives way to the

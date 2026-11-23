@@ -37,7 +37,7 @@ const MEASURE = () => {
     const ay = pointer ? pointer.y : Math.max(vr.top, b.top);
     let ax = pointer ? pointer.x : vr.left + vr.width / 2;
     if (!pointer && (ax < b.left || ax >= b.right)) ax = (Math.max(b.left, vr.left) + Math.min(b.right, vr.right)) / 2;
-    window.__A = { A, order: a.doc.pages.slice(), fy: (ay - b.top) / b.height, fx: (ax - b.left) / b.width, ay: ay - vr.top, ax: (ax - vr.left) / vr.width, cur: a.current };
+    window.__A = { A, order: a.doc.pages.slice(), fy: (ay - b.top) / b.height, fx: (ax - b.left) / b.width, ay: ay - vr.top, ax: (ax - vr.left) / vr.width, cur: a.current, gap: b.left - vr.left, pw: b.width, vw: vr.width, ow: document.getElementById('viewport').offsetWidth, ol: vr.left };
     window.__pc = [];
     return window.__orig.get(A);
   };
@@ -61,7 +61,12 @@ const MEASURE = () => {
       fy = 0;
     }
     const b = boxOf(A);
-    const dy = b ? b.top + fy * b.height - (vr.top + s.ay) : null, dx = b ? b.left + s.fx * b.width - (vr.left + s.ax * vr.width) : null;
+    const dy = b ? b.top + fy * b.height - (vr.top + s.ay) : null, over = b && Math.abs(b.width - s.pw) <= 0.5 && A === s.A && (v.offsetWidth !== s.ow || Math.abs(vr.left - s.ol) >= 0.5);
+    // (the view's own box changed, the sidebar or the window, and only that: the page is placed
+    // across again, W5-J p333: centred if it fits, else its left edge where it was from the view's
+    // left edge, at most 32 px if it fit before; a left edge out of view: the same page point there)
+    const gap = !over ? null : b.width <= vr.width ? (vr.width - b.width) / 2 : s.gap < 0 || s.pw > s.vw ? Math.min(s.gap, (vr.width * 2) / 3) : Math.min(s.gap, 32);
+    const dx = !b ? null : over ? b.left - vr.left - gap : b.left + s.fx * b.width - (vr.left + s.ax * vr.width);
     const maxT = v.scrollHeight - v.clientHeight, maxL = v.scrollWidth - v.clientWidth;
     const stopY = (dy < 0 && v.scrollTop <= 0.5) || (dy > 0 && v.scrollTop >= maxT - 0.5), stopX = (dx < 0 && v.scrollLeft <= 0.5) || (dx > 0 && v.scrollLeft >= maxL - 0.5);
     const shown = inView().map((p) => window.__orig.get(p) ?? -1);
