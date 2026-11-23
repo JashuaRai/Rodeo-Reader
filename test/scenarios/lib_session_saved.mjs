@@ -14,7 +14,8 @@ import { findWords, fileWords, sameBag, bagDiff } from './lib_find.mjs';
 // quads' centres against those runs' boxes. { hits, checked, unchecked, bad }
 export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
   const { findOwn } = await import('./js/ocrpage.js');
-  const n = (w) => w.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  // (as Find folds an unaccented query: case and accents aside)
+  const n = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const want = q.split(/\s+/).map(n).filter(Boolean);
   const page = window.__ls.doc.pages[i];
   const lines = (page.ocr?.lines || []).map((l) => ({ box: [l.x, l.y, l.x + l.w, l.y + l.h], words: l.words.map((w) => ({ text: w.text, b: [w.x, w.y, w.x + w.w, w.y + w.h] })) }));
@@ -38,14 +39,22 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
     const run = ws.slice(a, a + want.length).map((w) => w.b);
     boxes.push([Math.min(...run.map((b) => b[0])), Math.min(...run.map((b) => b[1])), Math.max(...run.map((b) => b[2])), Math.max(...run.map((b) => b[3]))]);
   }
+  // (a phrase no run spells, across a line break or across sources, a painted word beside
+  // recognized ones: each quad on a word, of any source, that holds part of the query)
+  const parts = [];
+  for (const w of [...lines.flatMap((l) => l.words), ...own]) {
+    const t = n(w.text);
+    if (t && want.some((q) => q.includes(t) || t.includes(q))) parts.push(w.b);
+  }
   const out = { hits: 0, checked: 0, unchecked: 0, bad: [] };
   for (const [h, qs] of window.__ls.search.quads(i).entries()) {
     out.hits++;
-    if (!boxes.length) { out.unchecked++; continue; }
+    const on = boxes.length ? boxes : parts;
+    if (!on.length) { out.unchecked++; continue; }
     out.checked++;
     for (const qd of qs) {
       const cx = (qd[0] + qd[2] + qd[4] + qd[6]) / 4, cy = (qd[1] + qd[3] + qd[5] + qd[7]) / 4;
-      if (!boxes.some((b) => cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], boxes: boxes.map((b) => b.map(Math.round)) });
+      if (!on.some((b) => cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], boxes: on.map((b) => b.map(Math.round)) });
     }
   }
   return out;
@@ -97,6 +106,7 @@ export async function compareSaved(t, k, what, { fails, tally, OUT, tag, files =
   for (const [key, r] of Object.entries(live.marks)) {
     tally.checked += r.checked;
     tally.unchecked += r.unchecked;
+    if (r.unchecked && !tally.seen?.has(k.file + key)) (tally.seen ||= new Set()).add(k.file + key), console.log(`  (unchecked: ${k.file} "${key.split('|')[0]}" p${+key.split('|')[1] + 1}: ${r.unchecked} hits no word on the page spells)`);
     if (r.bad.length) fails.push(`${k.file} ${what}: highlight of "${key.split('|')[0]}" on p${+key.split('|')[1] + 1} off its word: ${JSON.stringify(r.bad)}`);
   }
   if (!files) {
@@ -209,6 +219,6 @@ export async function runKinds({ launch, OUT }, KINDS, tag) {
     }
     await t.close();
   }
-  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} no word on the page spells (a phrase across lines)`);
+  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page`);
   return fails;
 }

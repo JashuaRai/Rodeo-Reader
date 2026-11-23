@@ -153,7 +153,7 @@ export default async ({ launch, OUT }) => {
     await t.close();
   }
 
-  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} no word on the page spells (a phrase across lines)`);
+  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page`);
   if (fails.length) throw new Error(fails.join('\n'));
   console.log('p345 ok');
 };
