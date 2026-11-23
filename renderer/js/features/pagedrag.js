@@ -31,18 +31,39 @@ export function filesToGap(ops, doc, ref, paths = null) {
 }
 
 // ---------- the drag ----------
-// Undo and Redo (keys, the native menu) while a page drag is live only end it, in the sidebar as
-// in the grid: the commands are wrapped once, for every PageDrag.
-const live = new Set();
-let wrapped = false;
-export function guardHistory(ctx) {
-  if (wrapped) return;
-  wrapped = true;
+export const MAC = /Mac/.test(navigator.platform);
+// (on macOS a Control-click is a context click: never a press, a toggle or a drag)
+export const contextClick = (e) => e.button === 2 || (MAC && e.button === 0 && e.ctrlKey);
+// Whatever else takes the stage cancels a page drag (or a press that isn't one yet), in the sidebar
+// as in the grid: any other button pressed, a context click, a dialog or Find opening, a command
+// (menu bar or shortcut; app.js emits `stage`), any other key, the window losing the focus. The
+// marker goes at once and the release does nothing. A Finder drag can't be cancelled: its drop is
+// refused until the pointer leaves the list and comes back. Undo and Redo while a page drag is live
+// only end it. Set up once, for every PageDrag.
+const all = new Set(), live = new Set();
+const stage = () => all.forEach((d) => d.stage());
+let wired = false;
+function wire(ctx) {
+  if (wired) return;
+  wired = true;
   const t = ctx._tables.commands;
   for (const name of ['undo', 'redo']) {
     const orig = t[name];
     t[name] = (arg) => (live.size ? [...live].forEach((d) => d.end()) : orig(arg));
   }
+  ctx.on('stage', (cmd) => !(live.size && (cmd === 'undo' || cmd === 'redo')) && stage());
+  window.addEventListener('mousedown', (e) => e.button !== 0 && stage(), true); // (a second button during a press: no pointerdown for it)
+  window.addEventListener('pointerdown', (e) => all.forEach((d) => d.drag && e.pointerId !== d.drag.pointerId && d.stage()), true);
+  window.addEventListener('contextmenu', stage, true);
+  window.addEventListener('blur', () => all.forEach((d) => d.stage(false))); // (a Finder drag comes from another app's window)
+  // the click a started drag's release would make (cancelled or not) is nobody's
+  window.addEventListener('pointerdown', () => all.forEach((d) => (d.eat = false)), true);
+  window.addEventListener('pointerup', () => setTimeout(() => all.forEach((d) => (d.eat = false)), 0), true);
+  window.addEventListener('click', (e) => {
+    if (!e.isTrusted || ![...all].some((d) => d.eat)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
 }
 export class PageDrag {
   // o: { scroller, layer, gapAt, markerAt, pagesFor(page) -> pages, label(pages, page),
@@ -55,15 +76,24 @@ export class PageDrag {
   // drag with nothing moved.
   constructor(o) {
     this.o = o;
-    guardHistory(o.ctx);
+    wire(o.ctx);
+    all.add(this);
     this.press = null;
     this.drag = null;
+    this.eat = false; // the release of a started drag makes no click
+    this.fileIn = this.refused = false; // a Finder drag is over the list / something took the stage since it came in
     this.marker = document.createElement('div');
     this.marker.className = 'pd-marker' + (o.markerClass ? ' ' + o.markerClass : '');
     this.marker.hidden = true;
     o.layer.appendChild(this.marker);
+    // Escape cancels; a modifier alone is nothing; a ⌘ / Ctrl shortcut goes on to its command
+    // (which cancels: wire; ⌘Z only that); any other key cancels and does nothing else
     this.onKey = (e) => {
-      if (this.drag && e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), this.end());
+      if (!this.drag || /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/.test(e.key)) return;
+      if ((e.metaKey || e.ctrlKey) && e.key !== 'Escape') return void (e.key.toLowerCase() !== 'z' && this.stage());
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.end();
     };
     // One gap for the marker and the drop: aim() works it out from the pointer's last screen
     // point (a page drag's or a Finder file drag's) on every pointer move, every dragover and
@@ -76,17 +106,24 @@ export class PageDrag {
     const files = (e) => e.dataTransfer?.types.includes('Files') && o.active();
     o.scroller.addEventListener('dragover', (e) => {
       if (this.drag || !files(e)) return;
-      e.preventDefault();
+      e.preventDefault(); // (also when refused: an uncancelled file drop would leave the app)
       e.stopPropagation();
+      this.fileIn = true;
+      if (this.refused) return void (e.dataTransfer.dropEffect = 'none');
       this.point = { x: e.clientX, y: e.clientY };
       this.aim();
     });
-    o.scroller.addEventListener('dragleave', (e) => !this.drag && !o.scroller.contains(e.relatedTarget) && this.clear());
+    o.scroller.addEventListener('dragleave', (e) => {
+      if (this.drag || o.scroller.contains(e.relatedTarget)) return;
+      this.fileIn = this.refused = false;
+      this.clear();
+    });
     o.scroller.addEventListener('drop', (e) => {
       if (this.drag || !files(e) || !e.dataTransfer.files.length) return;
       e.preventDefault();
       e.stopPropagation();
-      const gap = this.markerOnScreen() ? this.shown : null; // (the gap the marker shows, the marker on screen)
+      const gap = this.refused ? null : this.committed(e);
+      this.fileIn = this.refused = false;
       this.clear();
       const paths = [...e.dataTransfer.files].map((f) => o.host.pathForFile(f)).filter(Boolean);
       if (paths.length && gap != null) o.files(paths, gap);
@@ -103,11 +140,27 @@ export class PageDrag {
     if (this.drag) this.drag.gap = this.shown;
     return this.shown;
   }
+  // the marker's part inside the visible list, with nothing lying over its middle (the marker
+  // itself takes no pointer: the list must be the top element there)
   markerOnScreen() {
     if (this.marker.hidden || !this.marker.isConnected) return false;
     const m = this.marker.getBoundingClientRect(), s = this.o.scroller, r = s.getBoundingClientRect();
-    const top = r.top + s.clientTop, left = r.left + s.clientLeft;
-    return m.bottom > top && m.top < top + s.clientHeight && m.right > left && m.left < left + s.clientWidth;
+    const top = Math.max(m.top, r.top + s.clientTop), bottom = Math.min(m.bottom, r.top + s.clientTop + s.clientHeight);
+    const left = Math.max(m.left, r.left + s.clientLeft), right = Math.min(m.right, r.left + s.clientLeft + s.clientWidth);
+    return bottom > top && right > left && this.over((left + right) / 2, (top + bottom) / 2);
+  }
+  // the gap a release (a pointerup or a drop, `e`) commits: the one the marker shows, with the
+  // marker in sight and the list itself at the release's own coordinates; else none
+  committed(e) {
+    return this.shown != null && this.over(e.clientX, e.clientY) && this.markerOnScreen() ? this.shown : null;
+  }
+  // something else took the stage (wire): the press or drag is over; a Finder drag is refused
+  // until it leaves the list
+  stage(files = true) {
+    this.press = null;
+    this.o.onStage?.();
+    if (this.drag) return this.end();
+    if (files && this.fileIn) (this.refused = true), this.clear();
   }
   clear() {
     this.point = this.shown = null;
@@ -118,7 +171,7 @@ export class PageDrag {
   // a pointer-down on `page` (null: not on a page)
   down(e, page) {
     if (this.drag) return;
-    this.press = page && e.button === 0 ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
+    this.press = page && e.button === 0 && !contextClick(e) ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
   }
   // true when the move belongs to a press or drag of ours
   move(e) {
@@ -141,9 +194,7 @@ export class PageDrag {
     this.press = null;
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
-    // (the gap the marker shows, the marker on screen, and the list still under the pointer: Find or
-    // a dialog that came up under a still pointer covers it)
-    const gap = this.markerOnScreen() && this.point && this.over(this.point.x, this.point.y) ? this.shown : null;
+    const gap = this.committed(e);
     this.end();
     if (gap != null) this.o.drop(d.pages, gap);
     return true;
@@ -155,6 +206,7 @@ export class PageDrag {
     if (!pages.length) return;
     const d = (this.drag = { pages, gap: null, pointerId: e.pointerId, client: { clientX: e.clientX, clientY: e.clientY } });
     live.add(this);
+    this.eat = true;
     try { o.scroller.setPointerCapture(e.pointerId); } catch {}
     d.badge = document.createElement('div');
     d.badge.className = 'pd-badge';
@@ -164,7 +216,7 @@ export class PageDrag {
     d.timer = setInterval(() => {
       if (this.drag !== d) return;
       const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, x = d.client.clientX, edge = 48;
-      if (!this.over(x, y)) return; // (off the list: no scrolling, no drop)
+      if (!this.over(x, y)) return void (this.shown != null && this.aim()); // (off the list, or something came up over it: no scrolling, no marker)
       const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
       if (v) o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v)); // (its scroll event aims again)
     }, 30);

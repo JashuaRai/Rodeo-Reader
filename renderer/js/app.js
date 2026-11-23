@@ -1294,6 +1294,7 @@ app.setPageSelection = (pages) => setPageSel(pages, pages.at(-1) || null);
 app.selectedPages = () => (app.doc ? app.doc.pages.filter((p) => uiOf(app.doc).sel.has(p)) : []); // the sidebar's selection itself (none: [])
 function thumbClick(e, p) {
   if (!app.doc?.pages.includes(p)) return;
+  if (e.ctrlKey && /Mac/.test(navigator.platform)) return; // (a context click on macOS: the menu's, never a toggle)
   const u = uiOf(app.doc);
   if (e.shiftKey && u.anchor && app.doc.pages.includes(u.anchor)) {
     const i = app.doc.pages.indexOf(u.anchor), j = app.doc.pages.indexOf(p);
@@ -1488,6 +1489,7 @@ function scrollToPage(p, smooth = false, at = null) {
   };
   const { top, left } = aim();
   viewport.scrollTo({ top, left, behavior: 'instant' });
+  if (lastPress === 'outside') focusView(); // (a jump a click outside the page view asked for)
   markProg(); // (the jump places itself, across too: its scroll event is the program's)
   lockedPage = p; // (the page the lock's rule was last applied for: the jump's own)
   const gen = ++scrollGen;
@@ -1535,20 +1537,41 @@ let lockedPage = null;
 // both axes are theirs) the rule waits and the remembered page follows silently, so nothing moves
 // under the hand nor snaps at its release; the next scroll compares against where it left off.
 let barHeld = false;
+const thirdPage = () => {
+  const vr = viewportRect();
+  return pageNearY(vr.top + vr.height / 3);
+};
+const noteLocked = () => app.lockX && app.doc?.pages.length && (lockedPage = thirdPage());
 viewport.addEventListener('pointerdown', (e) => {
-  if (e.button === 0 && e.target === viewport && e.offsetY >= viewport.clientTop + viewport.clientHeight) barHeld = true; // (on the horizontal scrollbar)
+  barHeld = e.button === 0 && e.target === viewport && e.offsetY >= viewport.clientTop + viewport.clientHeight; // (on the horizontal scrollbar)
 }, true);
-for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => (barHeld = false), true);
+// (its last scroll event can come after the release, at the next frame; a release the window never
+// saw shows as a move with no button down)
+const barDone = () => barHeld && requestAnimationFrame(() => requestAnimationFrame(() => (noteLocked(), (barHeld = false))));
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, barDone, true);
+window.addEventListener('pointermove', (e) => barHeld && !e.buttons && barDone(), { passive: true, capture: true });
 function lockAcross(program) {
   if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
   if (program) return;
-  const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
+  const p = thirdPage();
   if (!p || p === lockedPage) return;
   lockedPage = p;
   if (app.drag?.pan || barHeld) return;
-  const left = acrossLeft(modelRect(app.views.get(p)), vr);
+  const left = acrossLeft(modelRect(app.views.get(p)), viewportRect());
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
 }
+// The keyboard goes to the page view after a jump a click outside it asked for (a thumbnail, the
+// step buttons, Organize), so ↑/↓ scroll at once; not from a text field or the text editor, nor
+// from Find's bar, nor under a dialog.
+let lastPress = 'key'; // where the user's last input went: a press in the 'view' or 'outside', or a 'key'
+window.addEventListener('pointerdown', (e) => (lastPress = viewport.contains(e.target) ? 'view' : 'outside'), true);
+window.addEventListener('keydown', () => (lastPress = 'key'), true);
+function focusView() {
+  const a = document.activeElement;
+  if (!app.doc || a === viewport || isTyping(a) || a?.closest?.('#find-bar') || editor.isOpen || typeAhead || dialogOpen()) return;
+  viewport.focus({ preventScroll: true });
+}
+app.focusView = focusView;
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
 const userScrolls = () => ((jumpPage = null), ++scrollGen);
 // the user scrolling the document with the wheel: over the view, or over the navigator's rail
@@ -2411,8 +2434,9 @@ function startPan(e) {
     move: (ev) => {
       viewport.scrollLeft = sl - (ev.clientX - sx);
       viewport.scrollTop = st - (ev.clientY - sy);
+      noteLocked(); // (now, not in the scroll event: the last one can come after the release)
     },
-    up: () => viewport.classList.remove('panning'),
+    up: () => (noteLocked(), viewport.classList.remove('panning')),
   };
 }
 
@@ -4969,6 +4993,7 @@ function runCommand(cmd, arg) {
     if (closeWait?.ask === +cmd.split(':')[1]) (closeWait.cancelled = 'main'), wake();
     return;
   }
+  emit('stage', cmd); // (a page drag in the sidebar or the Organize grid is over, pagedrag.js)
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;
@@ -5491,7 +5516,7 @@ const featureCtx = {
   mutate: (fn, owner) => featureMutate(fn, owner),
   editTextObject: (page, o) => afterCancel(() => editTextObject(page, o)),
   addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
-  _beforeDialog: () => (newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
+  _beforeDialog: () => (emit('stage', 'dialog'), newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
   _dialogClosed: () => wake(), // waiters for "no dialog open"
   refresh, refreshAll, scrollToPage, holdCurrentPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
