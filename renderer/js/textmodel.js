@@ -393,19 +393,20 @@ async function visibleOnly(page, lines) {
 // is no rule.
 // ponytail: upright text only; a table without rules whose cells differ only in shading has none
 function markBarriers(lines, d, W, H) {
+  const far = (p, q) => p - q > 24 || q - p > 24;
   const off = (x, y, c) => {
     const i = (y * W + x) * 4;
-    return Math.max(Math.abs(d[i] - c[0]), Math.abs(d[i + 1] - c[1]), Math.abs(d[i + 2] - c[2])) > 24;
+    return far(d[i], c[0]) || far(d[i + 1], c[1]) || far(d[i + 2], c[2]);
   };
   const clampX = (x) => Math.max(0, Math.min(W, Math.round(x))), clampY = (y) => Math.max(0, Math.min(H - 1, Math.round(y)));
   // (about a hundred points across is plenty for a rule, and keeps a dense page at a few ms)
-  const step = (w) => Math.max(1, Math.floor(w / 100));
+  const step = (w, n = 100) => Math.max(1, Math.floor(w / n));
   // the paper behind a line's words, and how much of it isn't that colour
   const paper = new Map();
   const paperOf = (l) => {
     if (paper.has(l)) return paper.get(l);
     const x0 = clampX(l.x), x1 = Math.max(x0 + 1, clampX(l.x + l.w)), at = [];
-    for (const f of [0.5, 0.3, 0.1]) for (let x = x0, y = clampY(l.baseline - f * l.size); x < x1 && x < W; x += step(x1 - x0)) at.push([x, y]);
+    for (const f of [0.5, 0.3, 0.1]) for (let x = x0, y = clampY(l.baseline - f * l.size); x < x1 && x < W; x += step(x1 - x0, 25)) at.push([x, y]);
     const c = [0, 1, 2].map((k) => median(at.map(([x, y]) => d[(y * W + x) * 4 + k])));
     const p = { c, noise: at.filter(([x, y]) => off(x, y, c)).length / Math.max(1, at.length) };
     paper.set(l, p);
@@ -413,11 +414,13 @@ function markBarriers(lines, d, W, H) {
   };
   const sorted = lines.filter((l) => !l.angle).sort((a, b) => a.baseline - b.baseline);
   sorted.forEach((a, i) => {
+    let next = Infinity; // (the nearest line below that shares some of its width: only its row matters)
     for (let j = i + 1; j < sorted.length && sorted[j].baseline - a.baseline <= PITCH_MAX * Math.max(a.size, sorted[j].size); j++) {
       const b = sorted[j];
       if (b.baseline - a.baseline < 0.8 * Math.max(a.size, b.size)) continue;
       const x0 = clampX(Math.max(a.x, b.x)), x1 = clampX(Math.min(a.x + a.w, b.x + b.w));
       if (x1 - x0 < 2) continue;
+      if (b.baseline > (next = Math.min(next, b.baseline)) + 0.5 * a.size) break;
       let y0 = Math.ceil(a.baseline + 0.3 * a.size), y1 = Math.floor(b.baseline - 0.75 * b.size);
       if (y1 < y0) y0 = y1 = Math.round((a.baseline + 0.3 * a.size + b.baseline - 0.75 * b.size) / 2);
       y0 = clampY(y0);
