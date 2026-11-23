@@ -45,7 +45,7 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
 {
   let src = readFileSync(nm + 'pdfjs-dist/build/pdf.worker.mjs', 'utf8');
   const was = '        if (category.isInvisibleFormatMark) {\n          continue;\n        }';
-  if (!src.includes(was)) throw new Error('pdf.worker.mjs changed: update the soft hyphen patch in scripts/vendor.mjs');
+  if (src.split(was).length !== 2) throw new Error('pdf.worker.mjs changed: update the soft hyphen patch in scripts/vendor.mjs');
   src = src.replace(was, '        if (category.isInvisibleFormatMark && glyph.unicode !== "\\u00ad") {\n          continue;\n        }');
   // Text content starts a new item at every font, also between two fonts of one name (a bold and a
   // regular program both named ArialMT): pdf.js joined them, and the second took the first's face
@@ -68,7 +68,8 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
   patch('    if (!(await JpegStream.canUseImageDecoder)) {\n      return null;\n    }\n    const jpegOptions', '    const jpegOptions');
   const from = '      const init = {\n        data,\n        type: "image/jpeg",\n        preferAnimation: false\n      };', to = '      return (await decoder.decode()).image;\n';
   const a = src.indexOf(from), b = src.indexOf(to, a);
-  if (a < 0 || b < 0) throw new Error('pdf.worker.mjs changed: update the JPEG patch in scripts/vendor.mjs');
+  if (a < 0 || b < 0 || src.lastIndexOf(from) !== a || src.lastIndexOf(to) !== b)
+    throw new Error('pdf.worker.mjs changed: update the JPEG patch in scripts/vendor.mjs');
   src = src.slice(0, a) + `      if (reducePower) {
         return null;
       }

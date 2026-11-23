@@ -452,9 +452,9 @@ whether anyone holds it.
   ask for that one. The plain call decodes every image again.
 - `glyphMaps` waits for the fonts its list names to be there (`fontsOf`): `fontObject` is null until
   the browser has made a font's face.
-- A click with the Text tool recognizes a page only on what its finished model and analysis say: a
-  page with no text of its own, or ink of a picture on it where there is no text. Never because the
-  model had not been read yet.
+- A click with Edit Text waits for the page's analysis and text model. A miss can start OCR on a
+  scan. Painted text elsewhere on the page prevents a miss on rules, logos or other artwork from
+  starting OCR. The model reads glyph ink for erasure checks when the page contains pixel edits.
 - JPEGs are decoded by the browser's libjpeg through `createImageBitmap` in pdf.js's worker (also
   scripts/vendor.mjs). Each patch there is checked on its own: vendoring a pdf.js it doesn't apply
   to fails.
