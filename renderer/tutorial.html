@@ -3,23 +3,31 @@
 <head>
 <meta charset="utf-8">
 <title>Lasso Pro tutorial</title>
+<link rel="stylesheet" href="tokens.css">
 <style>
-  body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; color: #1d1d1f; margin: 0; background: #f5f5f7; }
-  main { max-width: 860px; margin: 0 auto; padding: 40px 28px 80px; }
-  h1 { font-size: 34px; margin: 0 0 6px; }
-  .lede { color: #555; font-size: 17px; margin: 0 0 28px; }
-  h2 { font-size: 22px; margin: 44px 0 10px; padding-top: 10px; border-top: 1px solid #ddd; }
-  h3 { font-size: 16px; margin: 22px 0 6px; }
-  img { width: 100%; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18); margin: 10px 0 6px; }
-  .cap { color: #666; font-size: 13px; margin: 0 0 14px; }
-  kbd { font: 12px/1 -apple-system, sans-serif; background: #fff; border: 1px solid #ccc; border-bottom-width: 2px; border-radius: 5px; padding: 2px 6px; }
+  body { font: 400 15px/24px var(--font); color: var(--text); margin: 0; background: var(--canvas); -webkit-font-smoothing: antialiased; }
+  main { max-width: 820px; margin: 0 auto; padding: 48px 32px 80px; }
+  h1 { font-size: var(--fs-6); line-height: var(--lh-6); font-weight: 600; margin: 0 0 var(--s2); }
+  .lede { color: var(--text-2); margin: 0 0 var(--s7); }
+  h2 { font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 600; margin: 48px 0 var(--s4); padding-top: var(--s7); border-top: 1px solid var(--line); }
+  h3 { font-size: var(--fs-4); line-height: var(--lh-4); font-weight: 600; margin: var(--s7) 0 var(--s2); }
+  p { margin: 0 0 var(--s4); }
+  img { display: block; width: 100%; border-radius: var(--r-w); box-shadow: var(--sh-pop); margin: var(--s5) 0 var(--s3); }
+  .cap { color: var(--text-2); font-size: var(--fs-3); line-height: var(--lh-3); margin: 0 0 var(--s5); }
+  kbd { font: inherit; font-size: var(--fs-2); line-height: var(--lh-3); display: inline-block; min-width: 18px; padding: 0 5px; text-align: center; box-sizing: border-box; border-radius: var(--r-s); background: var(--fill); box-shadow: inset 0 0 0 .5px var(--line-2); color: var(--text); }
+  b { font-weight: 600; }
   ol, ul { padding-left: 22px; }
-  li { margin: 4px 0; }
-  table { border-collapse: collapse; width: 100%; background: #fff; border-radius: 10px; overflow: hidden; }
-  td { padding: 7px 12px; border-bottom: 1px solid #eee; }
+  li { margin: var(--s2) 0; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; background: var(--pane); border-radius: var(--r-t); overflow: hidden; }
+  td { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); font-size: var(--fs-3); line-height: var(--lh-4); }
+  tr:last-child td { border-bottom: 0; }
   td:first-child { width: 170px; white-space: nowrap; }
-  .tip { background: #fff8db; border: 1px solid #f0dc8a; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
-  .toc a { color: #2f6fe0; text-decoration: none; margin-right: 14px; }
+  .tip { background: var(--pane); border-radius: var(--r-t); padding: var(--s4) var(--s5); margin: var(--s4) 0; }
+  .toc { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); }
+  a { color: var(--accent-ink); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  ::-webkit-scrollbar { width: 12px; }
+  ::-webkit-scrollbar-thumb { background: var(--scroll); background-clip: padding-box; border: 3px solid transparent; border-radius: var(--r-c); }
 </style>
 </head>
 <body>
@@ -40,9 +48,10 @@
 <p>Every file you open gets its own tab at the top of the window. Click a tab to switch, or use <kbd>⌃Tab</kbd> / <kbd>⇧⌘]</kbd> and <kbd>⇧⌘[</kbd>. <kbd>⌘W</kbd> closes a tab, and a dot on a tab means it has unsaved edits. The <b>+</b> (or <kbd>⌘T</kbd>) opens a new tab with the start screen: drag a file onto it or click <b>Open a file…</b>, and it opens right in that tab. Dragging an image file onto an open page drops it in as an object instead.</p>
 
 <h3>Big documents</h3>
-<p>A 400 to 1,000 page packet opens in a second or two and scrolls like a short one: only the pages near what you're looking at are drawn, and every tool works the same on page 900 as on page 1. The page box at the top of the window shows the page you're on (<b>◀ 212 of 455 ▶</b>), as in Acrobat: click it, type a number and press Return to jump, <kbd>↑</kbd> / <kbd>↓</kbd> step a page, <kbd>Esc</kbd> puts the number back. <kbd>⌥⌘G</kbd> puts you in that box, and the box at the bottom right (<b>212 / 455</b>) works the same way. <kbd>Home</kbd> / <kbd>End</kbd> (or <kbd>⌘↑</kbd> / <kbd>⌘↓</kbd>) go to the first and last page, <kbd>Page Up</kbd> / <kbd>Page Down</kbd> one page at a time.</p>
-<p>As in Acrobat, a page navigator sits at the right edge of the page area, near the bottom, in its own narrow strip (it never covers the page): the page you're on in a box (click it, type a number, Return), the page count under it, <b>▲</b> / <b>▼</b> for the previous and next page, then zoom in, zoom out, <b>Fit Width</b> and the padlock. Scrolling over the strip scrolls the document.</p>
-<p>The padlock (<b>View → Lock Sideways Scrolling</b>, <kbd>⌥⌘L</kbd>, also in the title bar next to the zoom) keeps a zoomed-in page from sliding sideways while you scroll down with the trackpad or mouse. It is on when you start. With it on, scrolling and page jumps move only up and down (if the next page is a narrower one that would be almost out of sight, the view moves sideways just enough to show it); to look sideways, drag the scrollbar at the bottom, use the Hand tool (<kbd>H</kbd>) or hold <kbd>Space</kbd> and drag, or press <b>Fit Width</b> (<kbd>⌘2</kbd>), which makes the page exactly as wide as the window. <kbd>⌘0</kbd> fits the whole page. The setting is remembered.</p>
+<p>A 400 to 1,000 page packet opens in a second or two and scrolls like a short one: only the pages near what you're looking at are drawn, and every tool works the same on page 900 as on page 1. The page box in the rail at the right edge shows the page you're on (<b>212</b>, <b>of 455</b>), as in Acrobat: click it, type a number and press Return to jump, <kbd>↑</kbd> / <kbd>↓</kbd> step a page, <kbd>Esc</kbd> puts the number back. <kbd>⌥⌘G</kbd> puts you in that box. <kbd>Home</kbd> / <kbd>End</kbd> (or <kbd>⌘↑</kbd> / <kbd>⌘↓</kbd>) go to the first and last page, <kbd>Page Up</kbd> / <kbd>Page Down</kbd> one page at a time.</p>
+<p>The rail is the window's last column and never moves: the steps, the page box and the page count, then zoom in, the zoom (click it for <b>Fit Page</b>) and zoom out, then <b>Fit Width</b> and the padlock. At its top are the inspector's switch and the <b>?</b>, which lists the shortcuts (<kbd>⌘/</kbd>). Scrolling over the rail scrolls the document.</p>
+<p>The inspector opens beside the rail when there is something to show (the text you are editing, a selected object, a tool's settings) and closes when there is not. <kbd>⌥⌘I</kbd> keeps it open.</p>
+<p>The padlock (<b>View → Lock Sideways Scrolling</b>, <kbd>⌥⌘L</kbd>, also at the bottom of the rail) keeps a zoomed-in page from sliding sideways while you scroll down with the trackpad or mouse. It is on when you start. With it on, scrolling and page jumps move only up and down (if the next page is a narrower one that would be almost out of sight, the view moves sideways just enough to show it); to look sideways, drag the scrollbar at the bottom, use the Hand tool (<kbd>H</kbd>) or hold <kbd>Space</kbd> and drag, or press <b>Fit Width</b> (<kbd>⌘2</kbd>), which makes the page exactly as wide as the window. <kbd>⌘0</kbd> fits the whole page. The setting is remembered.</p>
 <img src="tutorial/10-big-document.png" alt="A 600-page document with the page sidebar">
 
 <h2 id="lasso">2. Lasso anything and move it</h2>
@@ -60,13 +69,13 @@
   <li><kbd>⇧</kbd> while lassoing <b>adds</b> to the selection. <kbd>⌥</kbd> <b>subtracts</b>.</li>
   <li><kbd>⌥</kbd>-drag inside a selection moves a <b>copy</b> and leaves the original in place.</li>
   <li><b>Move it again any time.</b> A piece you've placed can be picked up again with any tool, even after you've clicked elsewhere: click it to select it, or drag it to move it. Pressing in the empty space around the ink still starts a new lasso.</li>
-  <li><kbd>M</kbd> is rectangle select, and <kbd>W</kbd> is the magic wand, which selects similar colors with a tolerance slider in the right panel.</li>
+  <li><kbd>M</kbd> is rectangle select, and <kbd>W</kbd> is the magic wand, which selects similar colors with a tolerance slider in the inspector.</li>
   <li><kbd>⌘A</kbd> selects the whole page.</li>
   <li><b>Copy to another page or file.</b> Drag the selection onto another page and let go. The original stays where it was, and the copy lands where you drop it. To copy into a different file, drag it up onto that file's tab, hold for a moment until the tab opens, then drop it on the page.</li>
 </ul>
 <h3>Copy and paste</h3>
 <p>With a selection (or a selected object): <kbd>⌘C</kbd> copies, <kbd>⌘X</kbd> cuts, <kbd>⌘V</kbd> pastes where your mouse is, on any page, in another tab, or in another Lasso Pro window. The <b>Paste</b> button at the top does the same and drops it in the middle of the page you're looking at. Copies also go to the Mac clipboard as an image, so you can paste into Mail, Messages or Keynote. Screenshots and images copied from other apps paste in too, and plain text pastes as a new text box.</p>
-<div class="tip"><b>The background stays behind.</b> When you lasso text, a signature or a logo, only the ink comes with it: white paper, tinted boxes, gradients and scan grain are left on the page, so the piece looks right wherever you drop or paste it. Photos are copied as they are. To bring the background along anyway, select the piece and untick <b>Remove background</b> in the right panel.</div>
+<div class="tip"><b>The background stays behind.</b> When you lasso text, a signature or a logo, only the ink comes with it: white paper, tinted boxes, gradients and scan grain are left on the page, so the piece looks right wherever you drop or paste it. Photos are copied as they are. To bring the background along anyway, select the piece and untick <b>Remove background</b> in the inspector.</div>
 
 <h2 id="erase">3. Erase things so they blend into the background</h2>
 <img src="tutorial/08-erase-select.png" alt="Rectangle around a shop sign">
@@ -75,7 +84,7 @@
 <p class="cap">…it's replaced with the surrounding color, or with matching texture on photos.</p>
 <ul>
   <li><b>Lasso or rectangle, then <kbd>⌫</kbd></b> is best for areas.</li>
-  <li><b>Remove brush</b> (<kbd>B</kbd>): paint over a mark, stamp, coffee stain, or stray line. It disappears when you let go. Set the brush size in the right panel.</li>
+  <li><b>Remove brush</b> (<kbd>B</kbd>): paint over a mark, stamp, coffee stain, or stray line. It disappears when you let go. Set the brush size in the inspector.</li>
 </ul>
 <div class="tip">On busy photos, several small strokes look better than one giant one.</div>
 
@@ -86,16 +95,16 @@
   <li>Type. Lines re-wrap inside the paragraph's width as in a word processor, and a paragraph that grows runs on downwards. Lists, addresses and other separate lines stay separate. Press <kbd>Esc</kbd> or click outside to finish.</li>
 </ol>
 <img src="tutorial/12-paragraph.png" alt="A paragraph open for editing, re-wrapped">
-<p class="cap">Typing at the start pushes the words down the lines. The panel shows the matched font and the format bar.</p>
+<p class="cap">Typing at the start pushes the words down the lines. The inspector shows the matched font and the format bar.</p>
 <img src="tutorial/04-text.png" alt="Editing a number in a paragraph">
-<p class="cap">The panel shows which font was matched. Here it's the PDF's own embedded Carlito at 11 pt.</p>
+<p class="cap">The inspector shows which font was matched. Here it's the PDF's own embedded Carlito at 11 pt.</p>
 <h3>It works on scans too</h3>
 <p>On scanned PDFs, photos of documents and screenshots, Lasso Pro reads the text with the Mac's built-in OCR. It identifies the closest font by comparing the actual ink, matches the ink color and the scan's slight blur, and cleans the old letters off the paper.</p>
 <img src="tutorial/07-scan-text.png" alt="Editing text on a scanned page">
 <h3>Good to know</h3>
 <ul>
   <li><b>Fonts change automatically.</b> A character the matched font doesn't have comes from the closest installed font of the same weight and slant, on screen and in the saved file. Moving the caret into a bold or differently sized word types in that style.</li>
-  <li><b>Format bar.</b> Font, size, bold, italic, underline, color, alignment (including justified), line spacing and indent, in the right panel while the caret is in text. <kbd>⌘B</kbd> <kbd>⌘I</kbd> <kbd>⌘U</kbd>, <kbd>⇧⌘&gt;</kbd> / <kbd>⇧⌘&lt;</kbd> for size, <kbd>⌘A</kbd> selects the paragraph.</li>
+  <li><b>Format bar.</b> Font, size, bold, italic, underline, color, alignment (including justified), line spacing and indent, in the inspector while the caret is in text. <kbd>⌘B</kbd> <kbd>⌘I</kbd> <kbd>⌘U</kbd>, <kbd>⇧⌘&gt;</kbd> / <kbd>⇧⌘&lt;</kbd> for size, <kbd>⌘A</kbd> selects the paragraph.</li>
   <li><b>Wider or narrower.</b> With the Move tool, drag a text box's side handle: the text re-wraps to the new width. With Add Text, drag out a box to get a fixed-width box that wraps.</li>
   <li><b>Spelling.</b> Red underlines while you edit, with suggestions on right-click. <b>Edit → Check Spelling While Typing</b> turns them off.</li>
   <li><b>Numbers stay aligned.</b> Right-aligned amounts like invoice totals keep their right edge, and justified paragraphs keep their width.</li>
@@ -125,7 +134,7 @@
 <ol>
   <li>Press <kbd>S</kbd> and click <b>New signature…</b>.</li>
   <li><b>Draw</b> it with your trackpad or mouse, <b>import</b> a photo or scan of your signature (the paper and shadows are removed automatically, and you can keep the ink color or make it black or blue), or <b>type</b> it in a handwriting font.</li>
-  <li>Click anywhere on the page to stamp it. Keep clicking to stamp more copies. Change the default width in the panel.</li>
+  <li>Click anywhere on the page to stamp it. Keep clicking to stamp more copies. Change the default width in the inspector.</li>
 </ol>
 <img src="tutorial/05-signature.png" alt="Signature creator">
 <img src="tutorial/06-stamp.png" alt="Stamping a signature">
@@ -135,7 +144,7 @@
 <p>Press <kbd>V</kbd> for the Move tool and click an object:</p>
 <ul>
   <li>Drag to move. Four green lines follow the box's edges across the whole view; a line turns stronger when that edge lines up with something, and the box snaps to it (hold <kbd>⌃</kbd> to place it freely; <b>View → Snap to Guides</b> turns it off). Hold <kbd>⇧</kbd> while moving anything to keep it on its row or column. Use the corner handles to resize (<kbd>⇧</kbd> for free aspect on images). The round top handle rotates, and <kbd>⇧</kbd> snaps to 15°.</li>
-  <li>The right panel sets exact position, size, rotation and opacity, plus Duplicate (<kbd>⌘J</kbd>), Copy to all pages, Bring to front / Send to back, and Delete (<kbd>⌫</kbd>).</li>
+  <li>The inspector sets exact position, size, rotation and opacity, plus Duplicate (<kbd>⌘J</kbd>), Copy to all pages, Bring to front / Send to back, and Delete (<kbd>⌫</kbd>).</li>
   <li><b>Merge into page</b> bakes an object into the page so a later lasso picks it up with everything around it.</li>
   <li>Insert a picture from a file with <kbd>⇧⌘I</kbd>.</li>
 </ul>
@@ -144,7 +153,7 @@
 <ul>
   <li>Thumbnails on the left: click to select a page, <kbd>⇧</kbd>-click a range, <kbd>⌘</kbd>-click to add or remove one. Drag to move all the selected pages. Right-click to rotate, delete, insert a blank page or pages from a file after them, or extract them to a new tab. Each of these is one Undo step. Drag a PDF from Finder between two thumbnails to insert its pages there.</li>
   <li>The sidebar follows you: as you scroll or jump, the page you're on is kept in view and outlined. While the pointer is over the sidebar, or just after you scrolled it yourself, it stays where you put it until you go back to the document.</li>
-  <li>Drag the sidebar's edge (the small handle on it) to make it wider; wide enough, the thumbnails flow into two or four columns. Drag the <b>⋮⋮</b> grip at its top to the other side of the window to move it there, or use <b>View → Page Sidebar → Left / Right</b>. Hide it with the arrow button at its top, the sidebar button in the title bar or <kbd>⌥⌘S</kbd>; the page view takes the room. Its width, side and whether it shows are remembered.</li>
+  <li>Drag the sidebar's edge to make it wider; wide enough, the thumbnails flow into two or four columns. Drag its title (<b>Pages</b>) to the other side of the window to move it there, or use <b>View → Page Sidebar → Left / Right</b>. Hide it with the arrow button at its top, the sidebar button in the title bar or <kbd>⌥⌘S</kbd>; the page view takes the room. Its width, side and whether it shows are remembered.</li>
   <li><b>File → Insert Pages from File…</b> merges in another PDF, image or document.</li>
   <li><kbd>⌘R</kbd> rotates the current page, and <kbd>⌘⌫</kbd> deletes it.</li>
   <li><b>View → Organize Pages</b> (<kbd>⇧⌘O</kbd>, the <b>Organize</b> button in the title bar, or <b>Organize pages</b> at the top of the page sidebar) shows every page as a thumbnail in a full-window grid, like Acrobat's Organize Pages. Click, <kbd>⇧</kbd>-click and <kbd>⌘</kbd>-click select, <kbd>⌘A</kbd> selects all, the arrow keys move the selection (<kbd>⇧</kbd> extends it). The buttons on top and the right-click menu rotate, delete (<kbd>⌫</kbd>), extract, or insert a blank page or pages from files after the selection. Drag pages into a gap to move them. Hover a gap and click <b>+</b> to insert there; PDFs dragged in from Finder go in at the gap under the pointer. Hover a page for its own controls, in the strip under its picture (the picture itself only selects and drags; at the smallest sizes the controls don't show, and the buttons on top and the right-click menu do the same): rotate left, rotate right, delete, and <b>⋯</b> for inserting a blank page or pages from a file before or after it, extracting it, or replacing it with the pages of another file; on a selected page they act on the whole selection. The <b>Page</b> box in the strip scrolls the grid to that page and selects it. Each change is one Undo step. The slider sets the thumbnail size. Double-click a page, or press <kbd>Esc</kbd>, to go back to the page view.</li>

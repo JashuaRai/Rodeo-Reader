@@ -372,6 +372,7 @@ function menu(x, y, items, above = y) {
   m.style.left = x + 'px';
   m.style.top = y + 'px';
   for (const [label, fn] of items) {
+    if (/^(Insert blank|Delete)/.test(label)) m.append(document.createElement('hr'));
     const b = document.createElement('div');
     b.textContent = label;
     // only for the document it was opened on, while that one is in front
