@@ -7,7 +7,8 @@
 //    Find still finds `inspection` as often and `inspec tion` not at all, in the session and in
 //    the saved file reopened; nothing is found at the old place;
 //  - opened and edited (a word typed at its end): the same;
-//  - the editor opened on it shows the word's two halves with no space between them.
+//  - the editor opened on it shows the word's two halves with no space between them;
+//  - its edit box holds the two lines and nothing else.
 import { assert, grabPoint, dragBy } from './lib_blocks.mjs';
 import { showPage, boxesOf } from './lib_editboxes.mjs';
 import { findCount } from './lib_find.mjs';
@@ -48,8 +49,11 @@ export default async ({ launch }) => {
   await counts(t, 'as opened', fails);
 
   // 2. moved as a block
-  let { b } = await block(t);
+  let { b, frames } = await block(t);
   assert(b, 'the paragraph with the soft hyphen has an editable box');
+  // its edit box holds both lines (the word's two halves), and no other
+  const texts = b.ids.map((id) => frames.find((f) => f.id === id)?.text);
+  if (texts.length !== 2 || !/inspec\u00ad$/.test(texts[0]) || !/^tion complete$/.test(texts[1])) fails.push('edit box: the paragraph\'s box holds ' + JSON.stringify(texts));
   const grab = await grabPoint(t, 0, b);
   assert(grab, 'its outline grabs it');
   await dragBy(t, 0, grab, [40, 120]);
