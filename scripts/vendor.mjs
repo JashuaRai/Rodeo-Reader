@@ -73,6 +73,73 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
   for (const was of ['  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.', '      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.'])
     patch(was + 'getContext("2d");', was + SOFT + ';');
   patch('      const ctx = canvas.getContext("2d");\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({', `      const ctx = canvas.${SOFT};\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({`);
+  // Fonts (perf): the worker kept every font of every page it had read, for the life of the
+  // document, with its maps (an OCR layer's font: 2 MB a page, 65,536 codes mapped one by one).
+  // The last 64 used stay; one that is needed again is read again, under the same name (the page
+  // side keeps what it was sent, and takes no second copy).
+  patch('class Catalog {\n', `class LsFontCache {
+  #map = new Map();
+  #kept = new Set();
+  get size() {
+    return this.#map.size;
+  }
+  get(ref) {
+    const key = ref.toString(), font = this.#map.get(key);
+    if (font) {
+      this.#map.delete(key);
+      this.#map.set(key, font);
+    }
+    return font;
+  }
+  has(ref) {
+    return this.#map.has(ref.toString());
+  }
+  put(ref, font) {
+    this.#map.set(ref.toString(), font);
+    for (const key of this.#map.keys()) {
+      if (this.#map.size - this.#kept.size <= 64) {
+        break;
+      }
+      if (!this.#kept.has(key)) {
+        this.#map.delete(key);
+      }
+    }
+  }
+  keep(ref) {
+    this.#kept.add(ref.toString());
+  }
+  putAlias(ref, aliasRef) {
+    this.put(ref, this.get(aliasRef));
+  }
+  [Symbol.iterator]() {
+    return this.#map.values();
+  }
+  clear() {
+    this.#map.clear();
+    this.#kept.clear();
+  }
+}
+class Catalog {
+`);
+  patch('  fontCache = new RefMap();', '  fontCache = new LsFontCache();');
+  patch('    } else {\n      fontID = this.idFactory.createFontId();\n    }', '    } else {\n      fontID = font.lsFontID ||= this.idFactory.createFontId();\n    }');
+  // (a Type3 font's glyphs are sent as they are read, under new names each time: it stays)
+  patch('      if (translatedFont.isType3Font) {\n        try {\n          await translated.loadType3Data', '      if (translatedFont.isType3Font) {\n        this.fontCache.keep(fontRefIsRef ? fontRef : font.cacheKey);\n        try {\n          await translated.loadType3Data');
+  // (the one map from every code to itself, which each such font had its own copy of: nothing is ever added to a full one)
+  patch('        return new ToUnicodeMap(map);\n      } catch (reason) {', `        if (map.size === 65536) {
+          let same = true;
+          for (const [code, text] of map) {
+            if (text.length !== 1 || text.charCodeAt(0) !== code) {
+              same = false;
+              break;
+            }
+          }
+          if (same) {
+            return globalThis.lsEveryCode ||= new ToUnicodeMap(map);
+          }
+        }
+        return new ToUnicodeMap(map);
+      } catch (reason) {`);
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
   // page's own paint has already decoded it once.

@@ -34759,7 +34759,7 @@ class PartialEvaluator {
       }
       fontID = fontAliases[hash].fontID;
     } else {
-      fontID = this.idFactory.createFontId();
+      fontID = font.lsFontID ||= this.idFactory.createFontId();
     }
     assert(fontID?.startsWith("f"), 'The "fontID" must be (correctly) defined.');
     if (fontRefIsRef) {
@@ -34776,6 +34776,7 @@ class PartialEvaluator {
         dict: font
       });
       if (translatedFont.isType3Font) {
+        this.fontCache.keep(fontRefIsRef ? fontRef : font.cacheKey);
         try {
           await translated.loadType3Data(this, resources, task, seenRefs);
         } catch (reason) {
@@ -36678,6 +36679,18 @@ class PartialEvaluator {
           }
           map.set(charCode, String.fromCodePoint(...str));
         });
+        if (map.size === 65536) {
+          let same = true;
+          for (const [code, text] of map) {
+            if (text.length !== 1 || text.charCodeAt(0) !== code) {
+              same = false;
+              break;
+            }
+          }
+          if (same) {
+            return globalThis.lsEveryCode ||= new ToUnicodeMap(map);
+          }
+        }
         return new ToUnicodeMap(map);
       } catch (reason) {
         if (reason instanceof AbortException) {
@@ -40239,6 +40252,48 @@ function fetchRemoteDest(action) {
   }
   return null;
 }
+class LsFontCache {
+  #map = new Map();
+  #kept = new Set();
+  get size() {
+    return this.#map.size;
+  }
+  get(ref) {
+    const key = ref.toString(), font = this.#map.get(key);
+    if (font) {
+      this.#map.delete(key);
+      this.#map.set(key, font);
+    }
+    return font;
+  }
+  has(ref) {
+    return this.#map.has(ref.toString());
+  }
+  put(ref, font) {
+    this.#map.set(ref.toString(), font);
+    for (const key of this.#map.keys()) {
+      if (this.#map.size - this.#kept.size <= 64) {
+        break;
+      }
+      if (!this.#kept.has(key)) {
+        this.#map.delete(key);
+      }
+    }
+  }
+  keep(ref) {
+    this.#kept.add(ref.toString());
+  }
+  putAlias(ref, aliasRef) {
+    this.put(ref, this.get(aliasRef));
+  }
+  [Symbol.iterator]() {
+    return this.#map.values();
+  }
+  clear() {
+    this.#map.clear();
+    this.#kept.clear();
+  }
+}
 class Catalog {
   #actualNumPages = null;
   #annotationAttachmentIdByRef = new RefMap();
@@ -40246,7 +40301,7 @@ class Catalog {
   #soundAttachmentIds = new Set();
   #catDict = null;
   builtInCMapCache = new Map();
-  fontCache = new RefMap();
+  fontCache = new LsFontCache();
   globalColorSpaceCache = new GlobalColorSpaceCache();
   globalImageCache = new GlobalImageCache();
   nonBlendModesSet = new RefSet();
