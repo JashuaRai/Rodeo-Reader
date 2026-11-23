@@ -86,13 +86,17 @@ export default async ({ launch }) => {
     g.fillStyle = hole ? '#c00' : '#06c';
     g.fillRect(0, 0, w * 2, hole ? 20 : h * 2); // (hole: ink along its top only)
     await a.features.addImageObject(c, w, h, { page: a.doc.pages[0], x, y });
-    return a.doc.pages[0].objects.at(-1).id;
+    // (exactly there: a new image may be put clear of the others)
+    const p = a.doc.pages[0], id = p.objects.at(-1).id;
+    p.objects = p.objects.map((o) => (o.id === id ? { ...o, x, y } : o));
+    a.views.get(p).syncObjects();
+    return id;
   }, [x, y, w, h, hole]);
-  const under = await img(100, 500, 60, 60), clear = await img(250, 540, 60, 40), top = await img(80, 490, 250, 80, true); // (top's ink: y 490 to 500 and its box over all of them)
+  const under = await img(100, 504, 60, 60), clear = await img(250, 540, 60, 40), top = await img(80, 490, 250, 80, true); // (top's ink: y 490 to 500 and its box over all of them)
   const under2 = await img(90, 485, 20, 10); // above top, its ink over top's
   await t.eval(() => window.__ls.selectObject(null));
   await m.fresh('marquee');
-  await m.drag(await m.client(0, 300, 488), await m.client(0, 328, 498));
+  await m.drag(await m.client(0, 300, 478), await m.client(0, 328, 498));
   await m.done();
   await t.win.keyboard.press('Backspace');
   await t.idle(200);

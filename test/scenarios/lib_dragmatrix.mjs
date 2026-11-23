@@ -68,8 +68,10 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
   await t.win.mouse.down();
   // calibrate with Control held (no snap): where the pointer is in the preview
   await t.win.keyboard.down('Control');
-  await t.win.mouse.move(P.x + 4, P.y + 4, { steps: 2 });
-  let x = P.x + 4, y = P.y + 4;
+  // (toward the page's middle: the box is stopped at no edge there)
+  const mid = await t.eval(([x, y]) => { const a = window.__ls, r = a.pageRect(Math.max(0, a.pageAtPoint(x, y))); return [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; }, [P.x, P.y]);
+  let x = P.x + (P.x < mid[0] ? 4 : -4), y = P.y + (P.y < mid[1] ? 4 : -4);
+  await t.win.mouse.move(x, y, { steps: 2 });
   await t.win.waitForFunction(() => !!window.__lsDragMove.preview(), null, { timeout: 8000, polling: 50 });
   const c = await state(t, x, y);
   const frac = [(x - c.pv.left) / c.pv.width, (y - c.pv.top) / c.pv.height];
