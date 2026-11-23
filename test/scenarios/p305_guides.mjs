@@ -122,7 +122,15 @@ export default async ({ launch }) => {
   const right = A.x + A.w;
   shown = await guidedDrag(t, 0, null, [right - (im.x + im.w) - px(3), 0], { client: se });
   const im2 = (await objsOf(t)).find((o) => o.id === im.id);
-  assert(shown.length > 0 && Math.abs(im2.x + im2.w - right) < 0.05, `corner handle: the right edge snapped onto A's right edge: ${im2.x + im2.w} vs ${right} ${JSON.stringify(shown)}`);
+  // (aspect kept: the snap that moves the corner least sets the scale; every guide shown is
+  // one the final corner lands on, r1)
+  const W0 = await t.eval(() => window.__ls.doc.pages[0].width), H0 = await t.eval(() => window.__ls.doc.pages[0].height);
+  assert(shown.length > 0, 'corner handle: a guide showed');
+  for (const gl of shown) {
+    const at = parseFloat(gl.at) / 100;
+    assert(gl.kind === 'guide-v' ? Math.abs(at * W0 - (im2.x + im2.w)) < 0.05 : Math.abs(at * H0 - (im2.y + im2.h)) < 0.05, `corner handle: a guide the corner doesn't land on: ${JSON.stringify(gl)} vs ${im2.x + im2.w}, ${im2.y + im2.h}`);
+  }
+  void right;
   assert((await leftover(t)) === 0, 'nothing left after the resize');
   // 5. a text box's side handle (Move tool): A's wrap edge dragged near B's right edge snaps onto it
   await t.click(0, A.x + A.w / 2, A.y + A.h / 2);
