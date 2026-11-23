@@ -338,7 +338,7 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 #busy { z-index: 50; }
 #toast { z-index: 60; }
 #busy:not([hidden]) ~ #toast { bottom: calc(var(--h-status) + var(--s5) + 44px); }
-.bar { flex: none; width: 120px; height: 3px; border-radius: 1.5px; background: var(--fill-on); overflow: hidden; }
+.bar { flex: none; width: 120px; height: 3px; border-radius: var(--r-s); background: var(--fill-on); overflow: hidden; }
 .bar i { display: block; width: 0; height: 100%; background: var(--text); }
 .spinner { flex: none; width: 16px; height: 16px; border: 2px solid var(--fill-on); border-top-color: var(--text); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

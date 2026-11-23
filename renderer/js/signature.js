@@ -139,10 +139,10 @@ export function openSignatureModal({ pickImage }) {
           </div>
         </div>
         <div data-pane="image" hidden>
-          <div class="sig-preview" data-drop><span style="color:#666">Choose or drop a photo or scan of your signature</span></div>
-          <div class="row" style="margin-top:12px">
+          <div class="sig-preview" data-drop><span>Choose or drop a photo or scan of your signature</span></div>
+          <div class="row">
             <button class="btn" data-act="choose">Choose image…</button>
-            <label style="min-width:auto;margin-left:12px">Clean-up</label>
+            <label>Clean-up</label>
             <input type="range" min="0" max="1" step="0.05" value="0.5" data-k="strength" />
             <select data-k="ink"><option value="original">Original ink</option><option>Black</option><option>Blue</option><option>Navy</option></select>
           </div>
@@ -154,7 +154,7 @@ export function openSignatureModal({ pickImage }) {
           <div class="type-preview" data-preview>Your name</div>
         </div>
         <div class="modal-actions">
-          <span class="note" style="flex:1;background:none;padding:0">Saved signatures stay in Lasso Pro for next time.</span>
+          <span class="note grow">Saved signatures stay in Lasso Pro for next time.</span>
           <button class="btn" data-act="cancel">Cancel</button>
           <button class="btn primary" data-act="save">Save signature</button>
         </div>
