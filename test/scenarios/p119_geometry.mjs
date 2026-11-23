@@ -12,19 +12,46 @@ import { writeFileSync } from 'node:fs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-// model page vs DOM page at a 5x5 grid of viewport points (a point over a gap: both none)
+// model page vs DOM page at a 5x5 grid of viewport points (a point over a gap: both none). A point
+// within 2 px of a page's edge is moved 3 px into that page: right at an edge elementFromPoint
+// answers for a 1 px square and for the edge as painted on whole pixels, so it calls up to 1.25 px
+// beside the box the page's (measured, the same at 1x and 2x and before and after the rail's width
+// changed; the model's and the DOM's boxes agree to 1/64 px). The edges have their own check: 2 px
+// inside every edge in view both say the page, 2 px outside neither does.
+let edgesTried = 0;
 const agree = async (t, what) => {
   await t.idle(400);
-  const r = await t.eval(() => {
-    const a = window.__ls, vr = document.getElementById('viewport').getBoundingClientRect(), out = [];
+  const { out: r, edges } = await t.eval(() => {
+    const a = window.__ls, v = document.getElementById('viewport'), vr = v.getBoundingClientRect(), out = [];
+    const shown = [...a.views.values()].filter((w) => w.visible && w.el.isConnected).map((w) => [a.doc.pages.indexOf(w.page), w.el.getBoundingClientRect()]), boxes = shown.map(([, b]) => b);
+    const R = vr.left + v.clientWidth, B = vr.top + v.clientHeight, inV = (x, y) => x > vr.left + 1 && x < R - 1 && y > vr.top + 1 && y < B - 1;
+    const who = (x, y) => { const el = document.elementFromPoint(x, y)?.closest('.page'); return [el?._view ? a.doc.pages.indexOf(el._view.page) : -1, a.pageAtPoint(x, y)]; };
+    const edges = [];
+    for (const [i, b] of shown) {
+      const mx = (Math.max(b.left, vr.left) + Math.min(b.right, R)) / 2, my = (Math.max(b.top, vr.top) + Math.min(b.bottom, B)) / 2;
+      for (const [name, x, y, dx, dy] of [['left', b.left, my, 1, 0], ['right', b.right, my, -1, 0], ['top', mx, b.top, 0, 1], ['bottom', mx, b.bottom, 0, -1]]) for (const k of [2, -2]) {
+        const px = x + dx * k, py = y + dy * k;
+        if (inV(px, py)) edges.push({ page: i, name, k, got: who(px, py), want: k > 0 ? i : -1 });
+      }
+    }
     for (const fx of [0.2, 0.4, 0.5, 0.6, 0.8]) for (let j = 1; j <= 5; j++) {
-      const x = vr.left + vr.width * fx, y = vr.top + (vr.height * j) / 6;
+      let x = vr.left + vr.width * fx, y = vr.top + (vr.height * j) / 6;
+      for (const b of boxes) {
+        if (x < b.left - 2 || x > b.right + 2 || y < b.top - 2 || y > b.bottom + 2) continue;
+        if (Math.abs(x - b.left) <= 2) x = b.left + 3;
+        else if (Math.abs(x - b.right) <= 2) x = b.right - 3;
+        if (Math.abs(y - b.top) <= 2) y = b.top + 3;
+        else if (Math.abs(y - b.bottom) <= 2) y = b.bottom - 3;
+      }
       const el = document.elementFromPoint(x, y)?.closest('.page');
       const dom = el?._view ? a.doc.pages.indexOf(el._view.page) : -1, model = a.pageAtPoint(x, y);
       out.push({ x: Math.round(x), y: Math.round(y), dom, model, painted: dom < 0 || !!el._view.paintedAt });
     }
-    return out;
+    return { out, edges };
   });
+  const badEdges = edges.filter((e) => e.got[0] !== e.want || e.got[1] !== e.want);
+  edgesTried += edges.length; // (none when one page fills the view)
+  assert(!badEdges.length, `${what}: 2 px inside or outside an edge (${edges.length} tried) the model or the DOM is wrong: ` + JSON.stringify(badEdges.slice(0, 4)));
   const bad = r.filter((p) => p.dom !== p.model || !p.painted);
   assert(!bad.length && r.some((p) => p.dom >= 0), `${what}: the model and the DOM disagree: ` + JSON.stringify(bad));
 };
@@ -166,6 +193,8 @@ export default async ({ launch }) => {
     await t2.eval(([zz, n]) => { window.__ls.setZoom(zz, null, true); window.__ls.goToPage(n); }, [zz, n]);
     await agree(t2, `at ${zz} after a jump to ${n}`);
   }
+  console.log('page edges checked:', edgesTried);
+  assert(edgesTried >= 40, 'too few page edges were in view to check: ' + edgesTried);
   const errs = [...t2.errors()].filter((e) => !/Warning: /.test(e));
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 };
