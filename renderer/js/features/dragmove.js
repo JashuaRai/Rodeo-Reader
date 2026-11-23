@@ -140,6 +140,8 @@ registerFeature({
     app = c.app;
     // a zoom changes every page's place: the frame again once the new layout is in
     c.on('zoom', () => setTimeout(() => live && (fitLayer(), live.again()), 0));
+    // (and the sidebar's place or width, changed from another window: the view moves, no window resize, w6)
+    c.on('sidebar-layout', () => setTimeout(() => live && (fitLayer(), live.again()), 0));
     // (nothing is left on screen once any drag ends or is cancelled)
     c.on('drag', (d) => !d && live?.end());
     window.__lsDragMove = {

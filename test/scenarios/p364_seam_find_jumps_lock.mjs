@@ -46,13 +46,20 @@ export default async ({ launch }) => {
     check(total >= 6, `${tag}: hits of 'the' on all three pages: ${JSON.stringify((await look()))}`);
     const pages = await t.eval(() => window.__ls.search.state().pages);
     check(pages.length === 3, `${tag}: hits on the three pages: ${JSON.stringify(pages)}`);
+    let across = 0;
     let prevK = (await cur())?.k ?? 0;
     const stepAndCheck = async (dir, what) => {
+      // (the view first at its far right, so the hit, on the left of its page, has to be brought in across)
+      const far = await t.eval(() => { const v = document.getElementById('viewport'); v.scrollLeft = v.scrollWidth; return v.scrollLeft; });
+      await t.idle(100);
+      if (!(far > 200)) fails.push(`${tag} ${what}: no sideways range (${far})`);
       await t.eval((d) => window.__ls.run(d > 0 ? 'search.next' : 'search.prev'), dir);
       await t.idle(250);
       const s = await look();
       const want = ((prevK - 1 + dir) % total + total) % total + 1; // (1 .. total)
       check(s.cur && s.cur.k === want, `${tag} ${what}: the selection is hit ${want}: ${JSON.stringify(s.cur)}`);
+      if (s.ctr && s.ctr.x + s.l - far < 100 && s.l >= far) fails.push(`${tag} ${what}: the view did not move across: ${JSON.stringify([far, s.l, s.ctr])}`);
+      if (s.l < far) across++;
       check(s.inView, `${tag} ${what}: hit ${s.cur?.k} revealed in the page view: ${JSON.stringify(s)}`);
       check(s.current === s.cur?.page, `${tag} ${what}: the current page is the hit's: ${s.current} vs ${s.cur?.page}`);
       check(s.boxes.every((b) => b === String(s.cur.page + 1)), `${tag} ${what}: the page boxes show page ${s.cur.page + 1}: ${JSON.stringify(s.boxes)}`);
@@ -82,6 +89,8 @@ export default async ({ launch }) => {
     check(s1.cur?.k === s0.cur?.k && s1.cur?.page === s0.cur?.page && s1.cur?.s === s0.cur?.s, `${tag}: the jump keeps Find's selection: ${JSON.stringify([s0.cur, s1.cur])}`);
     await t.eval(() => document.getElementById('viewport').focus());
     await stepAndCheck(1, 'Next after the jump');
+    console.log(`${tag}: ${across} reveals moved the view across`);
+    check(across > 0, `${tag}: no reveal moved the view across`);
     await t.eval(() => window.__ls.run('search.close'));
     await t.idle(200);
   }

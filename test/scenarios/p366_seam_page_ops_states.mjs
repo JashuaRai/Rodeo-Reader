@@ -16,6 +16,8 @@ export default async ({ launch }) => {
   const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'BAD '} ${msg}`); if (!ok) fails.push(msg); };
   const fa = await labeled(TMP + 'p366_sigma.pdf', 'Sigma', 2);
   const t = await launch('test/fixtures/clean_mixed.pdf');
+  // (no native question is ever shown: one that comes anyway is cancelled and fails the run)
+  await t.app.evaluate(({ dialog }) => { globalThis.__asked = 0; dialog.showMessageBoxSync = () => (globalThis.__asked++, 2); dialog.showMessageBox = async () => (globalThis.__asked++, { response: 2 }); });
   if (!(await t.eval(() => window.__lsSidebar.visible()))) await t.eval(() => window.__ls.run('sidebar.toggle'));
   await t.eval(() => window.__lsGuides.set(false));
   const doc = () => t.eval(() => ({ n: window.__ls.doc.pages.length, rot: window.__ls.doc.pages.map((p) => p.userRotation || 0).join(), ids: window.__ls.doc.pages.map((p) => p.id).join() }));
@@ -172,6 +174,52 @@ export default async ({ launch }) => {
     }
     await t.eval(() => window.__ls.run('search.close'));
   }
+  // 6. Combine run for real: a block selected and Find open, then an Add Text editor open; the
+  // open document and another file into a new tab, where Find counts what the session holds
+  for (const state of ['block', 'editor']) {
+    const tabs = await t.eval(() => window.__ls.tabs.length);
+    const word = 'mango' + state;
+    if (state === 'editor') {
+      await t.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[0], false));
+      await t.tool('addtext');
+      await t.click(0, 330, 300);
+      await t.type(word);
+    } else {
+      check((await selectBlock()).ok, 'combine: a block is selected');
+      await t.eval(() => window.__ls.run('search.find'));
+      await t.win.fill('#find-q', 'the');
+      await t.idle(400);
+    }
+    const n = await t.eval(() => window.__ls.doc.pages.length);
+    await t.eval(() => window.__ls.run('combine.open'));
+    await t.win.waitForSelector('.modal.combine');
+    check(!(await t.eval(() => window.__lsBlocks.selected() || window.__ls.editor.isOpen)), `combine (${state}): no block selected, no editor open under the dialog`);
+    await t.eval(async (f) => { window.__lsCombine.addOpen(); await window.__lsCombine.addPaths([f]); }, fa);
+    await t.win.click('.combine [data-a="combine"]');
+    await t.win.waitForFunction((k) => window.__ls.tabs.length === k + 1 && window.__ls.doc?.name === 'Combined', tabs, { timeout: 30000, polling: 50 });
+    await t.idle(500);
+    check((await t.eval(() => window.__ls.doc.pages.length)) === n + 2, `combine (${state}): ${n} + 2 pages`);
+    const q = state === 'editor' ? word : 'the';
+    const count = async () => {
+      await t.eval(() => window.__ls.run('search.find'));
+      await t.win.fill('#find-q', '');
+      await t.win.fill('#find-q', q);
+      await t.win.waitForFunction((q) => { const s = window.__ls.search.state(); return s.query === q && s.done && s.last.done; }, q, { timeout: 30000, polling: 50 });
+      await t.idle(200);
+      return t.eval(() => window.__ls.search.state().total);
+    };
+    const c = await count();
+    await t.eval(() => window.__ls.run('search.close'));
+    // (marked saved first: no save question, p283)
+    await t.eval(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
+    await t.win.waitForFunction((k) => window.__ls.tabs.length === k, tabs, { timeout: 15000, polling: 50 });
+    await t.eval(() => window.__ls.showTab(0));
+    await t.idle(300);
+    const s0 = await count();
+    await t.eval(() => window.__ls.run('search.close'));
+    check(c === s0 && c > 0, `combine (${state}): Find '${q}' ${c} in the new tab, ${s0} in the first`);
+  }
+  check((await t.app.evaluate(() => globalThis.__asked)) === 0, 'no native question was asked');
   const errs = t.errors();
   check(!errs.length, 'no errors: ' + errs.join('\n'));
   if (fails.length) throw new Error(fails.join('\n'));
