@@ -50,7 +50,7 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
     const t = n(w.text);
     if (t && want.some((q) => q.includes(t) || t.includes(q))) parts.push(w.b);
   }
-  const out = { hits: 0, checked: 0, unchecked: 0, bad: [], share: 0, whole: 0 };
+  const out = { hits: 0, checked: 0, unchecked: 0, bad: [], share: 0, whole: 0, walk: window.__ls.search.walk?.(i) ?? null };
   // (the hits as drawn once their glyphs are placed; then how many were placed without
   // them: by their share of an item, or as a whole right-to-left or vertical item)
   const stats = () => window.__ls.search.geomStats?.() || { share: 0, whole: 0 }; // (a build without the count)
@@ -126,6 +126,8 @@ export async function compareSaved(t, k, what, { fails, tally, OUT, tag, files =
   for (const [key, r] of Object.entries(live.marks)) {
     tally.checked += r.checked;
     tally.unchecked += r.unchecked;
+    if (r.walk) (tally.walked = (tally.walked || new Set())).add(k.file + '|' + key.split('|')[1] + '|' + what);
+    if (r.walk && (r.walk.resync || r.walk.lost) && k.walk !== false) fails.push(`${k.file} ${what}: p${+key.split('|')[1] + 1}'s saved form: ${JSON.stringify(r.walk)}`);
     tally.share = (tally.share || 0) + r.share;
     tally.whole = (tally.whole || 0) + r.whole;
     if ((r.share || r.whole) && k.noFallback !== false) fails.push(`${k.file} ${what}: "${key.split('|')[0]}" on p${+key.split('|')[1] + 1}: ${r.share} placed by their share of an item, ${r.whole} as a whole item`);
@@ -246,6 +248,6 @@ export async function runKinds({ launch, OUT }, KINDS, tag) {
     }
     await t.close();
   }
-  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page; placed without their glyphs: ${tally.share || 0} by their share of an item, ${tally.whole || 0} as a whole item`);
+  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page; placed without their glyphs: ${tally.share || 0} by their share of an item, ${tally.whole || 0} as a whole item; ${tally.walked?.size || 0} saved forms walked`);
   return fails;
 }

@@ -5,7 +5,7 @@
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
 import { settleFindLines, current as currentOcr } from '../ocrpage.js';
-import { geomStats, hitBox, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
+import { geomStats, hitBox, positionsOf, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -523,7 +523,10 @@ function reconcileCur(e, m, had) {
 let lastMove = null;
 function moveBack(p, e, m) {
   const L = lastMove, c = S.cur;
-  if (!L?.to || L.page !== p || !c || c.lost || c.page !== L.to.page || c.s !== L.to.s) return false;
+  // (where the selection went is still where it is; or, there being no other hit, it went
+  // nowhere and none has been chosen since: review r8)
+  const still = L?.to ? c && !c.lost && c.page === L.to.page && c.s === L.to.s : !c || c.lost;
+  if (!L || L.page !== p || !still) return false;
   if (e.objects !== L.state[0] || e.layers !== L.state[1] || e.ocr !== L.state[2]) return false;
   for (let j = 0; j < m.length; j += 2) {
     if (hitKey(e, m[j], m[j + 1]) !== L.key) continue;
@@ -1066,7 +1069,15 @@ registerFeature({
       setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar?.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
       sweep: () => sweepNow(),
       // matches placed without their glyphs since the last call: { share, whole } (scenarios)
-      geomStats: () => { const v = { ...geomStats }; geomStats.share = geomStats.whole = 0; return v; },
+      geomStats: () => { const v = { ...geomStats }; for (const k in geomStats) geomStats[k] = 0; return v; },
+      // page i's saved form: how its walk went, { resync, lost }, run now if it hasn't been;
+      // null when the page has no saved form (a check on it must not pass by not looking)
+      walk: (i) => {
+        const raw = indexes.get(ctx.app.doc)?.entries.get(ctx.app.doc.pages[i])?.raw;
+        if (!raw?.saved) return null;
+        positionsOf(raw);
+        return raw.walk;
+      },
       step: (dir = 1) => step(dir),
       showList: () => showList(),
       // drop the active document's index (tests time a fresh build)

@@ -4,8 +4,9 @@
 // A page's text is a list of blocks (a paragraph of the PDF's own text, one
 // text object, one OCR paragraph). Blocks are joined by BOUND, which no query
 // can contain, so a match never runs from one block into another. Inside a
-// block, line wraps are a space; a hyphen (or a soft hyphen) at a line end
-// before a letter becomes HYPH, which matching treats as optional; runs of
+// block, line wraps are a space; a hyphen ending a word (or a soft hyphen) at a line end,
+// spaces after it aside, before a letter becomes HYPH, which matching treats as optional,
+// before a digit stays (10-12); runs of
 // whitespace are one space; text is decomposed (NFKD: ligatures and other
 // compatibility forms expanded, accents as combining marks; Hangul syllables
 // stay whole); curly quotes are straight; control and format characters
@@ -33,6 +34,7 @@ const SPACE = /^\s$/u;
 const FORMAT = /^\p{Cf}$/u; // zero-width characters, BOM (which \s counts as a space), soft hyphen
 const GONE = /^[\p{Cc}\p{Cf}]$/u;
 const LETTER = /^\p{L}/u;
+const WORDCH = /^[\p{L}\p{M}\p{N}]$/u; // (a unit a word's hyphen follows)
 const MARK = /^\p{M}$/u;
 const HANGUL = /^[가-힣]$/;
 const memo = new Map();
@@ -82,7 +84,7 @@ export class Builder {
         continue;
       }
       if (ch === SHY) {
-        this.shy = { seg, off, n0 };
+        this.shy = { seg, off, n0, at: this.out.length };
         continue;
       }
       const n = normChar(ch);
@@ -91,19 +93,21 @@ export class Builder {
         this.space(seg, off, n0);
         continue;
       }
-      this.shy = null; // a soft hyphen inside a line is invisible
+      this.shy = null; // a soft hyphen inside a line is invisible (p174)
       if (this.hyph >= 0) {
+        // (a line-end hyphen before a letter is optional; before a digit, after a letter or
+        // digit, it stays and the halves join: 10-12; else the wrap is a space)
         if (LETTER.test(n)) {
           this.out[this.hyph] = HYPH;
           this.junk = true;
-        } else this.push(' ', -1, 0, 0);
+        } else if (!/^\p{N}/u.test(n)) this.push(' ', -1, 0, 0);
         this.hyph = -1;
       }
       for (let u = 0; u < n.length; u++) this.push(n[u], seg, off, n0);
     }
   }
   space(seg, off, n) {
-    this.shy = null;
+    // (a soft hyphen stays pending through spaces: a wrap after them makes it a hyphen, eol)
     if (this.hyph >= 0) return; // layout space after a line-end hyphen
     const k = this.out.length - 1;
     if (k < 0 || this.out[k] === BOUND) return;
@@ -124,19 +128,30 @@ export class Builder {
   // a line wrap inside a block
   eol() {
     if (this.shy) {
-      // a soft hyphen right before the wrap is a hyphen there
-      const { seg, off, n0 } = this.shy;
+      // a soft hyphen before the wrap, but for layout spaces after it (an editor's wrap space),
+      // is a hyphen there
+      const { seg, off, n0, at } = this.shy;
       this.shy = null;
       if (this.hyph < 0) {
+        this.cut(at);
         this.push('-', seg, off, n0);
         this.hyph = this.out.length - 1;
         return;
       }
     }
     if (this.hyph >= 0) return;
-    const k = this.out.length - 1;
-    if (k >= 0 && this.out[k] === '-') this.hyph = k;
-    else this.space(-1, 0, 0);
+    // a hyphen ending a word (after a letter or digit), but for spaces after it: a line-end
+    // hyphen; a dash standing alone is a word of its own
+    let k = this.out.length - 1;
+    while (k >= 0 && (this.out[k] === ' ' || this.out[k] === SKIP)) k--;
+    if (k >= 1 && this.out[k] === '-' && WORDCH.test(this.out[k - 1])) {
+      this.cut(k + 1);
+      this.hyph = k;
+    } else this.space(-1, 0, 0);
+  }
+  // drop the units from k on (spaces after a line-end hyphen)
+  cut(k) {
+    for (const a of [this.out, this.seg, this.off, this.len]) a.length = Math.min(a.length, k);
   }
   // the end of a block: nothing matches across it
   bound() {
