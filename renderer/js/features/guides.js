@@ -3,7 +3,7 @@
 // across the whole view along the moving box's left, right, top and bottom edges, from the first
 // frame to the end, on every page and between them; it snaps within 5 screen px to the page's
 // other blocks, objects, centre lines and content margins, and an edge that sits on one of
-// those is drawn stronger (so its line passes through what it is aligned with; a centre that sits
+// those is drawn fuller (so its line passes through what it is aligned with; a centre that sits
 // on one, when neither edge of that axis does, adds its centre line). Control held: no snap. The candidates are collected once at drag
 // start, from what is already read (no read is started), into two sorted arrays; each move is a
 // binary search per feature. See docs/briefs/W5-I-edit2.md.
@@ -95,13 +95,13 @@ function clearAll() {
   lineOf = {};
 }
 // The lines of one drag: place(v, r, hit) puts them at the box r (page units of view v's page,
-// through its turn and zoom); hit: which of its features sit on a candidate ({ l, cx, r, t, cy, b }).
+// through its turn and zoom; clear: nothing drawn over the box itself); hit: which of its features sit on a candidate ({ l, cx, r, t, cy, b }).
 export function edgeLines() {
   let last = null;
   const me = {
-    place(v, r, hit = null) {
+    place(v, r, hit = null, clear = false) {
       if (linesLive !== me) return;
-      last = { v, r, hit };
+      last = { v, r, hit, clear };
       if (!on) return clearAll();
       if (!layer) {
         layer = Object.assign(document.createElement('div'), { className: 'guides-layer' });
@@ -115,7 +115,7 @@ export function edgeLines() {
       const line = (k, vertical, p, strong, show = true) => {
         const e = lineOf[k];
         if (!show) return void e.remove();
-        const w = strong ? 2 : 1, o = vertical ? at.x : at.y, px = Math.round((p - w / 2) * d) / d - o;
+        const o = vertical ? at.x : at.y, px = Math.round((p - 0.5) * d) / d - o;
         e.className = `guide ${vertical ? 'guide-v' : 'guide-h'}${strong ? ' snapped' : ''}`;
         e.style.transform = vertical ? `translate(${px}px, 0)` : `translate(0, ${px}px)`;
         if (!e.parentNode) layer.appendChild(e);
@@ -126,9 +126,12 @@ export function edgeLines() {
       line('t', turned, y0, hit?.t);
       line('b', turned, y1, hit?.b);
       line('cx', !turned, (x0 + x1) / 2, true, !!hit?.cx && !hit.l && !hit.r);
+      // (a resize: not over the box's own outline and handles, which are in the page under this layer)
+      const X0 = Math.min(a.x, b.x) - at.x - 8, X1 = Math.max(a.x, b.x) - at.x + 8, Y0 = Math.min(a.y, b.y) - at.y - 8, Y1 = Math.max(a.y, b.y) - at.y + 8;
+      layer.style.clipPath = clear ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${X0}px ${Y0}px, ${X1}px ${Y0}px, ${X1}px ${Y1}px, ${X0}px ${Y1}px, ${X0}px ${Y0}px)` : '';
       line('cy', turned, (y0 + y1) / 2, true, !!hit?.cy && !hit.t && !hit.b);
     },
-    again: () => last && me.place(last.v, last.r, last.hit),
+    again: () => last && me.place(last.v, last.r, last.hit, last.clear),
     end() {
       if (linesLive !== me) return;
       linesLive = null;

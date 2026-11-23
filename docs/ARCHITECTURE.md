@@ -707,7 +707,7 @@ What happens when a second thing comes along (each row has a check in
   arrays and returns `{ move(r0, dx, dy, ev, baseline), edges(xs, ys, ev), hits(rect, ev,
   moving), end() }`; `move` and `edges` snap within 5 CSS px (not with Control held, not with View
   ▸ Snap to Guides off), `hits` says which of the box's features sit on a candidate: those lines
-  are drawn 2 px and opaque (a centre's line only when neither edge of that axis does; a first
+  are drawn fuller, all 1 px (a centre's line only when neither edge of that axis does; a first
   baseline that snapped has no line of its own). Control pressed or let go during a resize
   runs the drag's `move` again at the pointer's last place with the key's new state, so a
   release applies what is shown. While a drag is
