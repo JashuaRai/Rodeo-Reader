@@ -16,24 +16,31 @@ copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
     if (src.split(was).length !== 2) throw new Error('pdf.worker.mjs changed: update the patch of ' + JSON.stringify(was) + ' in scripts/vendor.mjs');
     src = src.replace(was, () => now);
   };
-  // Decoded images stay in this process (perf): the worker's canvases are software ones. On the
-  // GPU each page picture (33 MB for a 300 dpi scan) was uploaded, kept there while the page
-  // showed, and read back to be drawn into the page's own canvas, which is a software one.
-  const SOFT = 'getContext("2d", { willReadFrequently: true })';
-  patch('  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.getContext("2d");', `  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.${SOFT};`);
-  patch('      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.getContext("2d");', `      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.${SOFT};`);
-  patch('      const canvas = new OffscreenCanvas(width, height);\n      const ctx = canvas.getContext("2d");\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({', `      const canvas = new OffscreenCanvas(width, height);\n      const ctx = canvas.${SOFT};\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({`);
-  // JPEGs are decoded by the browser's libjpeg through createImageBitmap (perf): 4 times less CPU
-  // than pdf.js's own decoder in JavaScript (a 300 dpi page 25 ms, not 100), and its pixels are
+  // JPEGs are decoded by the browser's libjpeg through createImageBitmap (perf): a quarter of the
+  // CPU of pdf.js's own decoder in JavaScript (a 300 dpi page 25 ms, not 100), and its pixels are
   // libjpeg's, as other viewers show them. Not through WebCodecs' ImageDecoder (pdf.js's option):
   // that keeps ~0.6 GB of native memory per pass over a scan packet. What it can't take (a colour
   // transform libjpeg wouldn't apply, a missing height, a broken file, a picture too big for one
   // canvas) still goes to pdf.js's decoder. Screen and edits get the same pixels (p118).
+  // The bitmap handed over is a GPU one, as pdf.js's own are (putImageData, as it does: drawImage
+  // leaves a copy in the GPU's image cache): drawing a software one scales the whole picture on
+  // the main thread, 15 ms a page at 300 dpi and more above.
   patch('    if (!(await JpegStream.canUseImageDecoder)) {\n      return null;\n    }\n    const jpegOptions', '    const jpegOptions');
   const from = '      const init = {\n        data,\n        type: "image/jpeg",\n        preferAnimation: false\n      };', to = '      return (await decoder.decode()).image;\n';
   const a = src.indexOf(from), b = src.indexOf(to, a);
   if (a < 0 || b < 0) throw new Error('pdf.worker.mjs changed: update the JPEG patch in scripts/vendor.mjs');
-  src = src.slice(0, a) + '      if (reducePower) {\n        return null;\n      }\n      return await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });\n' + src.slice(b + to.length);
+  src = src.slice(0, a) + `      if (reducePower) {
+        return null;
+      }
+      const soft = await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+      const { width: w, height: h } = soft, read = new OffscreenCanvas(w, h), rctx = read.getContext("2d", { willReadFrequently: true });
+      rctx.drawImage(soft, 0, 0);
+      soft.close();
+      const canvas = new OffscreenCanvas(w, h);
+      canvas.getContext("2d").putImageData(rctx.getImageData(0, 0, w, h), 0, 0);
+      read.width = read.height = 0;
+      return canvas.transferToImageBitmap();
+` + src.slice(b + to.length);
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
   // page's own paint has already decoded it once.
