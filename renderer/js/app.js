@@ -2256,13 +2256,15 @@ viewport.addEventListener('dblclick', guard(onDblClick));
 function pagePoint(e) {
   const v = viewFromPoint(e.clientX, e.clientY);
   if (!v) return null;
-  // on screen but not reported yet (right after a jump): it is shown now
-  if (!v.visible) {
-    ensureChunk(v.page);
-    v.inWindow = true;
-    setVisible(v, true);
-  }
+  showNow(v);
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
+}
+// on screen but not reported yet (right after a jump): it is shown now
+function showNow(v) {
+  if (v.visible) return;
+  ensureChunk(v.page);
+  v.inWindow = true;
+  setVisible(v, true);
 }
 
 // The gesture generation: a newer pointer-down, a real tool change, a tab switch
@@ -2332,8 +2334,11 @@ async function onPointerDown(e, live = false) {
     }
   }
   if (!hit) {
-    if (!e.shiftKey) clearSelection();
+    const draws = app.tool === 'lasso' || app.tool === 'marquee', mode = selectMode(e);
+    if (draws ? mode === 'new' : !e.shiftKey) clearSelection();
     selectObject(null);
+    // a drawing can start off the page (its gutter, the gap between two)
+    if (draws) startDrawing(mode, pagesBeside(e.clientX, e.clientY));
     return;
   }
   app.current = hit.page;
@@ -2814,14 +2819,48 @@ function selectToolDown(e, hit) {
     selectObject(page, placed);
     return startObjectDrag(e, hit, placed, true);
   }
-  const mode = e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new';
+  const mode = selectMode(e);
   if (app.tool === 'wand') {
     selectObject(null);
     return whenAnalyzed(page, () => wandClick(page, u, mode));
   }
-  const pts = [[u.x, u.y]];
+  startDrawing(mode, [{ v, pts: [[u.x, u.y]] }], true);
+}
+const selectMode = (e) => (e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new');
+
+// the pages next to a point of the view that is on none of them, the nearest first, with the
+// point in their units; none on the scrollbars
+function pagesBeside(x, y) {
+  const r = viewport.getBoundingClientRect(), i = Math.max(0, pageIndexAt(contentY(y)));
+  if (x >= r.left + viewport.clientLeft + viewport.clientWidth || y >= r.top + viewport.clientTop + viewport.clientHeight) return [];
+  const out = [];
+  for (const k of [i - 1, i, i + 1]) {
+    const v = app.views.get(app.doc.pages[k]);
+    if (!v) continue;
+    const b = pageRect(v), u = v.toUnits(x, y);
+    out.push({ v, pts: [[u.x, u.y]], d: Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)) });
+  }
+  return out.sort((a, b) => a.d - b.d);
+}
+
+// Draws a marquee or lasso. `on`: the page pressed on, as [{ v, pts }] with the press point in its
+// units; pressed off every page (`known` false): the pages next to the point, and the drawing is on
+// the first one it reaches over.
+function startDrawing(mode, on, known = false) {
+  if (!on.length) return;
   const marquee = app.tool === 'marquee';
-  app.drag = {
+  let v = null, page = null, pts = null;
+  const take = (c) => {
+    ({ v, pts } = c);
+    page = v.page;
+    on = [c];
+  };
+  if (known) take(on[0]);
+  const reached = ({ v, pts }) => {
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    return app.views.get(v.page) === v && Math.min(...xs) < v.page.width && Math.max(...xs) > 0 && Math.min(...ys) < v.page.height && Math.max(...ys) > 0;
+  };
+  const drag = (app.drag = {
     view: v,
     paint: (ctx, s) => {
       ctx.save();
@@ -2842,17 +2881,28 @@ function selectToolDown(e, hit) {
       ctx.restore();
     },
     move: (ev) => {
-      for (const ce of eventPoints(ev)) {
-        const p = v.toUnits(ce.clientX, ce.clientY);
-        if (marquee) pts[1] = [p.x, p.y];
-        else {
-          const last = pts[pts.length - 1];
-          if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
+      for (const { v, pts } of on)
+        for (const ce of eventPoints(ev)) {
+          const p = v.toUnits(ce.clientX, ce.clientY);
+          if (marquee) pts[1] = [p.x, p.y];
+          else {
+            const last = pts[pts.length - 1];
+            if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
+          }
         }
+      const first = !v && on.find(reached);
+      if (first) {
+        take(first);
+        drag.view = v;
+        drag.ownerPage = page;
+        showNow(v);
+        app.current = page;
+        if (uiOf(app.doc).sel.size) setPageSel([], null);
       }
-      v.drawOverlay();
+      v?.drawOverlay();
     },
     up: async () => {
+      if (!v) return; // drawn beside the pages only
       selectObject(null); // on release, so a cancelled drawing keeps the selected object
       // drawing started at once; the mask is made at the page's work scale, once
       // its analysis is in (rarely late: analysis runs for pages as they show)
@@ -2873,7 +2923,7 @@ function selectToolDown(e, hit) {
       m = clipMask(m, W, H);
       applySelection(page, m, mode);
     },
-  };
+  });
 }
 
 function applySelection(page, m, mode) {
