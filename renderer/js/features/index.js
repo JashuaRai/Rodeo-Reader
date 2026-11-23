@@ -10,6 +10,7 @@ import './navigator.js';
 import './ocr.js';
 import './organize.js';
 import './pagenumbers.js';
+import './recovery.js';
 import './search.js';
 import './selbar.js';
 import './sidebar.js';

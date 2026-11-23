@@ -134,7 +134,7 @@ exports.register = (api) => {
     if (!w) return;
     open.delete(token);
     try {
-      if (!w.sender.isDestroyed()) w.sender.removeListener('destroyed', w.gone);
+      if (!w.sender.isDestroyed()) w.sender.removeListener('destroyed', w.gone), w.sender.removeListener('render-process-gone', w.gone);
       if (w.fd != null) try { fs.closeSync(w.fd); } catch {}
       if (w.tmp) rm(w.tmp);
     } finally {
@@ -162,6 +162,7 @@ exports.register = (api) => {
       const w = { fd, tmp, dest, mode, p, job, sender: e.sender, release, end, gone: () => abort(token) };
       open.set(token, w);
       e.sender.once('destroyed', w.gone);
+      e.sender.once('render-process-gone', w.gone); // (a crashed renderer's save must not hold its destination)
       return token;
     } catch (err) {
       if (tmp) rm(tmp);

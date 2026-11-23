@@ -5,6 +5,7 @@ module.exports = [
   require('./ocr.js'),
   require('./ping.js'),
   require('./recent.js'),
+  require('./recovery.js'),
   require('./savefile.js'),
   require('./spelling.js'),
   require('./theme.js'),

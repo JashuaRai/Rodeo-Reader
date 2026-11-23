@@ -237,6 +237,16 @@ async function localFace(name, bold, italic) {
   return faceCache.get(k);
 }
 
+// An app family of an earlier session, registered again (features/recovery.js).
+export async function restoreFamily(fam, f) {
+  if (f.name) return localFace(f.name, f.bold, f.italic); // (the same name gives the same family)
+  if (appFamilies.has(fam)) return;
+  const face = new FontFace(fam, f.bytes, { weight: f.bold ? '700' : '400', style: f.italic ? 'italic' : 'normal' });
+  await face.load();
+  document.fonts.add(face);
+  appFamilies.set(fam, f);
+}
+
 const measureCanvas = makeCanvas(8, 8);
 const mctx = measureCanvas.getContext('2d');
 export function cssFont(style, px) {

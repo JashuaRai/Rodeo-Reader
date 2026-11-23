@@ -5873,6 +5873,7 @@ const featureCtx = {
   refresh, refreshAll, scrollToPage, holdCurrentPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
+  docDirty: (doc) => tabs.some((t) => t.doc === doc && tabDirty(t)),
   // unsaved work outside the undo history (OCR results): the tab is Edited until saved
   sideChange(doc) {
     doc.sideChanges = (doc.sideChanges ?? 0) + 1;
