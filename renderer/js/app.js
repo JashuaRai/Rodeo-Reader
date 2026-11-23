@@ -1,4 +1,5 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
+import { activation } from './activation.js';
 import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
@@ -2281,6 +2282,19 @@ function setTool(t) {
 app.setTool = setTool;
 
 // ---------- pointer handling ----------
+// The presses that go on when they also activate the window (activation.js): those that start
+// something a deliberate gesture completes. Everything else only activates it.
+const CONTROLS = 'button, input, select, textarea, label, a, [role="button"], [data-h], .ed-h, .bm-h';
+activation.passes = (e) => {
+  const at = (s) => e.target.closest?.(s), t = e.target;
+  // a scrollbar (the press lies on its element, outside the part that scrolls)
+  if (t.clientWidth && /auto|scroll/.test(getComputedStyle(t).overflow) && (e.offsetX >= t.clientWidth || e.offsetY >= t.clientHeight)) return true;
+  if (dialogOpen() || e.ctrlKey || at(CONTROLS)) return false; // (Control: a context menu)
+  if (at('.text-editor') || at('#tabs .tab') || at('#thumbs .thumb')) return true; // (a page drag doesn't start from it: pagedrag.js)
+  if (!at('#viewport')) return false;
+  if (app.spaceDown || ['hand', 'marquee', 'lasso', 'wand'].includes(app.tool)) return true;
+  return app.tool === 'move' && !e.altKey; // (⌥ copies the object at the press)
+};
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead

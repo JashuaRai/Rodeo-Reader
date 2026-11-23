@@ -126,6 +126,9 @@ function createWindow(paths = []) {
     trafficLightPosition: { x: 18, y: 18 },
     backgroundColor: '#2b2b2e', // (tokens.css --chrome)
     show: false,
+    // a drag started from another app's window reaches the page; what a press that activates the
+    // window may do is the page's to say (renderer/js/activation.js)
+    acceptFirstMouse: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
