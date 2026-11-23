@@ -5,11 +5,11 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, acquireEdit, fontObject, OPS as pdfjsOps, withPage } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
-import { registerPageExportHook, contentOps } from '../exporter.js';
+import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm, ownWords } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -59,21 +59,18 @@ async function realBoxes(page, visible) {
     // for this is closed when the run settles or its document closes, dropReaders)
     const pdf = page.source.pdf, mine = !hasEditDoc(pdf);
     if (mine) opened.add(pdf);
+    // (each glyph's own width and whether it's a space come with its bounds, from the
+    // same rendering list: textOpBoxes' gl.widths, null for a space; post/kept-layer)
     const boxes = await textOpBoxes(page);
-    // (each glyph's own width, and whether it's a space, from the same operator list)
-    const { p2, release } = await acquireEdit(page);
-    let ol;
-    try {
-      ol = await p2.getOperatorList();
-    } finally {
-      release();
-    }
     // (its document closed while this read: dropReaders found nothing open yet)
     if (mine && !opened.has(pdf)) dropEditDoc(pdf);
     const out = [];
     for (const b of boxes) {
       if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
-      const g = glyphRects(b, ol.argsArray[b.op]?.[0], fontObject(p2, b.font));
+      // (each glyph's own painted box: the exporter's glyphBoxes 'painted', from
+      // textOpBoxes' own list, spaces and spacing painting nothing)
+      const v = b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null;
+      const g = v?.geo ? glyphBoxes(v, 'painted').filter(Boolean).map((r) => ({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 })) : null;
       if (g) out.push(...g);
       else out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
     }
@@ -99,32 +96,6 @@ async function paintedWords(page, visible) {
 const opened = new Set(); // pdf.js documents whose second reader recognition opened
 function dropReaders(pdfs = [...opened]) {
   for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
-}
-// Each painted glyph's box of text op `b` (its own width, from the font's descent to its
-// ascent, through the op's text space; a TJ array's numbers, space glyphs and character
-// or word spacing move the pen and paint nothing), or null when pdf.js gave no per-glyph
-// advances. `els`: the op's glyph objects, `font` its font.
-// ponytail: as exporter.js glyphBoxes ('full'), which it doesn't export
-function glyphRects(b, els, font) {
-  const parts = b.parts || b.allParts, glyph = b.glyph || b.allGlyph;
-  if (!parts || !glyph || !b.geo) return null;
-  const { m, x, y, fs, th, asc, desc = -0.2 } = b.geo;
-  const fm = font?.fontMatrix ? font.fontMatrix[0] * 1000 : 1;
-  const at = (u, v) => [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]];
-  const out = [];
-  let pen = 0;
-  parts.forEach((p, k) => {
-    const u0 = x + (pen / 1000) * fs * th;
-    pen -= p;
-    if (!glyph[k]) return;
-    const g = els?.[k];
-    if (g && (g.isSpace || (g.unicode != null && !g.unicode.trim()))) return;
-    const u1 = g?.width != null ? u0 + ((g.width * fm) / 1000) * fs * th : x + (pen / 1000) * fs * th;
-    const pts = [at(u0, y + desc * fs), at(u1, y + desc * fs), at(u0, y + asc * fs), at(u1, y + asc * fs)];
-    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-    out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
-  });
-  return out;
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images
@@ -560,7 +531,9 @@ registerFeature({
         strip = !!(info && !info.unreadable && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip });
-      writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [] });
+      // (a normal Save keeps the page's own text beside the layer: its words, for the gaps)
+      const others = flat ? [] : (await ownWords(page)).filter((w) => !(strip && w.inv)).map((w) => w.quad);
+      writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [], others });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
   },

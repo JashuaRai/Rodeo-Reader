@@ -6,11 +6,13 @@
 //
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
-import { Util, textOpBoxes, acquireEdit, renderRegion, OPS } from '../pdfengine.js';
+import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewport } from '../pdfengine.js';
 import { layoutText, textWidth } from '../render.js';
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines, findOwn } from '../ocrpage.js';
+import { findLines, findOwn, settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { exportPdf } from '../exporter.js';
+import { placeWords } from '../ocrlayer.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
 // ---------- PDF text of a page ----------
@@ -21,9 +23,39 @@ export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRange
 const G = 9;
 export async function pdfText(page) {
   if (page.source.type !== 'pdf') return null;
-  const pp = page.pdfPage || (await page.source.pdf.getPage(page.index + 1));
+  return textOf(page.pdfPage || (await page.source.pdf.getPage(page.index + 1)));
+}
+// A recognized page's text as a normal Save writes it, read back the way a reopened file
+// is (post/kept-layer): the page alone with its text objects (typed text reads in the
+// saved file's order, beside the recognized words; other objects carry no text Save
+// writes, and their textSpans are indexed as before), saved in memory, opened with
+// pdf.js, its text content. Tagged with the recognition result, layers and objects it
+// was made for; `saved`: no exact glyph placement (savedPositions places what it can).
+export async function savedText(doc, page) {
+  const R = currentOcr(page), layers = page.layers, objects = page.objects;
+  // (the recognized lines Save writes, worked out first: where their words go, savedPositions)
+  await settleFindLines(page).catch(() => {});
+  const lines = findLines(page) || [], own = findOwn(page) || [];
+  const typed = objects.filter((o) => o.kind === 'text');
+  const view = Object.create(page, { objects: { value: typed }, layers: { value: layers } }); // (layers: an accessor of the page itself)
+  const bytes = await exportPdf(Object.create(doc, { pages: { value: [view] } }), { warnings: [] });
+  const pdf = await openPdf(bytes);
+  try {
+    // (into the page's own units, as the exporter placed it: a PDF page by its source's
+    // base viewport, whatever rotation the app added; an image or blank page by its scale)
+    const k = page.ptPerUnit || 1;
+    const M = page.source.type === 'pdf' ? baseViewport(page.pdfPage).transform : [1 / k, 0, 0, -1 / k, 0, page.height];
+    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, own, typed });
+  } finally {
+    pdf.loadingTask?.destroy?.();
+  }
+}
+// (M: PDF space -> page units; the page's own viewport when not given)
+async function textOf(pp, M = null) {
   const tc = await pp.getTextContent();
-  const vp = pp.getViewport({ scale: 1 });
+  const vp = M ? { transform: M } : pp.getViewport({ scale: 1 });
+  // (an item's advance is in PDF points: into the same units as its matrix, M's scale)
+  const k = M ? Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])) : 1;
   const items = tc.items.filter((it) => 'str' in it);
   const n = items.length;
   const str = new Array(n), font = new Uint16Array(n), flags = new Uint8Array(n), geo = new Float32Array(n * G);
@@ -36,7 +68,7 @@ export async function pdfText(page) {
     let f = fonts.indexOf(it.fontName);
     if (f < 0) f = fonts.push(it.fontName) - 1;
     font[i] = f;
-    geo.set([m[0], m[1], m[2], m[3], m[4], m[5], st.vertical ? it.height : it.width, st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85, st.descent < 0 && st.descent > -0.6 ? -st.descent : 0.22], i * G);
+    geo.set([m[0], m[1], m[2], m[3], m[4], m[5], (st.vertical ? it.height : it.width) * k, st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85, st.descent < 0 && st.descent > -0.6 ? -st.descent : 0.22], i * G);
   });
   return { str, font, fonts, flags, geo, n };
 }
@@ -201,6 +233,11 @@ const median = (v) => (v.length ? [...v].sort((x, y) => x - y)[Math.floor(v.leng
 // { rows: [lines], cols: [[segments]], rank } where a line or segment is
 // [{ i, space }] (space: a word break before item i)
 export function readingOrders(raw) {
+  // (a whitespace item pdf.js puts between two words is a word break after the one
+  // before it: marked as an end of line there, as the items themselves are left out)
+  const brk = new Uint8Array(raw.flags);
+  for (let i = 0, last = -1; i < raw.n; i++) if (!raw.str[i].trim()) { if (last >= 0 && raw.str[i].length) brk[last] |= 4; } else last = i;
+  raw = { ...raw, flags: brk };
   const groups = new Map(); // direction -> items
   const rows = [], cols = [], vertical = [];
   // whitespace items stay out: pdf.js also fills gutters with made-up ones
@@ -233,18 +270,21 @@ export function readingOrders(raw) {
   // the same glyphs count once)
   const extra = [...cols];
   // 3. content order: the PDF's own drawing order (what pdftotext-style tools
-  // read); a new visual line is a wrap
-  const content = [];
+  // read); a new visual line is a wrap, but a step back to an earlier line starts a
+  // block of its own (a phrase never runs from a later line into an earlier one)
+  const blocks = [];
+  let content = null;
   let prev = -1, line = null, sameOrder = true;
   for (let i = 0; i < raw.n; i++) {
     if (lineOf[i] < 0) continue;
     if (prev >= 0 && rank[i] !== rank[prev] + 1) sameOrder = false;
+    if (!content || (prev >= 0 && lineOf[i] < lineOf[prev])) blocks.push((content = [])), (line = null);
     if (!line || lineOf[i] !== lineOf[prev]) content.push((line = []));
     const gap = line.length ? gapAlong(raw, prev, i) : 0;
-    line.push({ i, space: line.length > 0 && (gap > 0.15 * emOf(raw, i) || !!(raw.flags[prev] & 4)) });
+    line.push({ i, space: line.length > 0 && (gap > 0.15 * emOf(raw, i) || gap < -0.3 * emOf(raw, i) || !!(raw.flags[prev] & 4)) });
     prev = i;
   }
-  if (!sameOrder) extra.push(content);
+  if (!sameOrder) extra.push(...blocks);
   return { rows, extra, rank, ncols: cols.length };
 }
 // gap along the baseline from the end of item p to the start of item i
@@ -291,7 +331,8 @@ function layoutGroup(raw, f, idx) {
     const pos = L.gaps.filter((gp) => gp > 0);
     L.ws = Math.max(0.2 * L.size, spaced || pos.length < 2 ? 0.3 * L.size : median(pos));
   }
-  const spaceBefore = (L, k) => k > 0 && L.gaps[k - 1] > L.letter + 0.15 * L.items[k].size;
+  // (an item that starts well back inside the one before, by over 0.3 em, is another word: overlapping text, a stale word under its replacement)
+  const spaceBefore = (L, k) => k > 0 && (L.gaps[k - 1] > L.letter + 0.15 * L.items[k].size || L.gaps[k - 1] < -0.3 * L.items[k].size);
   // (and where pdf.js ended a line after the previous item: at least a word break)
   const asRow = (L, from = 0, to = L.items.length) => L.items.slice(from, to).map((x, j) => ({ i: x.i, space: j > 0 && (spaceBefore(L, from + j) || !!(raw.flags[L.items[from + j - 1].i] & 4)) }));
   // column gutters: vertical bands of white space that two or more lines share
@@ -372,12 +413,11 @@ export function buildEntry(page, raw) {
   const extra = []; // segments after the pdf items
   const nItems = raw?.n || 0;
   const seg = (s) => nItems + extra.push(s) - 1;
-  const test = consumedTest(page);
-  // (a recognized page: its own text and its recognized words are exactly what Save
-  // writes, both from ocrpage.js (findOwn, findLines), nothing of Find's own; integ)
-  const recognized = page.ocr != null;
+  // (a recognized page's text is its saved form, savedText: Save has already left out
+  // what edits consumed)
+  const test = raw?.saved ? null : consumedTest(page);
   // 1. the page's own text, minus what edits consumed, in both reading orders
-  const orders = nItems && !recognized ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
+  const orders = nItems ? readingOrders(raw) : { rows: [], extra: [], rank: new Int32Array(0) };
   const skips = new Map(); // item -> skip(off) for its consumed characters
   const skipOf = (i) => {
     if (!test) return null;
@@ -417,9 +457,9 @@ export function buildEntry(page, raw) {
     }
     b.bound();
   }
-  // 2. text objects; any object's textSpans
+  // 2. text objects (a saved form has them already, in the saved file's order); any object's textSpans
   for (const o of page.objects) {
-    if (o.kind === 'text') {
+    if (o.kind === 'text' && !raw?.saved) {
       const lay = layoutText(o);
       o.lines.forEach((ln, li) => {
         if (li) b.eol();
@@ -439,34 +479,7 @@ export function buildEntry(page, raw) {
       b.bound();
     }
   }
-  // 3a. a recognized page's own text: the words a normal Save keeps, where their
-  // glyphs are (null while being worked out: indexed again on `ocr-page`)
-  if (recognized) {
-    for (const w of findOwn(page) || []) {
-      const q = w.quad; // (baseline start, baseline end, top end, top start)
-      b.add(w.text, seg({ kind: 'span', text: w.text, quad: [...q[3], ...q[2], ...q[1], ...q[0]] }));
-      b.space(-1, 0, 0);
-    }
-    b.bound();
-  }
-  // 3. recognized words: exactly what Save writes for this page (ocrpage.js
-  // pageText through findLines: its duplicate and erase rules, none of Find's
-  // own; objects never take part). null while it's being worked out: the page
-  // is indexed again on `ocr-page` (integ). Lines that follow each other
-  // closely (one paragraph) are one block.
   const rec = findLines(page);
-  let prev = null;
-  for (const ln of rec || []) {
-    const h = ln.h || 1;
-    if (prev && !(ln.y - prev.y > 0.7 * prev.h && ln.y - prev.y < 2.5 * prev.h && ln.x < prev.x + prev.w && ln.x + ln.w > prev.x - 2 * h)) b.bound();
-    else if (prev) b.eol();
-    prev = ln;
-    for (const w of ln.words || [ln]) { // (its words, as Save writes them: a line whose words all went adds nothing)
-      if (!w.text?.trim()) continue;
-      b.add(w.text, seg({ kind: 'ocr', text: w.text, x: w.x, y: w.y, w: w.w, h: w.h }));
-      b.space(-1, 0, 0);
-    }
-  }
   const out = b.done();
   // the order matches are listed in: row order of the PDF's text, then objects, then OCR
   const rank = new Int32Array(nItems + extra.length);
@@ -551,12 +564,54 @@ export function uniqueMatches(entry, m) {
 const ids = new WeakMap();
 let nextId = 1;
 const idOf = (o) => ids.get(o) || (ids.set(o, nextId), nextId++);
+// A typed character is its object, the object's text revision (its whole text) and its
+// place in that text (its lines' runs, a line break between lines, none at a wrap): what
+// it is whatever its runs, styles, wrapping or place on the page (review r7). The same on
+// a page indexed from its objects and in a recognized page's saved form.
+const typedTexts = new WeakMap(); // o.lines -> { rev, starts: per line, its runs' offsets }
+function typedText(o) {
+  let t = typedTexts.get(o.lines);
+  if (t) return t;
+  let text = '';
+  const starts = o.lines.map((ln) => {
+    const at = ln.runs.map((r) => ((text += r.text || ''), text.length - (r.text || '').length));
+    if (!ln.soft) text += '\n';
+    return at;
+  });
+  let h = 0x811c9dc5; // (FNV-1a)
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  typedTexts.set(o.lines, (t = { rev: (h >>> 0).toString(36), starts }));
+  return t;
+}
+export const typedCharId = (o, li, ri, c) => { const t = typedText(o); return 'o' + o.id + '@' + t.rev + ':' + (t.starts[li][ri] + c); };
+// (a saved form is read again after every edit of its page: its characters are known by
+// their source's identity, savedPositions; one no source word matched, by its item's text,
+// origin and which such item)
+const savedKeys = new WeakMap();
+function savedItem(raw, i) {
+  let keys = savedKeys.get(raw);
+  if (!keys) {
+    const seen = new Map();
+    keys = raw.str.map((t, j) => {
+      const k = t + '@' + Math.round(raw.geo[j * G + 4] * 10) + ',' + Math.round(raw.geo[j * G + 5] * 10);
+      seen.set(k, (seen.get(k) || 0) + 1);
+      return k + '#' + seen.get(k);
+    });
+    savedKeys.set(raw, keys);
+  }
+  return keys[i];
+}
 export function glyphKey(entry, k) {
   const sg = entry.seg[k], off = entry.off[k];
   if (sg < 0) return null;
-  if (sg < entry.nItems) return 'p' + idOf(entry.raw) + ':' + sg + ':' + off;
+  if (sg < entry.nItems) {
+    // (its source's identity: a saved form's, or a page's own glyph once placed; else by its read)
+    const P = positionsOf(entry.raw), id = P?.ids?.[sg]?.[off];
+    if (id) return id;
+    return entry.raw.saved ? 'q' + savedItem(entry.raw, sg) + ':' + off : 'p' + idOf(entry.raw) + ':' + sg + ':' + off;
+  }
   const x = entry.extra[sg - entry.nItems];
-  if (x.kind === 'obj') return 'o' + idOf(x.o.lines) + ':' + x.li + ':' + x.ri + ':' + off;
+  if (x.kind === 'obj') return typedCharId(x.o, x.li, x.ri, off);
   if (x.kind === 'ocr') return 'w' + [x.text, x.x, x.y, x.w, x.h].join(',') + ':' + off;
   return 's' + x.text + ',' + x.quad.join(',') + ':' + off;
 }
@@ -572,7 +627,7 @@ export function hitKey(entry, s, e) {
 // separators between them as one space. { text: [chars], at: glyphKey -> index }.
 export function sourceText(entry, keep) {
   const text = [], at = new Map();
-  let gap = false, prev = null;
+  let gap = false;
   for (let k = 0; k < entry.seg.length; k++) {
     const sg = entry.seg[k];
     if (sg < 0) {
@@ -581,8 +636,9 @@ export function sourceText(entry, keep) {
     }
     if (!keep(k)) continue;
     const g = glyphKey(entry, k);
-    if (at.has(g) && g !== prev) continue; // another reading order's copy
-    prev = g;
+    // (another reading order's copy, or the same source character again: one that
+    // normalizes to several units, É to E and its accent, gives each unit its key)
+    if (at.has(g)) continue;
     if (gap) (text.push(' '), (gap = false));
     if (!at.has(g)) at.set(g, text.length);
     const x = sg < entry.nItems ? null : entry.extra[sg - entry.nItems];
@@ -619,16 +675,170 @@ export function entryBytes(e) {
 // Unplaced items highlight whole.
 const glyphCache = new WeakMap(); // page -> { raw, promise, value }
 const made = new WeakMap(); // page -> the edit page whose text-op data Find had computed
+// A saved form's characters on the page, and what each is (post/kept-layer, review r6).
+// Each word of an item is matched, in order along the line, to a word of its source:
+// a recognized word Save wrote (where placeWords put it), on its box; a word of the page's
+// own text (findOwn: ownWords, glyph boxes), on its glyphs, or, an invisible one a
+// recognized word pairs with, on the recognized word's box (the print, where a kept layer
+// is out of register); a typed word (a text object's, where the layout draws it), on its
+// characters. Words compare as NFKC, as pdf.js gives item text (a ligature glyph is two
+// letters there); a source word is matched once. Each matched character's identity is its
+// source's: the recognized word by its values, the page's glyph by operator and element,
+// the typed character by object, line, run and offset; what no edit elsewhere changes, so
+// Find's selection stays on its hit (glyphKey). What isn't matched is placed by its share
+// of the item (matchGeometry). { items: [Int32Array char -> quad], quads, ids: [[id]] }.
+const NFKC = (t) => t.normalize('NFKC');
+const boxQuad = (b) => [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h];
+// units [{ t, q, id, pt }] (a glyph or character each, in order; pt: where it starts on its
+// baseline) against the word `key`: per character of key its unit's quad, start and id (id
+// + ':' + its place in that unit), or null when they don't spell it (the word is one unit)
+function alignUnits(units, key) {
+  const out = [];
+  let text = '', had = 0;
+  for (const u of units) {
+    text += u.t;
+    const n = NFKC(text).length;
+    for (let c = had; c < n; c++) out.push({ q: u.q, pt: u.pt, id: u.id + ':' + (c - had) });
+    had = Math.max(had, n);
+  }
+  return NFKC(text) === key && out.length === key.length ? out : null;
+}
+// A saved-form item that is typed text: its first character is the typed character on its
+// baseline nearest where the item starts (allowing for the text layer's word gaps); from
+// there its characters are the line's, one by one (several where pdf.js composes a letter
+// and its marks), until one differs. Fills map (char -> quad) and id (char -> identity).
+function typedItem(str, map, id, tlines, along, size, W) {
+  const c0 = str.search(/\S/), first = str.codePointAt(c0);
+  let best = null;
+  for (const L of tlines) L.forEach((u, j) => {
+    if (u.taken || NFKC(u.ch).codePointAt(0) !== first) return;
+    const [a, n] = along(u.pt), want = (c0 / str.length) * W, d = Math.abs(a - want) + 2 * Math.abs(n);
+    if (Math.abs(n) < 0.5 * size && Math.abs(a - want) < 0.6 * size + 0.25 * W && (!best || d < best.d)) best = { L, j, d };
+  });
+  if (!best) return;
+  const { L } = best;
+  let j = best.j;
+  for (let c = c0; c < str.length; ) {
+    if (!str[c].trim()) {
+      if (j < L.length && !L[j].ch.trim()) j++;
+      c++;
+      continue;
+    }
+    while (j < L.length && !L[j].ch.trim()) j++;
+    if (j >= L.length || L[j].taken) return;
+    let n = 1, t = NFKC(L[j].ch);
+    while (!str.startsWith(t, c) && n < 4 && j + n < L.length && /^\p{M}/u.test(L[j + n].ch)) t = NFKC(L.slice(j, j + ++n).map((u) => u.ch).join(''));
+    if (!str.startsWith(t, c)) return;
+    for (let k = 0; k < t.length; k++) (map[c + k] = L[j].q), (id[c + k] = L[j].id + (t.length > 1 ? ':' + k : ''));
+    for (let k = 0; k < n; k++) L[j + k].taken = true;
+    c += t.length;
+    j += n;
+  }
+}
+const rawPositions = new WeakMap(); // saved form -> its positions
+function savedPositions(raw) {
+  let v = rawPositions.get(raw);
+  if (v) return v;
+  const quads = [], items = new Array(raw.n), ids = new Array(raw.n);
+  const placed = [];
+  const add = (key, x, y, q, chars, id) => placed.push({ key, x, y, q, chars, id, pos: 0 });
+  for (const { placed: ps } of placeWords(raw.lines || [], (t) => ({ hex: '', n: t.length }))) {
+    for (const p of ps) {
+      const w = p.w;
+      add(NFKC(w.text), p.px + p.dx * p.by, p.py + p.dy * p.by, quads.push(boxQuad(w)) - 1, null, 'w' + [w.text, w.x, w.y, w.w, w.h].join(','));
+    }
+  }
+  for (const w of raw.own || []) {
+    const b = w.inv ? w.at : null, [bs, be, te, ts] = w.quad, key = NFKC(w.text); // (a painted word's own box is the print)
+    const q = quads.push(b ? boxQuad(b) : [...ts, ...te, ...be, ...bs]) - 1;
+    const units = (w.glyphs || []).map((g) => {
+      const [gs, ge, gt, gu] = g.quad;
+      return { t: g.ch, q: b ? q : quads.push([...gu, ...gt, ...ge, ...gs]) - 1, id: 'g' + g.id, pt: gs };
+    });
+    add(key, bs[0], bs[1], q, alignUnits(units, key), 'g' + (w.glyphs?.[0]?.id ?? w.text));
+  }
+  // typed text: each object's lines as characters, each with its quad, its place on its
+  // baseline and its identity (typedCharId); an item of the saved form that is typed text
+  // is found by where it starts, then read character by character along its line
+  const tlines = [];
+  for (const o of raw.typed || []) {
+    const lay = layoutText(o);
+    o.lines.forEach((ln, li) => {
+      const L = [];
+      ln.runs.forEach((r, ri) => {
+        if (!r.text) return;
+        const xs = runOffsets(lay, li, ri, r.text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+        for (let c = 0; c < r.text.length; c++) {
+          const cq = objQuad(o, lay, li, ri, xs[c], xs[c + 1]);
+          L.push({ ch: r.text[c], q: quads.push(cq) - 1, pt: [cq[0] + (cq[6] - cq[0]) * f, cq[1] + (cq[7] - cq[1]) * f], id: typedCharId(o, li, ri, c) });
+        }
+      });
+      if (L.length) tlines.push(L);
+    });
+  }
+  for (let i = 0; i < raw.n; i++) {
+    const str = raw.str[i], map = (items[i] = new Int32Array(str.length).fill(-1));
+    const id = (ids[i] = new Array(str.length));
+    if (!str.trim() || !(placed.length || tlines.length)) continue;
+    const o = i * G, ox = raw.geo[o + 4], oy = raw.geo[o + 5], sx = Math.hypot(raw.geo[o], raw.geo[o + 1]) || 1, ux = raw.geo[o] / sx, uy = raw.geo[o + 1] / sx, size = emOf(raw, i), W = raw.geo[o + 6];
+    const along = ([px, py]) => [(px - ox) * ux + (py - oy) * uy, -(px - ox) * uy + (py - oy) * ux];
+    if (tlines.length) typedItem(str, map, id, tlines, along, size, W);
+    // (the source words on this item's baseline and within its length, in order along it;
+    // a word partly matched already, from its next glyph: small caps in two sizes, a
+    // letter-spaced word pdf.js reads letter by letter)
+    const at = (p) => (p.pos && p.chars ? p.chars[p.pos].pt : [p.x, p.y]); // (the glyph's own place, wherever its highlight is drawn)
+    const on = placed.filter((p) => {
+      if (p.taken) return false;
+      const [px, py] = at(p), dx = px - ox, dy = py - oy, a = dx * ux + dy * uy, n = -dx * uy + dy * ux;
+      return Math.abs(n) < 0.5 * size && a > -0.5 * size && a < W + 0.5 * size;
+    }).map((p) => { const [a, n] = along(at(p)); return { p, a, n }; }).sort((u, v) => u.a - v.a);
+    let k = 0;
+    for (const m of str.matchAll(/\S+/g)) {
+      if (map[m.index] >= 0) continue; // (typed text, placed above)
+      const t = NFKC(m[0]);
+      // (of the source words that spell it, or go on with it, from the next on: the one
+      // nearest where the token is along the item and on its baseline, review r7; none is
+      // placed by its share)
+      const fits = (P) => !P.taken && (P.key.slice(P.pos) === t || (P.chars && P.key.startsWith(t, P.pos)));
+      const want = (m.index / str.length) * W;
+      let j = null;
+      for (let q = k; q < on.length; q++) if (fits(on[q].p) && (j == null || Math.abs(on[q].a - want) + 2 * Math.abs(on[q].n) < Math.abs(on[j].a - want) + 2 * Math.abs(on[j].n))) j = q;
+      if (j == null) continue;
+      const P = on[j].p, from = P.pos;
+      P.pos += t.length;
+      if (P.pos >= P.key.length) (P.taken = true), (k = j + 1);
+      else k = j; // (it goes on in the next token)
+      // (character by character where the item's text is the word's own; else the word whole)
+      const each = m[0] === t && P.chars;
+      for (let c = 0; c < m[0].length; c++) {
+        map[m.index + c] = each ? P.chars[from + c].q : P.q;
+        id[m.index + c] = each ? P.chars[from + c].id : P.id + ':' + (from + c);
+      }
+    }
+  }
+  rawPositions.set(raw, (v = { items, quads, ids }));
+  return v;
+}
+// a page text's placed glyphs, when known: a saved form's at once, a file text's once placed
+const placedOf = new WeakMap(); // file text -> its placed glyphs
+export const positionsOf = (raw) => (raw?.saved ? savedPositions(raw) : (raw && placedOf.get(raw)) || null);
 export function pagePositions(page, raw) {
+  if (raw?.saved) {
+    // (a saved form: its recognized words placed on their own boxes, worked out at once)
+    let c = glyphCache.get(page);
+    if (!(c && c.raw === raw)) glyphCache.set(page, (c = { raw, value: savedPositions(raw), promise: null }));
+    return c.value;
+  }
   if (page.source.type !== 'pdf' || !raw?.n) return null;
   let c = glyphCache.get(page);
   if (c && c.raw === raw) return c.value || c.promise;
   c = { raw, value: null, promise: null };
-  c.promise = placeGlyphs(page, raw, c).catch(() => ({ items: [] })).then((v) => (c.value = v));
+  c.promise = placeGlyphs(page, raw, c).catch(() => ({ items: [] })).then((v) => (v.items.length && placedOf.set(raw, v), (c.value = v)));
   glyphCache.set(page, c);
   return c.promise;
 }
 export const cachedPositions = (page, raw) => {
+  if (raw?.saved) return pagePositions(page, raw); // (a saved form's: worked out at once)
   const c = glyphCache.get(page);
   return c && c.raw === raw ? c.value : null;
 };
@@ -636,6 +846,8 @@ export const cachedPositions = (page, raw) => {
 // (pdfengine's text-op boxes and pdf.js's operator lists of the edit copy);
 // they come back on demand.
 export function dropPositions(page) {
+  const c0 = glyphCache.get(page);
+  if (c0?.raw && !c0.raw.saved) placedOf.delete(c0.raw);
   glyphCache.delete(page);
   const p2 = made.get(page);
   if (!p2) return;
@@ -682,7 +894,7 @@ async function placeGlyphsOn(page, raw, c, p2) {
   const byOp = new Map(boxes.map((b) => [b.op, b]));
   // every glyph in drawing order: its text (NFKC, as pdf.js gives item text),
   // quad and baseline start, or null for both when its operator can't be placed
-  const gu = [], gq = [], gb = [];
+  const gu = [], gq = [], gb = [], gid = []; // (gid: operator.element, as ownWords has it)
   for (let op = 0; list && op < list.fnArray.length; op++) {
     if (list.fnArray[op] !== OPS.showText) continue;
     const args = list.argsArray[op]?.[0];
@@ -695,6 +907,7 @@ async function placeGlyphsOn(page, raw, c, p2) {
       const adv = ok ? (-b.parts[k] / 1000) * b.geo.fs * b.geo.th : 0;
       if (el && typeof el === 'object') {
         gu.push((el.unicode || '').normalize('NFKC'));
+        gid.push(op + '.' + k);
         if (ok) {
           const { m, y, fs, asc, desc } = b.geo, afs = Math.abs(fs);
           const P = (u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
@@ -742,15 +955,24 @@ async function placeGlyphsOn(page, raw, c, p2) {
       if (r.placed) items[i] = r.map;
     }
   }
-  return { items, quads: gq };
+  // each placed character's identity: its glyph (and its place in the glyph's text), the
+  // same as a recognized page's saved form gives the page's own glyphs (savedPositions)
+  const ids = items.map((map) => {
+    if (!map) return null;
+    let last = -1, from = 0;
+    return Array.from(map, (g, c) => (g < 0 ? undefined : (g !== last && ((last = g), (from = c)), 'g' + gid[g] + ':' + (c - from))));
+  });
+  return { items, quads: gq, ids };
 }
-// does a glyph start (baseline point) sit on item i's baseline, within its length?
+// does a glyph start (baseline point) sit on item i's baseline, within its length? (pdf.js
+// leaves combining marks' advances out of an item's width: each may add up to 0.6 em)
 function onBaseline(raw, i, p) {
   if (!p) return false;
   const g = raw.geo, o = i * G, f = frameOf(raw, i);
   const dx = p[0] - g[o + 4], dy = p[1] - g[o + 5];
   const along = dx * f.ux + dy * f.uy, across = dx * f.nx + dy * f.ny;
-  return Math.abs(across) < 0.25 * f.size && along > -0.3 * f.size && along < g[o + 6] + 0.3 * f.size;
+  const marks = raw.str[i].match(/\p{M}/gu)?.length || 0;
+  return Math.abs(across) < 0.25 * f.size && along > -0.3 * f.size && along < g[o + 6] + (0.3 + 0.6 * marks) * f.size;
 }
 // item i's characters against glyphs from k: each non-space character (or a
 // ligature's letters) to one glyph with that text; spaces may or may not be
@@ -768,23 +990,31 @@ function align(raw, i, gu, gq, gb, k) {
       continue;
     }
     while (k < gu.length && blank(gu[k])) k++; // a space glyph that isn't in the text
-    if (k >= gu.length || !gu[k] || !s.startsWith(gu[k], c)) return null;
+    if (k >= gu.length || !gu[k]) return null;
+    // (one glyph's text, or several that pdf.js composes into the text's characters: a
+    // letter and its combining marks, e and ◌́ read as é; the first glyph places them)
+    let n = 1, t = gu[k];
+    while (!s.startsWith(t, c) && n < 4 && k + n < gu.length && /^\p{M}/u.test(gu[k + n])) t = (gu[k] + gu.slice(k + 1, k + ++n).join('')).normalize('NFKC');
+    if (!s.startsWith(t, c)) return null;
     if (!gq[k]) placed = false; // its operator can't be placed: keep in step, highlight the whole item
     else if (!onBaseline(raw, i, gb[k])) return null; // someone else's glyph: out of step
-    for (let j = c; j < c + gu[k].length; j++) map[j] = k;
-    c += gu[k].length;
-    k++;
+    for (let j = c; j < c + t.length; j++) map[j] = k;
+    c += t.length;
+    k += n;
   }
   return { map, next: k, placed };
 }
 
 // ---------- geometry of a match ----------
+// (how often a match had to be placed without its glyphs: test hook, search.geomStats)
+export const geomStats = { share: 0, whole: 0 };
 // Quads (page units) for normalized characters [s, e) of an entry, and
 // whether they are exact. PDF text uses the page's placed glyphs (`pos`, from
 // pagePositions; one quad per run of glyphs of one operator); a part of an
 // item without placed glyphs highlights the whole item, and so does a part of
 // an OCR word or text span.
-export function matchGeometry(entry, s, e, pos) {
+// (count: false, not counted in geomStats: for hitBox)
+export function matchGeometry(entry, s, e, pos, count = true) {
   const quads = [];
   let exact = wholeSpans(entry, s, e);
   const raw = entry.raw;
@@ -810,9 +1040,16 @@ export function matchGeometry(entry, s, e, pos) {
             if (q) q0 = q1 = q;
           }
         }
-      } else {
+      } else if (raw.flags[sg] & 3 || (a === 0 && b === len)) {
+        // (vertical or right-to-left text, or all of an item: the whole item)
         quads.push(itemQuad(raw, sg));
+        if (count) geomStats.whole++;
         if (!(a === 0 && b === len) || raw.flags[sg] & 1) exact = false;
+      } else {
+        // (part of an item whose glyphs can't be placed: its share of the item, never the whole)
+        quads.push(itemQuad(raw, sg, a / len, b / len));
+        if (count) geomStats.share++;
+        exact = false;
       }
       continue;
     }
@@ -827,4 +1064,11 @@ export function matchGeometry(entry, s, e, pos) {
     }
   }
   return { quads, exact };
+}
+// The box around match [s, e) of an entry, as it is drawn (or as near as its glyphs are known).
+export function hitBox(entry, s, e) {
+  const qs = matchGeometry(entry, s, e, positionsOf(entry.raw), false).quads;
+  if (!qs.length) return null;
+  const xs = qs.flatMap((q) => [q[0], q[2], q[4], q[6]]), ys = qs.flatMap((q) => [q[1], q[3], q[5], q[7]]);
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }

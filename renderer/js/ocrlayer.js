@@ -17,11 +17,18 @@ function mainAngle(lines) {
   return 0;
 }
 
-// Content-stream operators for `ocr` on `page`, with font resource `font`.
-export function ocrOps(ocr, toPdf, fontName, font) {
-  let ops = '';
-  const main = mainAngle(ocr.lines);
-  for (const ln of ocr.lines) {
+// Where the text layer puts each recognized word (page units), the one placement both
+// Save's text layer and Find use (post/kept-layer): per line { ln, H, placed: [{ w, n,
+// hex, px, py, dx, dy, ex, ey, start, end, by }] }, a word drawn from (px, py) moved `by`
+// along (dx, dy), (ex, ey) down, one em H, over [start, end] of the line. `encode(text)`
+// gives { hex, n } (n glyphs, one em each).
+// `others`: the page's own words that stay in the file beside the layer (quads, page
+// units: baseline start, baseline end, top end, top start); a recognized word next to one
+// on its line gives up the whole gap a reader needs, as that text can't move.
+export function placeWords(lines, encode, others = []) {
+  const out = [];
+  const main = mainAngle(lines);
+  for (const ln of lines) {
     const q = ln.quad;
     const len = Math.hypot(q[2] - q[0], q[3] - q[1]);
     if (!len) continue;
@@ -45,7 +52,7 @@ export function ocrOps(ocr, toPdf, fontName, font) {
     // character after it so every reader sees a word break
     const placed = [];
     for (const w of ln.words) {
-      const { hex, n } = font.encode(w.text);
+      const { hex, n } = encode(w.text);
       if (!n) continue;
       let px, py, dx = ux, dy = uy, ex = nx, ey = ny, span;
       if (level) {
@@ -69,25 +76,50 @@ export function ocrOps(ocr, toPdf, fontName, font) {
       }
       if (!(span > 0)) continue;
       const start = level ? px : (px - nx * 0.8 * H - ox0) * ux + (py - ny * 0.8 * H - oy0) * uy;
-      placed.push({ start, end: start + span, n, hex, px, py, dx, dy, ex, ey });
+      placed.push({ w, start, end: start + span, n, hex, px, py, dx, dy, ex, ey });
     }
+    // Vision's word boxes can all but touch: Poppler breaks words only at a gap of more
+    // than 0.2 em (measured), so two words closer than 0.24 em each give up half of what's
+    // missing, the first at its end, the next at its start (at most 15% of either's length,
+    // 45% for a word of one or two letters)
+    const need = placed.map((p, i) => (placed[i + 1] ? Math.max(0, 0.24 * H - (placed[i + 1].start - p.end)) / 2 : 0));
+    // (the page's own words on this line, as [start, end] along it)
+    // (in the words' own measure: a level line's are page x)
+    const along = (x, y) => (level ? x : (x - ox0) * ux + (y - oy0) * uy), down = (x, y) => (x - ox0) * nx + (y - oy0) * ny;
+    const mine = others.filter((q) => Math.abs((down(...q[0]) + down(...q[1])) / 2 - 0.8 * H) < 0.5 * H).map((q) => [Math.min(along(...q[0]), along(...q[1])), Math.max(along(...q[0]), along(...q[1]))]);
+    const ownNeed = placed.map((p) => {
+      const L = p.end - p.start;
+      let before = -Infinity, after = Infinity;
+      for (const [t0, t1] of mine) {
+        if (t0 < p.start && t1 <= p.start + 0.3 * L) before = Math.max(before, t1);
+        if (t1 > p.end && t0 >= p.end - 0.3 * L) after = Math.min(after, t0);
+      }
+      return [Math.max(0, 0.24 * H - (p.start - before)), Math.max(0, 0.24 * H - (after - p.end))];
+    });
+    // (a short word's place may then be off by more than 2 pt; post/kept-layer)
+    placed.forEach((p, i) => {
+      const cut = (v) => Math.min(v, (p.n <= 2 ? 0.45 : 0.15) * (p.end - p.start));
+      const a = cut(Math.max(i ? need[i - 1] : 0, ownNeed[i][0])), b = cut(Math.max(need[i], ownNeed[i][1]));
+      p.by = a;
+      p.start += a;
+      p.end -= b;
+    });
+    out.push({ ln, H, placed });
+  }
+  return out;
+}
+
+// Content-stream operators for `ocr` on `page`, with font resource `font`.
+export function ocrOps(ocr, toPdf, fontName, font, others = []) {
+  let ops = '';
+  for (const { H, placed } of placeWords(ocr.lines, (t) => font.encode(t), others)) {
     // (a word's text matrix, its origin moved `by` along it)
     const tmOf = ({ px, py, dx, dy, ex, ey }, by) => {
       const x = px + dx * by, y = py + dy * by;
       const [ox, oy] = toPdf(x, y), [ax, ay] = toPdf(x + dx, y + dy), [bx, by2] = toPdf(x - ex, y - ey);
       return [(ax - ox) * H, (ay - oy) * H, (bx - ox) * H, (by2 - oy) * H, ox, oy].map(num).join(' ');
     };
-    // Vision's word boxes can all but touch: Poppler breaks words only at a gap of more
-    // than 0.2 em (measured), so two words closer than 0.24 em each give up half of what's
-    // missing, the first at its end, the next at its start (at most 15% of either's length)
-    const need = placed.map((p, i) => (placed[i + 1] ? Math.max(0, 0.24 * H - (placed[i + 1].start - p.end)) / 2 : 0));
-    placed.forEach((p, i) => {
-      const cut = (v) => Math.min(v, 0.15 * (p.end - p.start));
-      const a = cut(i ? need[i - 1] : 0), b = cut(need[i]);
-      p.tm = tmOf(p, a);
-      p.start += a;
-      p.end -= b;
-    });
+    placed.forEach((p) => (p.tm = tmOf(p, p.by)));
     placed.forEach((p, i) => {
       ops += `${num((100 * (p.end - p.start)) / (p.n * H))} Tz ${p.tm} Tm ${p.hex} Tj`;
       const next = placed[i + 1];
@@ -187,11 +219,11 @@ function strip(out, pg, drop, only = null) {
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
 // (invisible) text-shows and the `Do` of the forms in `drop` go first.
-export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [], sourceRefs = null }) {
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [], sourceRefs = null, others = [] }) {
   if (redo) strip(out, pg, drop, sourceRefs);
   if (!lines.some((l) => l.words.length)) return;
   const font = glyphlessFont(out, fontCache);
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
-  const ops = ocrOps({ lines }, toPdf, name, font);
+  const ops = ocrOps({ lines }, toPdf, name, font, others);
   if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
 }

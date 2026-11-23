@@ -4,8 +4,8 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
-import { settleFindLines } from '../ocrpage.js';
-import { pdfText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
+import { settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { geomStats, hitBox, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -43,6 +43,14 @@ class DocIndex {
     for (const p of this.doc.pages) {
       const e = this.entries.get(p);
       if (e && isStale(e, p)) {
+        // (a recognized page whose saved form is out of date: read again by build)
+        const R = currentOcr(p);
+        if (R ? !(e.raw && e.raw.forR === R && e.raw.forLayers === p.layers && (!e.raw.saved || e.raw.forObjects === p.objects)) : !!e.raw?.forR) {
+          this.entries.delete(p);
+          this.order = null; // (the build's walk has passed this page: it starts again)
+          pageDropped(this, p);
+          continue;
+        }
         this.entries.set(p, safeEntry(p, e.raw));
         changed.push(p);
       }
@@ -77,13 +85,24 @@ class DocIndex {
       for (let p; !this.dead && (p = next()); ) {
         this.inflight.add(p);
         let raw = null;
+        // (what the page was when the read started: every reply is checked against it)
+        const R = currentOcr(p), layers = p.layers, objects = p.objects;
         try {
-          raw = await pdfText(p);
+          // (a recognized page: its saved form; if that can't be made, the file's text,
+          // tagged all the same so the sweep doesn't ask again until the page changes)
+          raw = R ? await savedText(this.doc, p).catch(async (e) => (console.debug('search: saved form not made', e), Object.assign((await pdfText(p)) || {}, { forR: R, forLayers: layers }))) : await pdfText(p);
         } catch {
           raw = null; // a page pdf.js can't read has no PDF text
         }
         this.inflight.delete(p);
         if (this.dead || !this.doc.pages.includes(p)) continue;
+        // (read for a recognition result or layers the page no longer has: recognition that
+        // finished, or an edit, while it was being read; the file's own text too, read before
+        // the page had a result: dropped, and the page read again)
+        if (R !== currentOcr(p) || (R && (layers !== p.layers || (raw?.saved && objects !== p.objects)))) {
+          this.order = null;
+          continue;
+        }
         const t0 = performance.now();
         this.entries.set(p, safeEntry(p, raw));
         this.entryMs += performance.now() - t0;
@@ -166,6 +185,20 @@ function searchPage(idx, p) {
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
+}
+
+// a page's entry went stale and is being read again: its hits go from the count, the
+// list and the page now (the selection stays on its page until the page is back)
+function pageDropped(idx, p) {
+  const had = idx.doc === S.doc && S.q && S.res.get(p);
+  if (!had) return;
+  if (S.cur?.page === p && !S.cur.lost) S.cur.had ||= had;
+  S.res.delete(p);
+  S.keys.delete(p);
+  S.paths.delete(p);
+  S.total -= had.length / 2;
+  if (S.open) ctx.redrawOverlays(p);
+  update();
 }
 
 // a page got (re)indexed
@@ -360,11 +393,22 @@ const lastGlyph = (E, s, e) => {
   while (e > s && E.seg[e - 1] < 0) e--;
   return e > s ? e - 1 : -1;
 };
-const isText = (E, k, test) => {
+// the text object glyph k of entry E is typed in (its id), or null: an object segment, or
+// in a recognized page's saved form a character whose source is a typed one (glyphKey)
+const typedId = (E, k) => {
   const sg = E.seg[k];
-  if (sg < E.nItems) return false;
-  const x = E.extra[sg - E.nItems];
-  return x.kind === 'obj' && test(x.o.id);
+  if (sg < 0) return null;
+  if (sg >= E.nItems) {
+    const x = E.extra[sg - E.nItems];
+    return x.kind === 'obj' ? x.o.id : null;
+  }
+  if (!E.raw?.saved) return null;
+  const m = /^o(.+?)@[0-9a-z]+:\d+(?::\d+)?$/.exec(glyphKey(E, k)); // (object, text revision, offset: typedCharId)
+  return m ? E.objects.find((o) => String(o.id) === m[1])?.id ?? m[1] : null;
+};
+const isText = (E, k, test) => {
+  const id = typedId(E, k);
+  return id != null && test(id);
 };
 const pdfGlyphs = (E) => {
   const out = new Set();
@@ -373,10 +417,10 @@ const pdfGlyphs = (E) => {
 };
 // the hit's source in the old entry and what stands for it in the new one
 function sourcePair(old, e, k) {
-  const sg = old.seg[k], x = sg >= old.nItems ? old.extra[sg - old.nItems] : null;
+  const sg = old.seg[k], x = sg >= old.nItems ? old.extra[sg - old.nItems] : null, tid = typedId(old, k);
   let A, B;
-  if (x?.kind === 'obj') {
-    const id = x.o.id;
+  if (tid != null) {
+    const id = tid;
     A = sourceText(old, (i) => isText(old, i, (o) => o === id));
     if (e.objects.some((o) => o.id === id)) B = sourceText(e, (i) => isText(e, i, (o) => o === id));
     else { // its text back in the PDF (taking it into the object undone)
@@ -404,8 +448,8 @@ function reconcileCur(e, m, had) {
   const set = (j) => void (S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e });
   // a hit whose whole text object went (its creation undone, the box deleted): remembered, for moveBack
   const leave = () => {
-    const k0 = firstGlyph(old, cur.s, cur.e), x = k0 >= 0 && old.seg[k0] >= old.nItems ? old.extra[old.seg[k0] - old.nItems] : null;
-    const gone = x?.kind === 'obj' && !e.objects.some((o) => o.id === x.o.id);
+    const k0 = firstGlyph(old, cur.s, cur.e), id = k0 >= 0 ? typedId(old, k0) : null;
+    const gone = id != null && !e.objects.some((o) => o.id === id);
     lastMove = gone ? { page: cur.page, state: [old.objects, old.layers, old.ocr], key: hitKey(old, cur.s, cur.e), to: null } : null;
   };
   // 1. the same glyphs
@@ -445,6 +489,24 @@ function reconcileCur(e, m, had) {
       if (inSrc < 0 && d[0] >= mapped[0]) inSrc = j;
     }
     if (over >= 0) return set(over);
+  }
+  // 2b. the same words in the same place: its page read another way (recognition began
+  // or finished, so the page is read from its saved form or from the file), where a glyph's
+  // identity wasn't known on both sides (review r7): the hit with its text whose box holds
+  // its centre, or whose centre its box holds, the nearest
+  const ob = hitBox(old, cur.s, cur.e), ot = old.text.slice(cur.s, cur.e);
+  if (ob) {
+    const cx = (ob.x0 + ob.x1) / 2, cy = (ob.y0 + ob.y1) / 2;
+    let best = -1, bd = Infinity;
+    for (let j = 0; j < m.length; j += 2) {
+      if (e.text.slice(m[j], m[j + 1]) !== ot) continue;
+      const b = hitBox(e, m[j], m[j + 1]);
+      if (!b) continue;
+      const bx = (b.x0 + b.x1) / 2, by = (b.y0 + b.y1) / 2, d = Math.hypot(bx - cx, by - cy);
+      const inside = (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) || (bx >= ob.x0 && bx <= ob.x1 && by >= ob.y0 && by <= ob.y1);
+      if (inside && d < bd) (best = j), (bd = d);
+    }
+    if (best >= 0) return set(best);
   }
   // 3. gone: the first hit after its old place (m is in document order)
   const jc = indexOfStart(had, cur.s), later = new Set();
@@ -589,7 +651,7 @@ function sweepNow() {
   }
   idx.sweep();
   if (!idx.done) idx.build(idx.anchor);
-  if (S.doc === doc && S.cur && (S.cur.lost || indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0)) {
+  if (S.doc === doc && S.cur && (S.cur.lost || (idx.entries.has(S.cur.page) && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0))) {
     // the selected hit is gone: the next in document order (else the last before)
     resolveLost();
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
@@ -1003,6 +1065,8 @@ registerFeature({
       },
       setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar?.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
       sweep: () => sweepNow(),
+      // matches placed without their glyphs since the last call: { share, whole } (scenarios)
+      geomStats: () => { const v = { ...geomStats }; geomStats.share = geomStats.whole = 0; return v; },
       step: (dir = 1) => step(dir),
       showList: () => showList(),
       // drop the active document's index (tests time a fresh build)

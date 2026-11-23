@@ -278,7 +278,7 @@ function glyphPath(g) {
   if (!m.has(g.gid)) m.set(g.gid, new Path2D(g.hb.glyphToPath(g.gid)));
   return m.get(g.gid);
 }
-export async function runMatches(r, glyphs) {
+export async function runMatches(r, glyphs, tick = null) {
   const st = r.style, size = st.size;
   const S = Math.max(1, Math.min(8, 32 / size));
   const w = runWidth(r);
@@ -349,7 +349,7 @@ export async function runMatches(r, glyphs) {
         if (a[p] > 64 || b[q] > 64) ink[si][wi]++;
       }
     });
-    await breathe();
+    await breathe(tick);
   }
   return shifts.some((_, si) => {
     for (let i = 0; i < nwin; i++) if (bad[si][i] > 0.06 * ink[si][i] + 3) return false;
@@ -358,11 +358,10 @@ export async function runMatches(r, glyphs) {
 }
 
 // Let the page breathe during long work (no task over ~25 ms of it), and
-// tell the running save it is moving (progress.tick: exporter.js).
-export const progress = { tick: null };
+// tell the save the work is for that it is moving (`tick`: its onProgress, exporter.js).
 let lastBreath = 0;
-async function breathe() {
-  progress.tick?.();
+async function breathe(tick) {
+  tick?.();
   if (performance.now() - lastBreath < 25) return;
   await new Promise((r) => setTimeout(r, 0));
   lastBreath = performance.now();
@@ -372,7 +371,7 @@ async function breathe() {
 // saves (the same header on every page is shaped and checked once).
 const runCache = new Map();
 const RUN_CACHE = 4000;
-async function shapedRun(r) {
+async function shapedRun(r, tick = null) {
   const st = r.style;
   const key = JSON.stringify([st.family, st.weight || 400, !!st.italic, st.size, st.spacing || 0, st.wordSpacing || 0, r.text]);
   let v = runCache.get(key);
@@ -381,9 +380,9 @@ async function shapedRun(r) {
     runCache.set(key, v);
     return v;
   }
-  await breathe();
+  await breathe(tick);
   const glyphs = await shapeRun(r);
-  v = glyphs && glyphs.every((g) => embeddable(g.f) && !(INK.test(g.text) && !g.f.font.glyphs.get(g.gid)?.path?.commands?.length)) && (await runMatches(r, glyphs)) ? glyphs : null;
+  v = glyphs && glyphs.every((g) => embeddable(g.f) && !(INK.test(g.text) && !g.f.font.glyphs.get(g.gid)?.path?.commands?.length)) && (await runMatches(r, glyphs, tick)) ? glyphs : null;
   runCache.set(key, v);
   if (runCache.size > RUN_CACHE) runCache.delete(runCache.keys().next().value);
   return v;
@@ -487,7 +486,7 @@ async function mayLieOverImage(page, r) {
 }
 let usedMakeup = false;
 
-export function textWriter(out) {
+export function textWriter(out, tick = null) {
   const entries = new Map(); // face key -> [{ face, ref, codes: Map, list: [{ gid, text }], widths }]
   const pageNames = new WeakMap(); // page node -> Map(entry | 'gs'+a -> resource name)
   const resName = (pg, key, make) => {
@@ -532,7 +531,7 @@ export function textWriter(out) {
       const runs = [];
       for (const r of ln.runs) {
         if (!r.text || (!r.text.trim() && !r.style.underline)) continue;
-        const glyphs = await shapedRun(r);
+        const glyphs = await shapedRun(r, tick);
         if (!glyphs) return null;
         runs.push({ r, glyphs });
       }

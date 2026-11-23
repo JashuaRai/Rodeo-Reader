@@ -46,7 +46,7 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 - Horizontally scaled PDF text (`Tz`) is edited at normal width.
 - JPEG images are decoded with pdf.js's own decoder (as in Firefox), on screen and for every edit. On colour JPEGs with 4:2:0 chroma (most colour scans) it blends colour edges slightly differently from libjpeg, Preview and Acrobat (up to about 100/255 in single pixels right at a colour edge): pieces moved off such an edge and Export Flattened PDF carry those pixels. Untouched images are saved as they were.
 - Saving an Office document produces a PDF, not a .docx.
-- Find has no Replace yet (it is parked on the branch `parked/search-replace`, to come back through the text editor's own commit path). Matches in PDF text whose glyphs can't be placed exactly are highlighted as their whole text item.
+- Find has no Replace yet (it is parked on the branch `parked/search-replace`, to come back through the text editor's own commit path). Matches in PDF text whose glyphs can't be placed exactly are highlighted on their share of the text item (right-to-left and vertical text: the whole item). A word broken at a line end by a soft hyphen or a hyphen is found whole and with its hyphen (`inspection`, `follow-up` and `followup`).
 - Recognize Text with "Redo pages that already have text" replaces a page's old invisible layer only where every text-show on the page is invisible, in the page's own content or in a form drawn once on that page and used nowhere else, with every inline image read to its end. Other pages keep their old layer and get new words only where it has none; the end-of-run message says how many pages and why.
 - A recognized word is judged as one unit: erasing a speck inside one of its letters leaves the word in the text. When a lasso move drags part of a scan, the recognized words it carried are dropped at the old place and not added at the new one.
 - Header & Footer writes no marker into the saved file: after Save and reopen the stamps are ordinary page text, so the dialog can't find them again to Update or Remove.
@@ -57,13 +57,12 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 ### Open review findings, by feature
 
 Recognize Text
-- A scanned word printed in the gap between real (vector) letters can be left out of the text layer, mostly on pages that repeat the same image several times. A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
-- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments, or drop a separate word beside them. Export Flattened drops the accents from words carried over from an old layer.
+- A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
+- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments. Export Flattened drops the accents from words carried over from an old layer.
 - On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
-- Closing a tab at the instant recognition starts can leave one file reader open until the app quits.
-- On a page that keeps its old text layer after Redo, words of that layer can be joined or split, so a word can appear twice or in pieces; and until the file is saved and reopened, Find can miss a phrase that spans an old word and a newly recognized one.
+- A stale word in an old layer that Redo could not replace can keep a phrase printed in its place from being found.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers

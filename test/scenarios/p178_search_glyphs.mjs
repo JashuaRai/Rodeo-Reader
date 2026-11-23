@@ -1,7 +1,8 @@
 // Highlights sit on the glyphs where the content stream draws them: TJ
 // numbers inside one pdf.js item (balanced, so the item's width says
 // nothing), Tz with Tw, Tc. Matches are exact there; text whose glyphs can't
-// be placed (vertical, right-to-left, no positions) highlights its whole item.
+// be placed (no positions) highlights its share of the item; vertical and right-to-left
+// text, its whole item.
 import { readFileSync } from 'node:fs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const BOX = JSON.parse(readFileSync(new URL('../fixtures/search_text.json', import.meta.url)));
@@ -28,7 +29,7 @@ export default async ({ launch }) => {
   }
   assert(!bad.length, 'misplaced highlights: ' + bad.join(', '));
 
-  // no placed glyphs (vertical, right-to-left, or none known): the whole item, not exact
+  // no placed glyphs (vertical, right-to-left, or none known): not exact
   const u = await t.eval(async () => {
     const I = await import('./js/features/search-index.js');
     const raw = (flags) => ({ n: 1, str: ['abcdef'], fonts: ['f'], font: new Uint16Array(1), flags: new Uint8Array([flags]), geo: new Float32Array([10, 0, 0, -10, 100, 200, 60, 0.8, 0.2]) });
@@ -47,7 +48,10 @@ export default async ({ launch }) => {
   });
   console.log('units', JSON.stringify(u));
   assert(u.placed.exact && u.placed.x[0] === 120 && u.placed.x[1] === 140, 'placed glyphs');
-  for (const k of ['unplaced', 'rtl']) assert(!u[k].exact && u[k].x[0] === 100 && u[k].x[1] === 160, k + ': not the whole item');
+  // (part of an item whose glyphs can't be placed: its share of the item, never the whole,
+  // post/kept-layer review r6; right-to-left text: the whole item)
+  assert(!u.unplaced.exact && u.unplaced.x[0] === 120 && u.unplaced.x[1] === 140, 'unplaced: not its share of the item');
+  assert(!u.rtl.exact && u.rtl.x[0] === 100 && u.rtl.x[1] === 160, 'rtl: not the whole item');
   assert(!u.vertical.exact, 'vertical');
 
   const errs = t.errors();
