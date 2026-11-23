@@ -66,7 +66,12 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
       const cx = xs.reduce((a, v) => a + v) / 4, cy = ys.reduce((a, v) => a + v) / 4, w = Math.max(...xs) - Math.min(...xs), hh = Math.max(...ys) - Math.min(...ys);
       // (its centre inside the word, and no wider or taller than it, but for a small margin)
       const fits = (b) => { const m = Math.max(2, 0.3 * (b[3] - b[1])); return cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1 && w <= b[2] - b[0] + m && hh <= b[3] - b[1] + m; };
-      if (!on.some(fits)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], size: [Math.round(w), Math.round(hh)], boxes: on.map((b) => b.map(Math.round)) });
+      // (a phrase's quad may run over neighbouring words of its line: their span)
+      const span = () => {
+        const L = on.filter((b) => cy >= b[1] - 1 && cy <= b[3] + 1 && b[2] > Math.min(...xs) - 2 && b[0] < Math.max(...xs) + 2).sort((u, v) => u[0] - v[0]);
+        return L.length > 1 && fits([L[0][0], Math.min(...L.map((b) => b[1])), Math.max(...L.map((b) => b[2])), Math.max(...L.map((b) => b[3]))]);
+      };
+      if (!on.some(fits) && !(on === parts && span())) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], size: [Math.round(w), Math.round(hh)], boxes: on.map((b) => b.map(Math.round)) });
     }
   }
   return out;
