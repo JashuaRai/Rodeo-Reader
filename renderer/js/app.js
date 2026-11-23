@@ -2270,6 +2270,13 @@ function pagePoint(e) {
 // for the page's raster analysis (the wand) runs only if it is still current.
 let gestureGen = 0;
 const newGesture = () => gestureGen++;
+// where a pointer event is, and what the view shows there: the place a drag last heard of
+const eventAt = (e) => `${e.clientX},${e.clientY},${viewport.scrollLeft},${viewport.scrollTop},${app.zoom}`;
+// a move's points, the release's too (a pointerup's own list of coalesced events is empty)
+const eventPoints = (e) => {
+  const l = e.getCoalescedEvents?.();
+  return l?.length ? l : [e];
+};
 window.addEventListener('pointerdown', newGesture, true);
 // A pure drag's release (or a text click) that needs the work scale: wait for the
 // analysis, then go on only if it is still the same tab and document and the
@@ -2305,6 +2312,7 @@ async function onPointerDown(e, live = false) {
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
   gesturePointer = e.pointerId;
+  gestureAt = eventAt(e);
   closeMenu();
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
@@ -2388,6 +2396,7 @@ function onPointerMove(e) {
     }
     // captured: a release outside the window still ends the drag here
     if (!viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
+    app.drag.at = eventAt(e);
     app.drag.move?.(e, hit);
   }
 }
@@ -2405,6 +2414,9 @@ async function onPointerUp(e) {
   // tab (hovered a tab, or released over one)
   if (overTab) d.carriedTo = overTab;
   if (st && !overTab && activeTab !== st.tab && d.carriedTo !== activeTab) return cancelDrag(true);
+  // The release is the drag's last point: a quick flick's can lie past its last move, or come with
+  // no move at all, and the page can have scrolled under a still pointer since.
+  if (!overTab && d.at !== eventAt(e)) d.move?.(e, app.doc && pagePoint(e));
   app.drag = null;
   removeCarryGhost();
   if (overTab && overTab !== activeTab) await activate(overTab);
@@ -2830,8 +2842,7 @@ function selectToolDown(e, hit) {
       ctx.restore();
     },
     move: (ev) => {
-      const evs = ev.getCoalescedEvents?.() || [ev];
-      for (const ce of evs) {
+      for (const ce of eventPoints(ev)) {
         const p = v.toUnits(ce.clientX, ce.clientY);
         if (marquee) pts[1] = [p.x, p.y];
         else {
@@ -3110,7 +3121,7 @@ function healDown(e, hit) {
       ctx.restore();
     },
     move: (ev) => {
-      for (const ce of ev.getCoalescedEvents?.() || [ev]) {
+      for (const ce of eventPoints(ev)) {
         const p = v.toUnits(ce.clientX, ce.clientY);
         pts.push([p.x, p.y]);
       }
@@ -4802,7 +4813,7 @@ app.commands = commands;
 // docs/ARCHITECTURE.md "Drags and dialogs". Pure drags (drawing, brush, pan) only paint until
 // release. Provisional ones (move, copy, handles, lift, carry) change the document while the
 // button is down: a transaction that begins on an idle edit queue, with a snapshot to restore.
-let dragNow = null, dragFrom = null, gesturePointer = null, gesturePage = null, waitingDrag = null;
+let dragNow = null, dragFrom = null, gesturePointer = null, gestureAt = '', gesturePage = null, waitingDrag = null;
 app._held = () => ({ from: !!dragFrom, drag: !!dragNow, waiting: !!waitingDrag, waiters: waiters.size }); // test hook
 // The provisional drag a pointer-down at `hit` would start, as a key naming what is under it,
 // else null. ponytail: mirrors moveToolDown / selectToolDown / startHandleDrag; keep in step
@@ -4874,6 +4885,7 @@ Object.defineProperty(app, 'drag', {
   set(d) {
     if (d) {
       d.pointerId ??= gesturePointer;
+      d.at ??= gestureAt; // where it last heard of the pointer (onPointerUp: the release past it)
       d.ownerTab ??= activeTab; // pure drags: checked at release (onPointerUp)
       d.ownerPage ??= gesturePage;
       if (!d.start && dragFrom) d.start = dragFrom; // provisional: the snapshot from pointer-down
