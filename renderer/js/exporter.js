@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds, typedCharId } from './render.js';
@@ -102,8 +102,8 @@ async function sourceQuality(page) {
   if (page.source.type === 'image') q = jpegQuality(page.source.bytes);
   else if (page.source.type === 'pdf' && page.scanScale) {
     try {
-      const bytes = await sourceBytes(page.source);
-      if (!pdfLoads.has(bytes)) pdfLoads.set(bytes, loadShared(bytes));
+      const bytes = page.source.bytes;
+      if (!pdfLoads.has(bytes)) pdfLoads.set(bytes, PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }));
       const node = (await pdfLoads.get(bytes)).getPage(page.index).node;
       const xo = node.Resources()?.lookup(N('XObject'));
       let best = null;
@@ -2364,15 +2364,14 @@ function shareStreams(on) {
 async function sourceFor(st, doc, key) {
   if (!st.srcs.has(key)) {
     const s = doc.sources.find((x) => x.key === key);
-    const bytes = await sourceBytes(s);
-    let pdf = await loadShared(bytes).catch(() => null);
+    let pdf = await loadShared(s.bytes).catch(() => null);
     // a protected source the user unlocked: built from decrypt.js's unlocked copy, like any
     // other source (its vector content, text, links and fields kept); the file is saved
     // without its password. Failing that, its pages are flattened as before. (Only for an
     // encrypted source: nothing else changes.)
     if (pdf?.isEncrypted) {
       const name = s.path?.split('/').pop() || 'the protected file';
-      const open = await decryptPdf(bytes, s.pdf?._lsPassword ?? '').then((b) => loadShared(b)).catch(() => null);
+      const open = await decryptPdf(s.bytes, s.pdf?._lsPassword ?? '').then((b) => loadShared(b)).catch(() => null);
       pdf = open && !open.isEncrypted ? open : null;
       st.warnings.push(pdf ? `Saved without the file's password (${name}).` : `${name} is password protected and couldn't be unlocked for saving: its pages were saved as pictures.`);
     }

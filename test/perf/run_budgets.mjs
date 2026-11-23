@@ -1,7 +1,6 @@
 // Runs every W1-A budget against one file and returns { numbers, misses }.
 // A miss is re-measured once before it counts (the machine is shared).
 import { statSync, writeFileSync } from 'node:fs';
-import { scrollThrough, memoryNow } from './usage.mjs';
 import { BUDGET as B, fileHoldMB, memory, gcMemory, openTimed, scrollPass, thumbPass, editCosts, pointerCost, tabSwitch, zoomCost, median } from './bigdoc.mjs';
 
 // the slowest landing (vector / scan page) and the longest task over a set of scroll passes
@@ -70,10 +69,6 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
   num.scroll = { firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
   if (Math.max(p1.mem.tab, p2.mem.tab) > B.scrollTabMB) miss('tab MB after scrolling', Math.max(p1.mem.tab, p2.mem.tab), B.scrollTabMB);
   const p3 = await pass(), p4 = await pass();
-  // (numbers only: a screen every 16 ms top to bottom, the longest main-thread stall; the footprint 12 s after)
-  num.stall16Ms = await scrollThrough(t, 16);
-  await t.win.waitForTimeout(12000);
-  num.rest = await memoryNow(t);
   // landings and long tasks: the worst over all four passes
   const all = scrollWorst([p1, p2, p3, p4]);
   Object.assign(num.scroll, all, { perPass: [p1, p2, p3, p4].map(evalPass) });

@@ -214,9 +214,9 @@ async function run(ctx, j, pages, redo) {
   for (const page of pages) {
     while (inflight.size >= procs + 2) await Promise.race(inflight);
     if (j.cancelled) break;
-    // (each step holds the page itself while it reads it: a page waiting for Vision, ten of them
-    // at a time, keeps its gray pixels, not its decoded 33 MB picture)
-    const p = onePage(ctx, j, page, redo)
+    // (held while it is read, so its renders and operator list are decoded
+    // once; released after, so a page range is freed page by page)
+    const p = withPage(page.pdfPage, () => onePage(ctx, j, page, redo))
       .catch((e) => !j.cancelled && j.failed.push({ page: j.doc.pages.indexOf(page) + 1, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
       .finally(() => {
         j.done++;
@@ -302,7 +302,7 @@ async function replaceable(page) {
   if (page.source.type !== 'pdf') return { ok: false, why: 'unsure' };
   let ol;
   try {
-    ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList({ intent: 'any', isEditing: true })); // (no picture decoded for it: scripts/vendor.mjs)
+    ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList()); // (during a read it is held: cached)
   } catch {
     return { ok: false, why: 'unsure' };
   }

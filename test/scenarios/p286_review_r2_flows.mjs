@@ -50,7 +50,7 @@ async function flow(launch, F, want) {
     await t.save(out);
     const got = await reopen(launch, out);
     assert(got.Widget === want.Widget && got.Link === want.Link && got.rot === want.rot, 'flow 1: the open protected tab combined with its fields, links and rotation: ' + JSON.stringify({ got, want }));
-    const kept = await C(async () => { const b = await (await import('./js/pdfengine.js')).sourceBytes(window.__ls.tabs[1].doc.sources[0]); return new TextDecoder('latin1').decode(b).includes('/Encrypt'); });
+    const kept = await C(() => { const b = window.__ls.tabs[1].doc.sources[0].bytes; return new TextDecoder('latin1').decode(b).includes('/Encrypt'); });
     assert(kept, 'flow 1: the protected tab keeps its own encrypted bytes');
   }
   if (F === '2') {
