@@ -51,6 +51,9 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tb.primary.unsaved:active { background: var(--accent-press); }
 .tb.primary.unsaved:focus-visible, .btn.primary:focus-visible { box-shadow: 0 0 0 2px var(--chrome), 0 0 0 4px var(--focus); }
 
+/* a narrow window: the glyphs without their words */
+@media (max-width: 1180px) { #tb-doc .tb.text { padding: 0 7px; } #tb-doc .tb span { display: none; } }
+
 /* tabs */
 #tabs { display: flex; align-items: center; gap: var(--s1); min-width: 0; margin: 0 -2px 0 2px; padding: 2px; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; -webkit-app-region: no-drag; } /* (2 px: a focus ring's room) */
 #tabs::-webkit-scrollbar { display: none; }
@@ -367,7 +370,7 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 .modal-actions .spacer { flex: 1; }
 .modal-actions .grow { flex: 1; }
 [data-pane] > .modal-actions { margin-top: var(--s4); }
-.swatches { display: flex; gap: var(--gap-icon); }
+.swatches { padding-left: var(--s2); display: flex; gap: var(--gap-icon); }
 .swatch { width: 22px; height: 22px; border-radius: 50%; box-shadow: var(--sh-swatch); }
 .swatch.on { box-shadow: 0 0 0 2px var(--pop), 0 0 0 4px var(--accent-ink); }
 /* a provisional drag waiting for the edit queue: wait wins over page and handle cursors */

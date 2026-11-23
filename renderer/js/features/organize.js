@@ -484,18 +484,19 @@ function hoverCell(e) {
   // The thumbnail itself is for selecting and dragging, at every size: the controls go in the
   // strip under it (its number's row), never over the picture; where the cell is too narrow for
   // the four, none show (the strip's buttons, the menus and the keys do the same).
-  const i = doc.pages.indexOf(p), small = geo.cellW - 8 < HOVER_W, W = small ? HOVER_S : HOVER_W;
-  if (geo.cellW - 8 < W) return hideHover();
+  const i = doc.pages.indexOf(p), room = geo.cellW - 8, small = room < HOVER_W, size = small ? Math.min(28, Math.floor(room / 4)) : 32, W = small ? 4 * size : HOVER_W;
+  if (size < 18) return hideHover();
   hover._page = p;
   hover._armed = null;
   hover.hidden = false;
   hover.classList.toggle('small', small); // (a narrow cell: smaller, no number)
+  hover.style.setProperty('--b', size + 'px');
   hover.querySelector('.n').textContent = String(i + 1);
   cells.get(p)?.el.classList.add('hovered'); // (its number is in the controls' row meanwhile)
   hover.style.left = colLeft(i % geo.cols) + Math.round((geo.cellW - W) / 2) + 'px';
-  hover.style.top = rowTop(i) + GAP + geo.boxH + (LABEL - (small ? 24 : 32)) / 2 + 'px';
+  hover.style.top = rowTop(i) + GAP + geo.boxH + (LABEL - size) / 2 + 'px';
 }
-const HOVER_W = 32 + 4 * 32, HOVER_S = 4 * 24; // the number and four 32 px buttons; four 24 px ones
+const HOVER_W = 32 + 4 * 32; // the number and four 32 px buttons
 function hideHover() {
   if (!hover) return;
   if (hover._page) cells.get(hover._page)?.el.classList.remove('hovered');
@@ -642,7 +643,7 @@ function build() {
     const b = document.createElement('button');
     b.className = 'tb' + (word ? ' text' : '');
     b.innerHTML = icon ? ICONS[icon] : '';
-    if (word) b.append(label);
+    if (word) b.append(Object.assign(document.createElement('span'), { textContent: label }));
     b.setAttribute('aria-label', label);
     b.title = title || label;
     b.onclick = () => ctx.guard(fn)();
