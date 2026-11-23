@@ -50,12 +50,10 @@
       <div id="pages"></div>
       <div id="empty">
         <div class="empty-card">
-          <div class="empty-icon" data-icon="lasso"></div>
           <h1>Lasso Pro</h1>
-          <p>Open or drop a PDF, image, Word, PowerPoint, or text file.</p>
           <button class="big" data-cmd="open">Open a file…</button>
-          <p class="sub">Lasso anything and drag it. Click any text to retype it in the same font. Stamp your signature anywhere.</p>
-          <button class="link" data-cmd="tutorial">Show the tutorial</button>
+          <div id="recent" hidden><h2>Recent</h2><div id="recent-list"></div></div>
+          <p>Or drop a PDF, image, Word, PowerPoint, or text file anywhere in this window. <button class="link" data-cmd="tutorial">Show the tutorial</button></p>
         </div>
       </div>
     </section>
@@ -69,7 +67,7 @@
     <span id="status-pos"></span>
   </footer>
 
-  <div id="busy" hidden><div class="spinner"></div><span id="busy-text">Working…</span></div>
+  <div id="busy" hidden><div class="spinner"></div><span id="busy-text">Working…</span><span id="busy-bar" class="bar" hidden><i></i></span></div>
   <div id="toast" hidden></div>
   <div id="modal-root"></div>
 
