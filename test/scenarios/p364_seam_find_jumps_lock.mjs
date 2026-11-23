@@ -4,8 +4,8 @@
 // and off. Find Next through every hit of `the`, then Previous back:
 // - the selection is the next (previous) hit in list order, and it is the one revealed: its
 //   highlight's centre inside the page view (j-nav: Find's reveal keeps its sideways reveal);
-// - the current page is the hit's page and the three page boxes (title bar, status bar,
-//   navigator) all show it;
+// - the current page is the hit's page and the page box (the rail's; the title bar's and status bar's are gone,
+//   ui redesign) shows it;
 // - a small wheel afterwards scrolls only down, locked; the selection stays;
 // - a jump elsewhere (the navigator's page box, Enter) keeps the selection, and Find Next then
 //   goes on from it.
@@ -30,7 +30,7 @@ export default async ({ launch }) => {
     const inView = !!ctr && ctr.x >= r.left && ctr.x < r.left + vp.clientWidth && ctr.y >= r.top && ctr.y < r.top + vp.clientHeight;
     return {
       cur: c, total: s.total, current: a.doc.pages.indexOf(a.current), inView, ctr, l: vp.scrollLeft, t: vp.scrollTop,
-      boxes: ['tb-page-box', 'page-box', 'nav-page-box'].map((id) => document.getElementById(id)?.value ?? null),
+      boxes: ['nav-page-box'].map((id) => document.getElementById(id)?.value ?? null),
     };
   });
   for (const lock of [true, false]) {

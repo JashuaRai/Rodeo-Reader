@@ -145,9 +145,9 @@ export default async ({ launch }) => {
   for (const c of ['search.next', 'search.next', 'search.prev']) {
     await t4.eval((c) => window.__ls.run(c), c);
     await t4.idle(400);
-    seen.push(await t4.eval(() => [document.getElementById('tb-page-box').value, document.getElementById('nav-page-box').value].join('/')));
+    seen.push(await t4.eval(() => document.getElementById('nav-page-box').value));
   }
-  check(seen.join() === '2/2,3/3,2/2', 'older: Find Next, Next, Previous with the matches in view: the page box follows the match: ' + seen);
+  check(seen.join() === '2,3,2', 'older: Find Next, Next, Previous with the matches in view: the page box follows the match: ' + seen);
   await t4.close();
   // ---------- the items added while review r4 ran ----------
   // A. a fresh narrow cover: the lock leaves a horizontal scrollbar drag alone

@@ -44,12 +44,12 @@ export default async ({ launch }) => {
   const t = await launch(file, { userData });
   await t.idle();
   await t.eval(() => { window.__pc = []; window.__ls.features.on('page-current', (p) => window.__pc.push(p)); });
-  // the head: grip, Organize pages, hide; the title-bar toggle; the visible edge grip
+  // the head: its title (the grip), Organize pages, hide; the title-bar toggle; the edge, a line along all of it
   const head = await t.eval(() => {
     const h = document.getElementById('side-head');
-    return { first: h?.parentElement.firstElementChild === h, org: h.querySelector('.side-org').textContent.trim(), grip: !!h.querySelector('.side-move'), hide: !!h.querySelector('.side-hide'), toggle: !!document.getElementById('side-toggle-btn'), edge: getComputedStyle(document.getElementById('side-grip'), '::after').height, cursor: getComputedStyle(document.getElementById('side-grip')).cursor };
+    return { first: h?.parentElement.firstElementChild === h, org: h.querySelector('.side-org').getAttribute('aria-label'), grip: !!h.querySelector('.side-move'), hide: !!h.querySelector('.side-hide'), toggle: !!document.getElementById('side-toggle-btn'), edge: parseFloat(getComputedStyle(document.getElementById('side-grip'), '::after').height) === document.getElementById('side-grip').offsetHeight, cursor: getComputedStyle(document.getElementById('side-grip')).cursor };
   });
-  assert(head.first && head.org === 'Organize pages' && head.grip && head.hide && head.toggle && head.edge === '36px' && head.cursor === 'col-resize', 'the head and the edge grip: ' + JSON.stringify(head));
+  assert(head.first && head.org === 'Organize pages' && head.grip && head.hide && head.toggle && head.edge && head.cursor === 'col-resize', 'the head and the edge grip: ' + JSON.stringify(head));
   let ms = await menuState(t);
   assert(JSON.stringify(ms) === JSON.stringify([['Show Page Sidebar', true, 'CmdOrCtrl+Alt+S'], ['Left', true, ''], ['Right', false, '']]), 'View ▸ Page Sidebar: ' + JSON.stringify(ms));
   await t.eval(() => window.__ls.goToPage(120));
@@ -96,8 +96,8 @@ export default async ({ launch }) => {
   await t.eval(() => (window.__pc.length = 0));
   await menuClick(t, 'Right');
   await t.idle(300);
-  let lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(), pn = document.getElementById('panel').getBoundingClientRect(), gr = document.getElementById('side-grip').getBoundingClientRect(); return { s: [s.left, s.right], v: [v.left, v.right], panel: pn.left, grip: gr.left }; });
-  assert(lay.s[0] >= lay.v[1] - 1 && lay.s[1] <= lay.panel + 1 && Math.abs(lay.grip + 6 - lay.s[0]) <= 0.5 && lay.grip >= lay.v[1] - 0.5, 'docked right: document (and the rail), the grip in its own 6 px, the sidebar, the panel: ' + JSON.stringify(lay));
+  let lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(), pn = document.getElementById('page-rail').getBoundingClientRect(), gr = document.getElementById('side-grip').getBoundingClientRect(); return { s: [s.left, s.right], v: [v.left, v.right], rail: pn.left, grip: gr.left }; });
+  assert(lay.s[0] >= lay.v[1] - 1 && lay.s[1] <= lay.rail + 1 && Math.abs(lay.grip + 6 - lay.s[0]) <= 0.5 && lay.grip >= lay.v[1] - 0.5, 'docked right: document, the grip in its own 6 px, the sidebar, the rail: ' + JSON.stringify(lay));
   same(p1, (p1 = await place(t)), 'moved right');
   ms = await menuState(t);
   assert(ms[1][1] === false && ms[2][1] === true, 'the menu marks Right: ' + JSON.stringify(ms));
@@ -129,7 +129,7 @@ export default async ({ launch }) => {
   await t.idle(300);
   lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(); return { s: s.right, v: v.left, side: window.__lsSidebar.side() }; });
   assert(lay.side === 'left' && lay.s <= lay.v + 1, 'the head dragged to the left half: docked left: ' + JSON.stringify(lay));
-  assert(!hints.right && !hints.title && hints.left && JSON.stringify(hints.left) === JSON.stringify({ l: 48, t: 0, h: 0 }) && hints.leftAgain, 'the dock hint: on the left side beside the tools, full height, only over the main area\'s left half: ' + JSON.stringify(hints));
+  assert(!hints.right && !hints.title && hints.left && JSON.stringify(hints.left) === JSON.stringify({ l: 56, t: 0, h: 0 }) && hints.leftAgain, 'the dock hint: on the left side beside the tools, full height, only over the main area\'s left half: ' + JSON.stringify(hints));
   assert(!(await t.eval(() => document.querySelector('.side-dock-hint'))), 'the dock hint is gone after the release');
   same(p1, (p1 = await place(t)), 'dragged back left');
 

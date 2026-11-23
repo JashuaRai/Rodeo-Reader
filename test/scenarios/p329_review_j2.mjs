@@ -165,7 +165,6 @@ export default async ({ launch }) => {
     // every way of jumping, from far left and far right: the page shows at least a third (all if
     // narrower), and the view only moves when it had to, by the least amount
     const ways = {
-      tb: (n) => t.eval((n) => { const e = document.getElementById('tb-page-box'); e.focus(); e.select(); return n; }, n).then(async () => { await t.win.keyboard.type(String(n)); await t.win.keyboard.press('Enter'); }),
       rail: (n) => t.eval(() => { const e = document.getElementById('nav-page-box'); e.focus(); e.select(); }).then(async () => { await t.win.keyboard.type(String(n)); await t.win.keyboard.press('Enter'); }),
       sidebar: (n) => t.eval((n) => window.__ls.thumbEl(n - 1).dispatchEvent(new MouseEvent('click', { bubbles: true })), n),
       keys: async (n) => { await t.eval(() => document.getElementById('viewport').focus()); await t.win.keyboard.press('PageDown'); },

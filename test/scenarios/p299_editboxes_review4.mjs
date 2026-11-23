@@ -403,9 +403,9 @@ export default async ({ launch }) => {
       await check('arrow keys');
       await w.win.keyboard.press('PageDown'); await check('Page Down');
       await w.win.keyboard.press('PageUp'); await check('Page Up');
-      await w.eval(() => { const e = document.getElementById('tb-page-box'); e.focus(); e.select(); });
+      await w.eval(() => { const e = document.getElementById('nav-page-box'); e.focus(); e.select(); });
       await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); await check('page field jump');
-      await w.eval(() => { const e = document.getElementById('tb-page-box'); e.focus(); e.select(); });
+      await w.eval(() => { const e = document.getElementById('nav-page-box'); e.focus(); e.select(); });
       await w.win.keyboard.type('1'); await w.win.keyboard.press('Enter'); await check('page field jump back');
       await w.eval(() => window.__ls.run('search.find'));
       await w.win.keyboard.type('oxygen'); await w.win.keyboard.press('Enter'); await check('Find jump');
@@ -882,8 +882,7 @@ export default async ({ launch }) => {
     const settle = async () => { await w.eval(() => (window.__ls.textDelay = 0)); await w.win.waitForTimeout(1800); await w.idle(300); };
     const ways = {
       'toolbar field, Option+Cmd+G': async () => { await w.eval(() => window.__ls.run('page.goto')); },
-      'toolbar field, a click': async () => { const c = await fieldClick('tb-page-box'); await w.win.mouse.click(c.x, c.y); },
-      'status field, a click': async () => { const c = await fieldClick('page-box'); await w.win.mouse.click(c.x, c.y); },
+      'toolbar field, a click': async () => { const c = await fieldClick('nav-page-box'); await w.win.mouse.click(c.x, c.y); },
     };
     for (const [how, focus] of Object.entries(ways)) {
       const before = await page0();
@@ -932,7 +931,7 @@ export default async ({ launch }) => {
       await w.win.keyboard.press('Enter');
       await settle();
       const st = await w.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, ed: !!window.__ls.editor.active, typed: window.__ls.doc.pages[0].objects.some((o) => o.kind === 'text' && JSON.stringify(o.lines).includes('XY')), two: window.__ls.doc.pages[0].objects.some((o) => o.kind === 'text' && /XY2|2XY/.test(o.lines.map((l) => l.runs.map((r) => r.text).join('')).join(' '))) }));
-      if (focus !== 'tb-page-box' || st.cur !== 2 || st.ed || !st.typed || st.two) problems.push(`a click with keys: ${JSON.stringify({ focus, ...st })}`);
+      if (focus !== 'nav-page-box' || st.cur !== 2 || st.ed || !st.typed || st.two) problems.push(`a click with keys: ${JSON.stringify({ focus, ...st })}`);
     }
     assert(!problems.length, 'keys typed into a control while a Text click waits: ' + problems.join('; '));
     const e20 = w.errors();
@@ -1006,9 +1005,8 @@ export default async ({ launch }) => {
     const gutterAt = () => w.eval((y) => { const a = window.__ls, r = a.views.get(a.doc.pages[0]).el.getBoundingClientRect(), c = a.toClient(0, 0, y); return { x: r.left - 20, y: c.y }; }, L.y + L.h / 2);
     // each control: what to do once the click waits, and how to tell it did its job
     const controls = {
-      'toolbar field': { act: async () => { await clickSel('#tb-page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); return f === 'tb-page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 12 || `page ${a.cur}, not 12` },
-      'status field': { act: async () => { await clickSel('#page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('3'); await w.win.keyboard.press('Enter'); return f === 'page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 13 || `page ${a.cur}, not 13` },
-      'Next page button': { act: async () => { await clickSel('#tb-pages .pg-step[data-step="1"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.cur > b.cur || `page ${a.cur} after ${b.cur}` },
+      'toolbar field': { act: async () => { await clickSel('#nav-page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); return f === 'nav-page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 12 || `page ${a.cur}, not 12` },
+      'Next page button': { act: async () => { await clickSel('#page-nav .pg-step[data-step="1"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.cur > b.cur || `page ${a.cur} after ${b.cur}` },
       'Zoom In button': { act: async () => { await clickSel('[data-cmd="zoomIn"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.zoom > b.zoom || 'no zoom' },
       'Undo button': { act: async () => { await clickSel('[data-cmd="undo"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: () => true },
       'tool button': { act: async () => { await clickSel('.tool[data-tool="lasso"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.tool === 'lasso' || 'tool ' + a.tool },
@@ -1093,7 +1091,7 @@ export default async ({ launch }) => {
     await w.tool('text');
     await w.idle(300);
     const p0 = await w.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
-    await w.eval(() => document.querySelector('#tb-pages .pg-step[data-step="1"]').focus());
+    await w.eval(() => document.querySelector('#page-nav .pg-step[data-step="1"]').focus());
     await w.win.keyboard.press('Space');
     await w.idle(300);
     const r = await w.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, pan: window.__ls.spaceDown || document.getElementById('viewport').classList.contains('panning') }));
@@ -1120,7 +1118,7 @@ export default async ({ launch }) => {
     };
     const settle = async () => { await w.eval(() => (window.__ls.textMatchDelay = 0)); await w.win.waitForTimeout(1900); await w.idle(300); };
     const undoEdit = async () => { await w.eval(() => { document.activeElement?.blur?.(); document.getElementById('viewport').focus(); window.__ls.run('undo'); }); await w.idle(300); };
-    for (const id of ['tb-page-box', 'page-box']) {
+    for (const id of ['nav-page-box']) {
       const fc = await w.eval((id) => { const r = document.getElementById(id).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, id);
       // a draft equal to the current page
       await pending();
@@ -1148,7 +1146,7 @@ export default async ({ launch }) => {
     }
     // Next twice while the edit waits: two pages
     await pending();
-    const nx = await w.eval(() => { const r = document.querySelector('#tb-pages .pg-step[data-step="1"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    const nx = await w.eval(() => { const r = document.querySelector('#page-nav .pg-step[data-step="1"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await w.win.mouse.click(nx.x, nx.y);
     await w.win.mouse.click(nx.x, nx.y);
     await settle();

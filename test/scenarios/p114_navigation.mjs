@@ -1,4 +1,4 @@
-// Page navigation and the sidebar: the status-bar page box ("12 / 40", type a number
+// Page navigation and the sidebar: the rail's page box ("12 of 40", type a number
 // + Enter), Home / End / PageUp / PageDown / ⌘↑ / ⌘↓, page.goto through the same
 // code; the sidebar width (drag the edge, remembered across launches, a tab's
 // minWidth); the registry refuses the single-letter tool keys.
@@ -11,23 +11,23 @@ export default async ({ launch }) => {
   const t = await launch(file, { userData: profile });
   await t.idle();
   const cur = () => t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
-  const box = () => t.eval(() => `${document.getElementById('page-box').value} ${document.getElementById('page-count').textContent}`);
-  assert((await box()) === '1 / 40', 'page box at start: ' + (await box()));
+  const box = () => t.eval(() => `${document.getElementById('nav-page-box').value} ${document.getElementById('nav-page-count').textContent}`);
+  assert((await box()) === '1 of 40', 'page box at start: ' + (await box()));
 
   // type a page number + Enter
-  await t.win.click('#page-box');
+  await t.win.click('#nav-page-box');
   await t.win.keyboard.type('25');
   await t.win.keyboard.press('Enter');
   await t.idle(300);
-  assert((await cur()) === 25 && (await box()) === '25 / 40', 'page box jump: ' + (await cur()) + ' ' + (await box()));
+  assert((await cur()) === 25 && (await box()) === '25 of 40', 'page box jump: ' + (await cur()) + ' ' + (await box()));
   assert(await t.eval(() => window.__ls.views.get(window.__ls.current).visible), 'page 25 not shown');
   // a bad number toasts and keeps the page
-  await t.win.click('#page-box');
+  await t.win.click('#nav-page-box');
   await t.win.keyboard.type('99');
   await t.win.keyboard.press('Enter');
   await t.idle(200);
   assert((await cur()) === 25 && /No page 99/.test(await t.eval(() => document.getElementById('toast').textContent)), 'bad page number');
-  assert((await box()) === '25 / 40', 'box after a bad number: ' + (await box()));
+  assert((await box()) === '25 of 40', 'box after a bad number: ' + (await box()));
 
   // keys (focus back on the document)
   await t.eval(() => document.getElementById('viewport').focus());
@@ -46,14 +46,14 @@ export default async ({ launch }) => {
   // page.goto (the Go to Page… command) uses the same code
   await t.eval(() => window.__ls.commands['page.goto'](12));
   await t.idle(200);
-  assert((await cur()) === 12 && (await box()) === '12 / 40', 'page.goto 12');
+  assert((await cur()) === 12 && (await box()) === '12 of 40', 'page.goto 12');
   // scrolling updates the box
   // (a user scroll: the page a jump asked for stays current until the user scrolls)
   const vpc = await t.eval(() => { const r = document.getElementById('viewport').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await t.win.mouse.move(vpc.x, vpc.y);
   for (let i = 0; i < 40; i++) await t.win.mouse.wheel(0, 2000);
   await t.idle(400);
-  assert((await box()) === '40 / 40', 'box after scrolling to the end: ' + (await box()));
+  assert((await box()) === '40 of 40', 'box after scrolling to the end: ' + (await box()));
 
   // sidebar width: drag the edge from 132 to ~250
   const sideW = () => t.eval(() => Math.round(document.getElementById('side-grip').previousElementSibling.getBoundingClientRect().width));

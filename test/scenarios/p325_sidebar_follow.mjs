@@ -36,7 +36,7 @@ export default async ({ launch }) => {
   s = await curThumb(t);
   assert(s.cur > 384 && s.inView && s.marked, 'reading on by wheel: the thumbnail follows: ' + JSON.stringify(s));
   // the navigator and the title-bar box
-  for (const id of ['nav-page-box', 'tb-page-box']) {
+  for (const id of ['nav-page-box']) {
     await t.eval((id) => { const e = document.getElementById(id); e.focus(); e.select(); }, id);
     await t.win.keyboard.type(id === 'nav-page-box' ? '1200' : '20');
     await t.win.keyboard.press('Enter');

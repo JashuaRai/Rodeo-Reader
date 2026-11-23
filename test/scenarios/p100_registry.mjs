@@ -65,7 +65,7 @@ export default async ({ launch, OUT }) => {
   }, [top, label, which]);
   // (w4-h: with a document open it puts the focus in the title-bar page box, selected)
   await clickMenu('View', 'Go to Page…');
-  await t.win.waitForFunction(() => document.activeElement?.id === 'tb-page-box', null, { timeout: 5000 });
+  await t.win.waitForFunction(() => document.activeElement?.id === 'nav-page-box', null, { timeout: 5000 });
   await t.win.keyboard.type('3');
   await t.win.keyboard.press('Enter');
   await t.idle();

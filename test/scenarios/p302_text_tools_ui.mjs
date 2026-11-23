@@ -1,6 +1,6 @@
 // W5-I Part 1: the two tools in the UI. The Add Text button sits right under the Text button
 // with its own icon and tooltip; T picks Edit Text, ⇧T Add Text; the Tools menu has both;
-// the status bar, the panel and the Quick Start say what each does; the tutorial and README
+// the status bar, the panel and the shortcut sheet say what each does; the tutorial and README
 // follow.
 import { readFileSync } from 'node:fs';
 import { assert } from './lib_blocks.mjs';
@@ -14,10 +14,13 @@ export default async ({ launch }) => {
   });
   assert(ui.order.indexOf('addtext') === ui.order.indexOf('text') + 1, 'Add Text is right under Text: ' + ui.order);
   assert(/Add Text/.test(ui.title) && /⇧T/.test(ui.title) && ui.icon > 0, 'its tooltip and icon: ' + JSON.stringify(ui));
-  // Quick Start (the panel with no tool panel)
+  // the shortcut sheet
   await t.tool('move');
-  const qs = await t.eval(() => document.getElementById('panel').textContent);
-  assert(/⇧T\s*Add a new text box/.test(qs), 'Quick Start: ⇧T adds a text box: ' + qs.slice(0, 300));
+  await t.eval(() => void window.__ls.run('help.shortcuts'));
+  await t.win.waitForSelector('.modal .keys');
+  const qs = await t.eval(() => document.querySelector('.modal .keys').textContent);
+  assert(/Add a new text box\s*⇧T/.test(qs), 'the sheet: ⇧T adds a text box: ' + qs.slice(0, 300));
+  await t.key('Escape');
   // keys
   await t.eval(() => document.getElementById('viewport').focus());
   await t.key('Shift+t');

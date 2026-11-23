@@ -1,6 +1,6 @@
 // Organize Pages can be found: a title-bar button with the grid icon and the word "Organize"
-// opens and closes the grid; ⇧⌘O and View ▸ Organize Pages stay. The title bar shows the lock
-// and Fit Width in the zoom group.
+// opens and closes the grid; ⇧⌘O and View ▸ Organize Pages stay. The zoom, Fit Width and the lock
+// are in the rail only, the bars have none of them.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -25,8 +25,8 @@ export default async ({ launch }) => {
     return find(Menu.getApplicationMenu().items);
   });
   assert(/Shift\+O$/.test(acc || ''), 'View ▸ Organize Pages, ⇧⌘O: ' + acc);
-  const zoom = await t.eval(() => [...document.querySelector('#titlebar .tb-group.zoom').children].map((e) => e.dataset.cmd || e.id));
-  assert(zoom.join() === 'zoomOut,zoomFit,zoomIn,zoomFitWidth,view.lockSideways', 'zoom group: −, %, +, Fit Width, lock: ' + zoom);
+  const zoom = await t.eval(() => ['#page-nav', '#titlebar', '#status'].map((q) => [...document.querySelectorAll(`${q} [data-cmd]`)].map((e) => e.dataset.cmd).filter((c) => /^zoom|lock/.test(c)).join()));
+  assert(zoom[0] === 'zoomIn,zoomFit,zoomOut,zoomFitWidth,view.lockSideways' && !zoom[1] && !zoom[2], 'the rail: +, %, −, Fit Width, lock; the bars none: ' + JSON.stringify(zoom));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

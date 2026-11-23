@@ -1,4 +1,4 @@
-// The sideways lock (View ▸ Lock Sideways Scrolling, ⌥⌘L, the padlock): on by default; locked,
+// The sideways lock (View ▸ Lock Sideways Scrolling, ⌥⌘L, the padlock on the rail): on by default; locked,
 // wheel and two-finger deltas move the document only up and down, ←/→ and page jumps keep the
 // sideways position, the Hand tool, Space-drag and the scrollbar still move it, a zoom that
 // leaves the page narrower than the view centres it; unlocked, as before. Fit Width and Fit
@@ -30,10 +30,10 @@ export default async ({ launch }) => {
   await t.idle();
   const lockOn = () => t.eval(() => [window.__ls.lockX, [...document.querySelectorAll('.lock-btn')].map((b) => b.classList.contains('on') && b.getAttribute('aria-pressed') === 'true')]);
   let [lx, btns] = await lockOn();
-  assert(lx === true && btns.length === 2 && btns.every(Boolean), 'locked by default, both padlocks on: ' + JSON.stringify([lx, btns]));
+  assert(lx === true && btns.length === 1 && btns.every(Boolean), 'locked by default, the padlock on: ' + JSON.stringify([lx, btns]));
   let m = await menuItem(t, 'Lock Sideways Scrolling');
   assert(m?.type === 'checkbox' && m.checked === true && /Alt\+L$/.test(m.acc), 'View ▸ Lock Sideways Scrolling, checked, ⌥⌘L: ' + JSON.stringify(m));
-  assert((await t.eval(() => document.querySelector('#titlebar .lock-btn').title)) === 'Lock sideways scrolling (⌥⌘L)', 'tooltip');
+  assert((await t.eval(() => document.querySelector('#page-nav .lock-btn').title)) === 'Lock sideways scrolling (⌥⌘L)', 'tooltip');
   m = await menuItem(t, 'Fit Width');
   assert(/\+2$/.test(m?.acc || ''), 'View ▸ Fit Width, ⌘2: ' + JSON.stringify(m));
 

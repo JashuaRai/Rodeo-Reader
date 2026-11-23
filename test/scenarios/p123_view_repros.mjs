@@ -220,7 +220,7 @@ export default async ({ launch }) => {
   await t8.idle();
   await t8.eval(LOOK);
   const across = (p) => t8.eval((p) => { const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect(), b = window.__ls.pageRect(p - 1); return { l: Math.round(b.left - r.left - vp.clientLeft), r: Math.round(r.left + vp.clientLeft + vp.clientWidth - b.right), w: vp.clientWidth, pw: Math.round(b.width) }; }, p);
-  const jumpBox = async (p) => { await t8.win.locator('#page-box').fill(String(p)); await t8.win.locator('#page-box').press('Enter'); await t8.idle(450); };
+  const jumpBox = async (p) => { await t8.win.locator('#nav-page-box').fill(String(p)); await t8.win.locator('#nav-page-box').press('Enter'); await t8.idle(450); };
   // 125%, scrolled fully right, Go to Page 23: a 500 px page in a ~600 px view is centred
   await t8.eval(() => { const a = window.__ls; a.setSideWidth(520); a.setZoom(1.25); a.goToPage(22); });
   await t8.idle(300);
