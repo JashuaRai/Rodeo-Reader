@@ -101,6 +101,7 @@ const shown = () => !!sel && !!layer?.isConnected && sel.v.visible;
 function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   const { page } = blk;
   committing = true;
+  clear(); // (no outline at the old place while it is applied; the moved block is selected after)
   return ops.mutate(async () => {
     if (!app.doc?.pages.includes(page)) return;
     let o = objOf(blk);
@@ -248,8 +249,12 @@ function press(e, hit) {
     paintSel();
     ops.startWrapDrag(e, hit, side, target, (page, r) => setTimeout(() => {
       const v = app.views.get(page);
-      if (v?.visible && app.isTextTool?.()) select({ page, v, box: objectBounds(r), id: r.id });
+      if (v?.visible && app.isTextTool?.() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
     }, 0));
+    // (a pure drag here, nothing changes until release: its commit goes through the edit queue,
+    // owned by its page, as the Move tool's handle commit does)
+    const d = app.drag, up = d?.up;
+    if (up) d.up = (...a) => ops.mutate(() => up(...a), ops.here(target.page));
     return true;
   }
   startMove(e, hit, blk);
@@ -322,7 +327,7 @@ registerFeature({
     // (any checkpoint and any edit of its page, but this file's own move)
     c.on('history', () => !committing && clear());
     c.on('page-edited', (page) => !committing && sel?.page === page && clear());
-    c.on('drag', (d) => (d ? !own && clear() : (own = false)));
+    c.on('drag', (d) => (d ? !own && clear() : ((own = false), paintSel()))); // (own drag over: its selection back, unless it went)
     c.on('view-hidden', (page) => sel?.page === page && clear());
     c.on('zoom', () => sel && paintSel());
     // tests

@@ -941,7 +941,7 @@ export default async ({ launch }) => {
   }
   if (on(21)) {
     const w = await launch('test/fixtures/clean_mixed.pdf');
-    await w.tool('text');
+    await w.tool('addtext'); // (w5-i: boxes are drawn out with Add Text)
     await showPage(w, 0);
     const page0 = () => w.eval(() => { const p = window.__ls.doc.pages[0]; return JSON.stringify({ o: p.objects.map((o) => [o.id, o.w, o.h]), l: p.layers.length }); });
     const lose = () => w.eval(() => window.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: window.__ls.drag?.pointerId ?? 1, bubbles: true })));
