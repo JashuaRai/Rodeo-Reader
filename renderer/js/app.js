@@ -2862,8 +2862,12 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
       // (a control outside the page holding the keyboard when the editor opens keeps it:
       // the editor commits at once and gives the focus back, w4-h)
-      let ctl = null;
-      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : ((ctl = outsideControl() ? keepControl() : null), fn())), owner);
+      stolenControl = null;
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : fn()), owner);
+      // (the control the editor took the focus from as it opened, captured at that moment,
+      // whatever stage the click was in: stolenControl)
+      const ctl = stolenControl;
+      stolenControl = null;
       if (r === 'wait') continue;
       if (!editor.isOpen || !live() || r === 'none') return r;
       // a newer click is waiting (or the Text tool was left): this one has its
@@ -3314,8 +3318,8 @@ let typeAhead = null;
 // follows) and the selection. For a commit made in the background (sealPendingText).
 function keepControl(el = document.activeElement) {
   const value = 'value' in el ? el.value : null;
-  let s0 = null, s1 = null;
-  try { (s0 = el.selectionStart), (s1 = el.selectionEnd); } catch {}
+  let s0 = null, s1 = null, dir = 'none';
+  try { (s0 = el.selectionStart), (s1 = el.selectionEnd), (dir = el.selectionDirection || 'none'); } catch {}
   return {
     el,
     restore() {
@@ -3325,10 +3329,18 @@ function keepControl(el = document.activeElement) {
         el.value = value;
         el.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      try { if (s0 != null) el.setSelectionRange(s0, s1); } catch {}
+      try { if (s0 != null) el.setSelectionRange(s0, s1, dir); } catch {}
     },
   };
 }
+// The moment the text editor takes the focus from a control outside the page (a sealed
+// click's editor opening in the background), that control's state is kept, before its own
+// blur handlers run (capture phase): the commit puts it back (openNow). A control the user
+// leaves by their own action loses an unfinished draft, as any field does.
+let stolenControl = null;
+document.addEventListener('blur', (e) => {
+  if (outsideControl(e.target) && e.relatedTarget?.closest?.('.text-editor')) stolenControl = keepControl(e.target);
+}, true);
 function outsideControl(el = document.activeElement) {
   if (!el || el === document.body || el === viewport || el === typeAhead?.ta || el.closest('.text-editor, .text-box')) return false;
   return el.matches('input, textarea, select, button, [contenteditable="true"]') || !!el.closest('.modal-bg');
@@ -3348,7 +3360,9 @@ function sealPendingText(dialog = false) {
   wake();
 }
 document.addEventListener('focusin', (e) => outsideControl(e.target) && sealPendingText(!!e.target.closest('.modal-bg')));
-window.addEventListener('pointerdown', (e) => pendingText.size && !viewport.contains(e.target) && sealPendingText(!!e.target.closest?.('.modal-bg')), true);
+// (a press seals unless it lands on a page's own surface, where it is a new Text click:
+// the gutter, the gaps between pages and the scrollbar seal too)
+window.addEventListener('pointerdown', (e) => pendingText.size && !(viewport.contains(e.target) && e.target.closest?.('.page')) && sealPendingText(!!e.target.closest?.('.modal-bg')), true);
 function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
@@ -3563,7 +3577,9 @@ function caretFromPoint(el, x, y) {
       if (!r.width && !r.height) continue;
       const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0, dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
       const d = dy * 1e4 + dx;
-      if (d < bd) (bd = d), (best = { node: n, offset: x > (r.left + r.right) / 2 ? i + 1 : i });
+      // (a right-to-left letter's start is its right side)
+      const rtl = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(n.data[i]);
+      if (d < bd) (bd = d), (best = { node: n, offset: (x > (r.left + r.right) / 2) !== rtl ? i + 1 : i });
     }
   }
   return best;
@@ -4740,6 +4756,7 @@ window.addEventListener('keydown', (e) => {
     return runCommand(e.shiftKey ? 'prevTab' : 'nextTab');
   }
   if (isTyping(e.target)) return;
+  if ((e.key === ' ' || e.key === 'Enter') && e.target.matches?.('button, [role="button"]')) return; // (a focused button gets its own keys: Space presses it)
   // feature shortcuts (plain keys stay typing while text is being edited)
   const fk = featureKey(e);
   if (fk && ((e.metaKey || e.ctrlKey) || !(editor.isOpen || typeAhead))) {

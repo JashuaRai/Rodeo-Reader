@@ -66,6 +66,9 @@
 //     typed for the document are in it once, at the click; nothing typed afterwards is; the
 //     control does its job; the focus stays where the user put it. And the click's keys,
 //     the page scrolled away, then Escape: at the click.
+// Review round 14 (22's font-matching stage and gutter press fail on 2868a63): the same
+//     while the click's font is being matched, and a press in the gutter seals too.
+// 23. Space on a toolbar button that has the focus (Tab) presses it; nothing pans.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -974,9 +977,10 @@ export default async ({ launch }) => {
     });
     const centre = (sel) => w.eval((sel) => { const e = document.querySelector(sel); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel);
     const clickSel = async (sel) => { const c = await centre(sel); await w.win.mouse.click(c.x, c.y); };
-    const settle = async () => { await w.eval(() => (window.__ls.textDelay = 0)); await w.win.waitForTimeout(1900); await w.idle(300); };
+    const settle = async () => { await w.eval(() => ((window.__ls.textDelay = 0), (window.__ls.textMatchDelay = 0))); await w.win.waitForTimeout(1900); await w.idle(300); };
     const problems = [];
     let n = 0;
+    const gutterAt = () => w.eval((y) => { const a = window.__ls, r = a.views.get(a.doc.pages[0]).el.getBoundingClientRect(), c = a.toClient(0, 0, y); return { x: r.left - 20, y: c.y }; }, L.y + L.h / 2);
     // each control: what to do once the click waits, and how to tell it did its job
     const controls = {
       'toolbar field': { act: async () => { await clickSel('#tb-page-box'); await w.win.keyboard.type('1'); await w.win.waitForTimeout(1700); const f = (await st()).focus; await w.win.keyboard.type('2'); await w.win.keyboard.press('Enter'); return f === 'tb-page-box' ? null : 'focus left the field: ' + f; }, ok: (b, a) => a.cur === 12 || `page ${a.cur}, not 12` },
@@ -986,21 +990,24 @@ export default async ({ launch }) => {
       'Undo button': { act: async () => { await clickSel('[data-cmd="undo"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: () => true },
       'tool button': { act: async () => { await clickSel('.tool[data-tool="lasso"]'); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.tool === 'lasso' || 'tool ' + a.tool },
       Find: { act: async () => { await w.eval(() => window.__ls.run('search.find')); await w.win.waitForTimeout(1700); await w.win.keyboard.type('nursing'); await w.win.keyboard.press('Enter'); }, ok: (b, a) => true },
+      'a gutter press': { act: async () => { const g = await gutterAt(); await w.win.mouse.click(g.x, g.y); await w.win.waitForTimeout(200); await w.win.keyboard.type('X'); }, ok: () => true },
       'a menu-bar command': { act: async () => { await w.app.evaluate(({ Menu, BrowserWindow }) => { const m = Menu.getApplicationMenu().items.find((x) => x.label === 'View'); m.submenu.items.find((i) => i.label.startsWith('Zoom In')).click(undefined, BrowserWindow.getAllWindows()[0]); }); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.zoom > b.zoom || 'no zoom' },
     };
-    for (const where of ['in view', 'scrolled away', 'tab switched']) {
+    // (the stage the click waits in: its page text still loading, or its font being matched)
+    for (const stage of ['loading', 'matching']) for (const where of ['in view', 'scrolled away', 'tab switched']) {
       for (const [name, c] of Object.entries(controls)) {
         for (const keys of ['ZQ', '']) {
-          const what = `${name}, ${keys ? 'with keys' : 'no keys'}, ${where}`;
+          if (name === 'a gutter press' && where !== 'in view') continue; // (the gutter beside page 1)
+          const what = `${name}, ${keys ? 'with keys' : 'no keys'}, ${where}, ${stage}`;
           // back to a clean start: page 1 in view, Text, 100%
           await w.eval(() => { window.__ls.run('search.close'); window.__ls.setZoom(1); window.__ls.scrollToPage(window.__ls.doc.pages[0], false); });
           await w.tool('text');
           await w.idle(300);
-          await w.eval(() => (window.__ls.textDelay = 1500));
+          await w.eval((stage) => (stage === 'loading' ? (window.__ls.textDelay = 1500) : (window.__ls.textMatchDelay = 1500)), stage);
           const c0 = await w.pt(0, L.x + L.w * 0.3, L.y + L.h / 2);
           await w.win.mouse.click(c0.x, c0.y);
           if (keys) await w.win.keyboard.type(keys);
-          await w.win.waitForTimeout(100);
+          await w.win.waitForTimeout(stage === 'matching' ? 300 : 100); // (matching: once the text is read)
           if (where === 'scrolled away') await w.eval(() => window.__ls.scrollToPage(window.__ls.doc.pages[10], false));
           const before = await st();
           const err = await c.act();
@@ -1056,5 +1063,19 @@ export default async ({ launch }) => {
     const e22 = w.errors();
     await w.close();
     assert(!e22.length, 'console errors: ' + e22.join('\n'));
+  }
+  if (on(23)) {
+    const w = await launch(await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 }));
+    await w.tool('text');
+    await w.idle(300);
+    const p0 = await w.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
+    await w.eval(() => document.querySelector('#tb-pages .pg-step[data-step="1"]').focus());
+    await w.win.keyboard.press('Space');
+    await w.idle(300);
+    const r = await w.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, pan: window.__ls.spaceDown || document.getElementById('viewport').classList.contains('panning') }));
+    assert(r.cur === p0 + 1 && !r.pan, 'Space on the focused Next page button presses it, nothing pans: ' + JSON.stringify({ p0, ...r }));
+    const e23 = w.errors();
+    await w.close();
+    assert(!e23.length, 'console errors: ' + e23.join('\n'));
   }
 };
