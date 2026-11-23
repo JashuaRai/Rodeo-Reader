@@ -261,6 +261,8 @@ registerFeature({
     document.getElementById('viewport').addEventListener('scroll', () => linesLive?.again(), { passive: true });
     window.addEventListener('resize', () => layer && (fitLayer(), linesLive?.again()));
     c.on('zoom', () => setTimeout(() => linesLive?.again(), 0));
+    // (the sidebar's place or width, changed from another window: the view moves, no window resize, w6)
+    c.on('sidebar-layout', () => setTimeout(() => layer && (fitLayer(), linesLive?.again()), 0));
     window.addEventListener('pointermove', hoverWarm, { passive: true });
     // ⌃ pressed or let go mid-drag: the guides follow at once (the snap at the next move)
     // Control pressed or let go mid-drag: the drag is run again at the pointer's last place with

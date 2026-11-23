@@ -5,8 +5,10 @@
 // if it doesn't); unlocked it stays. After every wheel the grab point of the preview is under
 // the pointer; the release leaves the box exactly on the last preview. The same with the
 // pointer's way leading over a sidebar that really scrolls (its own wheel, not the document's)
-// and with the sidebar resized, moved and hidden from another window while the drag is live.
+// and with the sidebar resized, moved and hidden from another window while the drag is live, the
+// guides off and on (four edge lines on the box, across the view as it is then; none after).
 import { makeMixed } from './lib_dragmatrix.mjs';
+import { checkEdges, noLines } from './lib_guides.mjs';
 
 export default async ({ launch }) => {
   const fails = [];
@@ -26,7 +28,10 @@ export default async ({ launch }) => {
     const a = window.__ls;
     for (let i = 0; i < a.doc.pages.length; i++) { const o = a.doc.pages[i].objects.find((o) => o.kind === 'text'); if (o) { const p = a.toClient(i, o.x, o.y), q = a.toClient(i, o.x + o.w, o.y + o.h); return { page: i, left: p.x, top: p.y, width: q.x - p.x, height: q.y - p.y }; } }
   });
-  const start = async (lock) => {
+  // the four edge lines (w5-i): on the box as last placed, across the whole view as it is now
+  const edges = async (what) => checkEdges(t, what, 4).then(() => check(true, `${what}: four edge lines on the box, across the view`), (e) => check(false, e.message));
+  const start = async (lock, guides = false) => {
+    await t.eval((g) => window.__lsGuides.set(g), guides);
     await t.eval((on) => window.__lsNav.setLock(on, false), lock);
     await t.eval(() => { const a = window.__ls; a.selectObject(null); a.scrollToPage(a.doc.pages[4], false, { x: 200, y: 260 }); });
     await t.idle(200);
@@ -40,9 +45,9 @@ export default async ({ launch }) => {
     await t.win.waitForFunction(() => window.__lsDragMove.preview(), null, { timeout: 10000, polling: 20 });
     return Q;
   };
-  const grabbed = async (Q, what) => {
+  const grabbed = async (Q, what, tol = 1) => {
     const p = await pv(), e = p && Math.hypot(p.left + p.width / 2 - Q.x, p.top + p.height / 2 - Q.y);
-    check(p && e < 1, `${what}: the preview under the pointer (${e?.toFixed(2)} px off)`);
+    check(p && e < tol, `${what}: the preview under the pointer (${e?.toFixed(2)} px off)`);
     return p;
   };
   const release = async (what) => {
@@ -96,19 +101,22 @@ export default async ({ launch }) => {
     await release(tag);
   }
   // another window's sidebar settings, as the shared storage reports them here
-  for (const [key, value] of [['sideWidth', '420'], ['sideSide', 'right'], ['sideSide', 'left'], ['sideHidden', '1'], ['sideHidden', '0'], ['sideWidth', '140']]) {
-    const Q = await start(true);
+  for (const guides of [false, true]) for (const [key, value] of [['sideWidth', '420'], ['sideSide', 'right'], ['sideSide', 'left'], ['sideHidden', '1'], ['sideHidden', '0'], ['sideWidth', '140']]) {
+    const Q = await start(true, guides);
     await t.eval(([k, v]) => window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: v })), [key, value]);
     await t.win.waitForTimeout(400);
-    const what = `another window: ${key} ${value} during the drag`;
+    const what = `another window: ${key} ${value} during the drag${guides ? ', guides on' : ''}`;
     const st = await t.eval(() => { const l = document.querySelector('.drag-layer').getBoundingClientRect(), v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return { drag: !!window.__ls.drag, d: Math.max(Math.abs(l.left - r.left - v.clientLeft), Math.abs(l.width - v.clientWidth)) }; });
     check(st.drag && st.d < 1, `${what}: the drag is live, its layer over the page view (${JSON.stringify(st)})`);
-    await grabbed(Q, what);
+    await grabbed(Q, what, guides ? 8 : 1); // (guides: a snap of up to 5 px on each axis)
+    if (guides) await edges(what);
     // (a release with no page under the pointer is cancelled, w5-i r4: back over its page first)
     const R = await t.eval(([x, y]) => { const a = window.__ls; if (a.pageUnder(x, y)) return { x, y }; const r = document.getElementById('viewport').getBoundingClientRect(); for (let k = r.left + 100; k < r.right - 60; k += 20) if (a.pageUnder(k, y)) return { x: k, y }; }, [Q.x, Q.y]);
     await t.win.mouse.move(R.x, R.y, { steps: 5 });
-    await grabbed(R, `${what}, over its page`);
+    await grabbed(R, `${what}, over its page`, guides ? 8 : 1);
+    if (guides) await edges(`${what}, over its page`);
     await release(what);
+    await noLines(t, what).then(() => {}, (e) => check(false, e.message));
   }
   if (fails.length) throw new Error(fails.join('\n'));
   console.log('p367 ok');
