@@ -358,7 +358,9 @@ function closeMenu() {
     m.remove();
   });
 }
-function menu(x, y, items) {
+// (`above`: the top of the control that opened it; a menu that must open upward ends above that
+// control, never over it, so a second press on the control can't land on an item)
+function menu(x, y, items, above = y) {
   closeMenu();
   const d = doc;
   const m = document.createElement('div');
@@ -374,7 +376,7 @@ function menu(x, y, items) {
   }
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
-  if (r.bottom > innerHeight) m.style.top = Math.max(0, y - r.height) + 'px';
+  if (r.bottom > innerHeight) m.style.top = Math.max(0, above - r.height - 2) + 'px';
   if (r.right > innerWidth) m.style.left = Math.max(0, x - r.width) + 'px';
   // (one module-level handler, removed on close: a closure made here would hold this menu's
   // document and pages for as long as it stayed on the window)
@@ -395,12 +397,12 @@ function pageMenu(e, p) {
     [`Delete ${s}`, () => act.delete(pages)],
   ]);
 }
-function gapMenu(x, y, g) {
+function gapMenu(x, y, g, above = y) {
   g = gapRef(g);
   menu(x, y, [
     ['Blank Page', () => act.blank(g)],
     ['Pages from File…', () => act.files(g)],
-  ]);
+  ], above);
 }
 
 // ---------- hover controls (Acrobat's): rotate left, rotate right, delete, more ----------
@@ -439,6 +441,11 @@ function buildHover() {
     e.stopPropagation();
     lastTap = null; // (a press on a control is no half of an "open this page")
     hover._armed = !hover.hidden && e.button === 0 && e.target.closest('button') ? hover._page : null;
+    // (the second press of a double-click whose first press was on a control for another page,
+    // which the first press removed or moved, Delete: no press at all)
+    const t = performance.now(), prev = lastCtl;
+    lastCtl = { page: hover._page, t, x: e.clientX, y: e.clientY };
+    if (prev && t - prev.t < 500 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 4 && prev.page !== hover._page) hover._armed = null;
   });
   grid.appendChild(hover);
 }
@@ -456,7 +463,7 @@ function moreMenu(p, at) {
     ['Insert pages from file after…', () => act.files(afterGap)],
     [`Extract ${s} to a new tab`, () => act.extract(pages)],
     [`Replace ${s} with pages from a file…`, () => act.replace(pages)],
-  ]);
+  ], r.top);
 }
 // the controls on the thumbnail under a resting pointer
 function hoverCell(e) {
@@ -490,6 +497,20 @@ function hideHover() {
 // the first a plain click (no drag). Tracked here, not with the browser's dblclick, which a
 // control that vanished after the first click would hand to the picture behind it.
 let lastTap = null; // { page, t, x, y } of the last plain click on a picture
+let lastCtl = null; // { page, t, x, y } of the last press on a hover control
+// after an "open this page", the rest of that click sequence (a third press at the same spot within
+// 500 ms) lands on the page view or the sidebar now under it: it is swallowed there
+let tail = null;
+function swallowTail(e) { tail = { t: performance.now(), x: e.clientX, y: e.clientY }; }
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+  window.addEventListener(type, (e) => {
+    if (!tail) return;
+    if (performance.now() - tail.t > 500 || Math.hypot(e.clientX - tail.x, e.clientY - tail.y) > 4) return void (type === 'pointerdown' && (tail = null));
+    if (type === 'pointerdown' || type === 'mousedown') tail.t = performance.now(); // (each press of the tail keeps it going)
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
 function pictureAt(x, y) {
   const p = pageAt(x, y);
   if (!p) return null;
@@ -500,7 +521,8 @@ function onDown(e) {
   if (e.button !== 0 || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return void (lastTap = null); // (a control, the scrollbar)
   closeMenu();
   const { x, y } = gridPoint(e), p = pageAt(x, y), pic = pictureAt(x, y), t = performance.now();
-  const second = !!pic && lastTap?.page === pic && t - lastTap.t < 500 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 4;
+  const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey; // (a modified press is the selection's alone)
+  const second = plain && !!pic && lastTap?.page === pic && t - lastTap.t < 500 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 4;
   lastTap = null;
   press = { p, pic, second, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
   dnd.down(e, p);
@@ -519,8 +541,8 @@ function onUp(e) {
   if (!press || e.pointerId !== press.pointerId) return;
   const p = press.p, ev = press.e, { pic, second } = press;
   press = null;
-  if (second && inDoc(pic)) return close(pic); // (the second press of an "open this page")
-  if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey) lastTap = { page: pic, t: performance.now(), x: ev.clientX, y: ev.clientY };
+  if (second && inDoc(pic)) return swallowTail(ev), close(pic); // (the second press of an "open this page")
+  if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) lastTap = { page: pic, t: performance.now(), x: ev.clientX, y: ev.clientY };
   if (p && inDoc(p)) clickPage(ev, p);
   else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
 }
@@ -654,7 +676,7 @@ function build() {
   plus.hidden = true;
   plus.onclick = (e) => {
     const r = plus.getBoundingClientRect();
-    gapMenu(r.left, r.bottom + 2, +plus.dataset.gap);
+    gapMenu(r.left, r.bottom + 2, +plus.dataset.gap, r.top);
     e.stopPropagation();
   };
   grid.append(plus);

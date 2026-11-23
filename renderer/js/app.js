@@ -1154,8 +1154,17 @@ let thumbCols = 1;
 const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
 // (never narrower than a thumbnail, its margins and the list's own scrollbar: no picture lies
 // under the scrollbar or the edge grip at any width)
-let listBar = 0;
-const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + (listBar = Math.max(listBar, thumbsEl.offsetWidth - thumbsEl.clientWidth)));
+// The platform's scrollbar width, measured once on a probe (the same in every window, whether or not
+// its list scrolls: the list keeps the gutter, styles.css); the 1 is the sidebar's border.
+const LIST_BAR = (() => {
+  const d = el('div');
+  d.style.cssText = 'position:absolute;visibility:hidden;width:100px;height:50px;overflow:scroll';
+  document.body.appendChild(d);
+  const w = d.offsetWidth - d.clientWidth;
+  d.remove();
+  return w;
+})();
+const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + LIST_BAR + 1);
 function setSideWidth(w, remember = false) {
   w = Math.round(clamp(w, sideMin(), SIDE_MAX));
   const set = () => {
@@ -1615,6 +1624,14 @@ function goToPage(i) {
   return true;
 }
 app.goToPage = goToPage;
+// a page made current and held like a jump's, without scrolling (Find's match already in view)
+function holdCurrentPage(p) {
+  if (!app.doc?.pages.includes(p)) return;
+  jumpPage = p;
+  lockedPage = p;
+  app.current = p;
+  updateCurrentPage(true);
+}
 app.scrollToPage = scrollToPage;
 app.setZoom = (z) => setZoom(z, null, true); // test hook: a zoom command to any level
 // Home/End, PageUp/PageDown, ⌘↑/⌘↓ (keyboard handler)
@@ -1778,7 +1795,7 @@ function showTab(t) {
       else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
-      } else if (app.current) placeAcross(app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place)
+      } else if (app.current) placeAcross(app.current), (lockedPage = app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place; placed, for the lock's rule too)
       windowChunks();
       observeDoc();
       updateCurrentPage(true);
@@ -5348,7 +5365,7 @@ const featureCtx = {
   addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
   _beforeDialog: () => (newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
   _dialogClosed: () => wake(), // waiters for "no dialog open"
-  refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
+  refresh, refreshAll, scrollToPage, holdCurrentPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
   // unsaved work outside the undo history (OCR results): the tab is Edited until saved

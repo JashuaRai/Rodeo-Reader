@@ -555,7 +555,7 @@ function revealCur() {
   const v = ctx.app.views.get(page), vp = document.getElementById('viewport');
   if (v?.el?.isConnected && vp) {
     const c = ctx.unitsToClient(v, at.x, at.y), r = vp.getBoundingClientRect();
-    if (c.y > r.top + 60 && c.y < r.bottom - 60 && c.x > r.left + 30 && c.x < r.right - 30) return;
+    if (c.y > r.top + 60 && c.y < r.bottom - 60 && c.x > r.left + 30 && c.x < r.right - 30) return ctx.holdCurrentPage?.(page); // (in view: its page current, held as a jump's)
   }
   ctx.scrollToPage(page, false, at);
 }

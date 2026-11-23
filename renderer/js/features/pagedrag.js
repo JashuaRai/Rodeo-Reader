@@ -86,7 +86,7 @@ export class PageDrag {
       if (this.drag || !files(e) || !e.dataTransfer.files.length) return;
       e.preventDefault();
       e.stopPropagation();
-      const gap = this.shown;
+      const gap = this.markerOnScreen() ? this.shown : null; // (the gap the marker shows, the marker on screen)
       this.clear();
       const paths = [...e.dataTransfer.files].map((f) => o.host.pathForFile(f)).filter(Boolean);
       if (paths.length && gap != null) o.files(paths, gap);
@@ -97,8 +97,17 @@ export class PageDrag {
     const p = this.point;
     const gap = p && this.over(p.x, p.y) ? this.o.gapAt(p.x, p.y) : null;
     this.show(gap, p?.x, p?.y);
-    if (this.drag) this.drag.gap = gap;
-    return gap;
+    // (a gap counts only while its marker is drawn at least partly inside the visible list: one
+    // clipped out of view is no gap, and the edge scrolling brings it in first)
+    if (this.shown != null && !this.markerOnScreen()) this.show(null);
+    if (this.drag) this.drag.gap = this.shown;
+    return this.shown;
+  }
+  markerOnScreen() {
+    if (this.marker.hidden || !this.marker.isConnected) return false;
+    const m = this.marker.getBoundingClientRect(), s = this.o.scroller, r = s.getBoundingClientRect();
+    const top = r.top + s.clientTop, left = r.left + s.clientLeft;
+    return m.bottom > top && m.top < top + s.clientHeight && m.right > left && m.left < left + s.clientWidth;
   }
   clear() {
     this.point = this.shown = null;
@@ -132,7 +141,9 @@ export class PageDrag {
     this.press = null;
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
-    const gap = this.shown; // (the gap the marker shows)
+    // (the gap the marker shows, the marker on screen, and the list still under the pointer: Find or
+    // a dialog that came up under a still pointer covers it)
+    const gap = this.markerOnScreen() && this.point && this.over(this.point.x, this.point.y) ? this.shown : null;
     this.end();
     if (gap != null) this.o.drop(d.pages, gap);
     return true;
