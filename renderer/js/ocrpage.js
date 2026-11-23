@@ -545,9 +545,11 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
     }
   }
   pairs.sort((a, b) => a.d - b.d);
-  const taken = new Set(), dup = new Set();
-  for (const { w, o } of pairs) if (!dup.has(w) && !o.parts.some((n) => taken.has(n))) dup.add(w), o.parts.forEach((n) => taken.add(n));
-  return [...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }))];
+  const taken = new Set(), dup = new Set(), pairedAt = new Map();
+  for (const { w, o } of pairs) if (!dup.has(w) && !o.parts.some((n) => taken.has(n))) dup.add(w), o.parts.forEach((n) => (taken.add(n), pairedAt.set(n, w)));
+  // (pairedAt: own word -> the recognized word it stands for, where the print is; Find
+  // draws a kept word's hit there, settleFindLines)
+  return Object.assign([...kept, ...lines.map((l) => ({ ...l, words: l.words.filter((w) => !dup.has(w)) }))], { pairedAt });
 }
 // inside a convex quad (corners in order)
 export function inQuad(q, x, y) {
@@ -574,7 +576,8 @@ export function findLines(page) {
   return c && c.R === R && c.layers === page.layers ? c.lines : null;
 }
 // the page's own words Find indexes with them (a normal Save's: ownWords, less a
-// replaced old layer); null for a page without recognized text or still being worked out
+// replaced old layer; `at`: the recognized word one stands for, pageText's pairing);
+// null for a page without recognized text or still being worked out
 export function findOwn(page) {
   const R = current(page), c = R && findCache.get(page);
   return c && c.R === R && c.layers === page.layers ? c.own : null;
@@ -588,7 +591,8 @@ export async function settleFindLines(page) {
   let lines, own;
   try {
     lines = await pageText(page, R, { replaced: !!R.replaces });
-    own = (await ownWords(page)).filter((w) => !(R.replaces && w.inv));
+    // (pageText pairs by ownWords' order, the same words; a replaced layer pairs nothing)
+    own = (await ownWords(page)).map((w, n) => (lines.pairedAt?.has(n) ? { ...w, at: lines.pairedAt.get(n) } : w)).filter((w) => !(R.replaces && w.inv));
   } catch {
     return false; // (its document closed meanwhile, a render cancelled: nothing to index)
   }

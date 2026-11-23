@@ -10,7 +10,7 @@ import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewpor
 import { layoutText, textWidth } from '../render.js';
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines, settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { findLines, findOwn, settleFindLines, current as currentOcr } from '../ocrpage.js';
 import { exportPdf } from '../exporter.js';
 import { placeWords } from '../ocrlayer.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
@@ -35,7 +35,7 @@ export async function savedText(doc, page) {
   const R = currentOcr(page), layers = page.layers, objects = page.objects;
   // (the recognized lines Save writes, worked out first: where their words go, savedPositions)
   await settleFindLines(page).catch(() => {});
-  const lines = findLines(page) || [];
+  const lines = findLines(page) || [], own = findOwn(page) || [];
   const typed = objects.filter((o) => o.kind === 'text');
   const view = Object.create(page, { objects: { value: typed }, layers: { value: layers } }); // (layers: an accessor of the page itself)
   const bytes = await exportPdf(Object.create(doc, { pages: { value: [view] } }), { warnings: [] });
@@ -45,7 +45,7 @@ export async function savedText(doc, page) {
     // base viewport, whatever rotation the app added; an image or blank page by its scale)
     const k = page.ptPerUnit || 1;
     const M = page.source.type === 'pdf' ? baseViewport(page.pdfPage).transform : [1 / k, 0, 0, -1 / k, 0, page.height];
-    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, typed });
+    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, own, typed });
   } finally {
     pdf.loadingTask?.destroy?.();
   }
@@ -564,10 +564,26 @@ export function uniqueMatches(entry, m) {
 const ids = new WeakMap();
 let nextId = 1;
 const idOf = (o) => ids.get(o) || (ids.set(o, nextId), nextId++);
+// (a saved form is read again after every edit of its page: its items are known by what
+// they are, text, origin and which such item, so an item the edit left alone is the same)
+const savedKeys = new WeakMap();
+function savedItem(raw, i) {
+  let keys = savedKeys.get(raw);
+  if (!keys) {
+    const seen = new Map();
+    keys = raw.str.map((t, j) => {
+      const k = t + '@' + Math.round(raw.geo[j * G + 4] * 10) + ',' + Math.round(raw.geo[j * G + 5] * 10);
+      seen.set(k, (seen.get(k) || 0) + 1);
+      return k + '#' + seen.get(k);
+    });
+    savedKeys.set(raw, keys);
+  }
+  return keys[i];
+}
 export function glyphKey(entry, k) {
   const sg = entry.seg[k], off = entry.off[k];
   if (sg < 0) return null;
-  if (sg < entry.nItems) return 'p' + idOf(entry.raw) + ':' + sg + ':' + off;
+  if (sg < entry.nItems) return entry.raw.saved ? 'q' + savedItem(entry.raw, sg) + ':' + off : 'p' + idOf(entry.raw) + ':' + sg + ':' + off;
   const x = entry.extra[sg - entry.nItems];
   if (x.kind === 'obj') return 'o' + idOf(x.o.lines) + ':' + x.li + ':' + x.ri + ':' + off;
   if (x.kind === 'ocr') return 'w' + [x.text, x.x, x.y, x.w, x.h].join(',') + ':' + off;
@@ -636,7 +652,10 @@ const made = new WeakMap(); // page -> the edit page whose text-op data Find had
 // A saved form's characters on the page: each word of an item that is a recognized word
 // Save wrote (the same text, in order along the line where placeWords put it) on that
 // word's own box, a typed word (a text object's, where the layout draws it) on its own
-// characters; the rest unplaced (its whole item). { items: [Int32Array], quads }.
+// characters, a word of the page's own text (findOwn: ownWords, glyph boxes) on its box,
+// or, one that a recognized word pairs with, on the recognized word's (the print, where
+// a kept layer is out of register); the rest unplaced (its whole item).
+// { items: [Int32Array], quads }.
 function savedPositions(page, raw) {
   const quads = [], items = new Array(raw.n);
   const placed = [];
@@ -645,6 +664,11 @@ function savedPositions(page, raw) {
       const w = p.w, x = p.px + p.dx * p.by, y = p.py + p.dy * p.by;
       placed.push({ key: w.text.normalize('NFC'), x, y, dx: p.dx, dy: p.dy, L: p.end - p.start, H, q: quads.push([w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h]) - 1 });
     }
+  }
+  for (const w of raw.own || []) {
+    const b = w.at, [bs, be, te, ts] = w.quad;
+    const q = b ? [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h] : [...ts, ...te, ...be, ...bs];
+    placed.push({ key: w.text.normalize('NFC'), x: bs[0], y: bs[1], q: quads.push(q) - 1 });
   }
   for (const o of raw.typed || []) {
     const lay = layoutText(o);

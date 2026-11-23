@@ -7,27 +7,42 @@ name are copied as `test/fixtures/post_*.pdf` (two are made by `test/gen/make_po
 ## Find on a recognized page: its saved form
 
 A page with a recognition result is indexed from the page as a normal Save writes it
-(`search-index.js savedText`). The page goes alone, its objects left out (Find indexes
-those as objects), saved in memory by the exporter, then opened with pdf.js. Its text
-content goes through the same path as a page read from a file. So Find in the session
-and Find on the saved file read the same items by construction.
+(`search-index.js savedText`). The page goes alone with its text objects (other objects
+carry no text Save writes; their `textSpans` are indexed as before), saved in memory by
+the exporter, then opened with pdf.js. Its text content goes through the same path as a
+page read from a file. So Find in the session and Find on the saved file read the same
+items by construction, typed text beside a recognized word included (`schedule today`).
+Pages without recognized text keep the object path.
 
 - **When it runs.** The index's worker makes the saved form, visible pages first, four
-  at a time. It is tagged with the recognition result and layers it was made for. The
-  sweep drops an entry whose saved form is out of date, and the build reads that page
-  again. If the saved form can't be made, the file's text stands in, tagged all the
+  at a time. It is tagged with the recognition result, layers and objects it was made
+  for. The sweep drops an entry whose saved form is out of date, and the build reads that
+  page again. If the saved form can't be made, the file's text stands in, tagged all the
   same, so the page isn't asked for again until it changes.
+- **Every reply is checked.** The worker notes the page's result and layers (and objects,
+  for a saved form) when a read starts, and drops any reply, the file's own text too,
+  that no longer matches; the page is read again (p341: recognition finishing while the
+  first text read is pending).
+- **A dropped entry's hits go at once** from the count, the list and the page
+  (`pageDropped`). The selection stays on its page until the page is back, then is
+  mapped as for any re-indexed page (p341).
 - **Exports overlap.** `shareStreams` is reference-counted, so an in-memory page save
   and a real Save can run at once. There is no export queue: an earlier one kept its
-  slot when a Save stalled and was abandoned, so no Save could follow (p145).
-- **Edits while saving.** A saved form made for a result or layers the page no longer has
-  is dropped, and the page is read again (p265).
+  slot when a Save stalled and was abandoned, so no Save could follow (p145). Each export
+  has its own progress callback: pdf-lib writers find it by their document context, the
+  text writer is given it, so Find's export can't clear a Save's (p342, at the real 60 s).
+- **Edits while saving.** A saved form made for a result, layers or objects the page no
+  longer has is dropped, and the page is read again (p265, p345).
 - **Geometry.** The saved form's text is mapped into the page's own units, as the
   exporter placed it: a PDF page by its source's base viewport (whatever rotation the
-  app added), an image or blank page by `ptPerUnit` (p265).
-- **Highlights.** A word of an item that is a recognized word Save wrote is drawn on
-  that word's own box (`savedPositions`: same text, in order along the line where
-  `placeWords` put it). The page's own text is drawn as its whole item.
+  app added), an image or blank page by `ptPerUnit`; item advances by the same scale
+  (p340; they stayed in points, so image highlights were off their words).
+- **Highlights** (`savedPositions`). An item's words are placed, in order along the line,
+  on: a recognized word Save wrote (where `placeWords` put it), on its box; a typed word,
+  on its own characters (the object's layout); a word of the page's own text (`findOwn`,
+  from `ownWords`/`glyphBoxes`), on its glyph box, or, when a recognized word pairs with
+  it (`pageText`'s `pairedAt`), on the recognized word's box, where the print is (a kept
+  layer out of register). What none of these place is drawn as its whole item.
 - **Export Flattened** is held to the session too, in p263. The one page marked
   `flatOpen` is where its rules differ by design: a letter-spaced painted label is
   carried whole.
@@ -59,10 +74,20 @@ and Find on the saved file read the same items by construction.
 
 - **p261, p262:** earlier findings.
 - **p263:** Find in the session equals Find on the normal Save and on Export Flattened,
-  each reopened, per page, over page kinds × actions.
+  each reopened, per page, over page kinds × actions; each hit's highlight has its centre
+  inside the printed word's box (the recognized, typed or own words that spell it). The
+  machinery is `lib_session_saved.mjs`; the matrix goes on in p344 (images, 72/150/300
+  dpi, portrait and landscape, rotated in the app), p346/p347 (a scan rotated in the app
+  before and after recognition; text typed beside, above and between recognized words)
+  and p345 (recognition finishing with Find open and closed, two windows recognizing at
+  once, an erase, a type and Undos while Find's save of the page is held, Save, Save As
+  and Export Flattened while it is held). Split so each stays under the runner's 600 s.
 - **p264:** the older findings: tilted partial erase, IT beside a painted IT, a kept
   word in two fonts, painted labels with repeated tiles, accents carried, short words,
   NOW on a rotated scan. Two fonts, short words and NOW already pass on `dabfceb`.
+- **p340-p343:** round 5's items (image highlights, replies checked against the page,
+  hits of a dropped entry, each export's own progress, typed text beside a recognized
+  word). Each fails on `d97680b`.
 
 ## Settled, and still open
 
