@@ -14,6 +14,8 @@
 //   just     justified paragraphs a blank line apart, with a heading and a short line
 //   quote    ragged paragraphs and one in a narrower column of its own
 //   loose    9 pt text at 12 pt spacing: a blank line is 2.67 em
+//   mixed    a justified paragraph between two ragged ones
+//   labels   bold labels with answers placed after them, tight, every second line pale red
 //   dense    72 lines: paragraphs, lists, headings (the cost page)
 import { PDFDocument, StandardFonts, rgb, beginText, endText, setFontAndSize, moveText, setWordSpacing, showText, pushGraphicsState, popGraphicsState, setLineWidth, moveTo, lineTo, stroke } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
@@ -175,6 +177,30 @@ export async function makeBigBox(path) {
     let y = para('o', P3, 72, 100, 300, { size: 9, pitch: 12 }) + 12;
     for (const s of ['One blank line above', 'and one more above this']) put('o', s, 72, y, { size: 9 }), (y += 24);
     put('two', 'Two blank lines above this one', 72, y + 12, { size: 9 });
+  }
+  {
+    const { p, para } = page('mixed');
+    const rec = pages.at(-1);
+    let y = para('m', P2, 72, 100, 430, { font: tr }) + 13;
+    const L = wrap(P3, tr, 11, 430);
+    p.setFont(tr);
+    L.forEach((s, i) => {
+      const n = (s.match(/ /g) || []).length;
+      p.pushOperators(beginText(), setFontAndSize(p.fontKey, 11), setWordSpacing(i < L.length - 1 ? (430 - wid(tr, s, 11)) / n : 0), moveText(72, H - y), showText(tr.encodeText(s)), endText());
+      rec.lines.push({ box: 'm', text: s, x: 72, base: y, size: 11 });
+      y += 13;
+    });
+    para('m', P2, 72, y + 13, 430, { font: tr });
+  }
+  {
+    // tight lines of a bold label and an answer placed after it (no space drawn), each its own colour
+    const { p, put } = page('labels');
+    [['Room:', 'twelve'], ['Guests:', 'four people'], ['Language:', 'any'], ['Lamp:', 'yes, two'], ['Going by:', 'bus']].forEach(([a, b], i) => {
+      const color = [rgb(0.1, 0.1, 0.1), rgb(0.8, 0.5, 0.5)][i % 2], y = 100 + i * 11.5;
+      const w = put('lab', a, 72, y, { font: hb, color });
+      p.drawText(b, { x: 72 + w + [4, 9, 2.6, 14, 6][i], y: H - y, size: 11, font: hv, color });
+      pages.at(-1).lines.at(-1).text += ' ' + b;
+    });
   }
   {
     const { para, put } = page('dense');

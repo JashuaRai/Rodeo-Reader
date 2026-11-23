@@ -24,6 +24,9 @@ export function layouts(f) {
   out.right = ['Brightline Services', '480 Market Street, Floor 6', 'San Francisco, CA 94104'].map((s, i) => [s, 500 - W(f, s), 100 + i * 14]);
   out.list = [['1. Check the weekly totals for each unit', 80, 100], ['2. Confirm the visit summaries are signed', 80, 114], ['3. Send the follow-up notes to the office', 80, 128]];
   out.tableColumn = [['Resident', 80, 100], ['Admission', 80, 114], ['Discharge', 80, 128], ['Follow-up', 80, 142]];
+  // mixed blocks (the big boxes): hard lines, blank-line gaps and a wrapped paragraph in one box
+  out.mixedBody = [['Monday round', 80, 100], ['the quarterly review covered every unit in the north wing and', 80, 128], ['found that most of the weekly totals were entered on time but', 80, 142], ['a few of the visit summaries were missing.', 80, 156], ['Seen by the office', 80, 184], ['Copy to the workshop', 80, 198]];
+  out.mixedList = [['the meeting opened with a short report on the staffing plan', 80, 100], ['for the coming quarter and the changes to it.', 80, 116], ['* check the weekly totals for each of the units before they', 80, 144], ['go to the office', 90, 158], ['* send the notes', 80, 172], ['Thank you', 80, 200]];
   return out;
 }
 

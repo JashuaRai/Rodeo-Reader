@@ -18,7 +18,7 @@ const words = (file, page) => {
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 };
 // the wrapped paragraphs each page's box has (lines), in order of the page
-const WRAPPED = { note: [], columns: 2, letter: 2, just: 3, quote: 3, lists: 2, heading: 1 };
+const WRAPPED = { note: [], columns: 2, letter: 2, just: 3, quote: 3, lists: 2, heading: 1, mixed: 3 };
 const D = [30, 20];
 
 export default async ({ launch }) => {
@@ -67,6 +67,15 @@ export default async ({ launch }) => {
     }
     const paras = O.lines.reduce((n, l, k) => n + (l.soft && !O.lines[k - 1]?.soft ? 1 : 0), 0);
     if (WRAPPED[pg.name] && !Array.isArray(WRAPPED[pg.name])) assert(paras === WRAPPED[pg.name], `${pg.name}: ${paras} wrapped paragraphs, want ${WRAPPED[pg.name]}: ${JSON.stringify(O.lines.map((l) => [l.soft, l.text.slice(0, 16)]))}`);
+    if (pg.name === 'mixed') {
+      const j = await t.eval(() => window.__ls.editor.active.obj.lines.map((l) => [!!l.soft, !!l.just]));
+      const m = lines.findIndex((l) => l.text.startsWith('The last part'));
+      assert(O.align === 'left' && j.every(([s, q], k) => q === (k >= m && k < m + 3)), 'mixed: the middle paragraph justified, the others not: ' + JSON.stringify(j));
+    }
+    if (pg.name === 'labels') {
+      const c = await t.eval(() => window.__ls.editor.active.obj.lines.map((l) => [...new Set(l.runs.filter((r) => r.text.trim()).map((r) => r.style.color))].join()));
+      assert(c.every((x, k) => x.split(',').every((y) => (parseInt(y.slice(1, 3), 16) > 150) === (k % 2 === 1))), 'labels: each line its own colour: ' + JSON.stringify(c));
+    }
     if (pg.name === 'just') assert(O.align === 'justify', 'just: justified');
     await t.key('Escape');
     const left = await t.eval((i) => [window.__ls.doc.pages[i].layers.length, window.__ls.doc.pages[i].objects.length], i);

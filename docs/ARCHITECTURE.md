@@ -445,6 +445,29 @@ edit (`beforeinput`, the panel's styles), so Backspace, Enter and Undo work on a
 paragraph; the markup itself is never changed by it. A blank line keeps its own style (its
 `<br>`'s), which `layoutText` counts.
 
+**Which lines are one box** (`textmodel.js` `groupBlocks`, the only place that decides; the
+boxes, the click, the hover, the block move and the guides all read `line.block`). Two steps.
+`chainBlocks` finds the paragraphs: single pitch, one font, a list marker starts a new one.
+`stackBlocks` (the file's own text only; recognized lines stop at the paragraphs, since a
+scan's lines are retyped in a matched face) then joins what stacks in one column: line b joins
+the box whose last line a is nearest above it when
+- they overlap sideways (30% of the narrower) and their left edges are within 3 em (4 at up to
+  1.6 em of pitch, a half-inch first-line indent), or b starts within 0.5 em of an earlier line
+  of the box; at that tight pitch equal right edges or centres (0.5 em) will do;
+- sizes within 15%; baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
+  when that is more, at most 3.2 em: `pitchLimit`); two amounts also need an edge in common;
+- a right-aligned or centred paragraph only meets lines on its own edge (0.8 unit);
+- nothing is drawn between them (`markBarriers`: a rule over half of what they share, or a
+  picture, read from the page without text that the line reader renders anyway);
+- the box it makes holds no other text (`intruder`): another column's or cell's. A paragraph's
+  own next line needs only no bar, unless it heads two columns.
+Fonts, weight and colour never split. Inside a block each line knows its paragraph (`l.para`);
+`paragraphs` wraps each one on its own as if it were the whole block: hard lines stay hard,
+wrapped ones wrap in their own column (`inset`, from the box's right) and their own
+justification (`just`, when the block mixes), and the line spacing is the paragraphs' own, so
+a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
+marker with the break (`moveMarks`).
+
 ## Pages
 
 `page.layers` and `page.objects` are own enumerable properties of every `Page` (accessors

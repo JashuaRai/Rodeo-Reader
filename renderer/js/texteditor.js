@@ -451,8 +451,13 @@ function changeOf(t0, t1, sel) {
   if (sel) suf = Math.min(suf, t0.length - sel[1]);
   return { a: pre, b: t0.length - suf, s: t1.slice(pre, t1.length - suf) };
 }
-// the markers after a change (the rules in mapLines)
-function moveMarks(marks, { a, b, s }) {
+// the markers after a change (the rules in mapLines). t0, the text before it, for a block that
+// wraps: there a line joined onto the one before it (its hard break deleted) is that paragraph's
+// text from then on, so its marker goes with the break: the space above a paragraph never comes
+// back inside another one, where a wrap happens to fall on it and the open editor shows none
+function moveMarks(marks, { a, b, s }, t0 = null) {
+  const joined = t0 !== null && b > a && t0[b - 1] === '\n' && (s ? !s.endsWith('\n') : a > 0 && t0[a - 1] !== '\n');
+  if (joined) marks = marks.filter((m) => m.pos !== b);
   const pure = b > a && !s, atEnd = pure && marks.some((m) => m.pos === b);
   const out = [];
   for (const m of marks) {
@@ -476,7 +481,7 @@ function flat(el) {
 }
 // lineStarts(): the offsets (editorModel's text) where the visual lines start, read with the
 // paragraph as one flowing block.
-function trackLines(el, lines, lineStarts) {
+function trackLines(el, lines, lineStarts, wraps) {
   const m0 = editorModel(el);
   let t = '';
   const marks = [];
@@ -529,7 +534,7 @@ function trackLines(el, lines, lineStarts) {
       tr.text = t1;
       return showGaps(m);
     }
-    const marks1 = moveMarks(tr.marks, changeOf(t0, t1, p?.sel || null));
+    const marks1 = moveMarks(tr.marks, changeOf(t0, t1, p?.sel || null), wraps() ? t0 : null);
     tr.undo.push({ before: t0, after: t1, marks0: tr.marks, marks1 });
     tr.redo = [];
     tr.marks = marks1;
@@ -621,7 +626,7 @@ export class TextEditor {
       let n = 0;
       lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
       return at;
-    });
+    }, () => !!this.active?.obj.wrap);
     this.active.baseline = JSON.stringify(this.parse());
     this.active.track.show();
     this.active.props0 = propsOf(this.active.obj);
