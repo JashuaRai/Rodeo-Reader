@@ -429,7 +429,8 @@ Redo put back the markers of the text they restore). Text typed at a marker goes
 deletion removes the markers strictly inside it, and one at its end wins over one at its start.
 At commit (`mapLines`) a line that starts at a surviving marker takes that line's own gap (and
 own start, fixed lines); any other line (Enter, a re-wrap) the normal leading; the first line
-keeps its baseline. Should the session lose track (the editor's markup in a shape it doesn't
+keeps its top, as the editor shows it while typing (its baseline moves only when its own line
+box changes: a size or a raised mark in it). Should the session lose track (the editor's markup in a shape it doesn't
 follow), the opened and committed texts are compared by words instead. The side handle's
 re-wrap uses the same `mapLines`.
 

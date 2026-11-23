@@ -1016,12 +1016,8 @@ export class TextEditor {
       if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
       obj = withBox({ ...a.obj, lines });
       if (a.anchor) obj = keepAnchor(obj, a.anchor);
-      // the block's first line keeps its place: its baseline where it was, whatever its line now
-      // holds (a raised mark taken out of it makes its line box lower, r3)
-      else if (a.obj.lines.length && obj.lines.length) {
-        const b0 = layoutText(a.obj).lines[0].baseline, b1 = layoutText(obj).lines[0].baseline;
-        if (Math.abs(b0 - b1) > 1e-9) obj = withBox({ ...obj, y: obj.y + b0 - b1 });
-      }
+      // (the first line's top stays where it is, as the editor shows it while typing: its baseline
+      // moves only when its own line box changes, a size or a raised mark in it, r3)
     }
     a.offSel?.();
     a.wrap.remove();

@@ -157,6 +157,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         st.text0 = st.text;
         const base0 = variant === 'aftermove' ? (await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const o = window.__ls.editor.active.obj; return layoutText(o).lines[0].baseline; })) : first[2];
         const fixed = await t.eval(() => !window.__ls.editor.active.obj.wrap);
+        const L0ext = await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const l = layoutText(window.__ls.editor.active.obj).lines[0]; return +(l.baseline - window.__ls.editor.active.obj.y).toFixed(3); });
         const count = 1 + Math.floor(r() * 4);
         for (let q = 0; q < count; q++) {
           for (let tries = 0; tries < 6; tries++) {
@@ -182,7 +183,10 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
           if (fixed && m) assert(Math.abs(c[i].dx - L[m.k].dx) < 1e-6, `${where} [${ops}]: line ${i + 1} start ${c[i].dx}, want its own ${L[m.k].dx}`);
           assert(c[i].base - c[i - 1].base > 0.5 * Math.min(c[i].size, c[i - 1].size), `${where} [${ops}]: lines ${i} and ${i + 1} overlap: ${c[i - 1].base} ${c[i].base}`);
         }
-        assert(Math.abs(c[0].base - base0) < 0.05, `${where} [${ops}]: the first line moved: ${c[0].base} vs ${base0}`);
+        // the first line keeps its place: its baseline, unless its own line box changed (the
+        // editor keeps the block's top while typing: a raised mark or a size taken out of or
+        // put into the first line moves its baseline, as shown while typing)
+        if (c[0].ext === L0ext) assert(Math.abs(c[0].base - base0) < 0.05, `${where} [${ops}]: the first line moved: ${c[0].base} vs ${base0}`);
         if (variant === 'thenmove') {
           await boxesOf(t, 0);
           const ob = (await t.eval(() => window.__lsEditBoxes.boxes(0))).find((b) => b.obj);

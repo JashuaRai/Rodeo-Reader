@@ -45,6 +45,6 @@ export const committed = (t) => t.eval(async () => {
   return o.lines.map((l, i) => {
     const text = l.runs.map((r) => r.text).join(''), at = s.length;
     s += text + (i < o.lines.length - 1 && !l.soft ? '\n' : '');
-    return { text, at, gap: l.gap || 0, dx: l.dx || 0, soft: !!l.soft, base: lay.lines[i].baseline, x: lay.lines[i].x, right: lay.lines[i].x + lay.lines[i].width, pageW: window.__ls.doc.pages[0].width, size: Math.max(...l.runs.map((r) => r.style.size || 0)) };
+    return { text, at, gap: l.gap || 0, dx: l.dx || 0, soft: !!l.soft, base: lay.lines[i].baseline, x: lay.lines[i].x, right: lay.lines[i].x + lay.lines[i].width, ext: i ? null : +(lay.lines[0].baseline - o.y).toFixed(3), pageW: window.__ls.doc.pages[0].width, size: Math.max(...l.runs.map((r) => r.style.size || 0)) };
   });
 });

@@ -61,7 +61,7 @@ export default async ({ launch }) => {
   await t.win.mouse.down();
   await t.win.mouse.move(M.x + 60, M.y - 40, { steps: 5 });
   await t.win.mouse.move(M.x + (target.x - pb.x + 3) * z + 1, M.y - 150 * z, { steps: 5 });
-  await t.win.waitForFunction(() => !window.__ls.sel && document.querySelector('.objs .obj[style*="translate"]'), null, { timeout: 10000, polling: 50 }); // (lifted, following the pointer)
+  await t.win.waitForFunction(() => !window.__ls.sel && document.querySelector('.drag-layer .drag-preview canvas'), null, { timeout: 10000, polling: 50 }); // (lifted, its preview following the pointer, dragmove.js)
   await t.win.mouse.move(M.x + (target.x - pb.x + 3) * z, M.y - 150 * z);
   await t.win.waitForTimeout(300);
   const g4 = await t.eval(() => window.__lsGuides.shown());
