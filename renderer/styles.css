@@ -150,35 +150,44 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 #viewport.over-selection .page { cursor: move; }
 
 /* object selection handles */
-.sel-box { position: absolute; border: 1px solid var(--ink); pointer-events: none; transform-origin: 50% 50%; }
-.sel-box .h { position: absolute; width: 10px; height: 10px; background: var(--paper); border: 1px solid var(--ink); border-radius: var(--s1); pointer-events: auto; }
+.sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .75px var(--ink); pointer-events: none; transform-origin: 50% 50%; }
+/* (the element is what a press hits; the white square and its ring are drawn on it) */
+.sel-box .h { position: absolute; width: 10px; height: 10px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: 0 0 0 1px var(--paper), 0 0 0 2.5px var(--ink), 0 1px 3px 2px var(--ink-band); pointer-events: auto; }
+.sel-box .h:hover { background: var(--ink); box-shadow: 0 0 0 1px var(--ink), 0 0 0 2.5px var(--ink); }
 .sel-box .h.nw { left: -6px; top: -6px; cursor: nwse-resize; }
 .sel-box .h.ne { right: -6px; top: -6px; cursor: nesw-resize; }
 .sel-box .h.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
 .sel-box .h.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
 .sel-box .h.rot { left: calc(50% - 6px); top: -30px; border-radius: 50%; cursor: grab; }
-.sel-box .h.rot::after { content: ''; position: absolute; left: 4px; top: 10px; width: 1px; height: 18px; background: var(--ink); }
+.sel-box .h.rot::after { content: ''; position: absolute; left: 4.25px; top: 12.5px; width: 1.5px; height: 16px; background: var(--ink); pointer-events: none; }
 
 /* text editor */
 .text-editor {
-  position: absolute; outline: 1px dashed var(--ink); outline-offset: 2px; white-space: pre; cursor: text;
+  position: absolute; outline-offset: 2px; white-space: pre; cursor: text;
   user-select: text; -webkit-user-select: text; caret-color: var(--caret); min-width: 4px; transform-origin: 50% 50%;
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
+/* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
+   blurred, for a scan), the same on screen at every zoom (--iz) */
+.text-box { --k: var(--iz, 1); outline: calc(4px * var(--k)) solid var(--ink-band); outline-offset: calc(3.5px * var(--k)); }
+.text-box::before { content: ''; position: absolute; inset: calc(-3.5px * var(--k)); border: calc(1.5px * var(--k)) solid var(--ink); pointer-events: none; }
+.text-box:has(> :is(.offpage, .overlap))::before { border-color: transparent; }
 /* Move tool: a text object's width handles */
-.sel-box .h.e, .sel-box .h.w { top: calc(50% - 6px); cursor: ew-resize; }
+/* (as tall as the box leaves room for) */
+.sel-box .h.e, .sel-box .h.w { top: 50%; height: clamp(8px, calc(100% - 4px), 18px); transform: translateY(-50%); border-radius: var(--s2); cursor: ew-resize; }
 .sel-box .h.e { right: -6px; }
 .sel-box .h.w { left: -6px; }
 /* Text tool: what a click will open */
-.text-hover { position: absolute; outline: 1px solid var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 4; }
+.text-hover { position: absolute; outline: 1.5px solid var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 4; }
 /* a text box being dragged out with the Text tool */
-.text-drag-box { position: absolute; border: 1px dashed var(--ink); pointer-events: none; z-index: 5; }
+.text-drag-box { position: absolute; border: 1.5px dashed var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
 /* a wrapped line with its own space above it (texteditor.js showTails; the margin is the space) */
 .text-editor .ln-tail.gapped { display: block; text-indent: 0; }
 .text-editor.offpage, .text-editor.overlap { outline: 2px solid var(--warn-paper); background: var(--warn-fill); }
 .text-box:not(.wraps) .ed-h { display: none; }
-.text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: var(--paper); border: calc(1px * var(--k)) solid var(--ink); border-radius: calc(2px * var(--k)); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
+.text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: var(--paper); border: 0; border-radius: calc(4px * var(--k)); box-shadow: 0 0 0 calc(1px * var(--k)) var(--paper), 0 0 0 calc(2.5px * var(--k)) var(--ink); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
+.text-box .ed-h:hover { background: var(--ink); box-shadow: 0 0 0 calc(2.5px * var(--k)) var(--ink); }
 .text-box .ed-h.w { left: calc(-9px * var(--k)); }
 .text-box .ed-h.e { right: calc(-9px * var(--k)); }
 
