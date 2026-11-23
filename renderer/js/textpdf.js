@@ -34,7 +34,7 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
+import { copiesOf, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
 import { appFamilies, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
@@ -566,13 +566,13 @@ export function textWriter(out, tick = null) {
           else pieces.push({ f: g.f, synthBold: g.synthBold, synthItalic: g.synthItalic, y: g.y, glyphs: [g] });
         }
         let body = '';
-        for (const pc of pieces) {
+        for (const [dx, dy] of copiesOf(st)) for (const pc of pieces) {
           const e = entryFor(pc.f, pc.glyphs.map((g) => g.gid + '|' + g.text));
           used.add(e);
           const name = resName(pg, e, () => String(pg.node.newFontDictionary('LsF', e.ref)));
           const stroke = (st.stroke > 0 ? st.stroke : 0) + (pc.synthBold ? fakeBoldWidth(size) : 0);
           body += `BT ${name} ${num(size)} Tf ${stroke ? `2 Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
-          body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + pc.glyphs[0].x)} ${num(pc.y - base)} Tm [`;
+          body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + dx + pc.glyphs[0].x)} ${num(pc.y - base - dy)} Tm [`;
           pc.glyphs.forEach((g, k) => {
             body += `<${hex4(codeFor(e, g.gid, g.text, g.adv))}>`;
             log.push({ t: g.text, ids: Array.from({ length: g.text.length }, (_, c) => typedCharId(o, li, ri, g.cl + c)) });

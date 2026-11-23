@@ -179,6 +179,10 @@ class Catalog {
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
   // page's own paint has already decoded it once.
+  // Text content starts a new item at every font, also between two fonts of one name (a bold and a
+  // regular program both named ArialMT): pdf.js joined them, and the second took the first's face
+  // when the line was edited (p396)
+  patch('currentTextState.font.name !== textState.font.name || ', 'currentTextState.font.name !== textState.font.name || currentTextState.loadedName !== textState.loadedName || ');
   patch('    this._streamSink = streamSink;\n    this.fnArray = [];', '    this._streamSink = streamSink;\n    this.lsNoPixels = (intent & (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING)) === (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING);\n    this.fnArray = [];');
   patch('    operatorList.addImageOps(fn, args, optionalContent, hasMask);\n    if (cacheGlobally) {', `    operatorList.addImageOps(fn, args, optionalContent, hasMask);
     if (!hasMask && !isInline && !this.parsingType3Font && operatorList.lsNoPixels && !(image instanceof JpxStream)) {
