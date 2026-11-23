@@ -555,6 +555,7 @@ function trackLines(el, lines, lineStarts) {
   return tr;
 }
 
+const RING = 3; // the open box's outline (styles.css .text-editor: 1 px, 2 px out), CSS px
 const shownLines = {}; // (a canvas for shownLines' font measures)
 export class TextEditor {
   constructor(app) {
@@ -683,7 +684,11 @@ export class TextEditor {
     };
     document.addEventListener('selectionchange', onSel);
     this.active.offSel = () => document.removeEventListener('selectionchange', onSel);
-    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      // (the browser takes a press's place in whole pixels: one that rounds off the box selects nothing)
+      this.selectDrag(e, !el.contains(document.elementFromPoint(Math.floor(e.clientX), Math.floor(e.clientY))));
+    });
     el.focus({ preventScroll: true });
     // put the caret at the end
     const sel = getSelection();
@@ -693,6 +698,110 @@ export class TextEditor {
     const a = this.active;
     renderPristine(page, page.workScale).then((c) => this.active === a && ((a.pristine = c), this.checkOverlapSoon())).catch(() => {});
     this.app.renderPanel();
+  }
+
+  // A press in the text, followed until its button is up. The browser's own drag selection stops
+  // at the pointer's last place over the text: the page around it is user-select: none, and there
+  // it updates nothing (with the page selectable it would go by the DOM's order, not by where the
+  // pointer is). So from the first move off the text the selection is made here, from where the
+  // browser started it (after it had that move). `own`: from the press on (the box's outline,
+  // app.js: the browser starts nothing there).
+  selectDrag(e, own = false) {
+    const a = this.active, { el } = a, sel = getSelection(), id = e.pointerId;
+    if (e.button !== 0) return;
+    const off = new AbortController(), on = (type, fn) => window.addEventListener(type, fn, { capture: true, signal: off.signal });
+    let last = null, from = null, held = null, count = 1; // (from: where it starts, once made here; held: what the press selected or met selected)
+    const put = () => {
+      if (this.active !== a) off.abort();
+      if (off.signal.aborted || !last || !sel.rangeCount || (!from && el.contains(document.elementFromPoint(last.x, last.y)))) return;
+      if (!from) {
+        const r = sel.getRangeAt(0), same = held && !r.compareBoundaryPoints(Range.START_TO_START, held) && !r.compareBoundaryPoints(Range.END_TO_END, held);
+        if (same && !r.collapsed && count === 1 && !e.shiftKey) return; // (a press on selected text: not yet known to be a drag of it or a new selection)
+        const p0 = held && !held.collapsed && count === 1 && !e.shiftKey && this.pointAt(e.clientX, e.clientY); // (a new selection from a press on selected text)
+        from = p0 ? [p0.node, p0.offset] : [sel.anchorNode, sel.anchorOffset];
+      }
+      const p = this.pointAt(last.x, last.y);
+      if (!p || !el.contains(from[0])) return;
+      let base = from, end = [p.node, p.offset];
+      if (count > 1 && held) {
+        // (a double or triple press: what it selected stays in)
+        const side = held.comparePoint(...end);
+        base = side < 0 ? [held.endContainer, held.endOffset] : [held.startContainer, held.startOffset];
+        if (!side) end = [held.endContainer, held.endOffset];
+      }
+      sel.setBaseAndExtent(...base, ...end);
+    };
+    el.setPointerCapture(id);
+    if (own) {
+      el.focus({ preventScroll: true });
+      const p = this.pointAt(e.clientX, e.clientY);
+      if (p && e.shiftKey && el.contains(sel.anchorNode)) sel.extend(p.node, p.offset);
+      else if (p) sel.collapse(p.node, p.offset);
+      from = [sel.anchorNode, sel.anchorOffset];
+    }
+    on('mousedown', (ev) => (own ? ev.preventDefault() : (count = ev.detail))); // (own: the focus stays in the text)
+    on('pointermove', (ev) => {
+      if (ev.pointerId !== id) return;
+      if (!(ev.buttons & 1)) return off.abort(); // (a release we never saw)
+      if (!last && sel.rangeCount) held = sel.getRangeAt(0).cloneRange();
+      last = { x: ev.clientX, y: ev.clientY };
+      setTimeout(put);
+    });
+    on('mousemove', (ev) => from && ev.preventDefault()); // (the browser's is off by then)
+    on('scroll', () => setTimeout(put)); // (the browser scrolls while the pointer is past the view's edge)
+    on('pointerup', (ev) => ev.pointerId === id && (put(), off.abort()));
+    for (const type of ['pointercancel', 'dragstart', 'beforeinput']) on(type, () => off.abort()); // (the selected text is being dragged; the text changes)
+  }
+
+  // Is the client point on the open box or its outline?
+  onBox(x, y) {
+    const f = this.boxFrame(), p = f.to(x, y);
+    return Math.abs(p.x) <= f.w / 2 + RING && Math.abs(p.y) <= f.h / 2 + RING;
+  }
+  // the open box's own frame (turned text): its size, client px, and a client point from its middle
+  boxFrame() {
+    const { el, obj, page } = this.active, r = el.getBoundingClientRect(), cs = getComputedStyle(el), z = this.app.zoom;
+    const t = (((obj.rot || 0) + (page.userRotation || 0)) * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t);
+    const mx = (r.left + r.right) / 2, my = (r.top + r.bottom) / 2;
+    return { w: parseFloat(cs.width) * z, h: parseFloat(cs.height) * z, to: (x, y) => ({ x: (x - mx) * cos + (y - my) * sin, y: (y - my) * cos - (x - mx) * sin }) };
+  }
+  // The place in the text for a client point, on the box or anywhere around it: above the box
+  // the text's start, below it its end, else on the nearest line, between the two glyphs (as
+  // drawn) nearest the point; left of a line its start, right of it its end. null: no text.
+  pointAt(x, y) {
+    const { el, obj } = this.active, f = this.boxFrame(), p = f.to(x, y), z = this.app.zoom;
+    const lines = [], range = document.createRange(), w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let block = null, prev = null;
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const br = n.nodeName === 'BR';
+      if (n.nodeType !== 3 && !br) continue;
+      let b = n;
+      while (b.parentNode !== el) b = b.parentNode;
+      const size = parseFloat(getComputedStyle(br ? n : n.parentNode).fontSize) * z;
+      for (let i = 0; i < (br ? 1 : n.data.length); i++) {
+        const pair = !br && /[\ud800-\udbff]/.test(n.data[i]) ? 2 : 1;
+        if (!br) range.setStart(n, i), range.setEnd(n, i + pair);
+        const r = (br ? n : range).getBoundingClientRect();
+        if (!br && !r.width && !r.height) continue;
+        const c = f.to((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        const at = br ? [...n.parentNode.childNodes].indexOf(n) : i;
+        if (b !== block || c.y - prev.y > 0.5 * obj.lineHeight * z) lines.push({ g: [], y: c.y, size: 0 });
+        const ln = lines.at(-1);
+        ln.g.push((prev = { node: br ? n.parentNode : n, at, end: br ? at : i + pair, x: c.x, y: c.y, ch: br ? '' : n.data[i] }));
+        if (size > ln.size) (ln.size = size), (ln.y = c.y); // (a raised mark doesn't say where its line is)
+        block = b;
+        i += pair - 1;
+      }
+    }
+    if (!lines.length) return null;
+    const first = lines[0].g[0], last = lines.at(-1).g.at(-1);
+    if (p.y < -f.h / 2 - RING) return { node: first.node, offset: first.at };
+    if (p.y > f.h / 2 + RING) return { node: last.node, offset: last.end };
+    const far = (l) => Math.abs(p.y - l.y) - 0.6 * l.size;
+    const ln = lines.reduce((m, l) => (far(l) < far(m) ? l : m));
+    const best = ln.g.reduce((m, c) => (Math.abs(p.x - c.x) < Math.abs(p.x - m.x) ? c : m));
+    const rtl = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(best.ch); // (a right-to-left letter's start is its right side)
+    return { node: best.node, offset: p.x > best.x !== rtl ? best.end : best.at };
   }
 
   // The selected text as runs (a paragraph break between blocks is '\n').
