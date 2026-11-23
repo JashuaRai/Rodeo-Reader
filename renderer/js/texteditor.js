@@ -710,6 +710,8 @@ export class TextEditor {
     const a = this.active, { el } = a, sel = getSelection(), id = e.pointerId;
     if (e.button !== 0) return;
     const off = new AbortController(), on = (type, fn) => window.addEventListener(type, fn, { capture: true, signal: off.signal });
+    a.press = off; // (the latest press)
+    const start = this.pointAt(e.clientX, e.clientY); // (now: the view may scroll while it is held)
     let last = null, from = null, held = null, count = 1; // (from: where it starts, once made here; held: what the press selected or met selected)
     const put = () => {
       if (this.active !== a) off.abort();
@@ -717,8 +719,7 @@ export class TextEditor {
       if (!from) {
         const r = sel.getRangeAt(0), same = held && !r.compareBoundaryPoints(Range.START_TO_START, held) && !r.compareBoundaryPoints(Range.END_TO_END, held);
         if (same && !r.collapsed && count === 1 && !e.shiftKey) return; // (a press on selected text: not yet known to be a drag of it or a new selection)
-        const p0 = held && !held.collapsed && count === 1 && !e.shiftKey && this.pointAt(e.clientX, e.clientY); // (a new selection from a press on selected text)
-        from = p0 ? [p0.node, p0.offset] : [sel.anchorNode, sel.anchorOffset];
+        from = start && count === 1 && !e.shiftKey ? [start.node, start.offset] : [sel.anchorNode, sel.anchorOffset];
       }
       const p = this.pointAt(last.x, last.y);
       if (!p || !el.contains(from[0])) return;
@@ -731,12 +732,29 @@ export class TextEditor {
       }
       sel.setBaseAndExtent(...base, ...end);
     };
+    // The browser places a press and a drag in the text itself, by the box's place rounded to whole
+    // pixels, up to half a pixel from where the glyphs are drawn: an end that came out one character
+    // off is put right at the release (any other end stays, with its side of a line's wrap).
+    const settle = () => {
+      if (this.active !== a || a.press !== off || !sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return;
+      const fix = (n, o, p) => {
+        const r = document.createRange();
+        if (!p) return null;
+        r.setStart(n, o);
+        if (r.comparePoint(p.node, p.offset) < 0) r.setStart(p.node, p.offset);
+        else r.setEnd(p.node, p.offset);
+        return r.toString().length === 1 ? [p.node, p.offset] : null;
+      };
+      const a0 = [sel.anchorNode, sel.anchorOffset], f0 = [sel.focusNode, sel.focusOffset];
+      const f1 = fix(...f0, last ? this.pointAt(last.x, last.y) : start), a1 = e.shiftKey || sel.isCollapsed ? null : fix(...a0, start);
+      if (sel.isCollapsed) f1 && sel.collapse(...f1);
+      else if (a1 || f1) sel.setBaseAndExtent(...(a1 || a0), ...(f1 || f0));
+    };
     el.setPointerCapture(id);
     if (own) {
       el.focus({ preventScroll: true });
-      const p = this.pointAt(e.clientX, e.clientY);
-      if (p && e.shiftKey && el.contains(sel.anchorNode)) sel.extend(p.node, p.offset);
-      else if (p) sel.collapse(p.node, p.offset);
+      if (start && e.shiftKey && el.contains(sel.anchorNode)) sel.extend(start.node, start.offset);
+      else if (start) sel.collapse(start.node, start.offset);
       from = [sel.anchorNode, sel.anchorOffset];
     }
     on('mousedown', (ev) => (own ? ev.preventDefault() : (count = ev.detail))); // (own: the focus stays in the text)
@@ -749,7 +767,12 @@ export class TextEditor {
     });
     on('mousemove', (ev) => from && ev.preventDefault()); // (the browser's is off by then)
     on('scroll', () => setTimeout(put)); // (the browser scrolls while the pointer is past the view's edge)
-    on('pointerup', (ev) => ev.pointerId === id && (put(), off.abort()));
+    on('pointerup', (ev) => {
+      if (ev.pointerId !== id) return;
+      put();
+      off.abort();
+      if (!from && count === 1) setTimeout(settle); // (after the browser had the release)
+    });
     for (const type of ['pointercancel', 'dragstart', 'beforeinput']) on(type, () => off.abort()); // (the selected text is being dragged; the text changes)
   }
 

@@ -33,6 +33,39 @@ export default async ({ launch }) => {
     if (S.off[0] !== e || S.off[1] !== e) wrong++;
   }
   assert(!wrong, `1: ${wrong} of ${n} clicks put the caret elsewhere`);
+  // at 100%, the box starting on a half pixel and on a whole one: every pixel of a line (Chromium's
+  // own hit test rounds the box's place; on fdf4a16 the caret, or an end of a drag inside the text,
+  // came out one character off where a glyph's middle is within half a pixel)
+  for (const name of ['justified', 'kerned', 'ten', 'matched']) {
+    await t.eval(() => window.__ls.editor.isOpen && window.__ls.commitText());
+    await zoomTo(t, 1);
+    await openAt(t, blocks[name]);
+    for (const half of [false, true]) {
+      const x0 = (await layout(t)).lines[0].x0 % 1;
+      if ((x0 === 0.5) !== half) await t.eval(() => { const p = document.getElementById('pages'); p.style.paddingLeft = p.style.paddingLeft ? '' : '33px'; });
+      const J = await layout(t), l = J.lines[0], y = Math.floor(l.y), bad = [];
+      assert((l.x0 % 1 === 0.5) === half, `1 ${name}: the box starts at ${l.x0}`);
+      for (let x = Math.ceil(l.x0); x < l.x1; x++) {
+        await m.click(x, y);
+        await t.win.waitForTimeout(5);
+        const S = await selected(t), e = caretFor(J, x, y);
+        if (String(S.off) !== String([e, e])) bad.push(`click ${x}: ${S.off}, want ${e}`);
+        const x2 = Math.ceil(l.x0) + (((x - Math.ceil(l.x0)) * 7 + 31) % Math.floor(l.x1 - l.x0 - 1));
+        if (Math.abs(x2 - x) < 8) continue;
+        await collapse(t);
+        await drag(t, [x, y], [x2, y], 2);
+        const D = await selected(t), w = sorted(e, caretFor(J, x2, y));
+        if (String(D.off) !== String(w)) bad.push(`drag ${x} to ${x2}: ${D.off}, want ${w}`);
+      }
+      assert(!bad.length, `1 ${name} at 100%, ${half ? 'half' : 'whole'} pixel: ${bad.length} wrong: ${bad.slice(0, 5).join('; ')}`);
+    }
+  }
+  await t.eval(() => window.__ls.editor.isOpen && window.__ls.commitText());
+  await t.eval(() => document.getElementById('pages').removeAttribute('style'));
+  await zoomTo(t, 1.89);
+  await openAt(t, blocks.ten);
+  await t.eval((s) => { const v = document.getElementById('viewport'); [v.scrollLeft, v.scrollTop] = s; }, scroll);
+  assert(JSON.stringify((await layout(t)).lines[0]) === JSON.stringify(L.lines[0]), '1: the box is where it was');
 
   // 2 (in "path", the second line's second word)
   const w = L.lines[1], at = text.indexOf('path'), g = w.g[at - w.start + 1], X = Math.floor((g.l + g.r) / 2), Y = Math.floor(w.y);
