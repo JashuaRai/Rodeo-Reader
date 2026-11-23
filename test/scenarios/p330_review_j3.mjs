@@ -107,8 +107,11 @@ export default async ({ launch }) => {
     const sr = await fileDragScrolled(t, [two], sat, '#thumbs', 1200);
     await t.win.waitForFunction(() => window.__ls.doc.pages.length === 102, null, { timeout: 15000 }).catch(() => {});
     await t.idle(300);
-    check(sr.marker && (await firstNew()) === sr.shown, 'M1 sidebar, a file held at the bottom while the list scrolled: inserted at the marker: ' + JSON.stringify({ sr, idx: await firstNew() }));
-    await t.eval(() => window.__ls.run('undo'));
+    // (inserted exactly at the gap its marker showed; with no marker on screen there, review r4,
+    // nothing inserted)
+    const sIdx = await firstNew();
+    check(sr.marker ? sIdx === sr.shown : sIdx === -1, 'M1 sidebar, a file held at the bottom while the list scrolled: inserted at the marker, or nowhere without one: ' + JSON.stringify({ sr, idx: sIdx }));
+    if (sIdx !== -1) await t.eval(() => window.__ls.run('undo'));
     await t.idle(300);
     const e = t.errors();
     await t.close();
