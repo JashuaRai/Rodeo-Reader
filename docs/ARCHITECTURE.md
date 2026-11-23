@@ -580,7 +580,9 @@ A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds
   button comes up; until then it is only an overlay. A pure drag starts at once, whatever
   the edit queue is doing, and its edit joins the queue on release, so two quick strokes
   both land, in order. Cancelling one only drops the overlay. There is nothing to roll back,
-  so an earlier stroke still in the queue is never touched.
+  so an earlier stroke still in the queue is never touched. A marquee or lasso can start off
+  the page (the gutter, the gap between two): it draws on the first page it reaches over
+  (`startDrawing`, p381).
 - **Provisional.** Object move and ⌥-copy, resize and rotate handles, selection move and
   copy (the lift), and a piece carried to another page or tab. The document changes while
   the button is down, so each is a transaction. It takes a snapshot when it starts (the tab
@@ -602,9 +604,15 @@ A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds
 
 Rules for every live drag:
 
+- It ends where the button comes up. The release is its last point: one that lies somewhere the
+  drag's last move did not (a quick flick can have no move event at all, or the page scrolled under
+  a still pointer) is given to `drag.move` first (`onPointerUp`, `drag.at`, p380). A marquee under
+  3 screen px on an axis is a click: it ends the selection and selects nothing.
 - It belongs to its pointer: moves, release, cancel, carrying over tabs and the "no button
   down" check only count for the pointer that started it. Another pointer's pointer-down is
   ignored until it ends.
+- What it puts back, or an undo or redo ends, is the selection of its own time: one drawn since,
+  while the work waited in the edit queue, stays (p384).
 - It commits into the document it started in, unless the user carried it to another tab
   on purpose (hovered a tab until it came forward, or released over one). A drag whose page
   or tab is gone at mouse-up is cancelled, not committed.
@@ -621,7 +629,10 @@ pages as they show or are hovered (idle slices, nearest first), so a tool rarely
 without it; when one does:
 
 - a provisional drag waits for it as it waits for an idle queue (the same waiter);
-- a pure drag starts at once and its release awaits it before it reads the work scale;
+- a pure drag starts at once; a brush stroke's release awaits it before it reads the work scale. A
+  marquee or lasso is selected at its release all the same (`app.sel.make`): its mask is made again
+  at the page's work scale the moment that is known (`analysis.done`, before anything can read the
+  new scale), and what acts on its pixels (lift, erase, copy) awaits the analysis first (p382);
 - a click that needs it (the wand) runs when it arrives, for its own gesture only: a newer
   pointer-down, a real tool change, a tab switch or a dialog opening drops it (`whenAnalyzed`);
 - a text click starts type-ahead at once; keys typed while it waits are kept. A provisional drag waits for an idle queue. An external open waits for "no drag
