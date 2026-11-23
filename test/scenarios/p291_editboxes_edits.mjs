@@ -54,7 +54,7 @@ export default async ({ launch }) => {
   const marks = await t.eval((i) => { const v = window.__ls.views.get(window.__ls.doc.pages[i]); return { title: v.el.title, layer: [...v.inner.querySelector('.eb-layer').children].map((e) => e.className) }; }, P);
   assert(!marks.title && marks.layer.every((c) => c === 'eb-text' || c === 'eb-object'), 'no tooltip, no dashed or other marker: ' + JSON.stringify(marks));
   const r2 = await clickOpens(t, P, target.x + target.w - 10, target.y + target.h / 2);
-  assert(r2.kind === 'new', 'a click on the erased line starts a new text box: ' + JSON.stringify(r2));
+  assert(r2.kind === 'none', 'a click on the erased line opens nothing (w5-i: Edit Text makes no box): ' + JSON.stringify(r2));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(300);
   assert(key(await boxesOf(t, P)) === key(orig), 'Undo of the erase: the original boxes');

@@ -6,7 +6,7 @@ import { assert, FIX, shown, commitSame, objLines } from './lib_reflow.mjs';
 
 export default async ({ launch }) => {
   const t = await launch(FIX);
-  await t.tool('text');
+  await t.tool('addtext');
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.length);
   const long = 'A new note typed on empty paper that is long enough to need several lines.';
 

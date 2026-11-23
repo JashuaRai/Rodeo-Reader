@@ -131,7 +131,7 @@ function or object, by reference.
 | `app` | the state: `doc`, `current` (current page), `zoom`, `views` (Map page → PageView, see "Page views"), `tabs`, `history`, `tool`, `sel`, `selObj`; `pageSelection()` (sidebar-selected pages in document order, or the current page), `goToPage(n)` (1-based) |
 | `host` | the preload bridge (`window.host`), including `feat` / `onFeat` |
 | `runCommand(name, arg)` | run any command (built-in or feature); `arg` reaches the command. Refused while a dialog is open or a drag is live (see Dialogs and Drags) |
-| `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text`, `sign`, `hand` |
+| `setTool(name)` | `move`, `lasso`, `marquee`, `wand`, `heal`, `text` (Edit Text), `addtext` (Add Text), `sign`, `hand`; `app.isTextTool()` is true for both text tools |
 | `mutate(fn, owner?)` | run a document edit in the one-at-a-time edit queue. `fn({ history, doc, page })`. Without an owner it belongs to the tab in front (a live drag there is cancelled first); with `{ doc, page }` it belongs to that document, even in a background tab (see below) |
 | `guard(fn)` | wraps fn: errors toast, counts as pending for tests |
 | `busy(text, fn)` | spinner with text while fn runs (after 150 ms) |
@@ -223,7 +223,7 @@ await ctx.mutate(() => {
 | `view-visible` / `view-hidden` | page, view | a page view entered/left the render window (viewport plus 600 px). Every `view-visible(page)` is followed by exactly one `view-hidden(page)` before the next `view-visible(page)`, and there is never a `view-hidden` without one: scrolled away, page deleted, tab switched away or closed all go through one setter, which clears `view.visible` before the event |
 | `zoom` | zoom | the zoom on screen changed: setting the same zoom again fires nothing, and a tab switch fires it only when the new tab shows another zoom than the old one |
 | `sidebar-tab` | id | a sidebar tab was shown |
-| `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag`, and the Text tool drawing out a new box (`{ page, textBox: true }`) |
+| `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag` (block moves included), and Add Text drawing out a new box (`{ page, textBox: true }`) |
 | `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
@@ -612,6 +612,29 @@ What happens when a second thing comes along (each row has a check in
 | an external open, its password prompt | waits until it closes, also when the file finished loading meanwhile | "an external open under a dialog waits", "a document that finished loading under a dialog waits for it", "the password prompt waits for an open dialog" |
 | a feature's `ctx.mutate` | goes ahead (the dialog stays) | "a feature edit under a dialog" |
 | the close prompt's Save (`save-and-close`) | runs | (same path as above) |
+
+## Text blocks and alignment guides (W5-I)
+
+- `features/blockmove.js`: in the Text tools a press on a block's outline (outside its box
+  as Show Editable Boxes paints it, at most 5 CSS px beyond, where the caret test takes
+  nothing) moves the block (a pure drag; one queued edit at release) or, as a plain click,
+  selects it. The selection is the feature's own state, never `app.selObj`; its keys
+  (arrows, ⇧arrows, Delete, Backspace, Escape) act only while `#viewport` has the focus and
+  no dialog, drag or editor is open, and any other press, focus leaving the page area, a tool
+  change, a tab switch, `pages-changed`, `history`, `page-edited` of its page or another drag
+  clears it. Hooks in app.js: `app.blockPress(e, hit)` (onPointerDown, before the editor
+  commit) and `app.blockHover(e, hit)` (onPointerMove, the move cursor instead of the hover);
+  the internals it uses are `app.blockOps`. Taking the page's own lines uses `buildTextEdit`
+  (what opening them for editing does) and keeps its patches and text object; a recognized
+  scan block is lifted as a marquee would lift its rectangle.
+- `features/guides.js`: `startGuides(page, view, r0, skipIds)` at a drag's start collects the
+  page's candidate lines once (the painted boxes, else a read model's blocks; objects; the
+  page's centre lines and content edges; nothing inside `r0`) into sorted arrays, and returns
+  `{ move(r0, dx, dy, ev, baseline), edges(xs, ys, ev), hide(), end() }`; `move` and `edges`
+  snap within 5 CSS px (not with Control held, not with View ▸ Snap to Guides off) and draw
+  the lines in a `.guides-layer` in the view. Every guide layer goes when any drag ends.
+  Used by the object move, corner handles, the text box side handle, the selection move
+  and block moves.
 
 ## Main-process modules
 

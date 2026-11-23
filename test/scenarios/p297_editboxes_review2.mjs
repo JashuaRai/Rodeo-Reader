@@ -106,7 +106,7 @@ export default async ({ launch }) => {
     await t.idle(300);
     const b = (await showPage(t, 0)).filter((x) => x.ids).sort((p, q) => p.y - q.y)[0]; // the heading
     const r = await clickOpens(t, 0, b.x + b.w + (2 + 4.5) / z, b.y + b.h / 2);
-    assert(r.kind === 'new', `at ${z * 100}%: a click 4.5 px right of the heading's outline opens nothing: ${JSON.stringify(r)}`);
+    assert(r.kind === 'none', `at ${z * 100}%: a click 4.5 px right of the heading's outline opens nothing: ${JSON.stringify(r)}`);
   }
   await t.eval(() => window.__ls.setZoom(1));
   await showPage(t, 0);
@@ -143,7 +143,7 @@ export default async ({ launch }) => {
   {
     const p = rot(x1 - 2, (short.top + short.bottom) / 2, a);
     const r = await clickOpens(t, 2, p.x, p.y);
-    assert(r.kind === 'new', 'blank space inside a turned box opens nothing: ' + JSON.stringify(r));
+    assert(r.kind === 'none', 'blank space inside a turned box opens nothing: ' + JSON.stringify(r));
   }
   // a click on a turned line: typing goes to its end, as before
   const ln = same[0], c = rot(ln.x + ln.w * 0.4, (ln.top + ln.bottom) / 2, a);

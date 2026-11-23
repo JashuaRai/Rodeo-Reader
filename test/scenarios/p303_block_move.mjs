@@ -167,17 +167,29 @@ export default async ({ launch, OUT }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   assert((await pageState(t, 0)).objs.length === 1, 'Undo brings it back');
-  // the page's own block dragged onto the next page (the object move's rule)
-  const pages = await t.eval(() => window.__ls.doc.pages.length);
-  if (pages > 1) {
-    const ib = (await boxesOf(t, 0)).filter((x) => x.ids).sort((a, c) => c.y - a.y)[0];
-    const ig = await grabPoint(t, 0, ib);
-    const ph = await t.eval(() => window.__ls.doc.pages[0].height);
-    await dragBy(t, 0, ig, [0, ph - ib.y + 80], { steps: 14 });
-    const p1 = await pageState(t, 1);
-    assert(p1.objs.some((x) => x.kind === 'text'), 'dropped on the next page: it is there');
-  } else console.log('(invoice has one page: no cross-page drop here)');
   let errs = t.errors();
+  await t.close();
+  assert(!errs.length, 'console errors: ' + errs.join('\n'));
+
+  // the page's own block dragged across the page gap onto the next page (the object move's
+  // rule): taken from page 1 (plain paper there), its words on page 2; one Undo step
+  t = await launch('test/fixtures/clean_mixed.pdf');
+  await t.eval(() => window.__lsGuides.set(false));
+  await t.tool('text');
+  await t.eval(() => window.__ls.setZoom(0.5));
+  await t.idle(300);
+  const ib = (await showPage(t, 0)).filter((x) => x.ids).sort((a, c) => c.y - a.y)[0];
+  const ig = await grabPoint(t, 0, ib);
+  const c0 = [await pageState(t, 0), await pageState(t, 1)];
+  const ph = await t.eval(() => window.__ls.doc.pages[0].height);
+  await dragBy(t, 0, ig, [0, ph - ib.y + 120], { steps: 16 });
+  const c1 = [await pageState(t, 0), await pageState(t, 1)];
+  assert(c1[0].layers.length > c0[0].layers.length && c1[0].objs.length === c0[0].objs.length, 'page 1: plain paper where it was, no object: ' + JSON.stringify(c1[0]));
+  assert(c1[1].objs.some((x) => x.kind === 'text'), 'page 2: the block is there: ' + JSON.stringify(c1[1]));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  assert(JSON.stringify([await pageState(t, 0), await pageState(t, 1)]) === JSON.stringify(c0), 'one Undo: both pages as before');
+  errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
 

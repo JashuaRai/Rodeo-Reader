@@ -18,7 +18,7 @@ export async function showPage(t, i) {
 
 // What a Text-tool click at (x, y) on page i opens, then the editor is closed without a
 // change (Escape). { kind: 'run', box } (the PDF's lines it took), { kind: 'object', box }
-// (a text object), { kind: 'new' } (a new box: nothing editable there).
+// (a text object), { kind: 'new' } (a new box, Add Text), { kind: 'none' } (nothing opened: Edit Text outside the boxes).
 export async function clickOpens(t, i, x, y, mods = []) {
   const before = await t.eval((i) => ({ layers: window.__ls.doc.pages[i].layers.length, objs: window.__ls.doc.pages[i].objects.map((o) => o.id) }), i);
   await t.click(i, x, y, mods);

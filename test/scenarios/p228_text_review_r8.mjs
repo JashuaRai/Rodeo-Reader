@@ -63,7 +63,8 @@ export default async ({ launch }) => {
     const u0 = await undoN(t);
     await clickAt(t, p, 135, 172);
     assert(lineRefused(await shown(t)), `${c.name}: the line does not open: ` + JSON.stringify((await shown(t))?.lines));
-    await t.win.keyboard.type(' MID');
+    // (w5-i: Edit Text makes nothing there, so nothing is typed: letters would pick tools)
+    assert(!(await t.eval(() => window.__ls.editor.isOpen)), `${c.name}: nothing opens on the refused line`);
     await t.key('Escape');
     for (const [y, s] of [[133, 'above'], [211, 'below']]) {
       await clickAt(t, p, 135, y);
@@ -72,12 +73,10 @@ export default async ({ launch }) => {
       await t.key('Escape');
     }
     const o = await objs(t, p);
-    assert(o.length === 1 && o[0] === ' MID' && !o.some((s) => s.includes(c.text)), `${c.name}: only the new box: ` + JSON.stringify(o));
-    const box = await t.eval((p) => { const o = window.__ls.doc.pages[p].objects[0]; return { x: o.x - 2, y: o.y - 2, w: o.w + 4, h: o.h + 4 }; }, p);
-    const back = await diffPage(t, p, 'erased' + p, [box]);
+    assert(o.length === 0, `${c.name}: no object at all: ` + JSON.stringify(o));
+    const back = await diffPage(t, p, 'erased' + p, []);
     assert(back.n === 0, `${c.name}: nothing erased came back: ` + JSON.stringify(back));
-    await t.key('Meta+z');
-    assert((await undoN(t)) === u0 && !(await objs(t, p)).length, `${c.name}: one undo step`);
+    assert((await undoN(t)) === u0, `${c.name}: no undo step was made`);
   }
   await t.close();
 
@@ -135,7 +134,7 @@ export default async ({ launch }) => {
   qd.addPage([612, 650]);
   writeFileSync(qfile, await qd.save());
   t = await launch(qfile);
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await clickAt(t, 0, 100, 200);
   await t.win.keyboard.type('ABCDEFGHIJKLM');
   await t.key('Escape');

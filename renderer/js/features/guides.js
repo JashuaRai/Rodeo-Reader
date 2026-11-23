@@ -16,7 +16,7 @@ let on = true;
 try { on = localStorage.getItem(KEY) !== '0'; } catch {}
 let ctx = null, app = null;
 let live = null; // the drag's guides (one drag at a time)
-const stats = { moves: 0, total: 0, max: 0 }; // per-move cost (ms), tests
+const stats = { moves: 0, total: 0, max: 0, collect: 0, lines: 0 }; // per-move cost and the last drag start's collection (ms, candidates), tests
 
 const sortedUnique = (a) => {
   const s = Float64Array.from(a).sort(), out = [];
@@ -89,11 +89,13 @@ function clearAll() {
 export function startGuides(page, v, r0 = null, skipIds = null) {
   if (!page || !v) return null;
   clearAll();
-  const cand = collect(page, v, r0, skipIds);
-  let shown = '';
+  const c0 = performance.now(), cand = collect(page, v, r0, skipIds);
+  stats.collect = performance.now() - c0;
+  stats.lines = cand.xs.length + cand.ys.length;
+  let shown = '', over = false;
   const paint = (gx, gy) => {
     const key = gx.join() + '|' + gy.join();
-    if (key === shown) return;
+    if (key === shown || over) return; // (once ended, a late snap computes but paints nothing)
     shown = key;
     if (!v.inner.isConnected) return;
     const el = layerOf(v), W = page.width, H = page.height;
@@ -143,9 +145,14 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
       return { dx: dx + s.dx, dy: dy + s.dy };
     },
     edges: (fx, fy, ev) => snapFeatures(fx, fy, ev),
+    // the lines off until the next move (Control pressed)
+    hide() {
+      shown = '';
+      v.inner.querySelector(':scope > .guides-layer')?.remove();
+    },
     end() {
       if (live === g) live = null;
-      paint([], []);
+      over = true;
       v.inner.querySelector(':scope > .guides-layer')?.remove();
     },
   };
@@ -190,13 +197,13 @@ registerFeature({
     c.on('drag', (d) => !d && (live?.end(), clearAll()));
     window.addEventListener('pointermove', hoverWarm, { passive: true });
     // ⌃ pressed or let go mid-drag: the guides follow at once (the snap at the next move)
-    for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => e.key === 'Control' && type === 'keydown' && live && (live.end(), (live = null)), true);
+    window.addEventListener('keydown', (e) => e.key === 'Control' && live?.hide(), true);
     window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     window.__lsGuides = {
       on: () => on,
       set: (v) => setOn(!!v), // (tests: not remembered)
       stats: () => ({ ...stats }),
-      reset: () => Object.assign(stats, { moves: 0, total: 0, max: 0 }),
+      reset: () => Object.assign(stats, { moves: 0, total: 0, max: 0, collect: 0, lines: 0 }),
       shown: () => [...document.querySelectorAll('.guides-layer > div')].map((d) => ({ kind: d.className, at: d.style.left || d.style.top })),
       live: () => live && { xs: live.candidates.xs.length, ys: live.candidates.ys.length },
       collect: (i) => { const p = app.doc.pages[i], r = collect(p, app.views.get(p), null, null); return { xs: [...r.xs], ys: [...r.ys] }; },

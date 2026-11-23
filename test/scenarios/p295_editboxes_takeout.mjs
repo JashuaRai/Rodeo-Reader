@@ -50,6 +50,7 @@ export default async ({ launch }) => {
   assert((await differ(t, 'orig', 'undone')) === 0, 'Undo: the text is back, pixel for pixel');
 
   // 2. a typed note deleted with the Select tool leaves no box
+  await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
   await t.click(P, 300, 760);
   await t.type('A typed note');
   await t.key('Escape');

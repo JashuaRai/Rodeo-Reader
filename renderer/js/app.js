@@ -2958,8 +2958,8 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
     const r = await openObject(onObject);
     if (r !== 'gone') return r;
   }
-  if (add) return newBoxAt();
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
+  if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
   if (live() && !tgt && !model.ocrDone && (await inkNear(page, u))) {

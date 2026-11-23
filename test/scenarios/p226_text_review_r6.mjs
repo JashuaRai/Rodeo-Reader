@@ -169,7 +169,7 @@ export default async ({ launch }) => {
 
   // --- 4, 5, 6: clicks on blank paper ---
   t = await launch('test/fixtures/text_reflow.pdf');
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.map((x) => x.lines.map((l) => l.runs.map((r) => r.text).join('')).join('|')));
   await clickAt(t, 0, 100, 700);
   await t.idle();

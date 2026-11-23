@@ -36,9 +36,9 @@ export default async ({ launch }) => {
   let toast = await t.eval(() => document.getElementById('toast').textContent);
   await t.key('Escape');
   let o = await objs(t);
-  assert(o.includes('x') && o.some((s) => s === 'SECOND'), 'x replaced the paragraph, SECOND is a new box at its click: ' + JSON.stringify(o));
+  // (w5-i: Edit Text makes no box on blank paper; a click that turns out to open nothing drops its keys)
+  assert(o.includes('x') && !o.some((s) => s.includes('SECOND')), 'x replaced the paragraph, the blank click made nothing: ' + JSON.stringify(o));
   assert(!/erased or covered/.test(toast), 'no false refusal: ' + toast);
-  await t.key('Meta+z');
   await t.key('Meta+z');
   // inside the box the shortened paragraph keeps: its keys go into that paragraph
   await t.eval(() => (window.__ls.textMatchDelay = 700));

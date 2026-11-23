@@ -99,10 +99,10 @@ export default async ({ launch }) => {
     await t.key('Escape');
     await t.click(p, 84, 84, ['Alt']);
     assert(lineRefused(await shown(t)), `${name}, erased: its own line does not open: ` + JSON.stringify((await shown(t))?.lines));
-    await t.type(' Z');
+    assert(!(await t.eval(() => window.__ls.editor.isOpen)), `${name}, erased: nothing opens instead (w5-i)`);
     await t.key('Escape');
     const o = await t.eval((p) => window.__ls.doc.pages[p].objects.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('|')), p);
-    assert(JSON.stringify(o) === '[" Z"]', `${name}, erased: only the new box: ` + JSON.stringify(o));
+    assert(JSON.stringify(o) === '[]', `${name}, erased: no object: ` + JSON.stringify(o));
   }
   console.log(t.errors().join('\n'));
   await t.close();

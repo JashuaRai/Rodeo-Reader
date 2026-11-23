@@ -4,7 +4,7 @@
 .bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: #fff; border: 1.5px solid #2f6fe0; border-radius: 2px; pointer-events: auto; cursor: ew-resize; }
 .bm-sel > .bm-h.w { left: -6px; }
 .bm-sel > .bm-h.e { right: -6px; }
-#viewport.over-block .page, #viewport.over-block .page * { cursor: move !important; }
+#viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
 /* the block being dragged: its picture in a thin frame, its place covered with paper */
 .page .bm-moving { position: absolute; z-index: 4; pointer-events: none; outline: 1px solid rgba(47, 111, 224, .9); }
 .page .bm-moving > canvas { width: 100%; height: 100%; display: block; }

@@ -137,7 +137,7 @@ export default async ({ launch }) => {
   assert((await state(t)).cur === 12, 'page.goto with a number still jumps');
 
   // a text edit open: settled first
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: an editor open on a new box: Add Text)
   await t.click(11, 100, 704 - 92 + 4 + 792 - 792);
   const wasOpen = await t.eval(() => !!window.__ls.editor.active);
   await typeIn(t, 'tb-page-box', '40');

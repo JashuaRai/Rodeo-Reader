@@ -62,10 +62,10 @@ export default async ({ launch }) => {
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.length);
   const n0 = await objs();
   await t.click(0, 100, Y(T.ragged[1].y));
-  assert(lineRefused(await shown(t)), 'the erased line does not open (an empty box at the click instead)');
+  // (w5-i: Edit Text makes nothing there: no box, no editor, no message)
+  assert(lineRefused(await shown(t)) && !(await t.eval(() => window.__ls.editor.isOpen)), 'the erased line does not open, and nothing opens instead');
   await t.key('Escape');
-  assert((await objs()) === n0, 'the empty box leaves nothing behind');
-  assert(/erased or covered/.test(await t.eval(() => document.getElementById('toast').textContent)), 'a message says why');
+  assert((await objs()) === n0, 'nothing is left behind');
   await t.click(0, 100, Y(T.ragged[3].y));
   let s = await shown(t);
   assert(s && !s.lines.some((l) => /Staff|changes made/.test(l.text)) && s.lines[0].text.startsWith('completed on schedule'), 'the paragraph opens below the erased line only: ' + JSON.stringify(s?.lines));

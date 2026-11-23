@@ -75,7 +75,7 @@ export default async ({ launch }) => {
 
   // --- 4. an editor opening on a page scrolled away keeps the view where it is ---
   await t.eval(() => (window.__ls.textDelay = 750));
-  await clickAt(t, 0, 115, Y(R.center[1].y));
+  await clickAt(t, 0, R.center[1].x + 20, Y(R.center[1].y)); // (w5-i: on the line; Edit Text makes nothing on blank paper)
   await t.win.keyboard.type('FAR');
   await t.eval(() => window.__ls.run('page.goto', 4));
   const top = await t.eval(() => document.getElementById('viewport').scrollTop);

@@ -78,7 +78,7 @@ export default async ({ launch }) => {
       await t.key('Escape');
     }
     const o = await objs(t, p);
-    assert(o.includes(' Z') && !o.some((s) => s.includes(c.ch)), `${c.name}: the mark is in no object: ` + JSON.stringify(o));
+    assert(!o.some((s) => s.includes('Z')) && !o.some((s) => s.includes(c.ch)), `${c.name}: the mark is in no object, and the refused line made none (w5-i: Edit Text makes nothing): ` + JSON.stringify(o));
     // (nothing erased came back, and the edits next to it took nothing else away)
     const boxes = await t.eval((p) => window.__ls.doc.pages[p].objects.map((o) => ({ x: o.x - 2, y: o.y - 2, w: o.w + 4, h: o.h + 4 })), p);
     const edits = await t.eval((p) => window.__ls.doc.pages[p].layers.filter((l) => l.srcLines).map((l) => ({ x: l.x - 1, y: l.y - 1, w: l.w + 2, h: l.h + 2 })), p);
@@ -125,12 +125,11 @@ export default async ({ launch }) => {
   await t.tool('text');
   await clickAt(t, 0, 83, 130);
   assert(lineRefused(await shown(t)), 'Type3 tall cap: its line does not open: ' + JSON.stringify((await shown(t))?.lines));
-  await t.win.keyboard.type(' Z');
+  assert(!(await t.eval(() => window.__ls.editor.isOpen)), 'Type3 tall cap: nothing opens instead (w5-i)');
   await t.key('Escape');
   let o = await objs(t, 0);
-  assert(JSON.stringify(o) === '[" Z"]', 'Type3 tall cap: only the new box: ' + JSON.stringify(o));
-  const box = await t.eval(() => { const o = window.__ls.doc.pages[0].objects[0]; return { x: o.x - 2, y: o.y - 2, w: o.w + 4, h: o.h + 4 }; });
-  assert((await diffPage(t, 0, 'tall', [box])).n === 0, 'Type3 tall cap: nothing came back');
+  assert(JSON.stringify(o) === '[]', 'Type3 tall cap: no object: ' + JSON.stringify(o));
+  assert((await diffPage(t, 0, 'tall', [])).n === 0, 'Type3 tall cap: nothing came back');
   // blank paper over the Type3 space, above the band
   await t.eval(() => { const a = window.__ls; a.features.scrollToPage(a.doc.pages[1], false); });
   await t.idle(50);

@@ -127,9 +127,12 @@ export default async ({ launch }) => {
     await t.eval(() => window.__ls.setZoom(3));
     await t.idle(200);
     await showPage(t, 0);
+    await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
+    await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
     await t.click(0, 100, 130);
     await t.type('TYPED BOX');
     await t.key('Escape');
+    await t.tool('text');
     let o = await t.eval(() => { const o = window.__ls.doc.pages[0].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; });
     await t.tool('move');
     const dy = 75 - o.y;
@@ -274,9 +277,11 @@ export default async ({ launch }) => {
     await s8.click(P, 171.36, 79.2);
     await s8.key('Escape');
     const h = (await s8.eval((p) => window.__lsEditBoxes.lines(p), P)).sort((a, b) => a.y - b.y)[0]; // the heading (no box)
+    await s8.tool('addtext'); // (w5-i: new boxes come from Add Text)
     await s8.click(P, 30, 700);
     await s8.type('TYPED');
     await s8.key('Escape');
+    await s8.tool('text');
     let o = await s8.eval((p) => { const o = window.__ls.doc.pages[p].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
     // moved so its right edge sits just left of the heading's start, centred on it
     await s8.tool('move');
@@ -300,9 +305,11 @@ export default async ({ launch }) => {
     const s9 = await launch('test/fixtures/clean_mixed.pdf');
     await s9.tool('text');
     await showPage(s9, 1);
+    await s9.tool('addtext'); // (w5-i: new boxes come from Add Text)
     await s9.click(1, 100, 560);
     await s9.type('NOTE');
     await s9.key('Escape');
+    await s9.tool('text');
     const o = await s9.eval(() => { const o = window.__ls.doc.pages[1].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; });
     await s9.tool('move');
     await s9.click(1, o.x + o.w / 2, o.y + o.h / 2);
@@ -351,9 +358,11 @@ export default async ({ launch }) => {
       await w.tool('text');
       await showPage(w, 0);
       // a typed note far from the resting points, for the editor open and close
+      await w.tool('addtext'); // (w5-i: new boxes come from Add Text)
       await w.click(0, 400, 20);
       await w.type('NOTE');
       await w.key('Escape');
+      await w.tool('text');
       const pt = await w.eval((rest) => {
         const a = window.__ls, c = (x, y) => a.toClient(0, x, y);
         if (rest === 'text') return c(120, 702);
@@ -517,9 +526,11 @@ export default async ({ launch }) => {
     };
     // a wrapped note (dragged out, so its editor has side handles, which reach past its
     // text) moved onto the paragraph's first line, so its handles sit over page text
+    await w.tool('addtext'); // (w5-i: new boxes come from Add Text)
     await w.drag(P, [[100, 560], [120, 566], [133, 575]]);
     await w.type('Hi');
     await w.key('Escape');
+    await w.tool('text');
     let o = await w.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
     await w.tool('move');
     const c0 = [o.x + o.w / 2, o.y + o.h / 2], to = [300, b.y + 5];
@@ -698,9 +709,11 @@ export default async ({ launch }) => {
         assert(JSON.stringify(await rectsNow()) === JSON.stringify(pre), 'after Escape mid-drag: the boxes from before');
       } else throw new Error('setup: the resized image selected, with its turn handle');
       // 3. a pasted text box resized by its side handle
+      await w.tool('addtext'); // (w5-i: new boxes come from Add Text)
       await w.click(P, 90, 775);
       await w.type('TEXT BOX');
       await w.key('Escape');
+      await w.tool('text');
       await w.tool('move');
       const tb = await w.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { x: o.x + o.w / 2, y: o.y + o.h / 2 }; }, P);
       await w.click(P, tb.x, tb.y);
@@ -718,6 +731,7 @@ export default async ({ launch }) => {
     if (on(17)) {
       await w.tool('text');
       const b = (await showPage(w, P)).filter((x) => x.ids).sort((p, q) => q.w - p.w)[0];
+      await w.tool('addtext'); // (w5-i: boxes are drawn out with Add Text)
       // a new text box drawn out over a line: no hover while the button is down
       const a0 = await w.pt(P, b.x + 10, b.y + b.h / 2);
       await w.win.mouse.move(a0.x, a0.y);
@@ -755,9 +769,11 @@ export default async ({ launch }) => {
     await w.eval(async () => { const a = window.__ls, cv = document.createElement('canvas'); cv.width = 80; cv.height = 32; const g = cv.getContext('2d'); g.fillStyle = '#3366aa'; g.fillRect(0, 0, 80, 32); await a.features.addImageObject(cv, 40, 16, { page: a.doc.pages[0], x: 420, y: 760 }); });
     await w.idle(200);
     await w.tool('text');
+    await w.tool('addtext'); // (w5-i: new boxes come from Add Text)
     await w.click(P, 90, 770);
     await w.type('TEXT BOX');
     await w.key('Escape');
+    await w.tool('text');
     const page = () => w.eval((i) => { const p = window.__ls.doc.pages[i]; return JSON.stringify({ o: p.objects.map((o) => [o.id, o.x, o.y, o.w, o.h, o.rot || 0].map((v) => (typeof v === 'number' ? +v.toFixed(2) : v))), l: p.layers.length, sel: !!window.__ls.sel }); }, P);
     const objAt = (kind) => w.eval(([i, kind]) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.kind === kind); return { id: o.id, x: o.x + o.w / 2, y: o.y + o.h / 2 }; }, [P, kind]);
     const handle = (h) => w.eval((h) => { const e = document.querySelector(`.handles [data-h="${h}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, h);
@@ -772,7 +788,7 @@ export default async ({ launch }) => {
       lasso: async () => { await w.tool('lasso'); return w.pt(P, 300, 500); },
       marquee: async () => { await w.tool('marquee'); return w.pt(P, 300, 500); },
       'remove brush': async () => { await w.tool('heal'); return w.pt(P, 300, 500); },
-      'a new text box drawn out': async () => { await w.tool('text'); return w.pt(P, 300, 500); },
+      'a new text box drawn out': async () => { await w.tool('addtext'); return w.pt(P, 300, 500); },
       'Space-pan': async () => { await w.tool('text'); await w.eval(() => document.getElementById('viewport').focus()); await w.win.keyboard.down('Space'); return w.pt(P, 300, 500); },
       'middle-button pan': async () => { await w.tool('text'); return w.pt(P, 300, 500); },
     };

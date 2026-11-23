@@ -71,9 +71,11 @@ export default async ({ launch }) => {
   await t.idle(300);
 
   // finding 3: a click within a note's own margin opens it, never picks it
+  await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
   await t.click(P, 100, 520);
   await t.type('New text object');
   await t.key('Escape');
+  await t.tool('text');
   const note = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.at(-1); return { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h }; }, P);
   const r3 = await clickOpens(t, P, note.x - 2.25 / z, note.y + note.h / 2);
   assert(r3.kind === 'object' && r3.id === note.id, 'a click 2.25 px left of the note opens it: ' + JSON.stringify(r3));

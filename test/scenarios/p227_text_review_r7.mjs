@@ -125,11 +125,10 @@ export default async ({ launch }) => {
     const u0 = await t.eval(() => window.__ls.history.undoStack.length);
     await clickAt(t, p, X + 12, by - 5);
     await t.idle(0);
-    assert(lineRefused(await shown(t)) && (await t.eval(() => window.__ls.editor.isOpen)), `${c.name}: the line does not open, a box does`);
-    await t.win.keyboard.type('TEST INPUT');
+    // (w5-i: Edit Text makes nothing on a refused line: no box, no editor)
+    assert(lineRefused(await shown(t)) && !(await t.eval(() => window.__ls.editor.isOpen)), `${c.name}: the line does not open, and nothing opens instead`);
     await t.key('Escape');
-    const o = await objs(t, p);
-    assert(o.includes('TEST INPUT'), `${c.name}: what was typed after the refused click is kept: ` + JSON.stringify(o));
+    assert(!(await objs(t, p)).length, `${c.name}: no object was made`);
     for (const [y, s] of [[by - 50, 'above'], [by + 40, 'below']]) {
       await clickAt(t, p, X + 12, y);
       await t.idle(0);
@@ -144,8 +143,7 @@ export default async ({ launch }) => {
     const box = await t.eval((p) => { const o = window.__ls.doc.pages[p].objects.find((x) => x.lines[0]?.runs[0]?.text === 'TEST INPUT'); return o && { x: o.x - 2, y: o.y - 2, w: o.w + 4, h: o.h + 4 }; }, p);
     const diff = await diffPage(t, p, 'erased' + p, box ? [box] : []);
     assert(diff.n === 0, `${c.name}: nothing else on the page changed: ` + JSON.stringify(diff));
-    await t.key('Meta+z');
-    assert((await t.eval(() => window.__ls.history.undoStack.length)) === u0 && !(await objs(t, p)).length, `${c.name}: the box was one undo step, the opened lines none`);
+    assert((await t.eval(() => window.__ls.history.undoStack.length)) === u0 && !(await objs(t, p)).length, `${c.name}: no undo step, no object (the opened lines none)`);
   }
   await t.close();
 
@@ -202,7 +200,7 @@ export default async ({ launch }) => {
   writeFileSync(qfile, await qd.save());
   t = await launch(qfile);
   await t.eval(() => (window.__ls.textCaretAtEnd = true)); // (written for the caret at the end of the text; w4-h puts it at the click, p296)
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: a blank page's boxes come from Add Text)
   const hold = (ms) => t.eval((ms) => (window.__ls.textDelay = ms), ms);
   // 5. a keyless click on blank paper: a box opens; left empty, nothing stays
   let h = await historyState(t);

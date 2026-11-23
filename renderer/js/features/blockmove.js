@@ -119,7 +119,14 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         ops.replaceObj(page, o);
       } else {
         app.history.push();
-        const { patches, obj } = await ops.busy('Moving the text…', () => buildTextEdit(page, L));
+        let built;
+        try {
+          built = await ops.busy('Moving the text…', () => buildTextEdit(page, L));
+        } catch (err) {
+          app.history.revertLast(); // (nothing changed: the checkpoint goes too)
+          throw err;
+        }
+        const { patches, obj } = built;
         if (!linesOf(page, blk.ids)) return app.history.revertLast();
         page.layers = [...page.layers, ...patches];
         page.objects = [...page.objects, obj];
@@ -147,7 +154,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     else clear();
     const { dx: nx, dy: ny } = nudge;
     nudge.dx = nudge.dy = 0;
-    if (sel && (nx || ny)) commit(sel, nx, ny);
+    if (sel && (nx || ny)) commit(sel, nx, ny).catch(ctx.fail);
     done();
   }, 0)), (err) => {
     committing = false;
@@ -277,11 +284,11 @@ function onKey(e) {
     if (!shown()) return;
     const blk = sel;
     clear();
-    commit(blk, 0, 0, { gone: true });
+    commit(blk, 0, 0, { gone: true }).catch(ctx.fail);
   } else if (arrows[e.key]) {
     if (!shown()) return;
     const step = e.shiftKey ? 10 : 1, [x, y] = arrows[e.key];
-    commit(sel, x * step, y * step); // (no snapping for nudges)
+    commit(sel, x * step, y * step).catch(ctx.fail); // (no snapping for nudges)
   } else return;
   e.preventDefault();
   e.stopImmediatePropagation();
