@@ -88,7 +88,7 @@ export default async ({ launch }) => {
       await m.done();
       assert(!(await m.sel()), 'Escape on a drawing from the gutter');
       // the keyboard goes to the page: Delete erases what was drawn, also from the page box
-      await t.eval(() => document.querySelector('#tb-pages input').focus());
+      await t.eval(() => document.querySelector('#nav-page-box').focus());
       await m.drag(out, B);
       await m.done();
       await t.win.keyboard.press('Backspace');
