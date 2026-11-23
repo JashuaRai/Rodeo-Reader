@@ -16,6 +16,7 @@ body { line-height: var(--lh-3); -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; margin: 0; padding: 0; border: 0; background: none; cursor: default; }
 input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
+:is(#titlebar, #page-rail, #find-bar) button:disabled { pointer-events: none; } /* (its press is the bar's: app.js, the focus stays) */
 svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: none; }
 .spacer { flex: 1; min-width: var(--s4); }
 
@@ -41,7 +42,11 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tb:hover { background: var(--fill-hover); }
 .tb:active { background: var(--fill-on); }
 .tb.on { background: var(--fill-on); color: var(--accent-ink); }
+.tb.on span { color: var(--text); }
+.tb.on:hover { background: var(--fill-on-hover); }
+.tb.on:active { background: var(--fill-on-press); }
 .tb:disabled, .tb.off { color: var(--text-3); background: none; }
+.tb.primary:disabled { background: var(--fill); color: var(--text-3); }
 .tb.primary { background: var(--fill); padding: 0 var(--inset-2); font-weight: 500; margin-left: var(--gap-icon); }
 .tb.primary:hover { background: var(--fill-hover); }
 .tb.primary:active { background: var(--fill-on); }
@@ -85,6 +90,8 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tool:hover { background: var(--fill-hover); color: var(--text); }
 .tool:active { background: var(--fill-on); color: var(--text); }
 .tool.active { background: var(--fill-on); color: var(--accent-ink); }
+.tool.active:hover { background: var(--fill-on-hover); }
+.tool.active:active { background: var(--fill-on-press); }
 .tool:disabled { color: var(--text-3); background: none; }
 .tool-sep { flex: none; width: 24px; height: 1px; background: var(--line-2); margin: 7px 0; }
 
@@ -246,11 +253,13 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .ib:hover { background: var(--fill-hover); color: var(--text); }
 .ib:active { background: var(--fill-on); color: var(--text); }
 .ib.on { background: var(--fill-on); color: var(--accent-ink); }
+.ib.on:hover { background: var(--fill-on-hover); }
+.ib.on:active { background: var(--fill-on-press); }
 .ib:disabled { color: var(--text-3); background: none; }
 
 /* fields: wells with a line; menus and buttons are plates without one */
-input:is([type=text], [type=number], [type=password]), textarea { height: 28px; border: 0; border-radius: var(--r-c); padding: 0 var(--s3); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--text); min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
-input:is([type=text], [type=number], [type=password]):hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+input:is([type=text], [type=number], [type=password]), textarea { height: 28px; border: 0; border-radius: var(--r-c); padding: 0 var(--s3); background: var(--well); box-shadow: inset 0 0 0 1px var(--edge); color: var(--text); min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
+input:is([type=text], [type=number], [type=password]):hover { box-shadow: inset 0 0 0 1px var(--text-2); }
 input:is([type=text], [type=number], [type=password]):focus { box-shadow: 0 0 0 2px var(--focus); }
 input:is([type=text], [type=number], [type=password]):disabled { color: var(--text-3); background: none; box-shadow: inset 0 0 0 1px var(--line); }
 input::placeholder { color: var(--text-2); }
@@ -285,7 +294,9 @@ input[type=color]:disabled { opacity: .4; }
 .seg .btn:hover { color: var(--text); background: var(--fill); }
 .seg .btn.on, .seg .btn.on:hover { background: var(--thumb-on); color: var(--text); box-shadow: var(--sh-seg); }
 .seg.toggles .btn:active { background: var(--fill-on); }
-.seg.toggles .btn.on, .seg.toggles .btn.on:hover { background: var(--fill-on); color: var(--accent-ink); box-shadow: none; }
+.seg.toggles .btn.on { background: var(--fill-on); color: var(--accent-ink); box-shadow: none; }
+.seg.toggles .btn.on:hover { background: var(--fill-on-hover); color: var(--accent-ink); box-shadow: none; }
+.seg.toggles .btn.on:active { background: var(--fill-on-press); }
 .seg.toggles .btn.mixed { color: var(--accent-ink); } /* (on for part of the selection: the on glyph, no plate) */
 .seg .btn:disabled { color: var(--text-3); background: none; opacity: 1; }
 .seg .btn:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
@@ -313,9 +324,10 @@ input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px va
 input[type=range]:disabled { opacity: .4; }
 .check { display: flex; align-items: center; gap: var(--s3); min-height: 24px; }
 .check + .row { margin-top: var(--s2); }
-input:is([type=checkbox], [type=radio]) { appearance: none; flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; margin: 0; border-radius: var(--r-s); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); vertical-align: -3px; }
+input:is([type=checkbox], [type=radio]) { appearance: none; flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; margin: 0; border-radius: var(--r-s); background: var(--well); box-shadow: inset 0 0 0 1px var(--edge); vertical-align: -3px; }
 input[type=radio] { border-radius: 50%; }
-input:is([type=checkbox], [type=radio]):hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+input:is([type=checkbox], [type=radio]):hover { box-shadow: inset 0 0 0 1px var(--text-2); }
+input:is([type=checkbox], [type=radio]):active { background: var(--fill-on); }
 input:is([type=checkbox], [type=radio]):checked, input[type=checkbox]:indeterminate { background: var(--accent); box-shadow: none; }
 input[type=checkbox]:checked::before { content: ''; width: 9px; height: 5px; border: solid var(--on-accent); border-width: 0 0 1.75px 1.75px; transform: translateY(-1px) rotate(-45deg); }
 input[type=checkbox]:indeterminate::before { content: ''; width: 8px; height: 1.75px; background: var(--on-accent); }
@@ -323,7 +335,7 @@ input[type=radio]:checked::before { content: ''; width: 6px; height: 6px; border
 input:is([type=checkbox], [type=radio]):focus-visible { box-shadow: 0 0 0 2px var(--focus); }
 input:is([type=checkbox], [type=radio]):disabled { background: none; box-shadow: inset 0 0 0 1px var(--line); }
 input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fill-on); }
-.kbd { font: inherit; font-size: var(--fs-1); line-height: var(--lh-2); min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-s); background: var(--fill); box-shadow: inset 0 0 0 .5px var(--line-2); color: var(--text-2); display: inline-grid; place-items: center; }
+.kbd { font: inherit; font-size: var(--fs-1); line-height: var(--lh-2); min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-s); background: var(--fill); box-shadow: inset 0 0 0 .5px var(--line-2); color: var(--text); display: inline-grid; place-items: center; }
 
 /* signatures */
 .sig-list { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-bottom: var(--s4); }
@@ -362,7 +374,8 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 #viewport.drag-over { box-shadow: inset 0 0 0 2px var(--accent-ink); }
 
 /* ---------- messages and progress: one shape, one place ---------- */
-#busy, #toast { position: fixed; left: 50%; bottom: calc(var(--h-status) + var(--s5)); transform: translateX(-50%); min-height: 36px; max-width: 70vw; padding: var(--s3) var(--inset-2); border-radius: var(--r-g); background: var(--pop); box-shadow: var(--sh-pop); display: flex; gap: var(--inset); align-items: center; }
+/* (centred in the view: app.js midView) */
+#busy, #toast { position: fixed; left: var(--view-mid, 50%); bottom: calc(var(--h-status) + var(--s5)); transform: translateX(-50%); min-height: 36px; max-width: 70vw; padding: var(--s3) var(--inset-2); border-radius: var(--r-g); background: var(--pop); box-shadow: var(--sh-pop); display: flex; gap: var(--inset); align-items: center; }
 #busy { z-index: 50; }
 #toast { z-index: 60; }
 #busy:not([hidden]) ~ #toast { bottom: calc(var(--h-status) + var(--s5) + 44px); }
@@ -374,7 +387,9 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 /* ---------- menus ---------- */
 .org-menu, .ctx-menu { position: fixed; z-index: 70; width: max-content; min-width: 200px; padding: var(--s2); border-radius: var(--r-g); background: var(--pop); box-shadow: var(--sh-pop); }
 .org-menu > div, .ctx-menu > div { min-height: 26px; padding: 0 var(--inset); border-radius: var(--r-c); display: flex; align-items: center; gap: var(--s7); white-space: nowrap; }
-.org-menu > div:hover, .ctx-menu > div:hover { background: var(--accent); color: var(--on-accent); }
+.org-menu > div:is(:hover, .hover), .ctx-menu > div:is(:hover, .hover) { background: var(--accent); color: var(--on-accent); }
+:is(.org-menu, .ctx-menu) > div:active { background: var(--accent-press); }
+:is(.org-menu, .ctx-menu) > div.off, :is(.org-menu, .ctx-menu) > div.off:is(:hover, .hover, :active) { background: none; color: var(--text-3); }
 :is(.org-menu, .ctx-menu) > hr { border: 0; height: 1px; background: var(--line); margin: var(--s2) var(--inset); }
 
 /* ---------- dialogs ---------- */
@@ -385,9 +400,10 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 .modal .row { display: flex; gap: var(--s3); }
 .modal .row label { flex: none; }
 .tabs { display: flex; gap: 1px; height: 28px; width: max-content; padding: var(--s1); border-radius: var(--r-c); background: var(--fill); margin-bottom: var(--s4); }
-.tabs .btn { height: 24px; padding: 0 var(--s4); border-radius: var(--r-s); background: none; color: var(--text-2); font-size: var(--fs-2); }
-.tabs .btn:hover { color: var(--text); }
-.tabs .btn.on { background: var(--thumb-on); color: var(--text); box-shadow: var(--sh-seg); }
+.tabs .btn { height: 24px; padding: 0 var(--s4); border-radius: var(--r-s); background: none; color: var(--text); font-size: var(--fs-2); }
+.tabs .btn:hover { background: var(--fill); }
+.tabs .btn:active { background: var(--fill-on); }
+.tabs .btn.on, .tabs .btn.on:hover { background: var(--thumb-on); color: var(--text); box-shadow: var(--sh-seg); }
 .sig-pad, .sig-preview, .type-preview { border-radius: var(--r-t); width: 100%; }
 .sig-pad { background: var(--paper); height: 220px; display: block; touch-action: none; cursor: crosshair; }
 .sig-preview { background: var(--paper-check); height: 220px; display: flex; align-items: center; justify-content: center; color: var(--paper-text-2); margin-bottom: var(--s4); }

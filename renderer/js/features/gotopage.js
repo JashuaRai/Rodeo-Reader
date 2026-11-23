@@ -55,7 +55,8 @@ async function jump(value, settle = true) {
   return true;
 }
 const step = (d) => app.doc && request('step', d);
-export const stepPage = (d) => step(d);
+// (a step button: it leaves the focus in the box, and drops a draft there as an arrow does)
+export const stepPage = (d) => (fields.forEach((f) => f.state === 'draft' && f.stepBy === step && f.toShowing()), step(d));
 
 // A page box: SHOWING (it mirrors the current page) or DRAFT (the user typed in it since it
 // last showed a page). DRAFT starts only on the user's own input (a key, a paste, a delete in

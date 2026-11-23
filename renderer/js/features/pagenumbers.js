@@ -354,7 +354,8 @@ async function removeDialog(ctx) {
   const stop = el('button', { className: 'btn', textContent: 'Stop' });
   const harder = el('button', { className: 'btn', textContent: 'Look harder', title: 'Also read the margins of pages that have text from their pixels (numbers printed in scanned parts). Slower.', hidden: true });
   const body = el('div');
-  box.append(el('div', { className: 'pn-row' }, status, stop), body);
+  const scanBar = el('span', { className: 'bar', hidden: true }, el('i'));
+  box.append(el('div', { className: 'pn-row' }, status, scanBar, stop), body);
   const ctl = new AbortController(), stopCtl = new AbortController(); // closed / Stop (ends the search only)
   ctl.signal.addEventListener('abort', () => stopCtl.abort());
   const closed = () => ctl.signal.aborted;
@@ -387,6 +388,8 @@ async function removeDialog(ctx) {
       `Will remove ${plural(list.length, 'number')} on ${plural(new Set(list.map((c) => c.pg)).size, 'page')} (highlighted).` +
       (refused.length ? ` ${plural(refused.length, 'number')} can't be removed exactly and will stay: ${[...why].map(([w, n]) => `${w} (${n})`).join('; ')}.` : '') +
       (dropped ? ` ${plural(dropped, 'find')} dropped: the page changed while this was open.` : '') + (stage ? ` ${stage}` : '');
+    scanBar.hidden = !['search', 'raster'].includes(job.stage) || !job.total;
+    scanBar.firstChild.style.width = job.total ? (100 * job.done) / job.total + '%' : '0';
     stop.hidden = job.stage !== 'search' || stopCtl.signal.aborted;
     harder.hidden = job.stage === 'search' || job.rastered;
     if (primary()) primary().disabled = !list.length || pending > 0;

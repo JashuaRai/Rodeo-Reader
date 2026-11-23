@@ -105,6 +105,7 @@ function layout() {
   const n = doc.pages.length, W = Math.max(200, scroller.clientWidth - 2 * PAD);
   const cellW = Math.floor(W / across), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
   geo = { cols: across, cellW, boxW, boxH, rowH: GAP + boxH + LABEL + BOT, x0: PAD + Math.floor((W - cellW * across) / 2), n };
+  grid.classList.toggle('tight', cellW - 8 < HOVER_W);
   grid.style.height = 2 * PAD + Math.ceil(n / across) * geo.rowH + 'px';
 }
 const rowTop = (i) => PAD + Math.floor(i / geo.cols) * geo.rowH;
@@ -249,10 +250,12 @@ function setSel(pages, a = anchor, f = focus) {
   markAll();
   updateCount();
 }
+const needSel = []; // the bar's buttons that act on the selection
 function updateCount() {
   field?.f?.show();
   if (!doc) return;
   const n = ordered().length;
+  for (const b of needSel) b.disabled = !n;
   countEl.textContent = n ? `${n} of ${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''} selected` : `${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''}`;
 }
 function clickPage(e, p) {
@@ -420,7 +423,6 @@ function buildHover() {
   hover = document.createElement('div');
   hover.className = 'org-hover';
   hover.hidden = true;
-  hover.append(Object.assign(document.createElement('span'), { className: 'n' }));
   const b = (k, title, fn) => {
     const x = document.createElement('button');
     x.dataset.act = k;
@@ -433,7 +435,8 @@ function buildHover() {
       const p = hover._page, d = doc, armed = hover._armed;
       hover._armed = null;
       // (only for a press that began on this control while it showed for this page)
-      if (armed === p && d && app.doc === d && inDoc(p)) {
+      // (or a key on it: no press comes before its click)
+      if ((armed === p || (e.detail === 0 && e.isTrusted)) && d && app.doc === d && inDoc(p)) {
         ctlActs++;
         Promise.resolve(fn(p, e)).finally(() => setTimeout(() => ctlActs--, 0)); // (its own page change keeps lastCtl)
       }
@@ -442,6 +445,7 @@ function buildHover() {
   };
   b('left', 'Rotate left', (p) => ctx.guard(() => act.rotate(270, hoverPages(p)))());
   b('right', 'Rotate right', (p) => ctx.guard(() => act.rotate(90, hoverPages(p)))());
+  hover.append(Object.assign(document.createElement('i'), { className: 'mid' })); // (the cell's own number shows between them)
   b('del', 'Delete', (p) => ctx.guard(() => act.delete(hoverPages(p)))());
   b('more', 'More', (p, e) => moreMenu(p, e.currentTarget));
   hover.addEventListener('pointerdown', (e) => {
@@ -480,26 +484,23 @@ function hoverCell(e) {
   const { x, y } = gridPoint(e), p = pageAt(x, y);
   if (!p) return hideHover();
   if (hover._page === p && !hover.hidden) return;
-  if (hover._page) cells.get(hover._page)?.el.classList.remove('hovered');
   // The thumbnail itself is for selecting and dragging, at every size: the controls go in the
-  // strip under it (its number's row), never over the picture; where the cell is too narrow for
-  // the four, none show (the strip's buttons, the menus and the keys do the same).
-  const i = doc.pages.indexOf(p), room = geo.cellW - 8, small = room < HOVER_W, size = small ? Math.min(28, Math.floor(room / 4)) : 32, W = small ? 4 * size : HOVER_W;
+  // strip under it, two on each side of its number, which stays where it is; in a narrow cell under
+  // the number (organize.css .tight); never over the picture. Too narrow for the four: none show (the
+  // strip's buttons, the menus and the keys do the same).
+  const i = doc.pages.indexOf(p), room = geo.cellW - 8, small = room < HOVER_W, size = small ? Math.min(22, Math.floor(room / 4)) : 32, W = small ? 4 * size : HOVER_W;
   if (size < 18) return hideHover();
   hover._page = p;
   hover._armed = null;
   hover.hidden = false;
-  hover.classList.toggle('small', small); // (a narrow cell: smaller, no number)
+  hover.classList.toggle('small', small);
   hover.style.setProperty('--b', size + 'px');
-  hover.querySelector('.n').textContent = String(i + 1);
-  cells.get(p)?.el.classList.add('hovered'); // (its number is in the controls' row meanwhile)
   hover.style.left = colLeft(i % geo.cols) + Math.round((geo.cellW - W) / 2) + 'px';
-  hover.style.top = rowTop(i) + GAP + geo.boxH + (LABEL - size) / 2 + 'px';
+  hover.style.top = rowTop(i) + GAP + geo.boxH + (small ? LABEL - size : (LABEL - size) / 2) + 'px';
 }
-const HOVER_W = 32 + 4 * 32; // the number and four 32 px buttons
+const HOVER_W = 36 + 4 * 32; // the number's room and four 32 px buttons
 function hideHover() {
   if (!hover) return;
-  if (hover._page) cells.get(hover._page)?.el.classList.remove('hovered');
   hover.hidden = true;
   hover._page = hover._armed = null; // (nothing of a page stays on it)
 }
@@ -651,14 +652,15 @@ function build() {
     return b;
   };
   const sep = () => bar.appendChild(Object.assign(document.createElement('i'), { className: 'tb-sep' }));
-  btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft', false);
-  btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight', false);
-  btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', false);
+  needSel.push(
+    btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft', false),
+    btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight', false),
+    btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', false));
   sep();
   btn('Insert Blank Page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus');
   btn('Insert from File…', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown');
   sep();
-  btn('Extract', () => act.extract(), 'The selected pages to a new tab', 'extract');
+  needSel.push(btn('Extract', () => act.extract(), 'The selected pages to a new tab', 'extract'));
   btn('Combine Files…', () => ctx.runCommand('combine.open', { fromOrganize: true }), '', 'stackPlus');
   countEl = document.createElement('span');
   countEl.className = 'org-count';

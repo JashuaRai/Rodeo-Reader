@@ -474,7 +474,7 @@ whether anyone holds it.
   where they are on screen (its `hold`), but for the least move that brings what it opened for 16 px
   clear; `release` ends a hold, and whatever places a page across calls it first (a jump, the lock's page
   change, a zoom, the sidebar, a view whose width changed otherwise).
-- The commands of a pixel selection are on the bar under it (features/selbar.js, `app.panelCmd`).
+- The commands of a pixel selection are on the bar under it (features/selbar.js, `app.selCmd(cmd, sel)`: for the selection it shows, not the current page).
 
 ## Text objects
 

@@ -48,7 +48,7 @@ export default async ({ launch }) => {
   await t.idle(300);
   assert(Math.abs(geo.rail.t - geo.vTop) <= 1 && Math.abs(geo.rail.b - geo.vBottom) <= 1 && geo.n.b <= geo.rail.b - 6 && geo.n.b >= geo.rail.b - 30 && geo.n.t > geo.rail.t + 200, 'full height, the controls at the lower end: ' + JSON.stringify(geo));
   const parts = await t.eval(() => [...document.getElementById('page-nav').children].map((g) => [...g.children].map((e) => e.dataset.cmd || e.dataset.step || e.id || e.className).join()).join('|'));
-  assert(parts === 'nav-page-box,nav-page-count,-1,1|zoomFitWidth,zoomIn,zoomFit,zoomOut,view.lockSideways', 'its groups in order: ' + parts);
+  assert(parts === 'nav-page-box,nav-page-count,-1,1|zoomFitWidth,zoomIn,zoomFit,zoomOut|view.lockSideways', 'its groups in order: ' + parts);
   // sizes: 52 x 42 px buttons with 22 px icons, a 52 x 38 px box at 17 px that shows four digits
   // whole, the count at 13 px; all of it reachable in a short window (900 x 600; below that the
   // spacing shrinks, then the rail scrolls)
@@ -61,6 +61,8 @@ export default async ({ launch }) => {
     return { btns, box: [r.width, r.height, getComputedStyle(box).fontSize], fits, count: getComputedStyle(document.getElementById('nav-page-count')).fontSize };
   });
   assert(size.btns.length === 6 && size.btns.every(([w, h, s]) => w === 52 && h === 42 && s === 22) && size.box.join() === '52,38,17px' && size.fits && size.count === '13px', 'the rail\'s sizes: ' + JSON.stringify(size));
+  await t.eval(() => window.__ls.goToPage(5)); // (both steps on: a disabled one lets a press through to the rail)
+  await t.idle(200);
   for (const [W, H] of [[900, 600], [900, 420], [900, 300]]) {
     await t.win.setViewportSize({ width: W, height: H });
     await t.idle(200);

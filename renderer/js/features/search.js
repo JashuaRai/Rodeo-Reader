@@ -821,6 +821,9 @@ function buildBar() {
   (document.getElementById('main') || document.body).appendChild(bar);
   const input = bar.querySelector('#find-q');
   Object.assign(S.ui, { bar, input, count: bar.querySelector('#find-count'), status: bar.querySelector('#find-status') });
+  // the status bar says the field's keys while it has them
+  input.addEventListener('focus', () => ctx.app.hint('Return goes to the next match, Shift Return to the previous one.'));
+  input.addEventListener('blur', () => ctx.app.hint());
   input.addEventListener('input', () => {
     clearTimeout(inputTimer);
     inputTimer = setTimeout(runSearch, DEBOUNCE);

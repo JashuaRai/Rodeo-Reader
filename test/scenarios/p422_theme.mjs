@@ -101,6 +101,7 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(800);
   await t.eval(() => window.__lsOrganize.setSel([0]));
+  await t.win.waitForTimeout(250); // (the bar's buttons come on over 100 ms)
   bad.push(...(await readable('light, Organize')));
   console.log('organize', await compare('Organize Pages'));
   await t.eval(() => window.__ls.run('organize.toggle'));
