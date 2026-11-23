@@ -44,6 +44,6 @@
 .org-plus:active { background: var(--accent-press); }
 .org-plus[hidden] { display: none; }
 /* the page drag's marker and badge (pagedrag.js; the sidebar's too) */
-.pd-marker { position: absolute; border-radius: 1px; background: var(--accent-ink); pointer-events: none; z-index: 2; }
+.pd-marker { position: absolute; border-radius: var(--r-s); background: var(--accent-ink); pointer-events: none; z-index: 2; }
 .pd-marker[hidden] { display: none; }
 .pd-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent); color: var(--on-accent); font-size: var(--fs-2); line-height: var(--lh-3); padding: 2px var(--s3); border-radius: var(--r-c); }
