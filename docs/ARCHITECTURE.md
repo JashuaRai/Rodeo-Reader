@@ -622,6 +622,17 @@ Rules for every live drag:
 - An ordinary drag commits exactly one undo step; a marquee or lasso drawing, and panning
   (the hand tool, space, the middle button), commit none.
 
+**A press that activates the window** (the main button went down while the window was not focused;
+`acceptFirstMouse` in main.js lets it through) starts only what changes nothing until a deliberate
+gesture is completed: a marquee, lasso or wand selection, a move of the selection, the Select tool's
+click and drag (not its ⌥-copy, made at the press), the Hand tool's and Space's pan, a scrollbar, a
+click on a thumbnail (no page drag) or a tab, the caret in the open text editor. Anything else (the
+brush, the Text tools, a signature, a handle, any button, field or control, Organize, a dialog, a
+context click) never sees the press, its release or its click: it only activates the window. The
+decision is `activation.passes` (app.js), made before every other listener (`activation.js`); whether
+a press activates is told from `document.hasFocus()` and from the time the button went down against
+the time the focus came, since macOS may focus the window before it hands over the press (p386).
+
 **Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
 woken when the edit queue goes idle, when a drag ends, when a dialog closes, or when a page's
 raster analysis (its work scale, `rasterInfo`) arrives. There are no timers. Analysis runs for

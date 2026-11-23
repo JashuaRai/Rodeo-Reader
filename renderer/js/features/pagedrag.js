@@ -8,6 +8,8 @@
 // The owner gives the geometry: gapAt(clientX, clientY) and markerAt(gap, clientX, clientY)
 // (a { left, top, width, height } box in `layer`'s coordinates).
 
+import { activation } from '../activation.js';
+
 // ---------- gaps to page operations ----------
 // a gap by the pages on either side of it (an Undo or another edit before the action runs
 // doesn't send it elsewhere)
@@ -168,10 +170,10 @@ export class PageDrag {
   }
   get dragging() { return !!this.drag; }
   get pages() { return this.drag?.pages || null; }
-  // a pointer-down on `page` (null: not on a page)
+  // a pointer-down on `page` (null: not on a page); one that activated the window is a click only
   down(e, page) {
     if (this.drag) return;
-    this.press = page && e.button === 0 && !contextClick(e) ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
+    this.press = page && e.button === 0 && !contextClick(e) && !activation.now ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
   }
   // true when the move belongs to a press or drag of ours
   move(e) {
