@@ -1065,6 +1065,7 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   for (const how of ['selection replaced', 'space', 'missed release']) {
     await t.eval(() => window.__ls.selectObject(null));
+    await t.eval(() => window.__ls.run('deselect')); // (the next marquee starts exactly on the old one's corner: in it or not by a rounding)
     await t.tool('marquee');
     await t.drag(dp, [[100, 300], [180, 380]]);
     const before = await st(dp);
