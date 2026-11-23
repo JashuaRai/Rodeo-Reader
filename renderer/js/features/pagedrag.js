@@ -127,6 +127,7 @@ export class PageDrag {
   }
   show(gap, x, y) {
     const b = gap == null ? null : this.o.markerAt(gap, x, y);
+    if (b && this.marker.parentNode !== this.o.layer) this.o.layer.appendChild(this.marker); // (the sidebar's list is replaced on a tab switch)
     this.marker.hidden = !b;
     if (b) this.marker.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
   }

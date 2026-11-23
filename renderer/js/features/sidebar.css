@@ -1,6 +1,5 @@
 /* the page sidebar (sidebar.js): its head, its side, hidden, its edge grip, columns */
 #side-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-#thumbs > #side-head { position: sticky; top: -10px; z-index: 3; margin: -10px 0 8px; } /* (no tab strip: the head scrolls with nothing) */
 #side-head .side-move { width: 14px; height: 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); cursor: grab; flex: none; }
 #side-head .side-move:active { cursor: grabbing; }
 #side-head .side-org { flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 11px; padding: 0 6px; white-space: nowrap; overflow: hidden; }
@@ -15,10 +14,10 @@
 /* docked right: the sidebar after the document view, its grip on its left edge */
 #main.side-right > #viewport { order: 1; }
 #main.side-right > #side-grip { order: 2; }
-#main.side-right > #sidebar, #main.side-right > #thumbs { order: 3; border-right: 0; border-left: 1px solid var(--line); }
+#main.side-right > #sidebar { order: 3; border-right: 0; border-left: 1px solid var(--line); }
 #main.side-right > #panel { order: 4; }
 /* hidden: the document view takes the room */
-#main.side-hidden > #sidebar, #main.side-hidden > #thumbs, #main.side-hidden > #side-grip { display: none !important; }
+#main.side-hidden > #sidebar, #main.side-hidden > #side-grip { display: none !important; }
 
 /* the edge grip: a visible handle, a wider hit area */
 #side-grip { width: 9px; margin: 0 -5px 0 -4px; }

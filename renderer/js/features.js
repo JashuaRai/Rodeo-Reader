@@ -142,16 +142,26 @@ export function startFeatures(c) {
 // #thumbs is the default tab. The strip appears once a second tab is added.
 const sideTabs = [];
 let activeSide = 'thumbs';
+// #sidebar wraps #thumbs (made once, by the first tab or the sidebar feature's head); its strip
+// shows once a second tab is added
+export function sidebarBox() {
+  let bar = document.getElementById('sidebar');
+  if (bar) return bar;
+  const thumbs = document.getElementById('thumbs');
+  bar = document.createElement('div');
+  bar.id = 'sidebar';
+  thumbs.replaceWith(bar);
+  const strip = document.createElement('div');
+  strip.id = 'side-strip';
+  strip.hidden = true;
+  bar.append(strip, thumbs);
+  return bar;
+}
 function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
   if (!sideTabs.length) {
-    const thumbs = document.getElementById('thumbs');
-    const bar = document.createElement('div');
-    bar.id = 'sidebar';
-    thumbs.replaceWith(bar);
-    const strip = document.createElement('div');
-    strip.id = 'side-strip';
-    bar.append(strip, thumbs);
-    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: null, el: thumbs, render: null });
+    sidebarBox();
+    document.getElementById('side-strip').hidden = false;
+    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: null, el: document.getElementById('thumbs'), render: null });
     tabButton(sideTabs[0]);
   }
   if (sideTabs.some((t) => t.id === id)) throw new Error(`sidebar tab ${id} already exists`);

@@ -56,11 +56,9 @@ export default async ({ launch }) => {
     a.current = a.doc.pages[1];
     const del = a.commands.deletePage();
     a.current = page;
-    // thumbnail drag: drop the blank page onto page 1's thumbnail
-    const th = document.querySelectorAll('#thumbs .thumb');
-    const dt = new DataTransfer();
-    dt.setData('text/x-page', String(a.doc.pages[2].id));
-    th[0].dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    // thumbnail drag: drop the blank page onto page 1's thumbnail (the drop's own call: the
+    // sidebar's pointer drag queues this movePagesTo at release, features/pagedrag.js)
+    a.movePagesTo([a.doc.pages[2]], a.doc.pages[0]);
     const add = a.commands.addPages();
     await new Promise((r) => setTimeout(r, 300)); // Insert Pages has loaded its file
     release();

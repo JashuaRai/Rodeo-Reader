@@ -4,7 +4,7 @@
 // page; thumbnails are dragged and Finder files dropped between them with the page drag shared
 // with Organize Pages (pagedrag.js). The width and the 1/2/4 columns are app.js's
 // (setSideWidth, its edge grip).
-import { registerFeature } from '../features.js';
+import { registerFeature, sidebarBox } from '../features.js';
 import { PageDrag, gapRef, moveToGap, filesToGap } from './pagedrag.js';
 
 let ctx, app, ops, mainEl, thumbs, head, dnd;
@@ -133,7 +133,7 @@ function build() {
   head.innerHTML = `<span class="side-move" title="Drag to the other side of the window to move the sidebar">${svg('<circle cx="5.5" cy="4" r=".9"/><circle cx="10.5" cy="4" r=".9"/><circle cx="5.5" cy="8" r=".9"/><circle cx="10.5" cy="8" r=".9"/><circle cx="5.5" cy="12" r=".9"/><circle cx="10.5" cy="12" r=".9"/>')}</span>`
     + `<button class="side-org" title="Organize Pages (⇧⌘O)">${ICON.grid}<span>Organize pages</span></button>`
     + '<button class="side-hide" title="Hide the page sidebar (⌥⌘S)"></button>';
-  const box = document.getElementById('sidebar') || thumbs;
+  const box = sidebarBox();
   box.prepend(head);
   head.querySelector('.side-org').onclick = () => ctx.runCommand('organize.toggle');
   head.querySelector('.side-hide').onclick = () => ctx.runCommand('sidebar.toggle');
@@ -209,7 +209,7 @@ registerFeature({
     const vp = document.getElementById('viewport');
     vp.addEventListener('wheel', docBack, { passive: true });
     vp.addEventListener('pointerdown', docBack, true);
-    window.addEventListener('keydown', (e) => !e.target.closest?.('#sidebar, #thumbs') && docBack(), true);
+    window.addEventListener('keydown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
     c.on('page-current', () => follow());
     c.on('sidebar-layout', () => requestAnimationFrame(() => follow(true))); // (columns or width changed: keep the current one in view)
     c.on('sidebar-tab', (id) => {
