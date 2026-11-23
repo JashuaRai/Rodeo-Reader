@@ -150,7 +150,8 @@ async function pdfRaster(pp) {
 }
 async function pdfRasterOf(pp, gone) {
   // its own intent, so it never disturbs the display render's operator list
-  const ol = await Promise.race([pp.getOperatorList({ intent: 'any' }), gone]);
+  // (isEditing: no pixels for opaque images, scripts/vendor.mjs; the page's paint has decoded them)
+  const ol = await Promise.race([pp.getOperatorList({ intent: 'any', isEditing: true }), gone]);
   if (!ol) return { images: [], vectorText: [], vectorInk: null };
   const { fnArray, argsArray } = ol;
   const vp = baseViewport(pp).transform;
@@ -650,13 +651,26 @@ async function pdfRasterOf(pp, gone) {
   let vectorInk = null;
   flushStrokes();
   if (inked) {
-    // one bit per cell: every page keeps this, so a byte each would be ~0.5 MB a page
-    const len = mask.width * mask.height, d = mx.getImageData(0, 0, mask.width, mask.height).data, cells = new Uint8Array((len + 7) >> 3);
+    // one bit per cell, each different row once (rows: which of them): every page keeps this,
+    // 60 KB as plain bits, a tenth of it like this (the rows through a line of text are alike)
+    const { width: w, height: h } = mask, len = w * h, d = mx.getImageData(0, 0, w, h).data, stride = (w + 7) >> 3;
+    const rows = new Uint16Array(h), kinds = new Map();
     let n = 0;
     // ink: more than a quarter of it shows, after its own opacity, soft
     // masks and what's painted over it (the one opacity rule for every mark)
-    for (let i = 0; i < len; i++) if (d[i * 4 + 3] > 64) (cells[i >> 3] |= 1 << (i & 7)), n++;
-    if (n) vectorInk = { w: mask.width, h: mask.height, cells, share: n / len };
+    for (let y = 0; y < h; y++) {
+      const row = new Uint8Array(stride);
+      for (let x = 0, i = y * w * 4 + 3; x < w; x++, i += 4) if (d[i] > 64) (row[x >> 3] |= 1 << (x & 7)), n++;
+      const key = String.fromCharCode.apply(null, row);
+      let k = kinds.get(key);
+      if (!k) kinds.set(key, (k = { at: kinds.size, row }));
+      rows[y] = k.at;
+    }
+    if (n) {
+      const cells = new Uint8Array(kinds.size * stride);
+      for (const { at, row } of kinds.values()) cells.set(row, at * stride);
+      vectorInk = { w, h, stride, rows, cells, share: n / len };
+    }
   }
   // free the scratch bitmaps now rather than whenever the garbage collector runs
   for (const c of [mask, scratch]) if (c) c.width = c.height = 0;
@@ -668,7 +682,7 @@ function inkIn(page, r) {
   const v = page.vectorInk;
   if (!v) return false;
   const x0 = Math.max(0, Math.floor(r.x)), x1 = Math.min(v.w, Math.ceil(r.x + r.w)), y0 = Math.max(0, Math.floor(r.y)), y1 = Math.min(v.h, Math.ceil(r.y + r.h));
-  for (let y = y0; y < y1; y++) for (let x = x0, i = y * v.w + x0; x < x1; x++, i++) if (v.cells[i >> 3] & (1 << (i & 7))) return true;
+  for (let y = y0; y < y1; y++) for (let x = x0, i = v.rows[y] * v.stride; x < x1; x++) if (v.cells[i + (x >> 3)] & (1 << (x & 7))) return true;
   return false;
 }
 
@@ -992,7 +1006,15 @@ export function forgetPages(pages) {
   for (let i = pristineLRU.length - 1; i >= 0; i--) if (gone.has(pristineLRU[i][0])) pristineLRU.splice(i, 1);
   for (const p of pages) delete p._pristine;
 }
-const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina
+const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina,
+const MAX_PRISTINE_BYTES = 100e6; // 34 MB at the work scale: three pages being edited
+// (nothing asked for one for a while: they go, whole; a page being edited holds its own)
+const PRISTINE_IDLE = 30000;
+let pristineTimer = 0;
+const dropPristines = () => {
+  for (const [pg, k] of pristineLRU.splice(0)) pg._pristine?.delete(k);
+};
+const pristineSize = ([p, k]) => p.width * p.height * k * k * 4;
 
 // Untouched page pixels at `scale`, uncached: the caller owns the canvas
 // (page views keep theirs and free it when the page leaves the screen).
@@ -1010,6 +1032,8 @@ export async function renderFresh(page, scale) {
 }
 // Untouched page pixels at `scale` (cached).
 export function renderPristine(page, scale) {
+  clearTimeout(pristineTimer);
+  pristineTimer = setTimeout(dropPristines, PRISTINE_IDLE);
   page._pristine ||= new Map();
   const key = scale.toFixed(4);
   let p = page._pristine.get(key);
@@ -1017,7 +1041,7 @@ export function renderPristine(page, scale) {
     p = renderFresh(page, scale);
     page._pristine.set(key, p);
     pristineLRU.push([page, key]);
-    while (pristineLRU.length > MAX_PRISTINE) {
+    while (pristineLRU.length > MAX_PRISTINE || (pristineLRU.length > 1 && pristineLRU.reduce((n, e) => n + pristineSize(e), 0) > MAX_PRISTINE_BYTES)) {
       const [pg, k] = pristineLRU.shift();
       pg._pristine?.delete(k);
     }

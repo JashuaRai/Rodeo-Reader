@@ -15,8 +15,11 @@ export default async ({ launch }) => {
   const file = await makeBig(TMP + 'big600.pdf', 600);
   const t = await launch(undefined, { dpr: 2 });
   await t.win.waitForTimeout(1500);
+  const pdfWorkers = () => t.win.workers().filter((w) => /pdf\.worker/.test(w.url())).length; // (not the app's one upload worker)
+  // (the app's one upload worker, started by the first picture of any document: its buffers are the app's)
+  await t.eval(async () => { const c = new OffscreenCanvas(1700, 2200); c.getContext('2d').fillRect(0, 0, 9, 9); (await window.lsToGpu(c.transferToImageBitmap())).close(); });
   const m0 = await gcMemory(t);
-  const workers0 = t.win.workers().length;
+  const workers0 = pdfWorkers();
   await t.eval((p) => window.__ls.openPath(p), file);
   await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 600 && window.__ls.views.get(window.__ls.current)?.paintedAt, null, { timeout: 60000 });
   await t.idle(500);
@@ -28,14 +31,14 @@ export default async ({ launch }) => {
   const broken = TMP + 'broken.pdf';
   writeFileSync(broken, '%PDF-1.7\nthis is not a PDF body\n');
   await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), broken);
-  const wb0 = t.win.workers().length;
+  const wb0 = pdfWorkers();
   for (let k = 0; k < 3; k++) {
     await t.eval(() => window.__ls.run('addPages'));
     await t.win.waitForFunction(() => /went wrong/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
     await t.eval(() => { document.getElementById('toast').textContent = ''; return window.__ls.mutate(() => {}); });
   }
   await t.win.waitForTimeout(800);
-  const wb1 = t.win.workers().length;
+  const wb1 = pdfWorkers();
   assert(wb1 <= wb0 && (await t.eval(() => window.__ls.doc.pages.length)) === 600, `workers after three failed inserts: ${wb0} -> ${wb1}`);
   // an object and a text edit on page 2
   await t.eval(async () => {
@@ -52,10 +55,10 @@ export default async ({ launch }) => {
   await t.win.keyboard.type('LEAK', { delay: 15 });
   await t.eval(() => window.__ls.commitText());
   await t.idle(500);
-  const during = { workers: t.win.workers().length, mem: await gcMemory(t) };
-  await t.eval(() => {
-    const a = window.__ls;
-    window.__refs = { doc: new WeakRef(a.doc), page: new WeakRef(a.doc.pages[1]), last: new WeakRef(a.doc.pages[599]), bytes: new WeakRef(a.doc.sources[0].bytes), pdfPage: new WeakRef(a.doc.pages[1].pdfPage) };
+  const during = { workers: pdfWorkers(), mem: await gcMemory(t) };
+  await t.eval(async () => {
+    const a = window.__ls, { sourceBytes } = await import('./js/pdfengine.js');
+    window.__refs = { doc: new WeakRef(a.doc), page: new WeakRef(a.doc.pages[1]), last: new WeakRef(a.doc.pages[599]), bytes: new WeakRef(await sourceBytes(a.doc.sources[0])), pdfPage: new WeakRef(a.doc.pages[1].pdfPage) };
     a.savedTop = a.history.stateId;
     a.savedSnap = null;
     return a.features.runCommand('closeTab');
@@ -70,7 +73,7 @@ export default async ({ launch }) => {
   }
   await t.win.waitForTimeout(1500);
   const m1 = await gcMemory(t);
-  const res = { workers0, workersDuring: during.workers, workersAfter: t.win.workers().length, left, tab0: m0.tab, tabDuring: during.mem.tab, tab1: m1.tab, fp0: m0.tabFootprint, fp1: m1.tabFootprint };
+  const res = { workers0, workersDuring: during.workers, workersAfter: pdfWorkers(), left, tab0: m0.tab, tabDuring: during.mem.tab, tab1: m1.tab, fp0: m0.tabFootprint, fp1: m1.tabFootprint };
   console.log(JSON.stringify(res));
   assert(res.workersAfter <= workers0, 'pdf.js workers left after closing: ' + JSON.stringify(res));
   assert(!Object.values(left).some(Boolean), 'still reachable after closing: ' + JSON.stringify(left));

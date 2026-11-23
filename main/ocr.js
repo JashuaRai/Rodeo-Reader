@@ -12,7 +12,8 @@
 const { spawn } = require('child_process');
 const os = require('os');
 
-const IDLE_MS = 60000; // idle helpers quit after a minute (each holds Vision's models)
+const IDLE_MS = 60000; // the last idle helper quits after a minute (each holds Vision's models, ~125 MB),
+const SPARE_MS = 15000; // the others sooner: one is enough to read a page at once
 const PAGE_MS = 90000; // a page that takes longer kills its helper and fails
 const MAX_SIDE = 20000, MAX_PIXELS = 100e6; // a frame bigger than this is refused (lsocr checks too)
 const MAX_QUEUED = 256 * 2 ** 20; // bytes waiting for a helper, all windows together
@@ -66,7 +67,10 @@ exports.register = (api) => {
     h.task = null;
     clearTimeout(h.timer);
     clearTimeout(h.idle);
-    h.idle = setTimeout(() => retire(h), IDLE_MS);
+    h.idle = setTimeout(() => {
+      if (helpers.length > 1) retire(h);
+      else h.idle = setTimeout(() => retire(h), IDLE_MS - SPARE_MS);
+    }, SPARE_MS);
   }
   // out of the pool first, so nothing is handed to it while its stdin closes
   function retire(h) {
