@@ -25,8 +25,8 @@
 #sidebar > .side-pane[data-side="search"] { padding: 0; position: relative; }
 .sr-head { position: sticky; top: 0; z-index: 1; background: var(--pane); padding: var(--s1) var(--s5) var(--s3); color: var(--text-2); font-size: var(--fs-2); line-height: var(--lh-2); }
 .sr-space { position: relative; }
-.sr-space > div { position: absolute; left: var(--s3); right: var(--s3); height: 22px; line-height: 22px; padding: 0 var(--s3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-2); border-radius: var(--r-c); }
-.sr-space > .sr-page { color: var(--text-2); font-size: var(--fs-1); font-weight: 600; display: flex; justify-content: space-between; }
+.sr-space > div { position: absolute; left: var(--s3); right: var(--s3); height: 28px; line-height: 28px; padding: 0 var(--s3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-2); border-radius: var(--r-c); }
+.sr-space > .sr-page { padding-top: 8px; line-height: var(--lh-2); color: var(--text-2); font-size: var(--fs-1); font-weight: 600; display: flex; justify-content: space-between; }
 .sr-page span { font-weight: 400; font-variant-numeric: tabular-nums; }
 .sr-row { cursor: default; color: var(--text-2); }
 .sr-row:hover { background: var(--fill); }

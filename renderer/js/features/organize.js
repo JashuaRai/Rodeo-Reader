@@ -9,7 +9,7 @@ import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, f
 import { pageField } from './gotopage.js';
 import { ICONS } from '../icons.js';
 
-const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 10, LABEL = 20;
+const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 14, LABEL = 40, BOT = 2; // (a cell: 14 px around the picture, its 40 px foot, the 2 px of the space between two plates)
 const dpr = () => window.devicePixelRatio || 1;
 let ctx, app, ops, origScroll, origGoTo;
 let root, scroller, grid, countEl, slider, plus, dnd, hover, field;
@@ -104,7 +104,7 @@ function layout() {
   hideHover(); // (placed for the old geometry)
   const n = doc.pages.length, W = Math.max(200, scroller.clientWidth - 2 * PAD);
   const cellW = Math.floor(W / across), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
-  geo = { cols: across, cellW, boxW, boxH, rowH: boxH + LABEL + 2 * GAP, x0: PAD + Math.floor((W - cellW * across) / 2), n };
+  geo = { cols: across, cellW, boxW, boxH, rowH: GAP + boxH + LABEL + BOT, x0: PAD + Math.floor((W - cellW * across) / 2), n };
   grid.style.height = 2 * PAD + Math.ceil(n / across) * geo.rowH + 'px';
 }
 const rowTop = (i) => PAD + Math.floor(i / geo.cols) * geo.rowH;
@@ -131,7 +131,7 @@ function pageAt(x, y) {
   const row = Math.floor((y - PAD) / geo.rowH), col = Math.floor((x - geo.x0) / geo.cellW);
   if (row < 0 || col < 0 || col >= geo.cols) return null;
   const i = row * geo.cols + col, dx = x - colLeft(col), dy = y - PAD - row * geo.rowH;
-  if (i >= geo.n || dx < GAP || dx > geo.cellW - GAP || dy < GAP || dy > geo.rowH - GAP) return null;
+  if (i >= geo.n || dx < GAP || dx > geo.cellW - GAP || dy < GAP || dy > geo.rowH - BOT) return null;
   return doc.pages[i];
 }
 
@@ -419,10 +419,13 @@ function buildHover() {
   hover = document.createElement('div');
   hover.className = 'org-hover';
   hover.hidden = true;
+  hover.append(Object.assign(document.createElement('span'), { className: 'n' }));
   const b = (k, title, fn) => {
     const x = document.createElement('button');
     x.dataset.act = k;
     x.title = title;
+    x.className = 'ib';
+    x.setAttribute('aria-label', title);
     x.innerHTML = HOVER_ICONS[k];
     x.onclick = (e) => {
       e.stopPropagation();
@@ -476,21 +479,25 @@ function hoverCell(e) {
   const { x, y } = gridPoint(e), p = pageAt(x, y);
   if (!p) return hideHover();
   if (hover._page === p && !hover.hidden) return;
+  if (hover._page) cells.get(hover._page)?.el.classList.remove('hovered');
   // The thumbnail itself is for selecting and dragging, at every size: the controls go in the
   // strip under it (its number's row), never over the picture; where the cell is too narrow for
   // the four, none show (the strip's buttons, the menus and the keys do the same).
-  const W = HOVER_W;
+  const i = doc.pages.indexOf(p), small = geo.cellW - 8 < HOVER_W, W = small ? HOVER_S : HOVER_W;
   if (geo.cellW - 8 < W) return hideHover();
-  const i = doc.pages.indexOf(p);
   hover._page = p;
   hover._armed = null;
   hover.hidden = false;
+  hover.classList.toggle('small', small); // (a narrow cell: smaller, no number)
+  hover.querySelector('.n').textContent = String(i + 1);
+  cells.get(p)?.el.classList.add('hovered'); // (its number is in the controls' row meanwhile)
   hover.style.left = colLeft(i % geo.cols) + Math.round((geo.cellW - W) / 2) + 'px';
-  hover.style.top = rowTop(i) + GAP + geo.boxH + 1 + 'px';
+  hover.style.top = rowTop(i) + GAP + geo.boxH + (LABEL - (small ? 24 : 32)) / 2 + 'px';
 }
-const HOVER_W = 4 * 18 + 3 * 2 + 4; // four 18 px buttons, their gaps, the strip's padding and border
+const HOVER_W = 32 + 4 * 32, HOVER_S = 4 * 24; // the number and four 32 px buttons; four 24 px ones
 function hideHover() {
   if (!hover) return;
+  if (hover._page) cells.get(hover._page)?.el.classList.remove('hovered');
   hover.hidden = true;
   hover._page = hover._armed = null; // (nothing of a page stays on it)
 }
@@ -563,7 +570,7 @@ function makeDrag() {
     markerAt: (g, cx) => {
       const { x } = gridPoint({ clientX: cx, clientY: 0 });
       const pos = gapPos(g, Math.round((x - geo.x0) / geo.cellW) >= geo.cols);
-      return { left: pos.x - 2, top: pos.y + GAP, width: 4, height: geo.boxH };
+      return { left: pos.x - 1, top: pos.y + GAP, width: 2, height: geo.boxH };
     },
     pagesFor: (p) => (sel.has(p) ? ordered() : [p]),
     label: (pages, p) => (pages.length > 1 ? `${pages.length} pages` : `Page ${doc.pages.indexOf(p) + 1}`),
@@ -596,8 +603,9 @@ function hoverPlus(e) {
   const pos = gapPos(g, col >= geo.cols);
   plus.dataset.gap = String(g);
   plus.hidden = false;
-  plus.style.left = pos.x - 8 + 'px'; // (16 px wide: inside the 20 px gap between two pictures)
-  plus.style.top = pos.y + GAP + geo.boxH / 2 - 11 + 'px';
+  plus.style.left = pos.x - 12 + 'px'; // (24 px wide: inside the 28 px gap between two pictures)
+  plus.style.top = pos.y + GAP + geo.boxH / 2 - 12 + 'px';
+  plus.style.setProperty('--arm', geo.boxH / 2 - 12 + 'px'); // (its line, the height of the pictures)
 }
 
 // ---------- keys (while open; a dialog owns the keyboard, a field keeps its own keys) ----------
@@ -628,25 +636,32 @@ function build() {
   root.hidden = true;
   const bar = document.createElement('div');
   bar.className = 'org-bar';
-  const btn = (label, fn, title = '') => {
+  // a glyph, a glyph and its word, or a word
+  const btn = (label, fn, title = '', icon = null, word = true) => {
     const b = document.createElement('button');
-    b.className = 'btn';
-    b.textContent = label;
-    b.title = title;
+    b.className = 'tb' + (word ? ' text' : '');
+    b.innerHTML = icon ? ICONS[icon] : '';
+    if (word) b.append(label);
+    b.setAttribute('aria-label', label);
+    b.title = title || label;
     b.onclick = () => ctx.guard(fn)();
     bar.appendChild(b);
     return b;
   };
-  btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left');
-  btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right');
-  btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)');
-  btn('Insert Blank Page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end');
-  btn('Insert from File…', () => act.files(act.afterSel()), 'After the last selected page, or at the end');
-  btn('Extract', () => act.extract(), 'The selected pages to a new tab');
-  btn('Combine Files…', () => ctx.runCommand('combine.open', { fromOrganize: true }));
+  const sep = () => bar.appendChild(Object.assign(document.createElement('i'), { className: 'tb-sep' }));
+  btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft', false);
+  btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight', false);
+  btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', false);
+  sep();
+  btn('Insert Blank Page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus');
+  btn('Insert from File…', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown');
+  sep();
+  btn('Extract', () => act.extract(), 'The selected pages to a new tab', 'extract');
+  btn('Combine Files…', () => ctx.runCommand('combine.open', { fromOrganize: true }), '', 'stackPlus');
   countEl = document.createElement('span');
   countEl.className = 'org-count';
   bar.appendChild(countEl);
+  sep().classList.add('wide');
   // go to a page: the same page box (PageField), here it scrolls the grid there and selects it
   const go = document.createElement('label');
   go.className = 'org-go';
@@ -655,6 +670,7 @@ function build() {
   const of = document.createElement('span');
   go.append('Page', input, of);
   bar.appendChild(go);
+  sep().classList.add('wide');
   field = { input, of, go };
   const size = document.createElement('label');
   size.className = 'org-size';
@@ -666,9 +682,10 @@ function build() {
   try { across = Math.max(MIN_ACROSS, Math.min(MAX_ACROSS, +localStorage.getItem('organizeAcross') || across)); } catch {}
   slider.value = String(MAX_ACROSS - across); // right: bigger thumbnails, fewer across
   slider.oninput = () => setAcross(MAX_ACROSS - +slider.value);
-  size.append('Size', slider);
+  const pic = () => document.createRange().createContextualFragment(ICONS.image);
+  size.append(pic(), slider, pic());
   bar.appendChild(size);
-  btn('Close', () => close(), 'Back to the page view (Esc)').classList.add('primary');
+  btn('Done', () => close(), 'Back to the page view (Esc)').classList.add('primary');
   scroller = document.createElement('div');
   scroller.className = 'org-scroll';
   scroller.tabIndex = -1;
