@@ -131,8 +131,8 @@ function build() {
   head = document.createElement('div');
   head.id = 'side-head';
   head.innerHTML = `<span class="side-move" title="Drag to the other side of the window to move the sidebar">${svg('<circle cx="5.5" cy="4" r=".9"/><circle cx="10.5" cy="4" r=".9"/><circle cx="5.5" cy="8" r=".9"/><circle cx="10.5" cy="8" r=".9"/><circle cx="5.5" cy="12" r=".9"/><circle cx="10.5" cy="12" r=".9"/>')}</span>`
-    + `<button class="side-org" title="Organize Pages (⇧⌘O)">${ICON.grid}<span>Organize pages</span></button>`
-    + '<button class="side-hide" title="Hide the page sidebar (⌥⌘S)"></button>';
+    + '<span class="side-title">Pages</span><button class="side-hide" title="Hide the page sidebar (⌥⌘S)"></button>'
+    + `<button class="side-org" title="Organize Pages (⇧⌘O)">${ICON.grid}<span>Organize pages</span></button>`;
   const box = sidebarBox();
   box.prepend(head);
   head.querySelector('.side-org').onclick = () => ctx.runCommand('organize.toggle');
