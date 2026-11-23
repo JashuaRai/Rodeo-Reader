@@ -38,10 +38,36 @@ export default async ({ launch }) => {
     const v = document.getElementById('viewport'), r = v.getBoundingClientRect(), rail = document.getElementById('page-rail').getBoundingClientRect(), n = document.getElementById('page-nav').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
     return { vRight: r.right, vTop: r.top, vBottom: r.bottom, rail: { l: rail.left, r: rail.right, t: rail.top, b: rail.bottom, w: rail.width }, n: { t: n.top, b: n.bottom }, panelLeft: p.left, next: document.getElementById('viewport').nextElementSibling.id };
   });
-  assert(geo.next === 'page-rail' && Math.abs(geo.rail.l - geo.vRight) <= 0.5 && geo.rail.w >= 44 && geo.rail.w <= 48 && geo.rail.r <= geo.panelLeft + 0.5, 'the rail right after the view, 44-48 px, off the panel: ' + JSON.stringify(geo));
+  assert(geo.next === 'page-rail' && Math.abs(geo.rail.l - geo.vRight) <= 0.5 && geo.rail.w === 60 && geo.rail.r <= geo.panelLeft + 0.5, 'the rail right after the view, 60 px, off the panel: ' + JSON.stringify(geo));
   assert(Math.abs(geo.rail.t - geo.vTop) <= 1 && Math.abs(geo.rail.b - geo.vBottom) <= 1 && geo.n.b <= geo.rail.b - 6 && geo.n.b >= geo.rail.b - 30 && geo.n.t > geo.rail.t + 200, 'full height, the controls at the lower end: ' + JSON.stringify(geo));
   const parts = await t.eval(() => [...document.getElementById('page-nav').children].map((e) => e.dataset.cmd || e.dataset.step || e.id || e.className));
   assert(parts.join() === '-1,nav-page-box,nav-page-count,1,nav-sep,zoomIn,zoomOut,zoomFitWidth,view.lockSideways', 'its parts in order: ' + parts);
+  // sizes: 44 x 40 px buttons with 22-24 px icons, a 48 x 32 px box at 15 px that shows four digits
+  // whole, the count at 13 px; all of it reachable in a short window (900 x 600; below that the
+  // spacing shrinks, then the rail scrolls)
+  const size = await t.eval(() => {
+    const btns = [...document.querySelectorAll('#page-nav .nav-btn')].map((b) => { const r = b.getBoundingClientRect(), s = b.querySelector('svg').getBoundingClientRect(); return [r.width, r.height, s.width]; });
+    const box = document.getElementById('nav-page-box'), r = box.getBoundingClientRect(), v = box.value;
+    box.value = '1300';
+    const fits = box.scrollWidth <= box.clientWidth;
+    box.value = v;
+    return { btns, box: [r.width, r.height, getComputedStyle(box).fontSize], fits, count: getComputedStyle(document.getElementById('nav-page-count')).fontSize };
+  });
+  assert(size.btns.length === 6 && size.btns.every(([w, h, s]) => w === 44 && h === 40 && s >= 22 && s <= 24) && size.box.join() === '48,32,15px' && size.fits && size.count === '13px', 'the rail\'s sizes: ' + JSON.stringify(size));
+  for (const [W, H] of [[900, 600], [900, 420], [900, 300]]) {
+    await t.win.setViewportSize({ width: W, height: H });
+    await t.idle(200);
+    const reach = await t.eval(() => {
+      const rail = document.getElementById('page-rail'), out = [];
+      for (const e of document.querySelectorAll('#page-nav .nav-btn, #nav-page-box')) { e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); out.push(!!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#page-rail') && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))); }
+      const scrolls = rail.scrollHeight > rail.clientHeight + 1, wide = rail.scrollWidth > rail.clientWidth + 1;
+      rail.scrollTop = 0;
+      return { out, scrolls, wide };
+    });
+    assert(reach.out.every(Boolean) && !reach.wide && reach.scrolls === (H === 300), `${W} x ${H}: every control of the rail can be reached: ` + JSON.stringify(reach));
+  }
+  await t.win.setViewportSize({ width: 1440, height: 900 });
+  await t.idle(300);
   // zoomed in: still nothing of a page under the rail, and a wheel over the rail scrolls the document
   for (const z of [2, 2.5]) {
     await t.eval((z) => window.__ls.setZoom(z), z);

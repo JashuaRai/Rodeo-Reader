@@ -1347,7 +1347,7 @@ export default async ({ launch, OUT }) => {
     // the square's center now (earlier drags moved it)
     const [cx, cy, ox] = await t.eval(([i, id]) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.id === id); return [o.x + o.w / 2, o.y + o.h / 2, o.x]; }, [dp, sqId]);
     // (earlier drags left the square hanging off its page's right edge: with the navigator's rail
-    // the view ends 46 px sooner, W5-J, so grab it by its left part and drag leftwards when its
+    // the view ends 60 px sooner, W5-J, so grab it by its left part and drag leftwards when its
     // middle is past the view's edge)
     const out = await t.eval(([i, x, y]) => { const v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return window.__ls.toClient(i, x, y).x > r.left + v.clientWidth - 30; }, [dp, cx + 20, cy]);
     const gx = out ? ox + 4 : cx, dx = out ? -20 : 20;

@@ -45,7 +45,7 @@ Not touched: the Text tool, `editboxes.js`, `textmodel.js`, object drags, the to
 
 ## 2. The navigator
 
-(Review r1 change: the navigator has its own rail, 46 px, right after the view in `#main`, full
+(Review r1 change: the navigator has its own rail, 60 px (46 at first; the user found it too small), right after the view in `#main`, full
 height, the controls at its lower end; the view ends where it begins, so no page is ever under
 it, and a wheel over it scrolls the document. It shows with a document (`#main.has-doc`, set by
 `showTab` before the views are laid out) and is invisible, its room kept, under the Organize
