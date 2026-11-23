@@ -16,7 +16,7 @@ import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
-import { startGuides } from './features/guides.js';
+import { startGuides, dragGuides } from './features/guides.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -2048,6 +2048,7 @@ function setTool(t) {
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
   if (isTextTool(t) && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
+  if (isTextTool(t) && !isTextTool() && app.sel) clearSelection(); // (choosing a text tool ends a pixel selection, as it drops an object selection, w5-i r2)
   const was = app.tool;
   app.tool = t;
   if (t !== was) emit('tool', t);
@@ -2302,6 +2303,7 @@ function selectObject(page, o) {
   renderPanel();
 }
 app.selectObject = selectObject;
+app.pagePointAt = (x, y) => pagePoint({ clientX: x, clientY: y }); // (guides.js: what is under a point, for a replayed move)
 function replaceObj(page, o) {
   page.objects = page.objects.map((x) => (x.id === o.id ? o : x));
 }
@@ -2331,8 +2333,9 @@ function startObjectDrag(e, hit, o, pushHistory) {
   const u0 = hit.u;
   let moved = false;
   const carry = { tab: activeTab, page, id: o.id, u0 };
-  // alignment guides on its own page (w5-i, guides.js): the move snaps; arrows don't
-  const r0 = objectBounds(o), base0 = guideBaseline(o), g = startGuides(page, view(), r0, new Set([o.id])), snapped = (ev, dx, dy) => (g ? g.move(r0, dx, dy, ev, base0) : { dx, dy });
+  // alignment guides (w5-i, guides.js), on the page the pointer is over: the move snaps there,
+  // and a drop on another page uses that page's snap (r2); arrows don't snap
+  const dg = dragGuides(page, view(), objectBounds(o), u0, new Set([o.id]), guideBaseline(o));
   const drag = (app.drag = {
     carry,
     move: (ev, h) => {
@@ -2342,7 +2345,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
       let dx = u.x - u0.x, dy = u.y - u0.y;
       if (!moved && Math.hypot(dx, dy) * app.zoom < 2) return;
       moved = true;
-      ({ dx, dy } = snapped(ev, dx, dy));
+      ({ dx, dy } = dg.at(ev, h, u));
       v.previewTransform(o.id, `translate(${dx * app.zoom}px, ${dy * app.zoom}px)`);
       if (v.selBox) v.selBox.style.translate = `${dx * app.zoom}px ${dy * app.zoom}px`;
     },
@@ -2354,9 +2357,10 @@ function startObjectDrag(e, hit, o, pushHistory) {
       // released where no page is while its own page is off screen (it jumped away):
       // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
       if (!h && !onScreen(v)) return void cancelDrag(true, drag);
-      const u = v.toUnits(ev.clientX, ev.clientY);
-      let { dx, dy } = snapped(ev, u.x - u0.x, u.y - u0.y);
-      g?.end();
+      const u = v.toUnits(ev.clientX, ev.clientY), snap = dg.at(ev, h, u);
+      const { dx, dy } = snap;
+      if (h) h = snap.hit; // (on another page: the point its guides snapped it to)
+      dg.end();
       if (pushHistory) app.history.push();
       // dropped on another page: move it there
       if (h && h.page !== page) {
@@ -2649,15 +2653,6 @@ function selectToolDown(e, hit) {
   };
 }
 
-// a pixel selection drawn on screen: its page in the render window and part of its box
-// inside the viewport
-function selectionShown(sel) {
-  const v = app.views.get(sel.page);
-  if (!v?.visible || !app.doc?.pages.includes(sel.page)) return false;
-  const ws = sel.page.workScale, m = sel.mask, a = unitsToClient(v, m.x / ws, m.y / ws), b = unitsToClient(v, (m.x + m.w) / ws, (m.y + m.h) / ws);
-  const r = viewport.getBoundingClientRect();
-  return Math.max(a.x, b.x) > r.left && Math.min(a.x, b.x) < r.right && Math.max(a.y, b.y) > r.top && Math.min(a.y, b.y) < r.bottom;
-}
 function applySelection(page, m, mode) {
   const cur = app.sel && app.sel.page === page ? app.sel.mask : null;
   let out = m;
@@ -2799,21 +2794,24 @@ function startSelectionMove(e, hit, copy) {
   const carry = { tab: activeTab, page, id: null, u0 };
   // guides (w5-i): the selection's bounds snap; what lies inside them never counts
   const ws = page.workScale, m = app.sel?.page === page ? app.sel.mask : null;
-  const r0 = m && { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws }, g = r0 && startGuides(page, view(), r0);
-  const snap = (ev, u) => {
-    if (!g) return u;
-    const s = g.move(r0, u.x - u0.x, u.y - u0.y, ev);
+  const r0 = m && { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws }, dg = r0 && dragGuides(page, view(), r0, u0);
+  // (on the page the pointer is over, r2: `hit` is the drop point another page's guides give)
+  let hitNow = null;
+  const snap = (ev, u, h = null) => {
+    if (!dg) return u;
+    const s = dg.at(ev, h, u);
+    hitNow = s.hit;
     return { x: u0.x + s.dx, y: u0.y + s.dy };
   };
   const drag = (app.drag = {
     carry,
-    move: (ev) => {
+    move: (ev, h) => {
       if (carry.tab !== activeTab) return;
       const v = view();
       const u = v.toUnits(ev.clientX, ev.clientY);
       last = u;
       if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
-      last = snap(ev, u);
+      last = snap(ev, u, h);
       if (!lifting) {
         lifting = liftSelection(copy || ev.altKey);
         lifting.then((o) => ((carry.id = o.id), (carry.liftState = liftStates.get(o))), () => {});
@@ -2821,7 +2819,10 @@ function startSelectionMove(e, hit, copy) {
       lifting.then((o) => v.previewTransform(o.id, `translate(${(last.x - u0.x) * app.zoom}px, ${(last.y - u0.y) * app.zoom}px)`));
     },
     up: async (ev, h) => {
-      g?.end();
+      // (the drop as the guides show it, on whichever page the pointer is over, r2)
+      const uUp = snap(ev, view().toUnits(ev.clientX, ev.clientY), h);
+      if (h && hitNow) h = hitNow;
+      dg?.end();
       if (!lifting) return;
       const o = await lifting;
       const v = view();
@@ -2841,7 +2842,7 @@ function startSelectionMove(e, hit, copy) {
         refresh(page);
         return landPiece(carry, o, h);
       }
-      const u = snap(ev, v.toUnits(ev.clientX, ev.clientY));
+      const u = uUp;
       const n = translateObj(o, u.x - u0.x, u.y - u0.y);
       // saved (or being saved) mid-drag: the move gets its own checkpoint so it
       // never counts as part of what was written
@@ -4510,8 +4511,9 @@ const commands = {
     return mutate(() => app.history?.redo() && afterHistory());
   },
   delete: async () => {
-    // (with a text tool, a pixel selection that isn't drawn on screen is never erased, w5-i r1)
-    if (app.sel && isTextTool() && !selectionShown(app.sel)) return;
+    // (with a text tool a pixel selection is never erased: choosing one ends it, and one made
+    // meanwhile (Select All) isn't the text tools' to erase, w5-i r2)
+    if (app.sel && isTextTool()) return;
     if (app.sel) {
       const sel = app.sel;
       return mutate(() => eraseSelection(sel), here(sel.page));

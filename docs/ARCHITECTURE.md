@@ -421,7 +421,10 @@ spacing on spaces; a soft-wrapped line's last run ends with its break space;
 a raised or lowered run carries `style.rise` (drawn and saved at
 `baseline - rise`). A line may carry `gap`: extra space above it (units), so a block taken
 from the page keeps each line's own baseline where the source's leading is uneven; layout,
-the editor (a block's `margin-top`, `data-gap`), scaling and Save all follow it (W5-I r1).
+the editor (a block's `margin-top`, `data-gap`), scaling and Save all follow it (W5-I r1). A wrapped
+paragraph is one block in the editor, so its continuation lines' gaps aren't in its markup:
+on commit (`keepGaps`, texteditor.js) a continuation line that still starts at the same word
+keeps its gap and one the edit re-wrapped takes the normal leading (r2).
 
 ## Pages
 
@@ -630,14 +633,15 @@ What happens when a second thing comes along (each row has a check in
   (what opening them for editing does) and keeps its patches and text object; a recognized
   scan block is lifted as a marquee would lift its rectangle, taking the page's own picture
   only (`liftSelectionNow(sel, copy, { objects: false })`: placed objects stay as they are).
-  The selection lasts only while it is visibly selected (part of its outline in the viewport,
-  the page area at that point); a scroll, zoom or resize that takes it out of view, or any
+  The selection lasts only while it is visibly selected (a piece of its drawn outline, one of
+  the four border strips, or a handle in the viewport, the page area at that point; not the
+  block's area, r2); a scroll, zoom or resize that takes it out of view, or any
   command (`runCommand` calls `app.blockClear`), clears it. Arrows move it in screen
   directions, 1 pt (⇧ 10 pt) in the page's own units. Escape in Add Text with a block
   selected clears the selection; the next Escape goes back to Edit Text.
-- With a text tool, `delete` never erases a pixel selection that isn't drawn on screen, and a
-  Text click that opens nothing ends a pixel selection (as a click elsewhere does with the
-  selection tools). In the release (e7df612) Backspace erased the selection with any tool.
+- Choosing a text tool ends a pixel selection (as it drops an object selection), and with a
+  text tool `delete` never erases one (one made meanwhile, by Select All, stays). In the
+  release (e7df612) Backspace erased the selection with any tool (r2).
 - `features/guides.js`: `startGuides(page, view, r0, skipIds)` at a drag's start collects the
   page's candidate lines once (the painted boxes, else a read model's blocks; objects; the
   page's centre lines and content edges; nothing inside `r0`) into sorted arrays, and returns
@@ -654,7 +658,10 @@ What happens when a second thing comes along (each row has a check in
   read (pdf.js's text content of the document itself, `textContent`) as candidates; never the
   text model, whose read opens the PDF's edit copy.
   Used by the object move, corner handles, the text box side handle, the selection move
-  and block moves.
+  and block moves. `dragGuides(page, view, r0, u0, skipIds, base)` is the per-drag form for
+  drags that can cross pages (objects, blocks, selection pieces): the guides belong to the
+  page the pointer is over, and a drop on another page uses that page's snapped point (r2).
+  A Control press replays the drag only after a pointer move of this drag.
 
 ## Main-process modules
 

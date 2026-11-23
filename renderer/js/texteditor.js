@@ -293,6 +293,35 @@ export function reflowLines(obj) {
   return lines;
 }
 
+// A wrapped paragraph is one block in the editor, so its continuation lines' own space above
+// them (`gap`) isn't in the editor's markup. After an edit, a continuation line that still
+// starts at the same word as a line of the text as it was opened keeps that line's gap (the
+// edit's changed stretch found by the texts' common start and end); one the edit re-wrapped
+// takes the paragraph's normal leading. Fixed lines and a paragraph's first line carry theirs in
+// the markup (data-gap). (w5-i r2)
+export function keepGaps(lines, before) {
+  if (!before?.length) return lines;
+  const text = (l) => l.runs.map((r) => r.text).join('');
+  const starts = (L) => {
+    let at = 0;
+    return L.map((l) => ((at += text(l).length), at - text(l).length));
+  };
+  const A = before.map(text).join(''), B = lines.map(text).join(''), sa = starts(before), sb = starts(lines);
+  let pre = 0;
+  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
+  let suf = 0;
+  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+  return lines.map((ln, i) => {
+    if (!i || !lines[i - 1].soft) return ln; // (not a continuation line: as parsed)
+    const at = sb[i], was = at <= pre ? at : at >= B.length - suf ? at - (B.length - A.length) : -1;
+    const k = was >= 0 ? sa.indexOf(was) : -1;
+    const { gap, ...rest } = ln;
+    void gap;
+    const g = k > 0 ? before[k].gap || 0 : 0;
+    return g ? { ...rest, gap: g } : rest;
+  });
+}
+
 export class TextEditor {
   constructor(app) {
     this.app = app;
@@ -796,7 +825,7 @@ export class TextEditor {
     if (!a) return null;
     let obj = a.obj, parsed = null;
     if (commit) {
-      let lines = (parsed = this.parse());
+      let lines = keepGaps((parsed = this.parse()), a.obj.lines);
       // a justified paragraph's wrapped lines are stretched to the box
       if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
       obj = withBox({ ...a.obj, lines });

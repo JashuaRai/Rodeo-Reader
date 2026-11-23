@@ -167,6 +167,46 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
   return g;
 }
 
+// Guides for a drag that can go onto another page (an object, a block, a selection piece):
+// they belong to the page the pointer is over. On leaving a page its guides go; on entering
+// another, its candidates are collected (from what is already read there) and used, so what is
+// shown is what the drop uses (r2). r0: the dragged box on its own page, grabbed at u0 (page
+// units); base: its first baseline, or null.
+// at(ev, h, u): u the pointer in the source page's units, h what is under it (pagePoint) or
+// null. Returns { dx, dy }: the snapped move on the source page (the preview), and `hit`: h
+// with its point moved by the snap on the page it is over (a drop there lands as at that point).
+export function dragGuides(page, view, r0, u0, skipIds = null, base = null) {
+  let g = null, gp = null, done = false;
+  const use = (p) => {
+    if (done) return null; // (ended: a late call snaps and shows nothing)
+    if (gp !== p) {
+      g?.end();
+      gp = p;
+      const v = app.views.get(p);
+      g = p === page ? startGuides(page, view, r0, skipIds) : v ? startGuides(p, v, null, skipIds) : null;
+    }
+    return g;
+  };
+  return {
+    at(ev, h, u) {
+      const dx = u.x - u0.x, dy = u.y - u0.y;
+      if (!h || h.page === page) {
+        const s = use(page)?.move(r0, dx, dy, ev, base) || { dx, dy };
+        return { dx: s.dx, dy: s.dy, hit: h && { ...h, u: { x: h.u.x + s.dx - dx, y: h.u.y + s.dy - dy } } };
+      }
+      const P = h.page, k = page.ptPerUnit / P.ptPerUnit;
+      const rt = { x: h.u.x - (u0.x - r0.x) * k, y: h.u.y - (u0.y - r0.y) * k, w: r0.w * k, h: r0.h * k };
+      const s = use(P)?.move(rt, 0, 0, ev, base == null ? null : h.u.y - (u0.y - base) * k) || { dx: 0, dy: 0 };
+      return { dx: dx + s.dx / k, dy: dy + s.dy / k, hit: { ...h, u: { x: h.u.x + s.dx, y: h.u.y + s.dy } } };
+    },
+    end() {
+      g?.end();
+      g = gp = null;
+      done = true;
+    },
+  };
+}
+
 // Pages hovered with the Move, Lasso, Marquee or Wand tool get their text runs read while the
 // pointer rests (pdf.js's text content of the document itself, which Find reads too), so the
 // runs' boxes are candidates by the time a drag starts; nothing is read during a drag. Not
@@ -224,10 +264,13 @@ registerFeature({
     // ⌃ pressed or let go mid-drag: the guides follow at once (the snap at the next move)
     // Control pressed or let go mid-drag: the drag is run again at the pointer's last place with
     // the key's new state, so what shows is what a release then applies (r1)
-    window.addEventListener('pointermove', (e) => (lastPtr = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, pointerId: e.pointerId, buttons: e.buttons }), { capture: true, passive: true });
+    // (only a pointer move of this drag counts: a press, then Control, with no move between,
+    // changes nothing, r2)
+    window.addEventListener('pointerdown', () => (lastPtr = null), { capture: true, passive: true });
+    window.addEventListener('pointermove', (e) => (lastPtr = e.buttons ? { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, pointerId: e.pointerId, buttons: e.buttons } : null), { capture: true, passive: true });
     for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
       if (e.key !== 'Control' || !live || !app.drag?.move || !lastPtr || lastPtr.pointerId !== app.drag.pointerId) return;
-      app.drag.move({ ...lastPtr, ctrlKey: type === 'keydown', type: 'pointermove' }, null);
+      app.drag.move({ ...lastPtr, ctrlKey: type === 'keydown', type: 'pointermove' }, app.pagePointAt?.(lastPtr.clientX, lastPtr.clientY) || null);
     }, true);
     window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     window.__lsGuides = {

@@ -9,7 +9,7 @@
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
-import { startGuides } from './guides.js';
+import { dragGuides } from './guides.js';
 import { freshModel, buildTextEdit, isConsumed } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
@@ -98,16 +98,29 @@ function drop() {
   if (committing) (interrupted = true), (nudge.dx = nudge.dy = 0);
   clear();
 }
-// visibly selected: part of its outline is inside the viewport, and what is at that part is
-// the page area (nothing over it: a dialog, the Organize grid), r1
+// visibly selected: a piece of its drawn outline (one of the four border strips) or one of
+// its handles is inside the viewport, and what is at that piece is the page area (nothing over
+// it: a dialog, the Organize grid). Not the block's area: a big block can fill the view with
+// none of its outline showing (r1, r2).
 function shown() {
   if (!sel || !layer?.isConnected || !sel.v.visible || !app.doc?.pages.includes(sel.page)) return false;
-  const b = layer.firstElementChild.getBoundingClientRect(), r = viewport.getBoundingClientRect();
-  const L = r.left + viewport.clientLeft, T = r.top + viewport.clientTop;
-  const x0 = Math.max(b.left, L), x1 = Math.min(b.right, L + viewport.clientWidth), y0 = Math.max(b.top, T), y1 = Math.min(b.bottom, T + viewport.clientHeight);
-  if (x1 <= x0 || y1 <= y0) return false;
-  const el = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
-  return !!el && viewport.contains(el);
+  const box = layer.firstElementChild, b = box.getBoundingClientRect(), r = viewport.getBoundingClientRect();
+  const L = r.left + viewport.clientLeft, T = r.top + viewport.clientTop, R = L + viewport.clientWidth, B = T + viewport.clientHeight;
+  const bw = parseFloat(getComputedStyle(box).borderTopWidth) || 2;
+  const pieces = [
+    { left: b.left, right: b.right, top: b.top, bottom: b.top + bw },
+    { left: b.left, right: b.right, top: b.bottom - bw, bottom: b.bottom },
+    { left: b.left, right: b.left + bw, top: b.top, bottom: b.bottom },
+    { left: b.right - bw, right: b.right, top: b.top, bottom: b.bottom },
+    ...[...box.querySelectorAll('.bm-h')].map((h) => h.getBoundingClientRect()),
+  ];
+  for (const p of pieces) {
+    const x0 = Math.max(p.left, L), x1 = Math.min(p.right, R), y0 = Math.max(p.top, T), y1 = Math.min(p.bottom, B);
+    if (x1 <= x0 || y1 <= y0) continue;
+    const el = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
+    if (el && viewport.contains(el)) return true;
+  }
+  return false;
 }
 // the selection goes as soon as it isn't visibly selected any more (scrolled or zoomed out of
 // view, covered, unmounted)
@@ -210,7 +223,10 @@ function linesPreview(v, b) {
   pic.appendChild(c);
   place(cover);
   place(pic);
-  v.inner.append(cover, pic);
+  // (the paper over the old place goes under the placed objects, as the result's patch does;
+  // the moving picture on top, r2)
+  v.objs.before(cover);
+  v.inner.append(pic);
   // (sharp: the area drawn again at the screen's own resolution, in place of the cut once it
   // is ready; the cut is the page's rendering, which may be coarser, r1)
   let gone = false;
@@ -234,29 +250,27 @@ function objectPreview(v, id) {
 // drops the preview). Moved less than 3 px: a click, which selects the block.
 function startMove(e, hit, blk) {
   const { page, v } = blk, u0 = hit.u, r0 = boxOf(blk), base = baselineOf(blk);
-  const g = startGuides(page, v, r0, blk.id ? new Set([blk.id]) : null);
-  let moved = false, d = { dx: 0, dy: 0 }, preview = null;
-  const end = () => (g?.end(), preview?.remove(), (preview = null));
+  // (guides on the page the pointer is over; a drop on another page lands where they snap it, r2)
+  const g = dragGuides(page, v, r0, u0, blk.id ? new Set([blk.id]) : null, base);
+  let moved = false, d = { dx: 0, dy: 0, hit: null }, preview = null;
+  const end = () => (g.end(), preview?.remove(), (preview = null));
   own = true;
   paintSel();
   app.drag = {
     page,
-    move: (ev) => {
+    move: (ev, h) => {
       const u = v.toUnits(ev.clientX, ev.clientY), dx = u.x - u0.x, dy = u.y - u0.y;
       if (!moved && Math.hypot(dx, dy) * app.zoom < 3) return;
       if (!moved) (moved = true), (preview = blk.id ? objectPreview(v, blk.id) : linesPreview(v, r0));
-      d = g ? g.move(r0, dx, dy, ev, base) : { dx, dy };
+      d = g.at(ev, h, u);
       preview.show(d.dx, d.dy);
     },
     up: (ev, h) => {
-      if (moved) {
-        const u = v.toUnits(ev.clientX, ev.clientY);
-        d = g ? g.move(r0, u.x - u0.x, u.y - u0.y, ev, base) : { dx: u.x - u0.x, dy: u.y - u0.y };
-      }
+      if (moved) d = g.at(ev, h, v.toUnits(ev.clientX, ev.clientY));
       end();
       own = false;
       if (!moved) return select(blk);
-      const to = h && h.page !== page ? h : null;
+      const to = h && h.page !== page ? d.hit : null;
       if (!to && Math.hypot(d.dx, d.dy) < 0.5) return select(blk); // (dropped where it was: nothing changes)
       return commit(blk, d.dx, d.dy, { to, u0 });
     },

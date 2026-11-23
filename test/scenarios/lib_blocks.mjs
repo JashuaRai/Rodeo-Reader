@@ -77,3 +77,18 @@ export async function pixelDiff(t, A, B, tol = 24) {
     return { n, max, total: x.d.length / 4, inkRatio: b1.m / a1.m, shift: [b1.cx - a1.cx, b1.cy - a1.cy], rowDiff: rowDiff / a1.m };
   }, [A.toString('base64'), B.toString('base64'), tol]);
 }
+
+// dark pixels (luminance under 128) in a PNG buffer
+export function inkCount(t, png) {
+  return t.eval(async (b64) => {
+    const im = new Image();
+    im.src = 'data:image/png;base64,' + b64;
+    await im.decode();
+    const c = new OffscreenCanvas(im.width, im.height), g = c.getContext('2d');
+    g.drawImage(im, 0, 0);
+    const d = g.getImageData(0, 0, im.width, im.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if ((d[i] + d[i + 1] + d[i + 2]) / 3 < 128) n++;
+    return n;
+  }, png.toString('base64'));
+}
