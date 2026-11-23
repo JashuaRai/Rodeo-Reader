@@ -2962,7 +2962,8 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  if (live() && !tgt && !model.ocrDone && (await inkNear(page, u))) {
+  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing)
+  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }

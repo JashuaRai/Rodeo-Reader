@@ -41,7 +41,7 @@ async function editAndSave(launch, file, password, out) {
   await t.idle(300);
   // a typed word on page 1, in blank space
   const { w, h } = await t.eval(() => ({ w: window.__ls.doc.pages[0].width, h: window.__ls.doc.pages[0].height }));
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: a new box comes from Add Text)
   const c = await t.pt(0, w * 0.5, h * 0.8);
   await t.win.mouse.click(c.x, c.y);
   await t.win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 20000 });

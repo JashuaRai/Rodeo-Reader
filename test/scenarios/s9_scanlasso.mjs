@@ -37,6 +37,12 @@ export default async ({ launch }) => {
   // 5) edit text on the image doc
   await t.tool('text');
   await t.click(0, 400, 1300);
+  // (w5-i: Edit Text opens a line or nothing; the click recognized the page: open the line
+  // nearest that point, as the release's click there did)
+  if (!(await t.eval(() => window.__ls.editor.isOpen))) {
+    const l = await t.eval(() => { const L = window.__ls.doc.pages[0]._textModel.lines.filter((l) => l.top > 1180); L.sort((a, b) => Math.abs((a.top + a.bottom) / 2 - 1300) - Math.abs((b.top + b.bottom) / 2 - 1300)); return L[0] && { x: L[0].x + L[0].w / 2, y: (L[0].top + L[0].bottom) / 2 }; });
+    await t.click(0, l.x, l.y);
+  }
   console.log('img text edit', JSON.stringify(await t.editorText()));
   await t.win.keyboard.press('End');
   await t.type(' Extra words.');

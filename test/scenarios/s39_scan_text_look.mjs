@@ -92,7 +92,7 @@ print(json.dumps(1))`);
   assert(r.fInk === r.inked && Math.abs(r.fAlpha - 64) <= 1, `1-bit text at 25% opacity: ${r.fInk} of ${r.inked} px, alpha ${r.fAlpha}`);
   assert(r.edited / r.ref > 0.8 && r.edited / r.ref < 1.25, `ink weight ${r.edited.toFixed(2)} vs the layer's ${r.ref.toFixed(2)}`);
   // new text typed next to it takes the same look
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: new boxes come from Add Text)
   await t.click(0, 300, 270);
   await t.type('NEW WORDS');
   await t.key('Escape');
@@ -102,7 +102,7 @@ print(json.dumps(1))`);
   await t.close();
   // --- grainy gray scan: new text gets its blur, grain and ink tone ---
   const u = await launch(GRAY);
-  await u.tool('text');
+  await u.tool('addtext');
   await u.click(0, 300, 600);
   await u.type('Typed note');
   await u.key('Escape');
