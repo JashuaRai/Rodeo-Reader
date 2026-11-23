@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
+import { widthUnit, baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
@@ -309,7 +309,7 @@ async function wordsOf(page, p2, ol, boxes, gone, geom) {
     const els = ol.argsArray[b.op]?.[0];
     if (!Array.isArray(els)) continue;
     const v = geom(b), core = glyphBoxes(v), full = glyphBoxes(v, 'full'), hidden = gone.get(b);
-    const f = fontObject(p2, b.font), fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+    const f = fontObject(p2, b.font), fm = widthUnit(f);
     const { m, x, y, fs, th } = b.geo;
     const at = (u, w) => [u * m[0] + w * m[2] + m[4], u * m[1] + w * m[3] + m[5]];
     const em = Math.hypot(at(0, fs)[0] - at(0, 0)[0], at(0, fs)[1] - at(0, 0)[1]) || 1;

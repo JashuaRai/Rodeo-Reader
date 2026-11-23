@@ -208,12 +208,15 @@ const newTextState = () => ({ font: null, fs: 1, dir: 1, tc: 0, tw: 0 });
 // Matrix product: apply `a`, then `b` (PDF [a b c d e f] convention).
 const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
 
+// pdf.js's glyph widths are in the font's own units: 1/1000 em, or its FontMatrix's (1/2048 for
+// a CFF program drawn on a 2048 em, as Save embeds one): times this they are 1/1000 em. Every
+// reader of a glyph's width takes it from here.
+export const widthUnit = (f) => (f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1);
+
 // TJ numbers that advance the pen exactly like `glyphs` without painting.
 function blankGlyphs(pdfPage, glyphs, st) {
   const f = fontObject(pdfPage, st.font);
-  // (glyph widths are in the font's own units: 1/1000 em, or its FontMatrix's,
-  // e.g. 1/2048 for an OpenType font program, as pdf.js advances the pen)
-  const fm = f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1;
+  const fm = widthUnit(f);
   return glyphs.map((g) =>
     typeof g === 'number' ? g : g ? -((g.width || 0) * fm + ((st.tc + (g.isSpace ? st.tw : 0)) * st.dir * 1000) / st.fs) : 0,
   );
@@ -344,7 +347,7 @@ function textOpBoxesOf(p2) {
         const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
-        const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * (f?.isType3Font && f.fontMatrix ? f.fontMatrix[0] * 1000 : 1) : null)), font: f } : null;
+        const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * widthUnit(f) : null)), font: f } : null;
         boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
       }
     }
@@ -417,9 +420,10 @@ export async function glyphMaps(pdfPage) {
     else if (fn === OPS.showText && font && Array.isArray(args?.[0])) {
       let m = maps.get(font);
       if (!m) maps.set(font, (m = new Map()));
+      const unit = widthUnit(fontObject(pdfPage, font));
       for (const g of args[0]) {
         if (!g || typeof g !== 'object' || !g.unicode || g.fontChar == null) continue;
-        if (!m.has(g.unicode)) m.set(g.unicode, { fontChar: g.fontChar, width: g.width });
+        if (!m.has(g.unicode)) m.set(g.unicode, { fontChar: g.fontChar, width: g.width * unit }); // (1/1000 em)
       }
     }
   }
