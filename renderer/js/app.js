@@ -1,6 +1,6 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { activation } from './activation.js';
-import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile } from './pdfengine.js';
+import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -607,29 +607,34 @@ async function pumpRender() {
       let late = 0; // (cleared: the timer, and the view its closure holds, lived 15 s past every render)
       await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => (late = setTimeout(r, 15000)))]).catch((e) => e?.name === 'RenderingCancelledException' || fail(e));
       clearTimeout(late);
-      // its thumbnail now, from the picture just painted: rendered by itself later it decodes the page again
+      // its thumbnail now, from the picture just painted: rendered by itself later it decodes the page
+      // again (a task of its own: scaling the picture is a few ms)
       const th = thumbState.get(v.page);
+      if (th?.visible && thumbWant.has(th)) await new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = r; ch.port2.postMessage(0); });
       if (th?.visible && v.visible && v.paintedAt && thumbWant.delete(th)) await renderThumb(th).catch(() => {});
     }
   } finally {
     renderBusy = false;
   }
-  clearTimeout(restTimer);
-  restTimer = setTimeout(releaseAtRest, REST_MS);
+  if (!userHere()) restSoon();
   pumpIdle();
 }
-// Nothing painted for a while: the shown pages' decoded pictures go (a 300 dpi scan page's is
-// 33 MB, several are on screen). The view keeps its own bitmap; the next paint of the page (a
-// zoom) decodes it again, ~0.1 s. The current page keeps its picture while the user is in the
-// window (a tool's first edit on it doesn't wait). One timer, armed by a paint.
-const REST_MS = 10000;
+// The user has left the window (it lost the focus, or is hidden) for a while: the shown pages'
+// decoded pictures go (a 300 dpi scan page's is 33 MB, several are on screen). The views keep their
+// own bitmaps; the next paint of such a page (a zoom) decodes it again, ~0.1 s. A page without
+// pictures keeps its lists, and while the user is in the window every shown page keeps all.
+const REST_MS = 30000;
 let restTimer = 0;
+const userHere = () => !document.hidden && document.hasFocus();
+const restSoon = () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS)));
 function releaseAtRest() {
-  if (renderBusy || idleBusy || app.drag) return void (restTimer = setTimeout(releaseAtRest, REST_MS));
-  const here = !document.hidden && document.hasFocus();
-  for (const v of shown) if (!here || v.page !== app.current) v.unhold?.(), (v.unhold = null);
+  if (userHere()) return;
+  if (renderBusy || idleBusy || app.drag) return void restSoon();
+  for (const v of shown) if (v.page.pdfPage && pictureBytes(v.page.pdfPage) > 4e6) v.unhold?.(), (v.unhold = null);
 }
-window.addEventListener('blur', () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS))));
+window.addEventListener('blur', restSoon);
+window.addEventListener('focus', () => { for (const v of shown) v.unhold ||= holdPage(v.page.pdfPage); });
+document.addEventListener('visibilitychange', () => document.hidden && restSoon());
 
 // After the renders: the raster analysis of shown pages (work scale, scan or
 // not; tools need it, painting doesn't), then thumbnails. One step at a time.
@@ -3545,8 +3550,9 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing)
-  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
+  // A scan's first click recognizes the page. A miss on printed text, including
+  // marks and logos on the same page, does not start OCR.
+  if (live() && !tgt && !model.ocrDone && !model.lines.length && !page.vectorText?.length) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -4145,21 +4151,6 @@ function endTypeAhead() {
   typeAhead = null;
   if (document.activeElement === ta) viewport.focus({ preventScroll: true });
   ta.remove();
-}
-
-async function inkNear(page, u) {
-  const ws = page.workScale;
-  const rad = 10 * ws * (page.source.type === 'image' ? 1 / ws : 1);
-  const r = { x: Math.max(0, Math.round(u.x * ws - rad)), y: Math.max(0, Math.round(u.y * ws - rad)), w: Math.round(rad * 2), h: Math.round(rad * 2) };
-  const c = await workRegion(page, r);
-  const d = ctxOf(c).getImageData(0, 0, r.w, r.h).data;
-  let min = 255, max = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const l = (d[i] + d[i + 1] + d[i + 2]) / 3;
-    if (l < min) min = l;
-    if (l > max) max = l;
-  }
-  return max - min > 60;
 }
 
 // New text on raster content looks like the scan around it (resolution,

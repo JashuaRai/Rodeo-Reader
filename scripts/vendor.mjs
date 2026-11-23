@@ -38,22 +38,6 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
             break;
           }
           this.commonObjs.resolve(id, exportedData);`);
-  // Fonts come again (the worker's cache is bounded, below; trimFonts lets them go here): one that is
-  // still being loaded isn't loaded twice, trimFonts hears of every one sent, and a font knows its face
-  patch('      if (this.commonObjs.has(id)) {\n        return null;\n      }\n      switch (type) {\n        case "Font":', `      if (type === "Font") {
-        this.lsSent?.add(id);
-        if (this.lsBinding?.has(id)) {
-          return null;
-        }
-      }
-      if (this.commonObjs.has(id)) {
-        return null;
-      }
-      switch (type) {
-        case "Font":`);
-  patch('          this.fontLoader.bind(font).catch(', '          (this.lsBinding ||= new Set()).add(id);\n          this.fontLoader.bind(font).catch(');
-  patch('            this.commonObjs.resolve(id, font);\n          });', '            this.lsBinding.delete(id);\n            this.commonObjs.resolve(id, font);\n          });');
-  patch('        this.addNativeFontFace(nativeFontFace);\n        try {', '        this.addNativeFontFace(nativeFontFace);\n        font.lsFace = nativeFontFace;\n        try {');
   writeFileSync(out + 'pdf.mjs', src);
 }
 // pdf.js's worker, keeping a soft hyphen in text content (it drops every format character):
@@ -97,79 +81,9 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
   for (const was of ['  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.', '      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.'])
     patch(was + 'getContext("2d");', was + SOFT + ';');
   patch('      const ctx = canvas.getContext("2d");\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({', `      const ctx = canvas.${SOFT};\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({`);
-  // Fonts (perf): the worker kept every font of every page it had read, for the life of the
-  // document, with its maps (an OCR layer's font: 2 MB a page, 65,536 codes mapped one by one).
-  // The last 64 used stay; one that is needed again is read again, under the same name (the page
-  // side keeps what it was sent, and takes no second copy).
-  patch('class Catalog {\n', `class LsFontCache {
-  #map = new Map();
-  #names = new Map();
-  #kept = new Set();
-  get size() {
-    return this.#map.size;
-  }
-  get(ref) {
-    const key = ref.toString(), font = this.#map.get(key);
-    if (font) {
-      this.#map.delete(key);
-      this.#map.set(key, font);
-    }
-    return font;
-  }
-  has(ref) {
-    return this.#map.has(ref.toString());
-  }
-  put(ref, font) {
-    this.#map.set(ref.toString(), font);
-    for (const key of this.#map.keys()) {
-      if (this.#map.size - this.#kept.size <= 64) {
-        break;
-      }
-      if (!this.#kept.has(key)) {
-        this.#map.delete(key);
-      }
-    }
-  }
-  keep(ref) {
-    this.#kept.add(ref.toString());
-  }
-  setName(ref, name) {
-    this.#names.set(ref.toString(), name);
-  }
-  forget(names) {
-    names = new Set(names);
-    for (const [key, name] of this.#names) {
-      if (names.has(name) && !this.#kept.has(key)) {
-        this.#map.delete(key);
-      }
-    }
-  }
-  putAlias(ref, aliasRef) {
-    this.setName(ref, this.#names.get(aliasRef.toString()));
-    this.put(ref, this.get(aliasRef));
-  }
-  [Symbol.iterator]() {
-    return this.#map.values();
-  }
-  clear() {
-    this.#map.clear();
-    this.#names.clear();
-    this.#kept.clear();
-  }
-}
-class Catalog {
-`);
-  patch('  fontCache = new RefMap();', '  fontCache = new LsFontCache();');
-  patch('    } else {\n      fontID = this.idFactory.createFontId();\n    }', '    } else {\n      fontID = font.lsFontID ||= this.idFactory.createFontId();\n    }');
-  patch('    font.loadedName = `${this.idFactory.getDocId()}_${fontID}`;\n    this.translateFont', '    font.loadedName = `${this.idFactory.getDocId()}_${fontID}`;\n    this.fontCache.setName(fontRefIsRef ? fontRef : font.cacheKey, font.loadedName);\n    this.translateFont');
-  // (pdfengine.js trimFonts: the page side lets these go, so they are read and sent again)
-  patch('    handler.on("Cleanup", function () {', `    handler.on("LsForgetFonts", function (names) {
-      pdfManager.pdfDocument.catalog.fontCache.forget(names);
-    });
-    handler.on("Cleanup", function () {`);
-  // (a Type3 font's glyphs are sent as they are read, under new names each time: it stays)
-  patch('      if (translatedFont.isType3Font) {\n        try {\n          await translated.loadType3Data', '      if (translatedFont.isType3Font) {\n        this.fontCache.keep(fontRefIsRef ? fontRef : font.cacheKey);\n        try {\n          await translated.loadType3Data');
-  // (the one map from every code to itself, which each such font had its own copy of: nothing is ever added to a full one)
+  // An OCR layer's font maps 65,536 codes one by one, 2 MB of it on every page of a packet that has
+  // one per page: the one map from every code to itself, which each such font had its own copy
+  // of, is shared (nothing is ever added to a full one)
   patch('        return new ToUnicodeMap(map);\n      } catch (reason) {', `        if (map.size === 65536) {
           let same = true;
           for (const [code, text] of map) {

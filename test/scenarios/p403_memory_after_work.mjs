@@ -5,7 +5,7 @@
 import { makeScans } from '../gen/make_scans.mjs';
 import { TMP } from '../tmp.mjs';
 import { openDoc, memoryNow, atRest, procs } from '../perf/usage.mjs';
-const LEFT = 120; // MB over the document at rest
+const LEFT = 180; // MB over the document at rest (the edit copy the erase rule opened stays a quarter of an hour: the file again)
 export default async ({ launch, OUT }) => {
   const t = await launch(undefined, { dpr: 2 });
   await openDoc(t, await makeScans(TMP + 'scan100.pdf', 100));

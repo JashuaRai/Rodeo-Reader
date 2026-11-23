@@ -34759,7 +34759,7 @@ class PartialEvaluator {
       }
       fontID = fontAliases[hash].fontID;
     } else {
-      fontID = font.lsFontID ||= this.idFactory.createFontId();
+      fontID = this.idFactory.createFontId();
     }
     assert(fontID?.startsWith("f"), 'The "fontID" must be (correctly) defined.');
     if (fontRefIsRef) {
@@ -34769,7 +34769,6 @@ class PartialEvaluator {
       this.fontCache.put(font.cacheKey, promise);
     }
     font.loadedName = `${this.idFactory.getDocId()}_${fontID}`;
-    this.fontCache.setName(fontRefIsRef ? fontRef : font.cacheKey, font.loadedName);
     this.translateFont(preEvaluatedFont).then(async translatedFont => {
       const translated = new TranslatedFont({
         loadedName: font.loadedName,
@@ -34777,7 +34776,6 @@ class PartialEvaluator {
         dict: font
       });
       if (translatedFont.isType3Font) {
-        this.fontCache.keep(fontRefIsRef ? fontRef : font.cacheKey);
         try {
           await translated.loadType3Data(this, resources, task, seenRefs);
         } catch (reason) {
@@ -40253,62 +40251,6 @@ function fetchRemoteDest(action) {
   }
   return null;
 }
-class LsFontCache {
-  #map = new Map();
-  #names = new Map();
-  #kept = new Set();
-  get size() {
-    return this.#map.size;
-  }
-  get(ref) {
-    const key = ref.toString(), font = this.#map.get(key);
-    if (font) {
-      this.#map.delete(key);
-      this.#map.set(key, font);
-    }
-    return font;
-  }
-  has(ref) {
-    return this.#map.has(ref.toString());
-  }
-  put(ref, font) {
-    this.#map.set(ref.toString(), font);
-    for (const key of this.#map.keys()) {
-      if (this.#map.size - this.#kept.size <= 64) {
-        break;
-      }
-      if (!this.#kept.has(key)) {
-        this.#map.delete(key);
-      }
-    }
-  }
-  keep(ref) {
-    this.#kept.add(ref.toString());
-  }
-  setName(ref, name) {
-    this.#names.set(ref.toString(), name);
-  }
-  forget(names) {
-    names = new Set(names);
-    for (const [key, name] of this.#names) {
-      if (names.has(name) && !this.#kept.has(key)) {
-        this.#map.delete(key);
-      }
-    }
-  }
-  putAlias(ref, aliasRef) {
-    this.setName(ref, this.#names.get(aliasRef.toString()));
-    this.put(ref, this.get(aliasRef));
-  }
-  [Symbol.iterator]() {
-    return this.#map.values();
-  }
-  clear() {
-    this.#map.clear();
-    this.#names.clear();
-    this.#kept.clear();
-  }
-}
 class Catalog {
   #actualNumPages = null;
   #annotationAttachmentIdByRef = new RefMap();
@@ -40316,7 +40258,7 @@ class Catalog {
   #soundAttachmentIds = new Set();
   #catDict = null;
   builtInCMapCache = new Map();
-  fontCache = new LsFontCache();
+  fontCache = new RefMap();
   globalColorSpaceCache = new GlobalColorSpaceCache();
   globalImageCache = new GlobalImageCache();
   nonBlendModesSet = new RefSet();
@@ -64923,9 +64865,6 @@ class WorkerMessageHandler {
       id
     }) {
       return pdfManager.fontFallback(id, handler);
-    });
-    handler.on("LsForgetFonts", function (names) {
-      pdfManager.pdfDocument.catalog.fontCache.forget(names);
     });
     handler.on("Cleanup", function () {
       return pdfManager.cleanup(true);

@@ -45,8 +45,8 @@ export default async ({ launch }) => {
   console.log(`run: peak over the first 20 pages +${((r1.peak - m0) / MB).toFixed(0)} MB, over the next 80 +${((r2.peak - m0) / MB).toFixed(0)} MB; after 20 ${(m20 / MB).toFixed(0)} MB, after 100 ${(m100 / MB).toFixed(0)} MB (${r1.r.ocred + r2.r.ocred} read, ${r1.r.failed + r2.r.failed} failed)`);
   if (r1.r.ocred + r2.r.ocred !== 100) throw new Error('not all pages read');
   // a decoded 300 dpi letter page is ~33 MB: keeping them would add gigabytes
-  if (m100 - m20 > 200 * MB) throw new Error(`memory after grew ${((m100 - m20) / MB).toFixed(0)} MB over 80 more pages`);
-  if (r2.peak - r1.peak > 300 * MB) throw new Error(`the run's peak grew ${((r2.peak - r1.peak) / MB).toFixed(0)} MB from 20 to 100 pages`);
+  if (m100 - m20 > 100 * MB) throw new Error(`memory after grew ${((m100 - m20) / MB).toFixed(0)} MB over 80 more pages`);
+  if (r2.peak - r1.peak > 250 * MB) throw new Error(`the run's peak grew ${((r2.peak - r1.peak) / MB).toFixed(0)} MB from 20 to 100 pages`);
   // nothing holds the pages OCR read once it is done (pdfengine.js page holds;
   // integ: replaces the feature's own on-screen set), and closing the tab frees them all
   const held = () => t.eval(async () => {

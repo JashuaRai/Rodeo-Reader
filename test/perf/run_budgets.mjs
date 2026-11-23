@@ -67,13 +67,18 @@ export async function runBudgets(launch, file, { small, label = file.split('/').
     p1 = await pass();
     p2 = await pass();
   }
-  num.scroll = { firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
-  if (Math.max(p1.mem.tab, p2.mem.tab) > B.scrollTabMB) miss('tab MB after scrolling', Math.max(p1.mem.tab, p2.mem.tab), B.scrollTabMB);
+  num.scroll = { firstTry: first, tab1: p1.mem.tab, tab2: p2.mem.tab, fp1: p1.mem.tabFootprint, fp2: p2.mem.tabFootprint, gpu: p2.mem.gpu, slowest: [...p1.jumps].sort((a, b) => b.ms - a.ms).slice(0, 3) };
+  // (footprint: the resident size also counts freed pages macOS hasn't taken back, hundreds of MB right after a scroll)
+  const fpLimit = Math.round(B.scrollTabMB + fileHoldMB(size)), fp = Math.max(p1.mem.tabFootprint ?? 0, p2.mem.tabFootprint ?? 0);
+  if (fp > fpLimit) miss('tab footprint MB after scrolling', fp, fpLimit);
   const p3 = await pass(), p4 = await pass();
   // (numbers only: a screen every 16 ms top to bottom, the longest main-thread stall; the footprint 12 s after)
   num.stall16Ms = await scrollThrough(t, 16);
   await t.win.waitForTimeout(12000);
   num.rest = await memoryNow(t);
+  const restLimit = Math.round(B.restTabMB + fileHoldMB(size));
+  if (num.rest.renderer > restLimit) miss('tab footprint MB at rest after scrolling', num.rest.renderer, restLimit);
+  if (num.rest.app > B.restAppMB + fileHoldMB(size)) miss('whole app footprint MB at rest after scrolling', num.rest.app, Math.round(B.restAppMB + fileHoldMB(size)));
   // landings and long tasks: the worst over all four passes
   const all = scrollWorst([p1, p2, p3, p4]);
   Object.assign(num.scroll, all, { perPass: [p1, p2, p3, p4].map(evalPass) });

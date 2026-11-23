@@ -2,7 +2,7 @@
 // leaves it in. CPU is the processes' own CPU time (ps) over a window, so it means the same on
 // a loaded machine; memory is macOS's physical footprint (Activity Monitor's Memory), the app's
 // own share of it. Everything in a hidden window, made-up documents.
-//   env -u ELECTRON_RUN_AS_NODE node test/perf/usage.mjs [scan|vector|tabs] [label]
+//   env -u ELECTRON_RUN_AS_NODE node test/perf/usage.mjs [scan|vector|packet|tabs] [label]
 // (the numbers in docs/MEASUREMENTS.md, "CPU and memory by process")
 import { execFileSync } from 'node:child_process';
 import { readFileSync, unlinkSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -80,8 +80,8 @@ export async function openDoc(t, path) {
   await t.win.evaluate((p) => window.__ls.openPath(p), path);
   await t.win.waitForFunction((n) => window.__ls.doc?.path === n && window.__ls.views.get(window.__ls.current)?.paintedAt, path, { timeout: 120000, polling: 100 });
 }
-// The app at rest: nothing queued, the caches that go at rest gone (the shown pages' decoded
-// pictures, 10 s), and a forced collection of the page and of its workers.
+// The app at rest: nothing queued, the timers that settle things run out, and a forced collection
+// of the page and of its workers.
 export async function atRest(t, ms = 12000) {
   await t.win.waitForTimeout(ms);
   for (let i = 0; i < 300 && !(await t.win.evaluate(() => window.__ls.quiet?.() ?? true)); i++) await sleep(100);
@@ -130,6 +130,7 @@ if (process.argv[1]?.endsWith('usage.mjs')) {
   const { launch } = await import('../driver.mjs');
   const { makeBig } = await import('../gen/make_big.mjs');
   const { makeScans } = await import('../gen/make_scans.mjs');
+  const { makeOcrPacket } = await import('../gen/make_ocrpacket.mjs');
   const [, , kind = 'scan', label = 'now'] = process.argv;
   const IDLE = +(process.env.IDLE_MS || 60000), only = process.env.STATES?.split(',');
   const scan = await makeScans(TMP + 'scan500.pdf', 500), vector = await makeBig(TMP + 'vector1000.pdf', 1000, { scanEvery: 0 });
@@ -165,7 +166,7 @@ if (process.argv[1]?.endsWith('usage.mjs')) {
       await idle(`i ${i + 1} tabs, idle`);
     }
   } else {
-    const file = kind === 'scan' ? scan : vector;
+    const file = kind === 'packet' ? await makeOcrPacket(TMP + 'ocrpacket300.pdf', 300) : kind === 'scan' ? scan : vector;
     await openDoc(t, file);
     await settle();
     await row('a opened');
@@ -219,7 +220,7 @@ if (process.argv[1]?.endsWith('usage.mjs')) {
       await idle('g Find open, idle');
       await t.eval(() => window.__ls.run('search.close'));
     }
-    if (want('h') && kind === 'scan') {
+    if (want('h') && kind !== 'vector') {
       await t.eval(async () => { const j = window.__lsOcr.start(window.__ls.doc.pages.slice(0, 20), { redo: true }); await j.promise; });
       await row('h OCR of 20 pages just done');
       await idle('h 60 s after OCR');

@@ -71,11 +71,11 @@ export async function openPdf(bytes, { password, give = false } = {}) {
 // ---------- a source's file bytes ----------
 // pdf.js's worker keeps the file for as long as the document is open, so the app keeps no second
 // copy: what needs the bytes (Save, the edit copy, OCR's classifier, font programs) asks for them
-// here, and they are let go a while after the last one asked. `src`: a page's source or one of
+// here, and they go when nothing has them any more. `src`: a page's source or one of
 // doc.sources. A source with bytes of its own (an image, an unlocked copy of a protected file)
 // answers with those.
 const files = new WeakMap(); // pdf -> { path, length, mark, bytes: Promise or null, timer }
-const KEEP_BYTES = 20000;
+const KEEP_BYTES = 1500; // (Find's page saves come one after another)
 // what a file's bytes are known by, should they have to be read from the disk again
 function markOf(b) {
   let h = 0x811c9dc5;
@@ -113,6 +113,9 @@ export async function sourceBytes(src) {
   const pdf = src.pdf;
   if (!files.has(pdf)) files.set(pdf, { path: null, length: -1, mark: 0, bytes: null, timer: 0 });
   const f = files.get(pdf);
+  // (someone still has them, a Save: the same ones)
+  const alive = !f.bytes && f.ref?.deref();
+  if (alive) return alive;
   f.bytes ||= fetchBytes(pdf);
   const mine = f.bytes;
   const later = () => {
@@ -122,6 +125,7 @@ export async function sourceBytes(src) {
   later();
   try {
     const b = await mine;
+    f.ref = new WeakRef(b);
     later();
     return b;
   } catch (e) {
@@ -179,84 +183,6 @@ function tryClean(pp) {
   cleanTimer = setTimeout(() => [...cleanLater].forEach(tryClean), 500);
 }
 
-// ---------- fonts ----------
-// pdf.js keeps every font of every page drawn: its data here and the face the browser made of it
-// (0.2 + 0.6 MB each in a real packet with a set of fonts per record: half a gigabyte). Which
-// fonts a page uses is noted when it is drawn; trimFonts lets go of the ones used longest ago once
-// there are many, except those of the pages `keep` names (on screen, or with text read) and of any
-// list pdf.js holds. A page that comes back has its operator list read again by the worker, which
-// then sends the font again, as the first time: the page waits for it before it draws.
-const MANY_FONTS = 160, KEEP_FONTS = 100;
-const fontUse = new WeakMap(); // pdf (its transport) -> Map(font name -> turn)
-let fontTurn = 0, trimming = false;
-const listsOf = (pp) => [...(pp._intentStates?.values() || [])].map((st) => st.operatorList).filter(Boolean);
-function fontsIn(list, out) {
-  const { fnArray, argsArray } = list;
-  for (let i = 0; i < fnArray.length; i++) if (fnArray[i] === OPS.dependency) for (const id of argsArray[i]) if (/^g_.*_f\d+$/.test(id)) out.add(id);
-  return out;
-}
-function noteFonts(pp) {
-  const tr = pp._transport, names = new Set();
-  for (const l of listsOf(pp)) fontsIn(l, names);
-  if (!names.size) return;
-  pp._lsFonts = [...names];
-  let m = fontUse.get(tr);
-  if (!m) fontUse.set(tr, (m = new Map()));
-  fontTurn++;
-  for (const n of names) m.set(n, fontTurn);
-}
-// pps: every page object of `pdf` in any tab; keep: those whose fonts stay
-export async function trimFonts(pdf, pps, keep) {
-  const tr = pdf._transport, use = fontUse.get(tr);
-  if (trimming || !use || use.size <= MANY_FONTS) return 0;
-  const kept = () => {
-    const s = new Set();
-    for (const pp of pps()) if (keep(pp) || holds.has(pp)) for (const n of pp._lsFonts || []) s.add(n);
-    for (const pp of pps()) for (const l of listsOf(pp)) fontsIn(l, s);
-    return s;
-  };
-  const here = kept(), gone = [];
-  for (const [name] of [...use].sort((a, b) => a[1] - b[1])) {
-    if (use.size - gone.length <= KEEP_FONTS) break;
-    const f = !here.has(name) && tr.commonObjs.has(name) && tr.commonObjs.get(name);
-    if (f?.lsFace && !f.disableFontFace && !f.isType3Font) gone.push(name);
-  }
-  if (!gone.length) return 0;
-  trimming = true;
-  // names the worker sends from now on: it has read them again and won't a second time
-  const sent = (tr.lsSent = new Set());
-  try {
-    await tr.messageHandler.sendWithPromise('LsForgetFonts', gone);
-    // lists that were being read meanwhile may name one sent long ago: until they are whole
-    const open = pps().flatMap(listsOf).filter((l) => !l.lastChunk);
-    for (let i = 0; open.some((l) => !l.lastChunk && pps().some((pp) => listsOf(pp).includes(l))); i++) {
-      if (tr.destroyed || i > 100) return 0; // (they stay; what the worker sends again is ignored)
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    if (tr.destroyed) return 0;
-    const now = kept();
-    let n = 0;
-    for (const name of gone) {
-      if (sent.has(name) || now.has(name) || !tr.commonObjs.has(name)) continue;
-      tr.fontLoader.removeNativeFontFace(tr.commonObjs.get(name).lsFace);
-      tr.commonObjs.delete(name);
-      use.delete(name);
-      n++;
-    }
-    for (const pp of pps()) if (pp._lsGlyphs && pp._lsFonts?.some((f) => !tr.commonObjs.has(f))) pp._lsGlyphs = null;
-    return n;
-  } finally {
-    tr.lsSent = null;
-    trimming = false;
-  }
-}
-// The font `loadedName` of a page, once it is here (its list names it: glyphMaps has read that).
-export async function loadedFont(pdfPage, loadedName) {
-  const f = fontObject(pdfPage, loadedName);
-  if (f || !listsOf(pdfPage).some((l) => fontsIn(l, new Set()).has(loadedName))) return f;
-  return Promise.race([new Promise((r) => pdfPage.commonObjs.get(loadedName, r)), new Promise((r) => setTimeout(() => r(null), 5000))]);
-}
-
 // Viewport at 1 unit = 1 PDF point, honoring the page's own /Rotate.
 export function baseViewport(pdfPage) {
   return pdfPage.getViewport({ scale: 1 });
@@ -289,7 +215,6 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
     // forms are painted too: there is no HTML form layer, and Save keeps them
     annotationMode: pdfjsLib.AnnotationMode.ENABLE,
   }).promise;
-  if (!editPages.has(pdfPage)) noteFonts(pdfPage);
   return canvas;
 }
 
@@ -342,21 +267,25 @@ export async function editPage(page) {
   release();
   return p2;
 }
-// The copy's pages keep what their renders decoded (a scan page's 33 MB picture) only for the
-// last two pages used (their text boxes, too): reading a page left one behind for every page visited.
-// Those two let the pictures go as well once the copy has rested.
-const EDIT_PAGES = 2, EDIT_REST = 10000;
+// The copy keeps what it has read of every page (text boxes, operator lists): a click, or coming back
+// to a page, reads nothing again. Only decoded pictures are bounded (a scan page's is 33 MB, and one
+// stayed for every page visited): past 400 MB the pages used longest ago let theirs go, and their
+// lists with them; a page without a picture never does.
+const EDIT_PICTURES = 400e6;
+export const pictureBytes = (pp) => {
+  let n = 0;
+  for (const [, d] of pp.objs) if (d?.bitmap) n += d.bitmap.width * d.bitmap.height * 4;
+  return n;
+};
 function trimEdit(e, p2) {
   e.recent = [p2, ...e.recent.filter((x) => x !== p2)];
-  const clean = (p, ops) => serial(async () => { e.pages.get(p) || p.destroyed || (ops && delete p._lsTextOps, p.cleanup()); });
-  for (const old of e.recent.splice(EDIT_PAGES)) clean(old, true);
-  clearTimeout(e.rest);
-  e.rest = setTimeout(() => e.recent.forEach((p) => clean(p, false)), EDIT_REST);
+  let sum = 0;
+  for (const p of e.recent) if ((sum += pictureBytes(p)) > EDIT_PICTURES && p !== p2 && pictureBytes(p)) serial(async () => { e.pages.get(p) || p.destroyed || p.cleanup(); });
 }
-// A copy nobody has used for a while is closed (it is a second parse of the file, its bytes
+// A copy nobody has used for a good while is closed (it is a second parse of the file, its bytes
 // included), unless the app wants it warm (keepEditDocs: the Text tools' own document); whenever
 // that answer can change (the tool, the tab), settleEditDocs looks again. No timer polls.
-const EDIT_IDLE = 45000;
+const EDIT_IDLE = 15 * 60000;
 let editWanted = () => false;
 export const keepEditDocs = (fn) => (editWanted = fn);
 function idleEdit(pdf, e) {
@@ -369,7 +298,6 @@ export function settleEditDocs() {
 }
 function closeEdit(pdf, e) {
   clearTimeout(e.timer);
-  clearTimeout(e.rest);
   if (editDocs.get(pdf) === e) editDocs.delete(pdf);
   e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
 }
@@ -615,12 +543,25 @@ function renderWithoutOn(p2, { scale, rect, skip }) {
   });
 }
 
+// The fonts a list names, here: the list is whole before the browser has made their faces, and what
+// is read off a font (its FontMatrix, its data) is not there until then.
+async function fontsOf(pdfPage, { fnArray, argsArray }) {
+  const ids = new Set();
+  fnArray.forEach((fn, i) => fn === OPS.dependency && argsArray[i].forEach((id) => /^g_.*_f\d+$/.test(id) && !pdfPage.commonObjs.has(id) && ids.add(id)));
+  let late = 0;
+  if (ids.size) await Promise.race([Promise.all([...ids].map((id) => new Promise((r) => pdfPage.commonObjs.get(id, r)))), new Promise((r) => (late = setTimeout(r, 5000)))]);
+  clearTimeout(late);
+}
+
 // Per-font map of unicode -> { fontChar, width } built from the operator list.
 export async function glyphMaps(pdfPage) {
   if (pdfPage._lsGlyphs) return pdfPage._lsGlyphs;
-  // (the same list the raster analysis reads: no picture decoded for it, scripts/vendor.mjs)
-  const list = () => pdfPage.getOperatorList({ intent: 'any', isEditing: true });
-  const ol = editPages.has(pdfPage) ? await list() : await withPage(pdfPage, list);
+  const read = async () => {
+    const ol = await pdfPage.getOperatorList({ intent: 'any', isEditing: true });
+    await fontsOf(pdfPage, ol);
+    return ol;
+  };
+  const ol = editPages.has(pdfPage) ? await read() : await withPage(pdfPage, read);
   const maps = new Map();
   let font = null;
   const stack = [];

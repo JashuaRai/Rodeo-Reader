@@ -3,7 +3,7 @@
 // the click's own functions (textmodel.js editableRun / linesBox, render.js objectBounds),
 // so a box is exactly what a click inside it opens. See docs/briefs/W4-H-editmode.md.
 import { registerFeature } from '../features.js';
-import { textModelFor, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, boxed, modelListeners, hitLine } from '../textmodel.js';
+import { textModelFor, hasPixelEdits, editableRun, linesBox, isConsumed, releaseModel, upright, runFrame, reskewPoint, boxed, modelListeners, hitLine } from '../textmodel.js';
 import { objectBounds } from '../render.js';
 
 const KEY = 'editBoxes';
@@ -17,9 +17,6 @@ let running = false;
 const tries = new WeakMap(); // view -> reads in a row that found the page changed again
 
 const active = () => on && !!app.isTextTool?.() && !!app.doc; // (Edit Text and Add Text, w5-i)
-// the pixel edits erasedPart looks at (textmodel.js coreEdited / wordErased): without
-// any, no line can be refused, so the model is read without its ink pass
-const pixelEdited = (page) => page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
 // the page has (or may get) model lines that get boxes: PDF pages, and image pages with
 // Recognize Text's results (lines a single click recognized get no box: release behaviour)
 const hasText = (page) => page.source.type === 'pdf' || !!page.ocr;
@@ -27,7 +24,7 @@ const hasText = (page) => page.source.type === 'pdf' || !!page.ocr;
 function readyModel(page) {
   const m = page._textModel;
   if (!m || (page.ocr && m.ocrOf !== page.ocr) || (!page.ocr && m.ocrOf)) return null;
-  return !pixelEdited(page) || m.lines.every((l) => l._ink) ? m : null;
+  return !hasPixelEdits(page) || m.lines.every((l) => l._ink) ? m : null;
 }
 
 // The boxes of one page, in page units.
@@ -147,7 +144,7 @@ async function pump() {
       want.delete(v);
       if (!v.visible) continue;
       const page = v.page;
-      const model = await textModelFor(app, page, { ink: pixelEdited(page) }).catch(() => null);
+      const model = await textModelFor(app, page).catch(() => null);
       // (the view was dropped while the model was read: let the model go now, w4-h r2)
       // (still wanted, and nothing changed meanwhile that needs another read)
       if (active() && v.visible && !want.has(v) && !dragging) {
