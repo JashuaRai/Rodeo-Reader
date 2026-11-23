@@ -61,8 +61,8 @@ export default async ({ launch }) => {
       else await putEdge('r', v.L + 12);
       let s = await sel(t);
       check(!!s?.shown, `${tag}: a sliver at the view's ${side} edge keeps it: ${JSON.stringify(s)}`);
-      if (side === 'right') await putEdge('l', v.R + 8);
-      else await putEdge('r', v.L - 8);
+      if (side === 'right') await putEdge('l', v.R + 30);
+      else await putEdge('r', v.L - 30); // (past the handles too, which stand outside the outline: w5-i grab zones)
       s = await sel(t);
       check(!s, `${tag}: past the view's ${side} edge (under the ${side === 'right' ? 'rail' : 'sidebar or tools'}) it goes: ${JSON.stringify(s)}`);
     }

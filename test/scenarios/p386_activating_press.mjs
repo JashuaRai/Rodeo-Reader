@@ -160,10 +160,10 @@ export default async ({ launch }) => {
     'a handle': async () => { await reset('move', { obj: true }); await t.eval(() => { const p = window.__ls.doc.pages[0]; window.__ls.selectObject(p, p.objects[0]); }); await t.idle(80); const h = await mid('.sel-box [data-h="se"]'); return go(h, [h[0] + 60, h[1] + 60]); },
     'a toolbar button': async () => { await reset('move'); return [await mid('[data-cmd="zoomIn"]')]; },
     'a tool button': async () => { await reset('move'); return [await mid('.tool[data-tool="heal"]')]; },
-    'a button of the inspector': async () => { await reset('marquee'); return [await mid('#panel [data-pcmd="selectAll"]')]; },
+    'a button of the inspector': async () => { await reset('move'); await reset('sign'); await t.idle(700); return [await mid('#panel [data-pcmd="panelClose"]')]; }, // (the Sign tool opens the inspector: its close button, w6)
     'the rail': async () => { await reset('move'); return [await mid('.nav-btn:not(.pg-step)')]; },
     'the rail, next page': async () => { await reset('move'); return [await t.eval(() => { const r = [...document.querySelectorAll('.nav-btn.pg-step')].at(-1).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })]; },
-    'the page box': async () => { await reset('move'); return [await mid('#tb-pages input')]; },
+    'the page box': async () => { await reset('move'); return [await mid('#nav-page-box')]; },
     'a page dragged in the sidebar': { but: 'active', path: async () => { await reset('move'); const a = await t.eval(() => [1, 3].map((i) => { const r = window.__ls.thumbEl(i).querySelector('canvas').getBoundingClientRect(); return [r.left + r.width / 2, r.top, r.height]; })); const p = [a[0][0], a[0][1] + 40]; return [p, [p[0] + 3, p[1] + 14], [p[0], a[1][1] + 2], [p[0], a[1][1] + a[1][2] * 0.2]]; } }, // (the press itself is a thumbnail's: the keyboard goes there)
     "the sidebar's edge": async () => { await reset('move'); const r = await mid('#side-grip'); return go(r, [r[0] + 80, r[1]]); },
     "a tab's close button": async () => { await reset('move'); return [await mid('#tabs .tab:nth-child(2) .x')]; },
