@@ -59,6 +59,12 @@ panel or the scrollbar), 34 px wide, 55% opaque until the pointer comes within 6
 own box takes pointer events. Hidden with no document and while the Organize grid is open.
 It follows `page-current` (one value write per change).
 
+(Review r2: the lock's correction runs only for the user's own scrolling; jumps place themselves
+once. A page drag or Finder drop counts only where `elementFromPoint` is inside the list, the
+same test for the marker, the release and the edge scrolling. Organize's hover controls sit in
+the strip under the picture and don't show in cells too narrow for them; a control acts only on
+a press that began on it. Closing Organize without a choice leaves the page view where it was.)
+
 ## 3. The page sidebar
 
 - A head at its top: a grip to drag it to the other side, "Organize pages", hide.

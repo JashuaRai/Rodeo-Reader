@@ -36,8 +36,8 @@ export default async ({ launch }) => {
     return Date.now() - t0;
   };
   assert((await hoverOn(4)) === 4, 'hovering page 5 shows its controls');
-  const box = await o(() => { const h = window.__o.hoverEl().getBoundingClientRect(), c = window.__o.cellPoint(4); return { w: h.width, inCell: Math.abs(h.left + h.width / 2 - c.x) < 120 && h.top < c.y }; });
-  assert(box.inCell && box.w > 80, 'the controls sit on the thumbnail: ' + JSON.stringify(box));
+  const box = await o(() => { const h = window.__o.hoverEl().getBoundingClientRect(), b = [...document.querySelectorAll('.org-cell')].find((e) => e.querySelector('span').textContent === '5').querySelector('.org-box').getBoundingClientRect(); return { w: h.width, inCell: Math.abs(h.left + h.width / 2 - (b.left + b.width / 2)) < 2 && h.top >= b.bottom - 0.5 }; });
+  assert(box.inCell && box.w >= 80, 'the controls sit under the thumbnail, centred (review r2: never over the picture): ' + JSON.stringify(box));
   const timing = {};
   // one page: rotate right, rotate left, delete
   timing.rotate1 = await ctl('right');

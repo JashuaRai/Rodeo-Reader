@@ -18,6 +18,7 @@ let sel = new Set(), anchor = null, focus = null;
 const cells = new Map(); // page -> { page, el, box, canvas, label, i, sig, failed }
 let geo = null;
 let returnTo = null; // the current page when it opened
+let opened = null; // the page order and the selection when it opened (closing with neither changed: no navigation)
 let press = null; // a pointer-down on a cell, before it is a click or a drag (the drag itself: dnd, pagedrag.js)
 let renders = 0; // thumbnail renders running
 
@@ -41,13 +42,14 @@ function show(d) {
   hideHover();
   if (plus) plus.hidden = true;
   endDrag();
-  if (doc) kept.set(doc, { top: scroller.scrollTop, anchor, focus, returnTo });
+  if (doc) kept.set(doc, { top: scroller.scrollTop, anchor, focus, returnTo, opened });
   const k = kept.get(d);
   kept.delete(d);
   doc = d;
   returnTo = k?.returnTo || app.current;
   // the tab's own selection (the sidebar's): the grid and the sidebar are one selection
   sel = new Set(app.selectedPages());
+  opened = k?.opened || { pages: d.pages, sel: ordered().map((p) => p.id).join() };
   anchor = inDoc(k?.anchor) ? k.anchor : ordered()[0] || null;
   focus = inDoc(k?.focus) ? k.focus : ordered().at(-1) || null;
   dropCells();
@@ -68,8 +70,13 @@ function close(target = null, scroll = true) {
   closeMenu();
   hideHover();
   plus.hidden = true;
+  // no navigation choice (no page given, the selection and the page order as they were when it
+  // opened): the page view stays exactly where it was under the grid
+  const chosen = target || d.pages !== opened?.pages || ordered().map((p) => p.id).join() !== opened?.sel;
   target ||= ordered()[0] || (inDoc(returnTo) ? returnTo : app.current);
+  if (!chosen) scroll = false;
   doc = null;
+  opened = null;
   // nothing of the document stays here (its pages and, through them, its bytes)
   sel = new Set();
   anchor = focus = returnTo = null;
@@ -417,8 +424,10 @@ function buildHover() {
     x.innerHTML = HOVER_ICONS[k];
     x.onclick = (e) => {
       e.stopPropagation();
-      const p = hover._page, d = doc;
-      if (d && app.doc === d && inDoc(p)) fn(p, e);
+      const p = hover._page, d = doc, armed = hover._armed;
+      hover._armed = null;
+      // (only for a press that began on this control while it showed for this page)
+      if (armed === p && d && app.doc === d && inDoc(p)) fn(p, e);
     };
     hover.appendChild(x);
   };
@@ -426,7 +435,10 @@ function buildHover() {
   b('right', 'Rotate right', (p) => ctx.guard(() => act.rotate(90, hoverPages(p)))());
   b('del', 'Delete', (p) => ctx.guard(() => act.delete(hoverPages(p)))());
   b('more', 'More', (p, e) => moreMenu(p, e.currentTarget));
-  hover.addEventListener('pointerdown', (e) => e.stopPropagation());
+  hover.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    hover._armed = !hover.hidden && e.button === 0 && e.target.closest('button') ? hover._page : null;
+  });
   grid.appendChild(hover);
 }
 function moreMenu(p, at) {
@@ -452,23 +464,23 @@ function hoverCell(e) {
   const { x, y } = gridPoint(e), p = pageAt(x, y);
   if (!p) return hideHover();
   if (hover._page === p && !hover.hidden) return;
+  // The thumbnail itself is for selecting and dragging, at every size: the controls go in the
+  // strip under it (its number's row), never over the picture; where the cell is too narrow for
+  // the four, none show (the strip's buttons, the menus and the keys do the same).
+  const W = HOVER_W;
+  if (geo.cellW - 8 < W) return hideHover();
   const i = doc.pages.indexOf(p);
   hover._page = p;
+  hover._armed = null;
   hover.hidden = false;
-  // inside the thumbnail's own box at every size: a row of four when it fits, else two by two
-  // with buttons as large as the box allows
-  const room = geo.boxW - 6, row = room >= 4 * 24 + 12;
-  const b = row ? 24 : Math.max(12, Math.min(24, Math.floor((Math.min(room, geo.boxH - 6) - 6) / 2)));
-  hover.classList.toggle('grid2', !row);
-  hover.style.setProperty('--hb', b + 'px');
-  const w = row ? 4 * b + 12 : 2 * b + 6;
-  hover.style.left = colLeft(i % geo.cols) + GAP + geo.boxW - w - 3 + 'px';
-  hover.style.top = rowTop(i) + GAP + 3 + 'px';
+  hover.style.left = colLeft(i % geo.cols) + Math.round((geo.cellW - W) / 2) + 'px';
+  hover.style.top = rowTop(i) + GAP + geo.boxH + 1 + 'px';
 }
+const HOVER_W = 4 * 18 + 3 * 2 + 4; // four 18 px buttons, their gaps, the strip's padding and border
 function hideHover() {
   if (!hover) return;
   hover.hidden = true;
-  hover._page = null; // (nothing of a page stays on it)
+  hover._page = hover._armed = null; // (nothing of a page stays on it)
 }
 
 // ---------- pointer: click, double-click, move drag (pure until release), the "+" ----------

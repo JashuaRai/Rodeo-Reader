@@ -357,7 +357,11 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   one rule places a page that becomes current, by scrolling (`lockAcross`, when the page a third
   of the way down changes) or by a jump (`scrollToPage`): `scrollLeft` stays if the page shows
   across a third of the view (all of it if narrower), else moves only as far as that takes
-  (`acrossLeft`). After it, that point of
+  (`acrossLeft`). The scroll handler applies it only to the user's own scrolling (`userInput`
+  within the last second: a wheel over the view or the rail through `app.userWheel`, a press
+  or drag on the view, ↑/↓, touch); a jump's own scroll is never corrected afterwards. A
+  document shown for the first time places its first page across (`placeAcross`) once the
+  rail and the sidebar have their sizes. After it, that point of
   A goes back where it was, clamped to the scroll range; a deleted A gives way to the
   nearest page left after its old place (else before), its top at the same height. Only
   then is the current page worked out from what is visible (both axes): the old one if

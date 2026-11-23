@@ -1232,6 +1232,11 @@ sideGrip.addEventListener('pointerdown', (e) => {
   sideGrip.addEventListener('pointerup', up);
 });
 sideGrip.addEventListener('dblclick', () => setSideWidth(132, true));
+// (the grip lies over the sidebar's edge: a wheel there scrolls the sidebar's shown pane)
+sideGrip.addEventListener('wheel', (e) => {
+  const pane = [...(sideGrip.previousElementSibling?.children || [])].find((c) => !c.hidden && c.scrollHeight > c.clientHeight);
+  if (pane) pane.scrollTop += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * pane.clientHeight : e.deltaY;
+}, { passive: true });
 
 // ---------- page selection (sidebar) ----------
 // Click selects a thumbnail, Shift-click a range from the last click, Cmd-click
@@ -1316,6 +1321,15 @@ function centreFitting(page) {
   const b = geoRect(g, i);
   const left = clamp(viewport.scrollLeft + (b.left - vr.left) - (vr.width - b.width) / 2, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), windowChunks();
+}
+// a page across the view: centred if it fits, else its left edge at the view's left edge
+function placeAcross(page) {
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page);
+  if (i == null) return;
+  const vr = viewportRect(), b = geoRect(g, i);
+  const x0 = viewport.scrollLeft + (b.left - vr.left);
+  const left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : x0;
+  viewport.scrollLeft = clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
 }
 // (`centre`: the page holding the anchor is centred when it fits across; locked, every zoom)
 function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
@@ -1438,6 +1452,7 @@ function scrollToPage(p, smooth = false, at = null) {
   };
   const { top, left } = aim();
   viewport.scrollTo({ top, left, behavior: 'instant' });
+  userInputAt = -1e9; // (the jump places itself across: its scroll event is no user scroll)
   const gen = ++scrollGen;
   const landed = viewport.scrollTop; // (#viewport has no scroll anchoring: only a scroll moves it)
   windowChunks();
@@ -1468,23 +1483,30 @@ function acrossLeft(b, vr) {
   const d = b.left > vr.left ? b.left - (vr.right - need) : b.right - (vr.left + need);
   return clamp(viewport.scrollLeft + d, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
 }
-// Locked, scrolling: when the page a third of the way down changes, the rule above (its box from
-// the layout model). A layout change's own scroll only notes the page.
-let lockedPage = null;
+// Locked, the user's own scrolling (a wheel over the view or the navigator's rail, a scrollbar or
+// pan press, ↑/↓, touch: userInput within the last second): when the page a third of the way down
+// changes, the rule above (its box from the layout model). Any other scroll (a jump, Find's
+// reveal, a layout change, code) only notes the page: a jump places itself (scrollToPage).
+let lockedPage = null, userInputAt = -1e9;
+const userInput = () => (userInputAt = performance.now());
 function lockAcross(own) {
   if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
   const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
   if (!p || p === lockedPage) return;
   lockedPage = p;
-  if (own) return;
+  if (own || performance.now() - userInputAt > 1000) return;
   const left = acrossLeft(modelRect(app.views.get(p)), vr);
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) viewport.scrollLeft = left;
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
 const userScrolls = () => ((jumpPage = null), ++scrollGen);
-viewport.addEventListener('pointerdown', userScrolls, true); // (scrollbar, pan, a click: which sets its own page)
-viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && userScrolls(), { passive: true });
-viewport.addEventListener('touchstart', userScrolls, { passive: true });
+// the user scrolling the document with the wheel: over the view, or over the navigator's rail
+// (navigator.js calls this for its rail, so page tracking, the sidebar and the lock see one path)
+app.userWheel = () => (userScrolls(), userInput());
+viewport.addEventListener('pointerdown', () => (userScrolls(), userInput()), true); // (scrollbar, pan, a click: which sets its own page)
+viewport.addEventListener('pointermove', (e) => e.buttons && userInput(), { passive: true }); // (a scrollbar or pan drag)
+viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && app.userWheel(), { passive: true });
+viewport.addEventListener('touchstart', () => (userScrolls(), userInput()), { passive: true });
 
 // The current page: every assignment goes through here, and listeners hear
 // once per real change (null included). showTab holds the news until it's done.
@@ -1733,7 +1755,7 @@ function showTab(t) {
       else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
-      }
+      } else if (app.current) placeAcross(app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place)
       windowChunks();
       observeDoc();
       updateCurrentPage(true);
@@ -4833,6 +4855,7 @@ const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t
 window.addEventListener('keydown', (e) => {
   // keys that scroll end a jump's hold on the current page (navigation keys jump again)
   if (/^(Arrow|Page|Home$|End$| $)/.test(e.key) && !isTyping(e.target)) userScrolls();
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === ' ') && !isTyping(e.target)) userInput(); // (keys the view scrolls by itself; the others jump)
   if (e.isComposing || e.keyCode === 229) return; // IME composition keys aren't shortcuts
   if (e.key === 'Escape' && closeWait && !dialogOpen()) {
     closeWait.cancelled = 'user'; // the close or quit waiting for edits: cancelled

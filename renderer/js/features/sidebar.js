@@ -33,7 +33,7 @@ function apply() {
     mainEl.classList.toggle('side-right', side === 'right');
     mainEl.classList.toggle('side-hidden', !visible());
   });
-  ctx.setMenuChecked('sidebar.toggle', visible());
+  ctx.setMenuChecked('sidebar.toggle', shown); // (the shared setting: Find's temporary showing in one window doesn't check it for all)
   ctx.setMenuChecked('sidebar.left', side === 'left');
   ctx.setMenuChecked('sidebar.right', side === 'right');
   const hb = head.querySelector('.side-hide');
@@ -150,7 +150,7 @@ function build() {
   const box = sidebarBox();
   box.prepend(head);
   head.querySelector('.side-org').onclick = () => ctx.runCommand('organize.toggle');
-  head.querySelector('.side-hide').onclick = () => ctx.runCommand('sidebar.toggle');
+  head.querySelector('.side-hide').onclick = () => ctx.runCommand('sidebar.hide'); // (hides, also when only Find showed it)
   // drag the grip past the middle of the window: docked on that side
   const grip = head.querySelector('.side-move');
   grip.addEventListener('pointerdown', (e) => {
@@ -161,13 +161,16 @@ function build() {
     hint.className = 'side-dock-hint';
     hint.hidden = true;
     document.body.appendChild(hint);
+    // (only a release over the window's main area docks: over the title bar, the status bar or
+    // outside the window nothing changes)
+    const inMain = (ev) => { const r = mainEl.getBoundingClientRect(); return ev.clientX >= r.left && ev.clientX < r.right && ev.clientY >= r.top && ev.clientY < r.bottom; };
     const to = (ev) => {
       const r = mainEl.getBoundingClientRect();
       return ev.clientX >= r.left + r.width / 2 ? 'right' : 'left';
     };
     const move = (ev) => {
       const s = to(ev), r = mainEl.getBoundingClientRect();
-      hint.hidden = s === side;
+      hint.hidden = s === side || !inMain(ev);
       Object.assign(hint.style, { top: r.top + 'px', height: r.height + 'px', left: s === 'left' ? r.left + 48 + 'px' : '', right: s === 'right' ? innerWidth - r.right + 'px' : '' });
     };
     const done = (ev, ok) => {
@@ -175,7 +178,7 @@ function build() {
       grip.removeEventListener('pointerup', up);
       grip.removeEventListener('pointercancel', cancel);
       hint.remove();
-      if (ok && to(ev) !== side) setSide(to(ev));
+      if (ok && inMain(ev) && to(ev) !== side) setSide(to(ev));
     };
     const up = (ev) => done(ev, true), cancel = (ev) => done(ev, false);
     grip.addEventListener('pointermove', move);
@@ -205,11 +208,12 @@ registerFeature({
     { menu: 'View', submenu: 'Page Sidebar', label: 'Right', cmd: 'sidebar.right', checked: side === 'right' },
   ],
   commands: {
-    'sidebar.toggle': () => setShown(!visible()),
+    'sidebar.toggle': () => setShown(!shown),
+    'sidebar.hide': () => setShown(false),
     'sidebar.left': () => setSide('left'),
     'sidebar.right': () => setSide('right'),
   },
-  noDoc: ['sidebar.toggle', 'sidebar.left', 'sidebar.right'],
+  noDoc: ['sidebar.toggle', 'sidebar.hide', 'sidebar.left', 'sidebar.right'],
   init(c) {
     ctx = c;
     app = c.app;
@@ -220,8 +224,8 @@ registerFeature({
     makeDrag();
     apply();
     thumbs.addEventListener('scroll', onThumbScroll, { passive: true });
-    const vp = document.getElementById('viewport');
-    vp.addEventListener('wheel', docBack, { passive: true });
+    // (a wheel anywhere but over the sidebar, the view and the navigator's rail included)
+    window.addEventListener('wheel', (e) => !e.target.closest?.('#sidebar') && docBack(), { passive: true, capture: true });
     // (any press or key outside the sidebar, the navigator's and the title bar's included, is
     // the user back at the document)
     window.addEventListener('pointerdown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);

@@ -48,8 +48,11 @@ export class PageDrag {
   // o: { scroller, layer, gapAt, markerAt, pagesFor(page) -> pages, label(pages, page),
   //      drop(pages, gap), files(paths, gap), active() (files are taken now), onChange() (a
   //      drag started or ended), host (the preload bridge), markerClass, ctx }
-  // A drop counts only while the pointer is over the list itself (the scroller's box): anywhere
-  // else the marker goes and a release there ends the drag with nothing moved.
+  // A drop counts only while what lies under the pointer is the list itself (an element inside the
+  // scroller, its scrollbar included; elementFromPoint, the one test for the marker, the release,
+  // the edge scrolling and Finder files): over the document, the sidebar's head, Find, a dialog, a
+  // menu, the toolbar or any other panel there is no marker, no scrolling, and a release ends the
+  // drag with nothing moved.
   constructor(o) {
     this.o = o;
     guardHistory(o.ctx);
@@ -63,9 +66,9 @@ export class PageDrag {
       if (this.drag && e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), this.end());
     };
     // Finder files: the marker at the gap, then one insert there
-    const files = (e) => e.dataTransfer?.types.includes('Files') && o.active();
+    const files = (e) => e.dataTransfer?.types.includes('Files') && o.active() && this.over(e.clientX, e.clientY);
     o.scroller.addEventListener('dragover', (e) => {
-      if (!files(e)) return;
+      if (!files(e)) return void (this.drag || (this.marker.hidden = true));
       e.preventDefault();
       e.stopPropagation();
       this.show(o.gapAt(e.clientX, e.clientY), e.clientX, e.clientY);
@@ -128,7 +131,7 @@ export class PageDrag {
     d.timer = setInterval(() => {
       if (this.drag !== d) return;
       const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, x = d.client.clientX, edge = 48;
-      if (x < r.left || x >= r.right) return; // (beside the list: no scrolling, no drop)
+      if (!this.over(x, y)) return; // (off the list: no scrolling, no drop)
       const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
       if (v) (o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v))), this.track();
     }, 30);
@@ -137,8 +140,8 @@ export class PageDrag {
     this.track();
   }
   over(x, y) {
-    const r = this.o.scroller.getBoundingClientRect();
-    return x >= r.left && x < r.right && y >= r.top && y < r.bottom; // (its scrollbar included)
+    const el = document.elementFromPoint(x, y);
+    return !!el && this.o.scroller.contains(el);
   }
   track() {
     const d = this.drag;

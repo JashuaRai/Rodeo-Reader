@@ -121,16 +121,21 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(200);
-  // 7. at a 900 px window, every size: the controls inside their own box; onto them: same page
+  // 7. at a 900 px window, every size: the controls, where they show, inside their own cell and
+  // under the picture (review r2: never over it); onto them: same page; too narrow: none
   await t.win.setViewportSize({ width: 900, height: 800 });
   await t.idle(300);
   for (const n of [12, 9, 6, 4]) {
     await t.eval((n) => window.__o.setAcross(n), n);
     await t.idle(200);
     await hoverOn(1);
-    const box = await t.eval(() => { const c = [...document.querySelectorAll('.org-cell')].find((e) => e.querySelector('span').textContent === '2').querySelector('.org-box').getBoundingClientRect(); const h = window.__o.hoverEl().getBoundingClientRect(); return { box: [c.left, c.top, c.right, c.bottom], h: [h.left, h.top, h.right, h.bottom] }; });
-    const inside = box.h[0] >= box.box[0] - 0.5 && box.h[1] >= box.box[1] - 0.5 && box.h[2] <= box.box[2] + 0.5 && box.h[3] <= box.box[3] + 0.5;
-    check(inside, `7: ${n} across: the controls inside page 2's box: ` + JSON.stringify(box));
+    if ((await t.eval(() => window.__o.hover())) === -1) {
+      check(await t.eval(() => window.__o.geo().cellW - 8 < 82), `7: ${n} across: no controls although the cell has room`);
+      continue;
+    }
+    const box = await t.eval(() => { const cell = [...document.querySelectorAll('.org-cell')].find((e) => e.querySelector('span').textContent === '2'), c = cell.getBoundingClientRect(), b = cell.querySelector('.org-box').getBoundingClientRect(), h = window.__o.hoverEl().getBoundingClientRect(); return { cell: [c.left, c.top, c.right, c.bottom], box: b.bottom, h: [h.left, h.top, h.right, h.bottom] }; });
+    const inside = box.h[0] >= box.cell[0] - 0.5 && box.h[2] <= box.cell[2] + 0.5 && box.h[1] >= box.box - 0.5 && box.h[3] <= box.cell[3] + 0.5;
+    check(inside, `7: ${n} across: the controls inside page 2's cell, under its picture: ` + JSON.stringify(box));
     for (const k of ['left', 'right', 'del', 'more']) {
       const c = await ctl(k);
       await t.win.mouse.move(c.x, c.y, { steps: 3 });
@@ -182,7 +187,7 @@ export default async ({ launch }) => {
   await t.idle(200);
   const st12 = await t.eval(() => ({ hidden: localStorage.getItem('sideHidden'), side: localStorage.getItem('sideSide') }));
   check(tempShown && st12.hidden === '1' && st12.side === 'right', '12: docking while Find shows it keeps the remembered "hidden": ' + JSON.stringify([tempShown, st12]));
-  await t.eval(() => { window.__ls.run('search.close'); window.__ls.run('sidebar.left'); for (let k = 0; k < 2 && !window.__lsSidebar.shown(); k++) window.__ls.run('sidebar.toggle'); });
+  await t.eval(() => { window.__ls.run('search.close'); window.__ls.run('sidebar.left'); if (!window.__lsSidebar.shown()) window.__ls.run('sidebar.toggle'); }); // (commands run a microtask later: one toggle)
   await t.idle(300);
 
   // 9. a second window: the lock and the sidebar follow the window that changes them

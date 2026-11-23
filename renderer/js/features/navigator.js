@@ -68,16 +68,21 @@ function scrollBy(dy, dx = 0) {
 function onWheel(e) {
   if (!locked || e.ctrlKey || e.metaKey || !app.doc || vp.scrollWidth <= vp.clientWidth) return;
   e.preventDefault();
-  scrollBy(e.shiftKey && !e.deltaX ? 0 : pxOf(e, e.deltaY));
+  if (e.shiftKey) return; // (Shift+wheel is sideways scrolling: the lock takes all of it)
+  scrollBy(pxOf(e, e.deltaY));
 }
 // a wheel over the rail scrolls the document (locked or not, the same way)
+// (the user's own scrolling, as over the view: app.userWheel ends a jump's hold and lets the
+// lock's rule see it)
 function onRailWheel(e) {
   if (!app.doc || e.ctrlKey || e.metaKey) return;
   e.preventDefault();
-  const wide = vp.scrollWidth > vp.clientWidth;
+  const wide = vp.scrollWidth > vp.clientWidth, held = locked && wide;
+  if (e.shiftKey && held) return; // (Shift+wheel: sideways, all of it taken by the lock)
+  app.userWheel();
   let dy = pxOf(e, e.deltaY), dx = pxOf(e, e.deltaX);
   if (e.shiftKey && !dx) (dx = dy), (dy = 0); // (Shift+wheel: sideways)
-  scrollBy(dy, locked && wide ? 0 : dx);
+  scrollBy(dy, held ? 0 : dx);
 }
 // ← and → don't scroll the page sideways while locked (fields, the text editor and an object
 // nudge keep their keys: a nudge has prevented the default already)
