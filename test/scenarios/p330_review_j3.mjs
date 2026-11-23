@@ -13,7 +13,8 @@
 //  M5 the sidebar's edge grip has its own room: a click 2 px inside a thumbnail's edge selects it,
 //     docked left and right, at 100 px;
 //  minors: the + inside its gap; the title-bar sidebar button hides what Find showed; older:
-//  the grid's scrollbar gutter is stable, the hover controls stay.
+//  the grid's scrollbar gutter is stable, the hover controls stay;
+//  PAN (after r3): a Hand or Space pan holds both axes, the rule waits until the next scroll.
 import { writeFileSync, rmSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { makeBig } from '../gen/make_big.mjs';
@@ -339,6 +340,57 @@ export default async ({ launch }) => {
     await t.eval(() => window.__ls.run('sidebar.toggle'));
     await sleep(200);
     await t.close();
+  }
+  // ---------- a pan holds both axes: the rule waits while the hand holds the view ----------
+  // (after review r3: a Hand-tool pan, then a Space pan, diagonally from a wide page onto a narrow
+  // one: the sideways position follows only the hand at every step and nothing snaps at release;
+  // the next wheel that brings another page to the anchor height gets the rule as usual)
+  if (!skip('PAN')) {
+    const fp = await sized('p330-pan.pdf', [[1000, 792], [110, 792], [110, 792], [1000, 792]]);
+    const t = await launch(fp);
+    await t.idle();
+    for (const how of ['hand', 'space']) {
+      await t.eval(() => { const a = window.__ls; a.setZoom(2); a.goToPage(1); });
+      await t.idle(300);
+      // page 2's top 300 px under the anchor height; scrolled 100 px from the left, so the narrow
+      // pages lie almost wholly to the right of the view (the rule would move to show them)
+      await t.eval(() => { const a = window.__ls, v = document.getElementById('viewport'), r = v.getBoundingClientRect(); v.scrollTop += a.pageRectModel(1).top - (r.top + v.clientTop + v.clientHeight / 3) - 300; v.scrollLeft = 100; });
+      await t.idle(300);
+      if (how === 'hand') await t.tool('hand');
+      else await t.win.keyboard.down(' ');
+      const r = await t.eval(() => { const v = document.getElementById('viewport').getBoundingClientRect(); return { x: v.left + 400, y: v.bottom - 60, l0: document.getElementById('viewport').scrollLeft }; });
+      await t.win.mouse.move(r.x, r.y);
+      await t.win.mouse.down();
+      const steps = [];
+      for (let k = 1; k <= 12; k++) {
+        const dx = (100 * k) / 12, dy = (-600 * k) / 12; // (right and up: the view goes left 100 px and down 600 px)
+        await t.win.mouse.move(r.x + dx, r.y + dy);
+        await t.eval(() => new Promise((q) => requestAnimationFrame(() => requestAnimationFrame(q))));
+        steps.push({ want: r.l0 - dx, got: await t.eval(() => document.getElementById('viewport').scrollLeft), cur: await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1) });
+      }
+      await t.win.mouse.up();
+      if (how === 'space') await t.win.keyboard.up(' ');
+      await t.idle(300);
+      const after = await t.eval(() => ({ l: document.getElementById('viewport').scrollLeft, cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1 }));
+      const off = steps.filter((x) => Math.abs(x.got - x.want) > 1);
+      const p2 = await t.eval(() => { const a = window.__ls, v = document.getElementById('viewport'), r = v.getBoundingClientRect(), b = a.pageRectModel(1), L = r.left + v.clientLeft, R = L + v.clientWidth; return Math.max(0, Math.min(b.right, R) - Math.max(b.left, L)) < b.width; });
+      check(r.l0 === 100 && p2 && !off.length && Math.abs(after.l - (r.l0 - 100)) <= 1 && steps.at(-1).cur === 2, `PAN (${how}): onto the narrow page 2 the sideways position followed only the hand, and nothing snapped at release: ` + JSON.stringify({ off, after, last: steps.at(-1) }));
+      await t.tool('move');
+      // the next wheel steps: page 3 (narrow) comes to the anchor height and gets the rule
+      const vc = await t.eval(() => { const v = document.getElementById('viewport').getBoundingClientRect(); return { x: v.left + 300, y: v.top + 300 }; });
+      await t.win.mouse.move(vc.x, vc.y);
+      for (let k = 0; k < 60; k++) {
+        const anchor = await t.eval(() => { const a = window.__ls, v = document.getElementById('viewport'), r = v.getBoundingClientRect(), y = r.top + v.clientTop + v.clientHeight / 3; return a.pageRectModel(2).top <= y; });
+        if (anchor) break;
+        await t.win.mouse.wheel(0, 60);
+      }
+      await t.idle(300);
+      const w = await t.eval(() => { const a = window.__ls, v = document.getElementById('viewport'), r = v.getBoundingClientRect(), b = a.pageRectModel(2), L = r.left + v.clientLeft, R = L + v.clientWidth; return { cur: a.doc.pages.indexOf(a.current) + 1, shown: Math.max(0, Math.min(b.right, R) - Math.max(b.left, L)), w: b.width }; });
+      check(w.cur === 3 && w.shown >= w.w - 1, `PAN (${how}): the next wheel onto page 3 applies the rule as usual: ` + JSON.stringify(w));
+    }
+    const e = t.errors();
+    await t.close();
+    assert(!e.length, 'console errors: ' + e.join('\n'));
   }
   if (bad.length) throw new Error(bad.length + ' checks failed:\n' + bad.join('\n'));
 };

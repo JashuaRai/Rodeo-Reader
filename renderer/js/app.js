@@ -1172,8 +1172,17 @@ let thumbCols = 1;
 const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
 // (never narrower than a thumbnail, its margins and the list's own scrollbar: no picture lies
 // under the scrollbar or the edge grip at any width)
-let listBar = 0;
-const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + (listBar = Math.max(listBar, thumbsEl.offsetWidth - thumbsEl.clientWidth)));
+// The platform's scrollbar width, measured once on a probe (the same in every window, whether or not
+// its list scrolls: the list keeps the gutter, styles.css); the 1 is the sidebar's border.
+const LIST_BAR = (() => {
+  const d = el('div');
+  d.style.cssText = 'position:absolute;visibility:hidden;width:100px;height:50px;overflow:scroll';
+  document.body.appendChild(d);
+  const w = d.offsetWidth - d.clientWidth;
+  d.remove();
+  return w;
+})();
+const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + LIST_BAR + 1);
 function setSideWidth(w, remember = false) {
   w = Math.round(clamp(w, sideMin(), SIDE_MAX));
   const set = () => {
@@ -1522,12 +1531,21 @@ const markProg = () => (progAt = { t: viewport.scrollTop, l: viewport.scrollLeft
 // position alone); when it isn't the page the rule was last applied for, the rule for it (its box
 // from the layout model), remembered. A jump sets that page to its target (scrollToPage).
 let lockedPage = null;
+// While the user's hand holds the view (a Hand or Space pan, a drag of the horizontal scrollbar:
+// both axes are theirs) the rule waits and the remembered page follows silently, so nothing moves
+// under the hand nor snaps at its release; the next scroll compares against where it left off.
+let barHeld = false;
+viewport.addEventListener('pointerdown', (e) => {
+  if (e.button === 0 && e.target === viewport && e.offsetY >= viewport.clientTop + viewport.clientHeight) barHeld = true; // (on the horizontal scrollbar)
+}, true);
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => (barHeld = false), true);
 function lockAcross(program) {
   if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
   if (program) return;
   const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
   if (!p || p === lockedPage) return;
   lockedPage = p;
+  if (app.drag?.pan || barHeld) return;
   const left = acrossLeft(modelRect(app.views.get(p)), vr);
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
 }
@@ -1626,6 +1644,14 @@ function goToPage(i) {
   return true;
 }
 app.goToPage = goToPage;
+// a page made current and held like a jump's, without scrolling (Find's match already in view)
+function holdCurrentPage(p) {
+  if (!app.doc?.pages.includes(p)) return;
+  jumpPage = p;
+  lockedPage = p;
+  app.current = p;
+  updateCurrentPage(true);
+}
 app.scrollToPage = scrollToPage;
 app.setZoom = (z) => setZoom(z, null, true); // test hook: a zoom command to any level
 // Home/End, PageUp/PageDown, ⌘↑/⌘↓ (keyboard handler)
@@ -1789,7 +1815,7 @@ function showTab(t) {
       else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
-      } else if (app.current) placeAcross(app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place)
+      } else if (app.current) placeAcross(app.current), (lockedPage = app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place; placed, for the lock's rule too)
       windowChunks();
       observeDoc();
       updateCurrentPage(true);
@@ -2381,6 +2407,7 @@ function startPan(e) {
   const sx = e.clientX, sy = e.clientY, sl = viewport.scrollLeft, st = viewport.scrollTop;
   viewport.classList.add('panning');
   app.drag = {
+    pan: true, // (the lock's rule waits while the hand holds the view: lockAcross)
     move: (ev) => {
       viewport.scrollLeft = sl - (ev.clientX - sx);
       viewport.scrollTop = st - (ev.clientY - sy);
@@ -5466,7 +5493,7 @@ const featureCtx = {
   addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
   _beforeDialog: () => (newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
   _dialogClosed: () => wake(), // waiters for "no dialog open"
-  refresh, refreshAll, scrollToPage, unitsToClient, askText, renderPanel,
+  refresh, refreshAll, scrollToPage, holdCurrentPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,
   history: () => editHistory || app.history, // inside a feature edit: its document's history
   // unsaved work outside the undo history (OCR results): the tab is Edited until saved

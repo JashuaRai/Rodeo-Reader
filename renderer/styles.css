@@ -77,6 +77,9 @@ input, select, textarea { font: inherit; }
 /* (a column of flex items: the groups' -4 px margins don't collapse, so each group is exactly
    the height app.js's layout model gives it; in a block they collapsed and drifted 4 px a group) */
 #thumbs > .thumb-list > * { flex: none; }
+/* (the scrollbar's room is kept whether or not the list scrolls: a one-page and a 100-page
+   document lay their thumbnails out alike, and the sidebar's minimum, app.js sideMin, is one) */
+#thumbs { scrollbar-gutter: stable; }
 /* the user's width (or a shown tab's minWidth); above features.css's base #sidebar rule, below
    a feature's own rule for its tab (Find's #sidebar:has(...) width while its results show) */
 #sidebar:not([hidden]) { width: max(var(--side-w, 132px), var(--side-min, 0px)); flex: none; }
