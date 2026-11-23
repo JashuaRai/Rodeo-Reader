@@ -15,3 +15,4 @@ import './selbar.js';
 import './sidebar.js';
 import './spelling.js';
 import './start.js';
+import './theme.js';
