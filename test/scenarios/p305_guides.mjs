@@ -74,8 +74,9 @@ export default async ({ launch }) => {
   // 2. the page's own block (Edit Text): guides show, and the drop differs from the Control drop
   //    by the snap (at most 5 px)
   const blocks = (await showPage(t, 0)).filter((x) => x.ids);
-  const pb = blocks.sort((a, c) => c.w - a.w)[0];
-  const other = blocks.find((x) => x !== pb && Math.abs(x.x - pb.x) > 20);
+  // (a pair whose drag stays on the page: the box stops at its edge, p387)
+  const pw = await t.eval(() => window.__ls.doc.pages[0].width);
+  const [pb, other] = blocks.sort((a, c) => c.w - a.w).flatMap((a) => blocks.map((b) => [a, b])).find(([a, b]) => a !== b && Math.abs(b.x - a.x) > 20 && b.x + px(4) + a.w < pw);
   const gp = await grabPoint(t, 0, pb);
   const dPage = [other.x - pb.x + px(2), 30];
   shown = await guidedDrag(t, 0, gp, dPage);

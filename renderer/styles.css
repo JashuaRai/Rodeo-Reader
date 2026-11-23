@@ -74,7 +74,6 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tab-add svg { width: 16px; height: 16px; }
 .tab-add:hover { background: var(--fill-hover); color: var(--text); }
 .tab-add:active { background: var(--fill-on); }
-#carry-ghost { position: fixed; pointer-events: none; z-index: 50; opacity: .85; box-shadow: var(--sh-ghost); }
 
 #main { display: flex; height: calc(100% - var(--h-bar) - var(--h-status)); position: relative; }
 

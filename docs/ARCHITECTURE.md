@@ -689,6 +689,11 @@ Rules for every live drag:
   ignored until it ends.
 - What it puts back, or an undo or redo ends, is the selection of its own time: one drawn since,
   while the work waited in the edit queue, stays (p384).
+- What it moves lies wholly inside the page under the pointer, in the preview and in the drop (dragmove.js
+  `boundTo`; arrow keys and Duplicate, `boundStep`), and its place is worked out before anything
+  changes: a drop where no page is, here or in a tab it was carried to, changes nothing anywhere (p387).
+- A selection's erase, lift or move, and a brush stroke, bake only the objects whose painted pixels
+  the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
 - It commits into the document it started in, unless the user carried it to another tab
   on purpose (hovered a tab until it came forward, or released over one). A drag whose page
   or tab is gone at mouse-up is cancelled, not committed.

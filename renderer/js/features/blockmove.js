@@ -174,10 +174,13 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     if (!app.doc?.pages.includes(page)) return;
     // (never placed outside its page, r4: refused before anything changes)
     if (!gone) {
-      const b = boxOf(blk), P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
+      const b = boxOf(blk);
+      // (arrows: a block already at the page's edge goes no further)
+      if (!u0) ({ dx, dy } = ops.boundStep(page, b, dx, dy));
+      if (!u0 && !dx && !dy) return;
+      const P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
       const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
       const r = { kind: 'shape', x, y, w: b.w * k, h: b.h * k };
-      if (!u0 && !ops.onPage(P, r)) return; // (arrows: a block already at the page's edge goes no further)
       ops.assertOnPage(P, r);
     }
     let o = objOf(blk);
