@@ -850,7 +850,11 @@ function captureAnchor(pointer) {
   const ay = pointer ? pointer.y : Math.max(vr.top, b.top);
   let ax = pointer ? pointer.x : vr.left + vr.width / 2;
   if (!pointer && (ax < b.left || ax >= b.right)) ax = (Math.max(b.left, vr.left) + Math.min(b.right, vr.right)) / 2;
-  return { g, i, page: g.pages[i], fy: (ay - b.top) / (b.height || 1), fx: (ax - b.left) / (b.width || 1), ay: ay - vr.top, ax: (ax - vr.left) / (vr.width || 1) };
+  return {
+    g, i, page: g.pages[i], fy: (ay - b.top) / (b.height || 1), fx: (ax - b.left) / (b.width || 1), ay: ay - vr.top, ax: (ax - vr.left) / (vr.width || 1),
+    // (where the page lay across the view, and the view's own box: placeBeside)
+    gap: b.left - vr.left, pw: b.width, vw: vr.width, ow: viewport.offsetWidth, ol: vr.left,
+  };
 }
 // returns the page that now holds the anchor (A, or the page that took its place)
 function applyAnchor(a) {
@@ -933,6 +937,7 @@ function relayout(fn, pointer, a = captureAnchor(pointer), after = null) {
     fn();
     const took = applyAnchor(a);
     if (took && after) after(took);
+    else if (took) placeBeside(took, a);
     settleCurrent(cur0, took);
   } finally {
     holdCurrent--;
@@ -1366,6 +1371,23 @@ function placeAcross(page) {
   const x0 = viewport.scrollLeft + (b.left - vr.left);
   const left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : x0;
   viewport.scrollLeft = clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+}
+// The view's own width or left edge changed (the sidebar shown, hidden, resized or moved, the right
+// panel, Find's results, the window): the anchor rule keeps the middle of the view, which cuts a
+// page that no longer fits on both sides, and with the lock on its left part is then out of reach.
+// So the page is placed across again (`a`: the anchor from before): centred if it fits; else its
+// left edge where it was from the view's left edge (at most the usual margin if it fit before), or,
+// if its left edge was not in view, the same point of the page at the view's left edge. What
+// doesn't fit is cut off on the right. The vertical place stays the anchor's.
+function placeBeside(page, a) {
+  if (page !== a.page || (viewport.offsetWidth === a.ow && Math.abs(viewportRect().left - a.ol) < 0.5)) return;
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page), vr = viewportRect(), b = geoRect(g, i);
+  if (Math.abs(b.width - a.pw) > 0.5) return; // (zoomed or turned as well: not only the view's box)
+  const gap = b.width <= vr.width ? (vr.width - b.width) / 2 : a.gap < 0 || a.pw > a.vw ? Math.min(a.gap, (vr.width * 2) / 3) : Math.min(a.gap, PAGES_PAD);
+  const left = clamp(viewport.scrollLeft + (b.left - vr.left) - gap, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), windowChunks();
+  markProg();
+  noteLocked(); // (placed: the lock's rule has nothing to add)
 }
 // (`centre`: the page holding the anchor is centred when it fits across; locked, every zoom)
 function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
@@ -1835,8 +1857,10 @@ function showTab(t) {
       if (app.selObj && !getObj()) app.selObj = null;
       attachDoc();
       setZoom(t.zoom || fitZoom(), null, true, true); // (lays out every box whatever the zoom)
-      if (t.anchor) applyAnchor(t.anchor);
-      else if (t.scroll) {
+      if (t.anchor) {
+        const took = applyAnchor(t.anchor);
+        if (took) placeBeside(took, t.anchor); // (the sidebar or the window may have changed meanwhile)
+      } else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
       } else if (app.current) placeAcross(app.current), (lockedPage = app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place; placed, for the lock's rule too)
