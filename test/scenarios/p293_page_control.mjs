@@ -1,4 +1,4 @@
-// The page control in the rail: ▲ [n] of N ▼, the one page box of the page view (the top bar's and
+// The page control in the rail: [n], N, ▲, ▼, the one page box of the page view (the top bar's and
 // the status bar's copies are gone, ui redesign). Enter jumps at once (1,200 pages: the page paints, its top where a jump
 // puts it), Escape puts the number back and gives the page the focus, a click selects the
 // number, a bad number toasts and is put back, ↑/↓ and the buttons step, the box follows
@@ -34,7 +34,7 @@ export default async ({ launch }) => {
   const regions = await t.eval(() => ['#page-nav', '#nav-page-box', '#nav-page-count', '#page-nav .pg-step'].map((q) => getComputedStyle(document.querySelector(q)).webkitAppRegion || getComputedStyle(document.querySelector(q)).appRegion));
   assert(regions.every((r) => r !== 'drag'), 'the page control is outside the drag region: ' + regions);
   let s = await state(t);
-  assert(!s.hidden && s.of === 'of 1200' && s.tb === '1' && s.old === 0, 'the rail shows page 1 of 1200, and no other page box, step, zoom or lock is in the bars: ' + JSON.stringify(s));
+  assert(!s.hidden && s.of === '1200' && s.tb === '1' && s.old === 0, 'the rail shows page 1 of 1200, and no other page box, step, zoom or lock is in the bars: ' + JSON.stringify(s));
 
   // Enter jumps at once: the page paints, the top of the page where a jump puts it
   const t0 = Date.now();
@@ -175,18 +175,18 @@ export default async ({ launch }) => {
   await t.idle(300);
   await typeIn(t, 'nav-page-box', '2');
   s = await state(t);
-  assert(s.of === 'of 2' && s.tb === '2', 'second tab: page 2 of 2: ' + JSON.stringify(s));
+  assert(s.of === '2' && s.tb === '2', 'second tab: page 2 of 2: ' + JSON.stringify(s));
   await t.eval(() => window.__ls.showTab(0));
   await t.idle(400);
   s = await state(t);
-  assert(s.of === 'of 1200' && s.tb === '901', 'first tab again: page 901 of 1200: ' + JSON.stringify(s));
+  assert(s.of === '1200' && s.tb === '901', 'first tab again: page 901 of 1200: ' + JSON.stringify(s));
   // a focused field (and a typed draft) never carries into the next tab
   await t.eval(() => window.__ls.run('page.goto'));
   await t.win.keyboard.type('5');
   await t.eval(() => window.__ls.showTab(1));
   await t.idle(400);
   s = await state(t);
-  assert(s.of === 'of 2' && s.tb === '2', 'tab switch with the field focused and typed in: the new tab’s page: ' + JSON.stringify(s));
+  assert(s.of === '2' && s.tb === '2', 'tab switch with the field focused and typed in: the new tab’s page: ' + JSON.stringify(s));
   await t.eval(() => document.getElementById('nav-page-box').focus());
   await t.win.keyboard.press('Enter');
   await t.idle(200);

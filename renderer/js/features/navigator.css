@@ -5,9 +5,9 @@
 #main:not(.has-doc) > #page-rail { display: none; }
 #page-rail.covered { visibility: hidden; }
 .rail-top { flex: none; display: flex; flex-direction: column; gap: var(--s1); }
-#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: var(--s3); font-variant-numeric: tabular-nums; } /* (margin-top: at the lower end, and from the top when the rail has to scroll) */
+#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: var(--s4); font-variant-numeric: tabular-nums; } /* (margin-top: at the lower end, and from the top when the rail has to scroll) */
 #page-nav[hidden] { display: none; }
-.nav-group { display: flex; flex-direction: column; align-items: center; padding: var(--s1); border-radius: var(--r-g); background: var(--fill); }
+.nav-group { display: flex; flex-direction: column; align-items: center; }
 .nav-btn { flex: none; width: 52px; height: 42px; border-radius: var(--r-t); display: grid; place-items: center; color: var(--text); }
 .inspector-btn svg { transform: scaleX(-1); }
 .nav-btn svg { width: 22px; height: 22px; }
@@ -16,8 +16,11 @@
 .nav-btn:active { background: var(--fill-on); }
 .nav-btn.on { background: var(--fill-on); color: var(--accent-ink); }
 .nav-btn:disabled { color: var(--text-3); background: none; }
-#nav-page-box { flex: none; width: 52px; height: 38px; border-radius: var(--r-t); padding: 0; text-align: center; font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 600; letter-spacing: -.01em; }
-#nav-page-count { height: 20px; line-height: 20px; font-size: var(--fs-2); color: var(--text-2); white-space: nowrap; }
+/* the page box reads as a field at once: lighter than the rail, with a line round it */
+#nav-page-box { flex: none; width: 52px; height: 38px; border-radius: var(--r-s); padding: 0; text-align: center; font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 500; letter-spacing: -.01em; background: var(--box); color: var(--box-text); box-shadow: inset 0 0 0 1px var(--box-line); }
+#nav-page-box:hover { box-shadow: inset 0 0 0 1px var(--text-2); }
+#nav-page-box:focus { box-shadow: 0 0 0 2px var(--focus); }
+#nav-page-count { height: 24px; line-height: 24px; font-size: var(--fs-3); color: var(--text); white-space: nowrap; }
 /* a short window: less space between things first; below that the rail scrolls */
 @media (max-height: 560px) {
   #page-rail { padding: var(--s2) 0; }

@@ -389,4 +389,6 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
 @keyframes slide { from { opacity: 0; transform: translateX(12px); } }
+/* (the appearance changes at once: js/theme.js) */
+:root.theming * { transition: none !important; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }

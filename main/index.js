@@ -7,4 +7,5 @@ module.exports = [
   require('./recent.js'),
   require('./savefile.js'),
   require('./spelling.js'),
+  require('./theme.js'),
 ];

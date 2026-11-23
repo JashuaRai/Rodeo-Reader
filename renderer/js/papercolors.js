@@ -1,6 +1,6 @@
 // The colours canvases draw on the paper (a selection, the brush, Find's matches, the page-number
-// previews). Paper is white whatever the interface's appearance, so these are constants; the
-// interface's own colours are tokens.css.
+// previews). Paper is white in both appearances, so these are the same in both (as the edit boxes'
+// outlines and the guides are); the interface's own colours are tokens.css.
 export const PAPER = {
   selTint: 'rgba(31,102,214,0.16)',
   ant: '#000', antGap: '#fff', // the marching ants and the outline being drawn

@@ -26,7 +26,7 @@ export default async ({ launch }) => {
   });
   assert(/Shift\+O$/.test(acc || ''), 'View ▸ Organize Pages, ⇧⌘O: ' + acc);
   const zoom = await t.eval(() => ['#page-nav', '#titlebar', '#status'].map((q) => [...document.querySelectorAll(`${q} [data-cmd]`)].map((e) => e.dataset.cmd).filter((c) => /^zoom|lock/.test(c)).join()));
-  assert(zoom[0] === 'zoomIn,zoomFit,zoomOut,zoomFitWidth,view.lockSideways' && !zoom[1] && !zoom[2], 'the rail: +, %, −, Fit Width, lock; the bars none: ' + JSON.stringify(zoom));
+  assert(zoom[0] === 'zoomFitWidth,zoomIn,zoomFit,zoomOut,view.lockSideways' && !zoom[1] && !zoom[2], 'the rail: Fit Width, +, %, −, lock; the bars none: ' + JSON.stringify(zoom));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

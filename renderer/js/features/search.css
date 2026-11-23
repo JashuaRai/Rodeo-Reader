@@ -3,7 +3,7 @@
 #find-bar[hidden] { display: none; }
 .find-row { display: flex; align-items: center; gap: var(--s1); }
 .find-row[hidden] { display: none; }
-.find-field { position: relative; flex: 0 1 268px; min-width: 96px; height: 30px; margin-right: var(--s2); border-radius: var(--r-c); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); display: flex; align-items: center; gap: 7px; padding: 0 9px 0 var(--s3); }
+.find-field { position: relative; width: 268px; flex: 0 1 auto; min-width: 96px; height: 30px; margin-right: var(--s2); border-radius: var(--r-c); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); display: flex; align-items: center; gap: 7px; padding: 0 9px 0 var(--s3); }
 .find-field:hover { box-shadow: inset 0 0 0 1px var(--text-3); }
 .find-field:focus-within { box-shadow: 0 0 0 2px var(--focus); }
 .find-field > svg { width: 15px; height: 15px; color: var(--text-2); pointer-events: none; }
@@ -14,7 +14,7 @@
 #find-status { color: var(--text-2); font-size: var(--fs-1); white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
 #find-status[hidden] { display: none; }
 .find-sep { flex: none; width: 1px; height: 18px; background: var(--line-2); margin: 0 var(--s2); }
-.fb { width: 30px; height: 30px; border-radius: var(--r-c); display: grid; place-items: center; color: var(--text-2); font-size: var(--fs-2); font-weight: 500; }
+.fb { flex: none; width: 30px; height: 30px; border-radius: var(--r-c); display: grid; place-items: center; color: var(--text-2); font-size: var(--fs-2); font-weight: 500; }
 .fb svg { width: 16px; height: 16px; }
 .fb u { text-decoration: none; line-height: 13px; border-bottom: 1.5px solid; }
 .fb:hover { background: var(--fill-hover); color: var(--text); }

@@ -485,8 +485,10 @@ whether anyone holds it.
 ## The interface's look
 
 - `renderer/tokens.css` is the one place for colours, radii, spacing, type sizes and shadows. No other
-  CSS names a colour or a radius of its own (grep for `#` and `rgba` to check); a light set would be one
-  more block there. Canvas colours on the paper are `js/papercolors.js`. Icons are `js/icons.js`
+  CSS names a colour or a radius of its own (grep for `#` and `rgba` to check). The two appearances are
+  its two first blocks; `js/theme.js` (a classic script ahead of the styles) sets `data-theme` from the
+  one setting (`appearance`), `features/theme.js` is the button and the menu item. A new colour token
+  needs a value in both blocks. What lies on the paper is the same in both. Canvas colours on the paper are `js/papercolors.js`. Icons are `js/icons.js`
   (Phosphor, `vendor/phosphor/LICENSE`); their size is the CSS's.
 - The title bar has slots: `#tb-side`, `#tb-edit`, `#tb-doc` (features append here), `#tb-file`. Save has
   `.unsaved` (solid blue) while there is something to save (`renderTabs`).

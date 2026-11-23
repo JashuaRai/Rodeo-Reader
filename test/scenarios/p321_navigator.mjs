@@ -1,5 +1,5 @@
-// The right-edge navigator: ▲ [n] of N ▼, zoom in, the percentage (Fit Page), zoom out, Fit Width,
-// the lock, at the lower end of its own rail, the window's outermost column at the right (the view
+// The right-edge navigator, Acrobat's order: [n], N, ▲, ▼, Fit Width, zoom in, the percentage (Fit
+// Page), zoom out, the lock, at the lower end of its own rail, the window's outermost column at the right (the view
 // ends where it begins: no page under it at any zoom, a wheel over it scrolls the document, and it
 // stays where it is when the inspector opens). Its page box is the page view's one PageField.
 // It follows a fast scroll through 1,300 pages at once, is hidden while the Organize grid is
@@ -31,7 +31,7 @@ export default async ({ launch }) => {
   const t = await launch(file, { timeout: 60000 });
   await t.idle();
   let s = await state(t);
-  assert(s.shown && s.nb === '1' && s.count === 'of 1300', 'shown: page 1 of 1300: ' + JSON.stringify(s));
+  assert(s.shown && s.nb === '1' && s.count === '1300', 'shown: page 1 of 1300: ' + JSON.stringify(s));
   // its own rail at the right edge of the document area: the view ends where the rail begins
   // (no page is ever under it), full height, the controls at its lower end, off the panel
   const geo = await t.eval(() => {
@@ -48,9 +48,9 @@ export default async ({ launch }) => {
   await t.idle(300);
   assert(Math.abs(geo.rail.t - geo.vTop) <= 1 && Math.abs(geo.rail.b - geo.vBottom) <= 1 && geo.n.b <= geo.rail.b - 6 && geo.n.b >= geo.rail.b - 30 && geo.n.t > geo.rail.t + 200, 'full height, the controls at the lower end: ' + JSON.stringify(geo));
   const parts = await t.eval(() => [...document.getElementById('page-nav').children].map((g) => [...g.children].map((e) => e.dataset.cmd || e.dataset.step || e.id || e.className).join()).join('|'));
-  assert(parts === '-1,nav-page-box,nav-page-count,1|zoomIn,zoomFit,zoomOut|zoomFitWidth,view.lockSideways', 'its groups in order: ' + parts);
+  assert(parts === 'nav-page-box,nav-page-count,-1,1|zoomFitWidth,zoomIn,zoomFit,zoomOut,view.lockSideways', 'its groups in order: ' + parts);
   // sizes: 52 x 42 px buttons with 22 px icons, a 52 x 38 px box at 17 px that shows four digits
-  // whole, the count at 12 px; all of it reachable in a short window (900 x 600; below that the
+  // whole, the count at 13 px; all of it reachable in a short window (900 x 600; below that the
   // spacing shrinks, then the rail scrolls)
   const size = await t.eval(() => {
     const btns = [...document.querySelectorAll('#page-nav .nav-btn:not(.small)')].map((b) => { const r = b.getBoundingClientRect(), s = b.querySelector('svg').getBoundingClientRect(); return [r.width, r.height, s.width]; });
@@ -60,7 +60,7 @@ export default async ({ launch }) => {
     box.value = v;
     return { btns, box: [r.width, r.height, getComputedStyle(box).fontSize], fits, count: getComputedStyle(document.getElementById('nav-page-count')).fontSize };
   });
-  assert(size.btns.length === 6 && size.btns.every(([w, h, s]) => w === 52 && h === 42 && s === 22) && size.box.join() === '52,38,17px' && size.fits && size.count === '12px', 'the rail\'s sizes: ' + JSON.stringify(size));
+  assert(size.btns.length === 6 && size.btns.every(([w, h, s]) => w === 52 && h === 42 && s === 22) && size.box.join() === '52,38,17px' && size.fits && size.count === '13px', 'the rail\'s sizes: ' + JSON.stringify(size));
   for (const [W, H] of [[900, 600], [900, 420], [900, 300]]) {
     await t.win.setViewportSize({ width: W, height: H });
     await t.idle(200);
@@ -132,6 +132,9 @@ export default async ({ launch }) => {
     assert(s.cur === 7 && s.nb === '7', `"${bad}": stays on page 7: ` + JSON.stringify(s));
     if (bad) assert(s.toast === `No page ${bad}. This file has 1300 pages.`, `"${bad}": the toast: ` + s.toast);
   }
+  // the tooltip and the accessible name say the whole of it
+  const name = await t.eval(() => { const e = document.getElementById('nav-page-box'); return [e.title, e.getAttribute('aria-label')]; });
+  assert(name[0] === 'Page 7 of 1300' && name[1] === name[0], 'its name: ' + name);
   // a second click on the focused field selects again
   await typeIn(t, '23');
   await t.win.mouse.click(c.l, c.y);
@@ -198,14 +201,14 @@ export default async ({ launch }) => {
   await t.idle(300);
   await typeIn(t, '2');
   s = await state(t);
-  assert(s.count === 'of 2' && s.nb === '2', 'second tab: 2 of 2: ' + JSON.stringify(s));
+  assert(s.count === '2' && s.nb === '2', 'second tab: 2 of 2: ' + JSON.stringify(s));
   await t.eval(() => window.__ls.run('page.goto'));
   await t.eval(() => document.getElementById('nav-page-box').focus());
   await t.win.keyboard.type('5');
   await t.eval(() => window.__ls.showTab(0));
   await t.idle(400);
   s = await state(t);
-  assert(s.count === 'of 1300' && s.nb === '40', 'first tab again, a draft dropped: page 40 of 1300: ' + JSON.stringify(s));
+  assert(s.count === '1300' && s.nb === '40', 'first tab again, a draft dropped: page 40 of 1300: ' + JSON.stringify(s));
 
   // following a fast scroll through 1,300 pages: 40 jumps, then a continuous scroll, the
   // navigator right at every frame; long tasks counted
@@ -311,7 +314,7 @@ export default async ({ launch }) => {
     await t2.win.keyboard.type('4');
     await t2.eval(() => window.__ls.run('blankPage'));
     await t2.idle(300);
-    assert((await fieldState()) === 'showing' && (await t2.eval(() => document.getElementById('nav-page-count').textContent)) === 'of 1301', 'the page count changed: SHOWING, 1301');
+    assert((await fieldState()) === 'showing' && (await t2.eval(() => document.getElementById('nav-page-count').textContent)) === '1301', 'the page count changed: SHOWING, 1301');
     await t2.eval(() => { const b = document.querySelector('#page-nav .pg-step[data-step="1"]'); b.click(); b.click(); });
     await t2.idle(300);
     const after = await cur();

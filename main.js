@@ -6,6 +6,7 @@ const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { parseAccel } = require('./renderer/js/accel.mjs'); // the renderer uses the same parser
+const theme = require('./main/theme.js');
 
 const RENDERER = path.join(__dirname, 'renderer');
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
@@ -124,7 +125,7 @@ function createWindow(paths = []) {
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: '#2b2b2e', // (tokens.css --chrome)
+    backgroundColor: theme.background(),
     show: false,
     // a drag started from another app's window reaches the page; what a press that activates the
     // window may do is the page's to say (renderer/js/activation.js)
@@ -409,7 +410,7 @@ function validFeatureMenu(items) {
 let tutorialWin = null;
 function openTutorial() {
   if (tutorialWin) return tutorialWin.focus();
-  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Pro Tutorial', backgroundColor: '#ffffff' });
+  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Pro Tutorial', backgroundColor: theme.background() });
   tutorialWin.loadURL('app://lasso/tutorial.html');
   tutorialWin.on('closed', () => (tutorialWin = null));
 }

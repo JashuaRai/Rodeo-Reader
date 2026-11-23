@@ -150,6 +150,7 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
 export async function release(t, what, fin, find) {
   const pv = fin.pv;
   const before = null;
+  const pageLeft = () => t.eval((i) => window.__ls.pageRectModel(i).left, fin.last.page), x0 = await pageLeft();
   await t.win.mouse.up();
   await t.idle(200);
   if (find.ink) {
@@ -169,13 +170,8 @@ export async function release(t, what, fin, find) {
   // is where it landed against where the preview put it; its bitmap is snapped to whole pixels)
   const r = await t.eval(find.rect);
   assert(r && fin.box, `${what}: the moved thing isn't on the page`);
-  // (the last frame's box through its page as it lies now: the release selects the thing, the
-  // inspector can open and place the page again across the view, w6)
-  const box = await t.eval((L) => {
-    const a = window.__ls, R = L.rect, p = a.toClient(L.page, R.x, R.y), q = a.toClient(L.page, R.x + R.w, R.y + R.h);
-    return { left: Math.min(p.x, q.x), top: Math.min(p.y, q.y), width: Math.abs(p.x - q.x), height: Math.abs(p.y - q.y) };
-  }, fin.last);
-  for (const k of ['left', 'top', 'width', 'height']) assert(Math.abs(r[k] - box[k]) <= 0.5, `${what}: dropped ${k} ${r[k].toFixed(2)} vs the preview's ${box[k].toFixed(2)}`);
+  r.left -= (await pageLeft()) - x0; // (the inspector opening for a dropped piece it would cover moves the page: p420)
+  for (const k of ['left', 'top', 'width', 'height']) assert(Math.abs(r[k] - fin.box[k]) <= 0.5, `${what}: dropped ${k} ${r[k].toFixed(2)} vs the preview's ${fin.box[k].toFixed(2)}`);
   return r;
 }
 
