@@ -9,9 +9,9 @@
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
-import { dragGuides } from './guides.js';
+import { moveDrag } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed } from '../textmodel.js';
-import { objectBounds, layoutText, areaRegion } from '../render.js';
+import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
@@ -199,9 +199,11 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   });
 }
 
-// The picture of the page's own lines that follows the pointer while they are dragged: cut
-// from the rendered page, in a 1 px frame; their place covered with the paper colour around.
-function linesPreview(v, b) {
+// The picture of the page's own lines while they are dragged: cut from the rendered page, then
+// drawn again at the screen's own resolution (sharp) once that is ready; their place on the page
+// covered with the paper colour around (under the placed objects, as the result's patch is).
+// Returns { picture: { canvas, rect }, sharp: Promise<picture>, cover(on) }.
+function linesPicture(v, b) {
   const page = v.page, s = v.base.width / page.width, e = 2 / app.zoom;
   const r = { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e };
   const c = document.createElement('canvas');
@@ -216,65 +218,52 @@ function linesPreview(v, b) {
     count.set(key, (count.get(key) || 0) + 1);
   }
   const paper = [...count].sort((a, b2) => b2[1] - a[1])[0]?.[0] || '255,255,255';
-  const z = app.zoom, place = (el) => Object.assign(el.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px' });
-  const cover = Object.assign(document.createElement('div'), { className: 'bm-cover' });
-  cover.style.background = `rgb(${paper})`;
-  const pic = Object.assign(document.createElement('div'), { className: 'bm-moving' });
-  pic.appendChild(c);
-  place(cover);
-  place(pic);
-  // (the paper over the old place goes under the placed objects, as the result's patch does;
-  // the moving picture on top, r2)
-  v.objs.before(cover);
-  v.inner.append(pic);
-  // (sharp: the area drawn again at the screen's own resolution, in place of the cut once it
-  // is ready; the cut is the page's rendering, which may be coarser, r1)
-  let gone = false;
-  areaRegion(page, r, z * (window.devicePixelRatio || 1)).then((sharp) => {
-    if (gone) return;
-    sharp.style.cssText = 'width:100%;height:100%;display:block';
-    c.replaceWith(sharp);
-  }, () => {});
-  return { show: (dx, dy) => (pic.style.transform = `translate(${dx * z}px, ${dy * z}px)`), remove: () => ((gone = true), cover.remove(), pic.remove()) };
-}
-function objectPreview(v, id) {
-  const rec = v.objEls.get(id), z = app.zoom;
-  rec?.el.classList.add('bm-moving-obj');
+  const z = app.zoom, cover = Object.assign(document.createElement('div'), { className: 'bm-cover' });
+  Object.assign(cover.style, { background: `rgb(${paper})`, left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px' });
   return {
-    show: (dx, dy) => v.previewTransform(id, `translate(${dx * z}px, ${dy * z}px)`),
-    remove: () => (v.previewTransform(id, ''), rec?.el.classList.remove('bm-moving-obj')),
+    picture: { canvas: c, rect: r },
+    sharp: areaRegion(page, r, z * (window.devicePixelRatio || 1)).then((canvas) => ({ canvas, rect: r })),
+    cover: (on) => (on ? v.objs.before(cover) : cover.remove()),
   };
 }
 
 // A press on a block's outline: a pure drag (nothing changes until release; a cancel only
-// drops the preview). Moved less than 3 px: a click, which selects the block.
+// drops the preview). Moved less than 3 px: a click, which selects the block. The move across
+// the pages is dragmove.js's (r3): guides and the snap on the page under the pointer, the
+// preview in one layer over the pages, the last frame's place is what lands.
 function startMove(e, hit, blk) {
   const { page, v } = blk, u0 = hit.u, r0 = boxOf(blk), base = baselineOf(blk);
-  // (guides on the page the pointer is over; a drop on another page lands where they snap it, r2)
-  const g = dragGuides(page, v, r0, u0, blk.id ? new Set([blk.id]) : null, base);
-  let moved = false, d = { dx: 0, dy: 0, hit: null }, preview = null;
-  const end = () => (g.end(), preview?.remove(), (preview = null));
+  let moved = false, md = null;
+  const begin = () => {
+    if (blk.id) {
+      const o = objOf(blk), rec = v.objEls.get(blk.id);
+      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => rec && (rec.el.style.visibility = on ? 'hidden' : '') });
+    }
+    const lp = linesPicture(v, r0);
+    const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, picture: lp.picture, hide: lp.cover });
+    lp.sharp.then((p) => app.drag && d.setPicture(p), () => {});
+    return d;
+  };
   own = true;
   paintSel();
   app.drag = {
     page,
-    move: (ev, h) => {
-      const u = v.toUnits(ev.clientX, ev.clientY), dx = u.x - u0.x, dy = u.y - u0.y;
-      if (!moved && Math.hypot(dx, dy) * app.zoom < 3) return;
-      if (!moved) (moved = true), (preview = blk.id ? objectPreview(v, blk.id) : linesPreview(v, r0));
-      d = g.at(ev, h, u);
-      preview.show(d.dx, d.dy);
+    move: (ev) => {
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
+      moved = true;
+      (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
     },
-    up: (ev, h) => {
-      if (moved) d = g.at(ev, h, v.toUnits(ev.clientX, ev.clientY));
-      end();
+    up: () => {
+      const L = md?.last;
+      md?.end();
       own = false;
-      if (!moved) return select(blk);
-      const to = h && h.page !== page ? d.hit : null;
-      if (!to && Math.hypot(d.dx, d.dy) < 0.5) return select(blk); // (dropped where it was: nothing changes)
-      return commit(blk, d.dx, d.dy, { to, u0 });
+      if (!moved || !L) return select(blk);
+      const to = L.page && L.page !== page ? md.hit() : null, dx = L.rect.x - r0.x, dy = L.rect.y - r0.y;
+      if (!to && Math.hypot(dx, dy) < 0.5) return select(blk); // (dropped where it was: nothing changes)
+      return commit(blk, dx, dy, { to, u0 });
     },
-    cancel: () => (end(), (own = false), paintSel()),
+    cancel: () => (md?.end(), (own = false), paintSel()),
   };
 }
 

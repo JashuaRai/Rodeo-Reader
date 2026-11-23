@@ -1,0 +1,144 @@
+// A drag that moves something across the pages: a placed object, a typed box, a text block, a
+// lasso or marquee piece (w5-i r3). One function, frame(x, y, ctrl), runs for every event that
+// can change what lies under the pointer during the drag: a pointer move, a scroll (wheel, keys,
+// anything that scrolls the view), a zoom, a resize, Control pressed or let go. From the
+// pointer's screen point it works out, in order:
+// - the page under the pointer: a page's own box inside the view (none in the gutter or outside
+//   the view: no guides, no snap);
+// - where the dragged box goes on that page (its grab point under the pointer, in that page's
+//   units; a page with other units scales it), snapped to that page's guides (guides.js
+//   startGuides, its candidates from what is already read there; only that page shows guides);
+// - the preview: the dragged thing's picture placed through that page's own transform to the
+//   screen (its rotation and zoom), in one layer over all the pages (no page or page group
+//   clips it).
+// The result of the last frame is what a release lands: nothing is worked out again then.
+import { registerFeature } from '../features.js';
+import { startGuides } from './guides.js';
+
+let app = null, layer = null, live = null;
+
+// the layer over the view (placed when a drag starts and when the window resizes or zooms; its
+// box is kept: no box is read on a pointer move)
+let layerBox = null;
+function fitLayer() {
+  const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect();
+  if (!layer) layer = Object.assign(document.createElement('div'), { className: 'drag-layer' });
+  if (!layer.isConnected) document.body.appendChild(layer);
+  layerBox = { left: r.left + vp.clientLeft, top: r.top + vp.clientTop };
+  Object.assign(layer.style, { left: layerBox.left + 'px', top: layerBox.top + 'px', width: vp.clientWidth + 'px', height: vp.clientHeight + 'px' });
+}
+
+// page: the dragged thing's page; view: its view; box: its box (page units: what snaps and is
+// placed); grab: the pointer's point at the press (page units); base: its first baseline or
+// null; skipIds: objects that are never candidates (itself); picture: { canvas, rect } (rect in
+// page units, may differ from box), or null until setPicture; hide(on): the thing on its page
+// hidden while the preview shows; framed: a thin frame around the preview (text blocks).
+export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false }) {
+  const fx = box.w ? (grab.x - box.x) / box.w : 0, fy = box.h ? (grab.y - box.y) / box.h : 0;
+  let g = null, gp = undefined, pt = null, pic = picture, el = null, done = false;
+  const md = { last: null };
+  const guidesFor = (P, v) => {
+    if (gp === P) return g;
+    g?.end();
+    gp = P;
+    g = P ? startGuides(P, v, P === page ? box : null, skipIds) : null;
+    return g;
+  };
+  const place = () => {
+    const L = md.last;
+    if (!L || !pic || done) return;
+    const P = L.page || page, v = L.view, k = L.k;
+    const r = { x: L.rect.x + (pic.rect.x - box.x) * k, y: L.rect.y + (pic.rect.y - box.y) * k, w: pic.rect.w * k, h: pic.rect.h * k };
+    const a = app.unitsToClient(v, r.x, r.y), b = app.unitsToClient(v, r.x + r.w, r.y + r.h);
+    const s = { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+    const lr = layerBox;
+    if (!el) {
+      el = Object.assign(document.createElement('div'), { className: 'drag-preview' + (framed ? ' framed' : '') });
+      layer.appendChild(el);
+      hide(true);
+    }
+    if (el.firstChild !== pic.canvas) el.replaceChildren(pic.canvas);
+    const W = r.w * app.zoom, H = r.h * app.zoom, rot = P.userRotation || 0;
+    Object.assign(el.style, { left: s.left - lr.left + 'px', top: s.top - lr.top + 'px', width: s.right - s.left + 'px', height: s.bottom - s.top + 'px' });
+    Object.assign(pic.canvas.style, { position: 'absolute', width: W + 'px', height: H + 'px', left: (s.right - s.left - W) / 2 + 'px', top: (s.bottom - s.top - H) / 2 + 'px', transform: rot ? `rotate(${rot}deg)` : '' });
+    L.screen = { left: s.left, top: s.top, width: s.right - s.left, height: s.bottom - s.top };
+  };
+  md.frame = (x, y, ctrl = false) => {
+    if (done) return md.last;
+    pt = { x, y, ctrl };
+    const hit = app.pageUnder(x, y);
+    let L;
+    if (hit) {
+      const P = hit.page, k = page.ptPerUnit / P.ptPerUnit;
+      const rect = { x: hit.u.x - fx * box.w * k, y: hit.u.y - fy * box.h * k, w: box.w * k, h: box.h * k };
+      const gg = guidesFor(P, hit.v);
+      if (gg) {
+        const s = gg.move(rect, 0, 0, { ctrlKey: ctrl }, base == null ? null : rect.y + (base - box.y) * k);
+        rect.x += s.dx;
+        rect.y += s.dy;
+      }
+      L = { page: P, view: hit.v, rect, k };
+    } else {
+      // (in the gutter or outside the view: no guides, no snap; the thing stays with its own page)
+      guidesFor(null);
+      const u = view.toUnits(x, y);
+      L = { page: null, view, rect: { x: u.x - fx * box.w, y: u.y - fy * box.h, w: box.w, h: box.h }, k: 1 };
+    }
+    md.last = L;
+    place();
+    return L;
+  };
+  // (whatever moves the pages under a still pointer runs the frame again)
+  const again = () => pt && md.frame(pt.x, pt.y, pt.ctrl);
+  const vp = document.getElementById('viewport');
+  const onScroll = () => again();
+  const onResize = () => (fitLayer(), again());
+  fitLayer();
+  vp.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onResize);
+  md.setPicture = (p) => ((pic = p), place());
+  // the drop point on the last frame's page: the press point carried along with the box
+  md.hit = () => {
+    const L = md.last;
+    return L?.page ? { page: L.page, v: L.view, u: { x: L.rect.x + (grab.x - box.x) * L.k, y: L.rect.y + (grab.y - box.y) * L.k } } : null;
+  };
+  md.end = () => {
+    if (done) return;
+    done = true;
+    g?.end();
+    el?.remove();
+    hide(false);
+    vp.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', onResize);
+    if (live === md) live = null;
+  };
+  md.again = again;
+  live?.end();
+  live = md;
+  return md;
+}
+
+registerFeature({
+  id: 'dragmove',
+  css: true,
+  init(c) {
+    app = c.app;
+    // a zoom changes every page's place: the frame again once the new layout is in
+    c.on('zoom', () => setTimeout(() => live && (fitLayer(), live.again()), 0));
+    // (nothing is left on screen once any drag ends or is cancelled)
+    c.on('drag', (d) => !d && live?.end());
+    window.__lsDragMove = {
+      last: () => {
+        const L = live?.last;
+        return L && { page: L.page ? app.doc.pages.indexOf(L.page) : -1, rect: { ...L.rect }, screen: L.screen && { ...L.screen } };
+      },
+      preview: () => {
+        const e = document.querySelector('.drag-layer .drag-preview');
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      },
+      layerCount: () => document.querySelectorAll('.drag-layer > *').length,
+    };
+  },
+});

@@ -421,10 +421,17 @@ spacing on spaces; a soft-wrapped line's last run ends with its break space;
 a raised or lowered run carries `style.rise` (drawn and saved at
 `baseline - rise`). A line may carry `gap`: extra space above it (units), so a block taken
 from the page keeps each line's own baseline where the source's leading is uneven; layout,
-the editor (a block's `margin-top`, `data-gap`), scaling and Save all follow it (W5-I r1). A wrapped
-paragraph is one block in the editor, so its continuation lines' gaps aren't in its markup:
-on commit (`keepGaps`, texteditor.js) a continuation line that still starts at the same word
-keeps its gap and one the edit re-wrapped takes the normal leading (r2).
+the editor (a block's `margin-top`, `data-gap`), scaling and Save all follow it (W5-I r1).
+Which line keeps which gap after an edit is one mapping (texteditor.js, r3): each original
+line start is a marker carried through every edit of the session (`trackLines`: each input's
+change from the text before it and the selection it started from; the editor's own Undo and
+Redo put back the markers of the text they restore). Text typed at a marker goes after it; a
+deletion removes the markers strictly inside it, and one at its end wins over one at its start.
+At commit (`mapLines`) a line that starts at a surviving marker takes that line's own gap (and
+own start, fixed lines); any other line (Enter, a re-wrap) the normal leading; the first line
+keeps its baseline. Should the session lose track (the editor's markup in a shape it doesn't
+follow), the opened and committed texts are compared by words instead. The side handle's
+re-wrap uses the same `mapLines`.
 
 ## Pages
 
@@ -657,11 +664,17 @@ What happens when a second thing comes along (each row has a check in
   With the Move, Lasso, Marquee and Wand tools a page the pointer rests on has its text runs
   read (pdf.js's text content of the document itself, `textContent`) as candidates; never the
   text model, whose read opens the PDF's edit copy.
-  Used by the object move, corner handles, the text box side handle, the selection move
-  and block moves. `dragGuides(page, view, r0, u0, skipIds, base)` is the per-drag form for
-  drags that can cross pages (objects, blocks, selection pieces): the guides belong to the
-  page the pointer is over, and a drop on another page uses that page's snapped point (r2).
-  A Control press replays the drag only after a pointer move of this drag.
+  Used by corner handles and the text box side handle (on their own page).
+- `features/dragmove.js` (r3): every drag that moves something across the pages (an object, a
+  typed box, a text block, a lasso or marquee piece) is `moveDrag({ page, view, box, grab,
+  base, skipIds, picture, hide })`. Its `frame(x, y, ctrl)` runs on every event that can change
+  what is under the pointer (a pointer move, a scroll, a zoom, a resize, Control after a move):
+  the page whose own box is under the pointer (`app.pageUnder`; none in the gutter: no guides,
+  no snap), the box placed there by its grab point (in that page's units, scaled by
+  `ptPerUnit`), snapped to that page's guides only, and the picture placed through that page's
+  transform (rotation, zoom) in one fixed layer over all the pages (`.drag-layer`, the view's
+  size). The last frame is what the release lands (`md.last`, `md.hit()`): nothing is worked
+  out again then. A Control press replays the drag only after a pointer move of this drag.
 
 ## Main-process modules
 

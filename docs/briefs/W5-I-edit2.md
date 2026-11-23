@@ -102,3 +102,14 @@ p300 Edit Text creates nothing (grid of points on several fixtures, before and a
 edits), p301 Add Text, p302 the tool, keys, menu, hints, p303 moving each kind of block
 (drag, arrows, pixels back, Undo/Redo, Save and reopen), p304 the selection lessons, one
 check each, p305 guides on each drag kind, p306 guide cost, p307 the screenshots.
+
+## Review round 3 (mechanisms)
+
+- Line gaps after an edit: one mapping, markers carried through the editing session
+  (texteditor.js `trackLines` / `mapLines`), checked by generated sessions (p312: seeded, one
+  to four operations, in place, after a move and followed by a move, 295 sessions).
+- Moving across pages: one frame function per event (features/dragmove.js `moveDrag`), the
+  page under the pointer decides guides and snap, the preview in one layer over the pages, the
+  last frame lands; checked by generated drags (p313: mixed page sizes in four rotations,
+  50/100/300/700%, four kinds of thing, gutter stops, the page group boundary, wheel scrolls,
+  Control). The app has no edge auto-scroll during a drag; any scroll runs the frame.

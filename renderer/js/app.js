@@ -8,7 +8,7 @@ import {
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap, mapLines } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -16,7 +16,8 @@ import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
-import { startGuides, dragGuides } from './features/guides.js';
+import { startGuides } from './features/guides.js';
+import { moveDrag } from './features/dragmove.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -1343,7 +1344,7 @@ function zoomFit() {
 // the layout model: right after a jump the page there may not be shown yet,
 // its group may be a spacer, and a hit test (elementFromPoint) costs ~4x more
 // per pointer event on a 600-page document than on a 5-page one.
-function viewFromPoint(x, y) {
+function viewFromPoint(x, y, overhang = true) {
   if (!app.doc) return null;
   const r = dragRect(viewport, () => viewport.getBoundingClientRect());
   const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
@@ -1356,6 +1357,7 @@ function viewFromPoint(x, y) {
   }
   // outside every page box: an object can overhang its page (it is drawn there and
   // takes clicks there), so the pages next to the point own what they hang out over
+  if (!overhang) return null;
   for (const k of [i, i + 1, i - 1]) {
     const w = k >= 0 && app.views.get(app.doc.pages[k]);
     if (w?.visible && w.page.objects.length && hitObject(w.page, w.toUnits(x, y))) return w;
@@ -2304,6 +2306,13 @@ function selectObject(page, o) {
 }
 app.selectObject = selectObject;
 app.pagePointAt = (x, y) => pagePoint({ clientX: x, clientY: y }); // (guides.js: what is under a point, for a replayed move)
+// the page whose own box is under a client point inside the view (no page in the gutter, none
+// for an object hanging over it), its view and the point in its units: dragmove.js, w5-i r3
+app.pageUnder = (x, y) => {
+  const v = viewFromPoint(x, y, false);
+  return v ? { v, page: v.page, u: v.toUnits(x, y) } : null;
+};
+app.unitsToClient = (v, x, y) => unitsToClient(v, x, y);
 function replaceObj(page, o) {
   page.objects = page.objects.map((x) => (x.id === o.id ? o : x));
 }
@@ -2333,54 +2342,63 @@ function startObjectDrag(e, hit, o, pushHistory) {
   const u0 = hit.u;
   let moved = false;
   const carry = { tab: activeTab, page, id: o.id, u0 };
-  // alignment guides (w5-i, guides.js), on the page the pointer is over: the move snaps there,
-  // and a drop on another page uses that page's snap (r2); arrows don't snap
-  const dg = dragGuides(page, view(), objectBounds(o), u0, new Set([o.id]), guideBaseline(o));
+  // the move across the pages (features/dragmove.js, w5-i r3): one frame per pointer move,
+  // scroll or zoom; guides and the snap on the page under the pointer; the preview in one layer
+  // over the pages; the last frame is what lands. (Arrows don't snap.)
+  const r0 = objectBounds(o);
+  let md = null;
+  const startMd = () => moveDrag({
+    page, view: view(), box: r0, grab: u0, base: guideBaseline(o), skipIds: new Set([o.id]),
+    picture: rasterizeObject(o, app.zoom * dpr()),
+    hide: (on) => {
+      const v = view();
+      if (v.objEls.get(o.id)) v.objEls.get(o.id).el.style.visibility = on ? 'hidden' : '';
+      if (v.selBox) v.selBox.style.visibility = on ? 'hidden' : '';
+    },
+  });
   const drag = (app.drag = {
     carry,
-    move: (ev, h) => {
-      if (carry.tab !== activeTab) return;
+    move: (ev) => {
+      // (carried to another tab: its own ghost shows there, see carry)
+      if (carry.tab !== activeTab) return void (md?.end(), (md = null));
       const v = view();
       const u = v.toUnits(ev.clientX, ev.clientY);
-      let dx = u.x - u0.x, dy = u.y - u0.y;
-      if (!moved && Math.hypot(dx, dy) * app.zoom < 2) return;
+      if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 2) return;
       moved = true;
-      ({ dx, dy } = dg.at(ev, h, u));
-      v.previewTransform(o.id, `translate(${dx * app.zoom}px, ${dy * app.zoom}px)`);
-      if (v.selBox) v.selBox.style.translate = `${dx * app.zoom}px ${dy * app.zoom}px`;
+      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
     },
     up: (ev, h) => {
       const v = view();
-      v.previewTransform(o.id, '');
+      md?.end();
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
+      // what the last frame showed is what lands (nothing is worked out again at release)
+      const L = md?.last || (md = startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
+      md.end();
       // released where no page is while its own page is off screen (it jumped away):
       // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
-      if (!h && !onScreen(v)) return void cancelDrag(true, drag);
-      const u = v.toUnits(ev.clientX, ev.clientY), snap = dg.at(ev, h, u);
-      const { dx, dy } = snap;
-      if (h) h = snap.hit; // (on another page: the point its guides snapped it to)
-      dg.end();
+      if (!L.page && !onScreen(v)) return void cancelDrag(true, drag);
       if (pushHistory) app.history.push();
       // dropped on another page: move it there
-      if (h && h.page !== page) {
+      if (L.page && L.page !== page) {
         const cur = page.objects.find((x) => x.id === o.id);
         if (!cur) return;
         page.objects = page.objects.filter((x) => x.id !== o.id);
         refresh(page);
-        const k = page.ptPerUnit / h.page.ptPerUnit;
-        const moved2 = placeAt(cur, k, h.u.x - (u0.x - cur.x) * k, h.u.y - (u0.y - cur.y) * k);
-        h.page.objects = [...h.page.objects, moved2];
-        refresh(h.page);
-        selectObject(h.page, moved2);
+        const k = L.k, to = L.page;
+        const moved2 = placeAt(cur, k, L.rect.x + (cur.x - r0.x) * k, L.rect.y + (cur.y - r0.y) * k);
+        to.objects = [...to.objects, moved2];
+        refresh(to);
+        selectObject(to, moved2);
         return;
       }
       const cur = page.objects.find((x) => x.id === o.id);
       if (!cur) return;
-      replaceObj(page, translateObj(cur, dx, dy));
+      replaceObj(page, translateObj(cur, L.rect.x - r0.x, L.rect.y - r0.y));
       refresh(page);
       selectObject(page, getObjById(page, o.id));
     },
+    cancel: () => md?.end(),
   });
 }
 const getObjById = (page, id) => page.objects.find((o) => o.id === id);
@@ -2789,48 +2807,52 @@ function startSelectionMove(e, hit, copy) {
   const { page } = hit;
   const view = () => app.views.get(page) || hit.v;
   const u0 = hit.u;
-  let lifting = null;
-  let last = null;
+  let lifting = null, piece = null;
   const carry = { tab: activeTab, page, id: null, u0 };
-  // guides (w5-i): the selection's bounds snap; what lies inside them never counts
+  // the move across the pages (features/dragmove.js, w5-i r3): the selection's bounds are the box
+  // that snaps (what lies inside them never counts); the lifted piece is the preview once lifted
   const ws = page.workScale, m = app.sel?.page === page ? app.sel.mask : null;
-  const r0 = m && { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws }, dg = r0 && dragGuides(page, view(), r0, u0);
-  // (on the page the pointer is over, r2: `hit` is the drop point another page's guides give)
-  let hitNow = null;
-  const snap = (ev, u, h = null) => {
-    if (!dg) return u;
-    const s = dg.at(ev, h, u);
-    hitNow = s.hit;
-    return { x: u0.x + s.dx, y: u0.y + s.dy };
+  const r0 = m ? { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws } : { x: u0.x, y: u0.y, w: 0, h: 0 };
+  let md = null;
+  const startMd = () => {
+    const d = moveDrag({
+      page, view: view(), box: r0, grab: u0,
+      hide: (on) => {
+        const rec = piece && view().objEls.get(piece.id);
+        if (rec) rec.el.style.visibility = on ? 'hidden' : '';
+      },
+    });
+    if (piece) d.setPicture({ canvas: piece.canvas, rect: { x: piece.x, y: piece.y, w: piece.w, h: piece.h } });
+    return d;
   };
   const drag = (app.drag = {
     carry,
-    move: (ev, h) => {
-      if (carry.tab !== activeTab) return;
-      const v = view();
-      const u = v.toUnits(ev.clientX, ev.clientY);
-      last = u;
+    move: (ev) => {
+      if (carry.tab !== activeTab) return void (md?.end(), (md = null));
+      const u = view().toUnits(ev.clientX, ev.clientY);
       if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
-      last = snap(ev, u, h);
       if (!lifting) {
         lifting = liftSelection(copy || ev.altKey);
-        lifting.then((o) => ((carry.id = o.id), (carry.liftState = liftStates.get(o))), () => {});
+        lifting.then((o) => {
+          (carry.id = o.id), (carry.liftState = liftStates.get(o)), (piece = o);
+          if (md && app.drag === drag) md.setPicture({ canvas: o.canvas, rect: { x: o.x, y: o.y, w: o.w, h: o.h } });
+        }, () => {});
       }
-      lifting.then((o) => v.previewTransform(o.id, `translate(${(last.x - u0.x) * app.zoom}px, ${(last.y - u0.y) * app.zoom}px)`));
+      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
     },
     up: async (ev, h) => {
-      // (the drop as the guides show it, on whichever page the pointer is over, r2)
-      const uUp = snap(ev, view().toUnits(ev.clientX, ev.clientY), h);
-      if (h && hitNow) h = hitNow;
-      dg?.end();
+      // what the last frame showed is what lands (r3)
+      const L = carry.tab === activeTab ? md?.last || (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      md?.end();
       if (!lifting) return;
       const o = await lifting;
       const v = view();
-      v.previewTransform(o.id, '');
+      const rec = v.objEls.get(o.id);
+      if (rec) rec.el.style.visibility = '';
       if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
       // released where no page is while its own page is off screen: cancelled (the lift goes back)
-      if (!h && carry.tab === activeTab && !onScreen(v)) return void cancelDrag(true, drag);
-      if (carry.tab !== activeTab || (h && h.page !== page)) {
+      if (L && !L.page && !onScreen(v)) return void cancelDrag(true, drag);
+      if (carry.tab !== activeTab || (L?.page && L.page !== page)) {
         // landing on another page or file copies it: undo the lift so the
         // original stays where it was, then add the piece where it was dropped
         if (carry.tab.history.stateId === carry.liftState) carry.tab.history.revertLast();
@@ -2840,10 +2862,9 @@ function startSelectionMove(e, hit, copy) {
           page.objects = page.objects.filter((x) => x.id !== o.id);
         }
         refresh(page);
-        return landPiece(carry, o, h);
+        return landPiece(carry, o, L ? md.hit() : h);
       }
-      const u = uUp;
-      const n = translateObj(o, u.x - u0.x, u.y - u0.y);
+      const n = translateObj(o, L.rect.x - r0.x, L.rect.y - r0.y);
       // saved (or being saved) mid-drag: the move gets its own checkpoint so it
       // never counts as part of what was written
       if (app.history.stateId === app.savedTop || app.history.stateId === app.savingTop) app.history.push();
@@ -2851,6 +2872,7 @@ function startSelectionMove(e, hit, copy) {
       refresh(page);
       selectObject(page, n);
     },
+    cancel: () => md?.end(),
   });
 }
 
@@ -3341,7 +3363,7 @@ function rewrapped(o, L, R, at0) {
   const ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
   const n = { ...o, ax, wrap: R - L };
   if (!o.wrap) n.lines = softenLines(o, R - L);
-  n.lines = reflowLines(n);
+  n.lines = mapLines(o.lines, reflowLines(n)); // (lines that still start at the same word keep their own place, w5-i r3)
   const d = ax - o.ax, a = ((o.rot || 0) * Math.PI) / 180;
   return keepAnchor(withBox(n), { x: at0.x + d * Math.cos(a), y: at0.y + d * Math.sin(a) });
 }

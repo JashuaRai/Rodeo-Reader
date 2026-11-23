@@ -293,33 +293,212 @@ export function reflowLines(obj) {
   return lines;
 }
 
-// A wrapped paragraph is one block in the editor, so its continuation lines' own space above
-// them (`gap`) isn't in the editor's markup. After an edit, a continuation line that still
-// starts at the same word as a line of the text as it was opened keeps that line's gap (the
-// edit's changed stretch found by the texts' common start and end); one the edit re-wrapped
-// takes the paragraph's normal leading. Fixed lines and a paragraph's first line carry theirs in
-// the markup (data-gap). (w5-i r2)
-export function keepGaps(lines, before) {
+// Which lines of a text keep their own place after it changed (an editing session, a re-wrap):
+// one mapping of the original lines' starts into the final text, whatever the edits were
+// (w5-i r3). The two texts (lines joined, a hard break as "\n") are compared by words; each
+// original line start is a marker between characters:
+// - text typed at a line's start goes after its marker (the line still starts there);
+// - a deletion removes the markers strictly inside it; a marker at its end survives and wins
+//   over one at its start (the text that follows is that line's text); otherwise the one at the
+//   start stays.
+// A final line that starts exactly at a surviving marker takes that original line's own space
+// above it (`gap`) and, for fixed lines (fixed: the object has no wrap width), its own start
+// (`dx`); any other line (made by Enter, or by re-wrapping) takes the paragraph's normal
+// leading. The first line keeps the block's position. Nothing else decides a gap.
+export function mapLines(before, lines, fixed = false, tracked = null) {
   if (!before?.length) return lines;
   const text = (l) => l.runs.map((r) => r.text).join('');
-  const starts = (L) => {
-    let at = 0;
-    return L.map((l) => ((at += text(l).length), at - text(l).length));
+  const join = (L) => {
+    let s = '';
+    const starts = [];
+    L.forEach((l, i) => {
+      starts.push(s.length);
+      s += text(l) + (i < L.length - 1 && !l.soft ? '\n' : '');
+    });
+    return { s, starts };
   };
-  const A = before.map(text).join(''), B = lines.map(text).join(''), sa = starts(before), sb = starts(lines);
-  let pre = 0;
-  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
-  let suf = 0;
-  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+  const A = join(before), B = join(lines);
+  const cut = (s) => {
+    const out = [];
+    for (const m of s.matchAll(/\n|[^\S\n]+|\S+/g)) out.push({ t: m[0], at: m.index });
+    return out;
+  };
+  const ta = cut(A.s), tb = cut(B.s);
+  // matched tokens: the common start and end, and a longest common run of words in between
+  let p0 = 0;
+  while (p0 < ta.length && p0 < tb.length && ta[p0].t === tb[p0].t) p0++;
+  let e = 0;
+  while (e < ta.length - p0 && e < tb.length - p0 && ta[ta.length - 1 - e].t === tb[tb.length - 1 - e].t) e++;
+  const pairs = [];
+  for (let k = 0; k < p0; k++) pairs.push([k, k]);
+  const n = ta.length - p0 - e, m = tb.length - p0 - e;
+  if (n > 0 && m > 0 && n * m <= 4e6) {
+    // ponytail: plain LCS table over the changed middle (a few hundred words); past 4M cells it is one changed stretch
+    const T = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let x = n - 1; x >= 0; x--) for (let y = m - 1; y >= 0; y--) T[x][y] = ta[p0 + x].t === tb[p0 + y].t ? T[x + 1][y + 1] + 1 : Math.max(T[x + 1][y], T[x][y + 1]);
+    for (let x = 0, y = 0; x < n && y < m; ) {
+      if (ta[p0 + x].t === tb[p0 + y].t) pairs.push([p0 + x++, p0 + y++]);
+      else if (T[x + 1][y] >= T[x][y + 1]) x++;
+      else y++;
+    }
+  }
+  for (let k = e; k > 0; k--) pairs.push([ta.length - k, tb.length - k]);
+  // the changed stretches between matched tokens (character offsets), and the matched tokens
+  const posA = (k) => (k < ta.length ? ta[k].at : A.s.length), posB = (k) => (k < tb.length ? tb[k].at : B.s.length);
+  const same = [], change = [];
+  let ka = 0, kb = 0;
+  for (const [x, y] of [...pairs, [ta.length, tb.length]]) {
+    if (x > ka || y > kb) change.push([posA(ka), posA(x), posB(kb), posB(y)]);
+    if (x < ta.length) same.push([ta[x].at, ta[x].at + ta[x].t.length, tb[y].at]);
+    (ka = x + 1), (kb = y + 1);
+  }
+  const marks = A.starts.map((p, k) => (k ? p : -1));
+  const where = (p) => {
+    for (const [a0, a1, b0, b1] of change) {
+      if (a0 < p && p < a1) return -1; // (inside a deletion)
+      if (p === a0 && a0 < a1 && b0 === b1 && marks.includes(a1)) return -1; // (the marker at the deletion's end wins)
+      if (p === a0) return b0; // (typed text goes after it)
+      if (p === a1) return b1;
+    }
+    for (const [a0, a1, b0] of same) if (a0 <= p && p < a1) return b0 + (p - a0);
+    return p === A.s.length ? B.s.length : -1;
+  };
+  const at = new Map();
+  // (the markers carried through the editing session itself, when it could follow every edit:
+  // a text alone can't tell an Enter at a line's end from one at the next line's start)
+  if (tracked) for (const m of tracked) at.set(m.pos, m.k);
+  else marks.forEach((p, k) => {
+    if (p < 0) return;
+    const q = where(p);
+    if (q >= 0) at.set(q, k);
+  });
   return lines.map((ln, i) => {
-    if (!i || !lines[i - 1].soft) return ln; // (not a continuation line: as parsed)
-    const at = sb[i], was = at <= pre ? at : at >= B.length - suf ? at - (B.length - A.length) : -1;
-    const k = was >= 0 ? sa.indexOf(was) : -1;
     const { gap, ...rest } = ln;
     void gap;
-    const g = k > 0 ? before[k].gap || 0 : 0;
-    return g ? { ...rest, gap: g } : rest;
+    const k = i ? at.get(B.starts[i]) : undefined;
+    if (k == null) return rest;
+    const o = before[k], out = o.gap ? { ...rest, gap: o.gap } : rest;
+    return fixed && o.dx != null ? { ...out, dx: o.dx } : out;
   });
+}
+
+// The editor's text as offsets (the text mapLines compares): its blocks joined by "\n", a <br>
+// that isn't its block's last child counted as "\n". segs: where each text node and <br> starts.
+function editorModel(el) {
+  const segs = [];
+  let n = 0, ok = true;
+  [...el.childNodes].forEach((b, bi) => {
+    if (b.nodeType !== 1 || !/^(DIV|P)$/.test(b.tagName)) return void (ok = false);
+    if (bi) n += 1;
+    segs.push({ node: b, at: n, len: 0 });
+    const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let x = w.nextNode(); x; x = w.nextNode()) {
+      if (x.nodeType === 3) segs.push({ node: x, at: n, len: x.data.length }), (n += x.data.length);
+      else if (x.tagName === 'BR') {
+        let y = x;
+        while (!y.nextSibling && y.parentNode !== b) y = y.parentNode;
+        if (y.nextSibling) segs.push({ node: x, at: n, len: 1 }), (n += 1);
+      } else if (/^(DIV|P)$/.test(x.tagName)) ok = false; // (a block inside a block: not followed)
+    }
+  });
+  let text = '';
+  for (const g of segs) text += g.node.nodeType === 3 ? g.node.data : g.len ? '\n' : g.at && text.length < g.at ? '\n' : '';
+  return { segs, text, ok };
+}
+// a selection point as an offset in that text
+function offsetIn(m, node, off) {
+  for (const g of m.segs) if (g.node === node && node.nodeType === 3) return g.at + Math.min(off, g.len);
+  const r = document.createRange();
+  try { r.setStart(node, off); } catch { return null; }
+  for (const g of m.segs) if (r.comparePoint(g.node, 0) >= 0) return g.at;
+  return m.text.length;
+}
+// One edit's change, [a, b) of the old text replaced by s: from the two texts, bounded by the
+// selection the edit started from (sel: [s0, s1], or null): the change can't start after s0 and
+// takes in all of [s0, s1). That tells an Enter at a line's end from one at the next one's start.
+function changeOf(t0, t1, sel) {
+  let pre = 0;
+  while (pre < t0.length && pre < t1.length && t0[pre] === t1[pre]) pre++;
+  if (sel) pre = Math.min(pre, sel[0]);
+  let suf = 0;
+  while (suf < t0.length - pre && suf < t1.length - pre && t0[t0.length - 1 - suf] === t1[t1.length - 1 - suf]) suf++;
+  if (sel) suf = Math.min(suf, t0.length - sel[1]);
+  return { a: pre, b: t0.length - suf, s: t1.slice(pre, t1.length - suf) };
+}
+// the markers after a change (the rules in mapLines)
+function moveMarks(marks, { a, b, s }) {
+  const pure = b > a && !s, atEnd = pure && marks.some((m) => m.pos === b);
+  const out = [];
+  for (const m of marks) {
+    if (m.pos > a && m.pos < b) continue;
+    if (m.pos === a && atEnd) continue;
+    if (m.pos === a) out.push(m);
+    else if (m.pos === b) out.push({ ...m, pos: a + s.length });
+    else out.push(m.pos > b ? { ...m, pos: m.pos + s.length - (b - a) } : m);
+  }
+  return out;
+}
+// Follows the original line starts through an editing session (w5-i r3): each input's change
+// from the text before it and the selection it started from; the editor's own Undo and Redo put
+// back the markers the text they restore had. null marks: lost track (mapLines' diff decides).
+function trackLines(el, lines) {
+  const m0 = editorModel(el);
+  let t = '';
+  const marks = [];
+  lines.forEach((l, i) => {
+    if (i) marks.push({ k: i, pos: t.length });
+    t += l.runs.map((r) => r.text).join('') + (i < lines.length - 1 && !l.soft ? '\n' : '');
+  });
+  const tr = { marks: m0.ok && m0.text === t ? marks : null, text: t, undo: [], redo: [], pending: null };
+  const snap = () => {
+    if (tr.pending || !tr.marks) return;
+    const m = editorModel(el), sel = getSelection();
+    let range = null;
+    if (sel.rangeCount && el.contains(sel.anchorNode)) {
+      const r = sel.getRangeAt(0), x = offsetIn(m, r.startContainer, r.startOffset), y = offsetIn(m, r.endContainer, r.endOffset);
+      if (x != null && y != null) range = [Math.min(x, y), Math.max(x, y)];
+    }
+    tr.pending = { text: m.text, sel: range };
+  };
+  for (const type of ['keydown', 'beforeinput', 'paste', 'cut', 'drop', 'compositionstart']) el.addEventListener(type, snap, true);
+  el.addEventListener('input', (e) => {
+    const p = tr.pending;
+    tr.pending = null;
+    if (!tr.marks) return;
+    const m = editorModel(el);
+    if (!m.ok) return void (tr.marks = null);
+    const t0 = p?.text ?? tr.text, t1 = m.text;
+    if (t0 === t1) return void (tr.text = t1);
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      // (native undo groups edits: back to the entry whose text it restored)
+      const from = e.inputType === 'historyUndo' ? tr.undo : tr.redo, to = e.inputType === 'historyUndo' ? tr.redo : tr.undo;
+      const i = from.findLastIndex((x) => (e.inputType === 'historyUndo' ? x.before : x.after) === t1);
+      if (i < 0) return void (tr.marks = null);
+      const moved = from.splice(i);
+      to.push(...moved.reverse());
+      tr.marks = e.inputType === 'historyUndo' ? moved.at(-1).marks0 : moved.at(-1).marks1;
+      tr.text = t1;
+      return showGaps(m);
+    }
+    const marks1 = moveMarks(tr.marks, changeOf(t0, t1, p?.sel || null));
+    tr.undo.push({ before: t0, after: t1, marks0: tr.marks, marks1 });
+    tr.redo = [];
+    tr.marks = marks1;
+    tr.text = t1;
+    showGaps(m);
+  });
+  // (the editor shows each block's own space above it from the marker at its start: a line Enter
+  // made doesn't keep the copy of its source line's margin the browser gives it)
+  const showGaps = (m) => {
+    for (const g of m.segs) {
+      if (g.node.nodeType !== 1 || g.len || !/^(DIV|P)$/.test(g.node.tagName) || g.node.parentNode !== el) continue;
+      const k = g.at ? tr.marks.find((x) => x.pos === g.at)?.k : null, gap = k != null ? lines[k].gap || 0 : 0;
+      g.node.style.marginTop = gap ? gap + 'px' : '';
+      if (gap) g.node.dataset.gap = gap;
+      else delete g.node.dataset.gap;
+    }
+  };
+  return tr;
 }
 
 export class TextEditor {
@@ -363,6 +542,7 @@ export class TextEditor {
     this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
+    this.active.track = trackLines(el, this.active.obj.lines); // (the original line starts through the session, r3)
     this.active.baseline = JSON.stringify(this.parse());
     this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
@@ -825,11 +1005,23 @@ export class TextEditor {
     if (!a) return null;
     let obj = a.obj, parsed = null;
     if (commit) {
-      let lines = keepGaps((parsed = this.parse()), a.obj.lines);
+      parsed = this.parse();
+      // (each line's own place: the markers the session carried when they followed every edit and
+      // the editor's text is the parsed lines' text, else the texts compared, r3)
+      const tr = a.track, joined = parsed.map((l, i) => l.runs.map((r) => r.text).join('') + (i < parsed.length - 1 && !l.soft ? '\n' : '')).join('');
+      const tracked = tr?.marks && editorModel(a.el).text === joined ? tr.marks : null;
+      let lines = mapLines(a.obj.lines, parsed, !a.obj.wrap, tracked);
+      this.lastMapping = tracked ? 'tracked' : 'diff'; // (tests)
       // a justified paragraph's wrapped lines are stretched to the box
       if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
       obj = withBox({ ...a.obj, lines });
       if (a.anchor) obj = keepAnchor(obj, a.anchor);
+      // the block's first line keeps its place: its baseline where it was, whatever its line now
+      // holds (a raised mark taken out of it makes its line box lower, r3)
+      else if (a.obj.lines.length && obj.lines.length) {
+        const b0 = layoutText(a.obj).lines[0].baseline, b1 = layoutText(obj).lines[0].baseline;
+        if (Math.abs(b0 - b1) > 1e-9) obj = withBox({ ...obj, y: obj.y + b0 - b1 });
+      }
     }
     a.offSel?.();
     a.wrap.remove();
