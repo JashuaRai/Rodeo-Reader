@@ -653,8 +653,8 @@ const made = new WeakMap(); // page -> the edit page whose text-op data Find had
 // Save wrote (the same text, in order along the line where placeWords put it) on that
 // word's own box, a typed word (a text object's, where the layout draws it) on its own
 // characters, a word of the page's own text (findOwn: ownWords, glyph boxes) on its box,
-// or, one that a recognized word pairs with, on the recognized word's (the print, where
-// a kept layer is out of register); the rest unplaced (its whole item).
+// or, an invisible one that a recognized word pairs with, on the recognized word's (the
+// print, where a kept layer is out of register); the rest unplaced (its whole item).
 // { items: [Int32Array], quads }.
 function savedPositions(page, raw) {
   const quads = [], items = new Array(raw.n);
@@ -666,7 +666,7 @@ function savedPositions(page, raw) {
     }
   }
   for (const w of raw.own || []) {
-    const b = w.at, [bs, be, te, ts] = w.quad;
+    const b = w.inv ? w.at : null, [bs, be, te, ts] = w.quad; // (a painted word's own box is the print)
     const q = b ? [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h] : [...ts, ...te, ...be, ...bs];
     placed.push({ key: w.text.normalize('NFC'), x: bs[0], y: bs[1], q: quads.push(q) - 1 });
   }
