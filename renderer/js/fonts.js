@@ -44,125 +44,136 @@ const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 // One parse of the file for all of its pages' fonts (it was one per page edited), kept for a good
 // while after the last page asked; the pages' own records of it go with it.
 const KEEP_PARSE = 15 * 60000;
-const parses = new WeakMap(); // pdf -> { doc: Promise<PDFDocument>, timer }
+const parses = new WeakMap(); // pdf -> parse and per-page resource lookups
 function parsedSource(source) {
-  let p = parses.get(source.pdf);
+  const pdf = source.pdf;
+  let p = parses.get(pdf);
   if (!p) {
-    parses.set(source.pdf, (p = { doc: sourceBytes(source).then(loadShared), timer: 0 }));
-    p.doc.catch(() => parses.get(source.pdf) === p && parses.delete(source.pdf));
+    p = { doc: sourceBytes(source).then(loadShared), resources: new WeakMap(), timer: 0 };
+    parses.set(pdf, p);
+    p.doc.catch(() => {
+      clearTimeout(p.timer);
+      if (parses.get(pdf) === p) parses.delete(pdf);
+    });
   }
   clearTimeout(p.timer);
-  p.timer = setTimeout(() => parses.get(source.pdf) === p && parses.delete(source.pdf), KEEP_PARSE);
-  return p.doc;
+  p.timer = setTimeout(expireParse, KEEP_PARSE, new WeakRef(pdf));
+  return p;
 }
-async function fontResources(page) {
-  if (!page._fontResources) setTimeout(() => (page._fontResources = null), KEEP_PARSE);
-  page._fontResources ||= (async () => {
-    const { contentOps } = await import('./exporter.js');
-    const { FORM_DEPTH } = await import('./pdfengine.js');
-    const doc = await parsedSource(page.source);
-    const node = doc.getPages()[page.index]?.node;
-    if (!node) return null;
-    const ctx = doc.context;
-    const look = (v) => (v instanceof PDFDict || v instanceof PDFStream || v instanceof PDFArray ? v : v ? ctx.lookup(v) : null);
-    const text = (st) => {
-      const b = decodePDFRawStream(st).decode();
-      let out = '';
-      for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-      return out;
-    };
-    const name = (src) => src.match(/^\s*\/([^\s/<>\[\]()%{}]+)/)?.[1]?.replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-    // the content's shows: scope -> [font ref | null per show]
-    const ours = [[]];
-    let forms = 0;
-    const walk = (s, res, scope, depth, font, seen) => {
-      const fonts = look(res?.get(N('Font'))), xo = look(res?.get(N('XObject'))), gs = look(res?.get(N('ExtGState')));
-      const stack = [];
-      const form = (st, parentRes) => {
-        if (!(st instanceof PDFStream) || seen.has(st)) return;
-        const d = depth + 1;
-        let k = -2; // (deeper than Save numbers forms: not counted, as in textOpBoxes)
-        if (d <= FORM_DEPTH && scope !== -2) k = forms++, (ours[k + 1] = []);
-        try {
-          walk(text(st), look(st.dict.get(N('Resources'))) || parentRes, k, d, font, new Set([...seen, st]));
-        } catch {
-          if (k >= -1) ours[k + 1] = null; // (unreadable: that scope can't be paired)
-        }
-      };
-      for (const o of contentOps(s)) {
-        const src = s.slice(o.start, o.end);
-        if (o.op === 'q') stack.push(font);
-        else if (o.op === 'Q') font = stack.length ? stack.pop() : font;
-        else if (o.op === 'Tf') {
-          const r = fonts?.get(N(name(src) || ''));
-          font = r && !(r instanceof PDFDict) ? r : null;
-        } else if (o.op === 'gs') {
-          const g = look(gs?.get(N(name(src) || '')));
-          if (!(g instanceof PDFDict)) continue;
-          // a soft mask's group is painted (as a form) where the gs is
-          const sm = look(g.get(N('SMask')));
-          if (sm instanceof PDFDict) form(look(sm.get(N('G'))), res);
-          const f = look(g.get(N('Font')));
-          if (f instanceof PDFArray && f.size()) font = f.get(0);
-        } else if (o.op === 'Do') {
-          const x = look(xo?.get(N(name(src) || '')));
-          if (x instanceof PDFStream && x.dict.get(N('Subtype')) === N('Form')) form(x, res);
-        } else if (o.op === 'Tj' || o.op === 'TJ' || o.op === "'" || o.op === '"') {
-          if (scope >= -1 && ours[scope + 1]) ours[scope + 1].push(font);
-        }
+function expireParse(ref) {
+  const pdf = ref.deref();
+  if (pdf) parses.delete(pdf);
+}
+function fontResources(page) {
+  const parse = parsedSource(page.source);
+  if (!parse.resources.has(page)) parse.resources.set(page, findFontResources(page, parse.doc));
+  return parse.resources.get(page);
+}
+async function findFontResources(page, document) {
+  const { contentOps } = await import('./exporter.js');
+  const { FORM_DEPTH } = await import('./pdfengine.js');
+  const doc = await document;
+  const node = doc.getPages()[page.index]?.node;
+  if (!node) return null;
+  const ctx = doc.context;
+  const look = (v) => (v instanceof PDFDict || v instanceof PDFStream || v instanceof PDFArray ? v : v ? ctx.lookup(v) : null);
+  const text = (st) => {
+    const b = decodePDFRawStream(st).decode();
+    let out = '';
+    for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return out;
+  };
+  const name = (src) => src.match(/^\s*\/([^\s/<>\[\]()%{}]+)/)?.[1]?.replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  // the content's shows: scope -> [font ref | null per show]
+  const ours = [[]];
+  let forms = 0;
+  const walk = (s, res, scope, depth, font, seen) => {
+    const fonts = look(res?.get(N('Font'))), xo = look(res?.get(N('XObject'))), gs = look(res?.get(N('ExtGState')));
+    const stack = [];
+    const form = (st, parentRes) => {
+      if (!(st instanceof PDFStream) || seen.has(st)) return;
+      const d = depth + 1;
+      let k = -2; // (deeper than Save numbers forms: not counted, as in textOpBoxes)
+      if (d <= FORM_DEPTH && scope !== -2) k = forms++, (ours[k + 1] = []);
+      try {
+        walk(text(st), look(st.dict.get(N('Resources'))) || parentRes, k, d, font, new Set([...seen, st]));
+      } catch {
+        if (k >= -1) ours[k + 1] = null; // (unreadable: that scope can't be paired)
       }
     };
-    const contents = look(node.get(N('Contents')));
-    const streams = contents instanceof PDFArray ? contents.asArray().map(look) : contents ? [contents] : [];
-    try {
-      walk(streams.filter((x) => x instanceof PDFStream).map(text).join(''), node.Resources?.() || look(node.get(N('Resources'))), -1, 0, null, new Set());
-    } catch {
-      ours.length = 0;
-    }
-    // pdf.js's shows, numbered the same way
-    const ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList());
-    const theirs = [[]];
-    {
-      let font = null, form = -1, depth = 0;
-      const stack = [];
-      for (let i = 0; i < ol.fnArray.length; i++) {
-        const fn = ol.fnArray[i], args = ol.argsArray[i];
-        if (fn === OPS.beginAnnotation) break;
-        if (fn === OPS.save) stack.push([font, form, depth]);
-        else if (fn === OPS.restore) [font, form, depth] = stack.pop() || [font, form, depth];
-        else if (fn === OPS.paintFormXObjectBegin) {
-          stack.push([font, form, depth]);
-          depth++;
-          if (depth <= FORM_DEPTH && form !== -2) theirs.push([]), (form = theirs.length - 2);
-          else form = -2;
-        } else if (fn === OPS.paintFormXObjectEnd) [font, form, depth] = stack.pop() || [font, form, depth];
-        else if (fn === OPS.setFont) font = args[0];
-        else if (fn === OPS.setGState) {
-          for (const [k, v] of args[0] || []) if (k === 'Font' && Array.isArray(v)) font = v[0];
-        } else if (fn === OPS.showText && form >= -1) theirs[form + 1].push(font);
+    for (const o of contentOps(s)) {
+      const src = s.slice(o.start, o.end);
+      if (o.op === 'q') stack.push(font);
+      else if (o.op === 'Q') font = stack.length ? stack.pop() : font;
+      else if (o.op === 'Tf') {
+        const r = fonts?.get(N(name(src) || ''));
+        font = r && !(r instanceof PDFDict) ? r : null;
+      } else if (o.op === 'gs') {
+        const g = look(gs?.get(N(name(src) || '')));
+        if (!(g instanceof PDFDict)) continue;
+        // a soft mask's group is painted (as a form) where the gs is
+        const sm = look(g.get(N('SMask')));
+        if (sm instanceof PDFDict) form(look(sm.get(N('G'))), res);
+        const f = look(g.get(N('Font')));
+        if (f instanceof PDFArray && f.size()) font = f.get(0);
+      } else if (o.op === 'Do') {
+        const x = look(xo?.get(N(name(src) || '')));
+        if (x instanceof PDFStream && x.dict.get(N('Subtype')) === N('Form')) form(x, res);
+      } else if (o.op === 'Tj' || o.op === 'TJ' || o.op === "'" || o.op === '"') {
+        if (scope >= -1 && ours[scope + 1]) ours[scope + 1].push(font);
       }
     }
-    const pairs = new Map(), bad = new Set();
-    if (ours.length === theirs.length) {
-      ours.forEach((list, k) => {
-        if (!list || list.length !== theirs[k].length) return;
-        list.forEach((ref, i) => {
-          const ln = theirs[k][i];
-          if (!ln || bad.has(ln)) return;
-          const had = pairs.get(ln);
-          if (!ref || (had && had !== ref)) return bad.add(ln), pairs.delete(ln);
-          pairs.set(ln, ref);
-        });
+  };
+  const contents = look(node.get(N('Contents')));
+  const streams = contents instanceof PDFArray ? contents.asArray().map(look) : contents ? [contents] : [];
+  try {
+    walk(streams.filter((x) => x instanceof PDFStream).map(text).join(''), node.Resources?.() || look(node.get(N('Resources'))), -1, 0, null, new Set());
+  } catch {
+    ours.length = 0;
+  }
+  // pdf.js's shows, numbered the same way
+  const ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList({ intent: 'any', isEditing: true }));
+  const theirs = [[]];
+  {
+    let font = null, form = -1, depth = 0;
+    const stack = [];
+    for (let i = 0; i < ol.fnArray.length; i++) {
+      const fn = ol.fnArray[i], args = ol.argsArray[i];
+      if (fn === OPS.beginAnnotation) break;
+      if (fn === OPS.save) stack.push([font, form, depth]);
+      else if (fn === OPS.restore) [font, form, depth] = stack.pop() || [font, form, depth];
+      else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push([font, form, depth]);
+        depth++;
+        if (depth <= FORM_DEPTH && form !== -2) theirs.push([]), (form = theirs.length - 2);
+        else form = -2;
+      } else if (fn === OPS.paintFormXObjectEnd) [font, form, depth] = stack.pop() || [font, form, depth];
+      else if (fn === OPS.setFont) font = args[0];
+      else if (fn === OPS.setGState) {
+        for (const [k, v] of args[0] || []) if (k === 'Font' && Array.isArray(v)) font = v[0];
+      } else if (fn === OPS.showText && form >= -1) theirs[form + 1].push(font);
+    }
+  }
+  const pairs = new Map(), bad = new Set();
+  if (ours.length === theirs.length) {
+    ours.forEach((list, k) => {
+      if (!list || list.length !== theirs[k].length) return;
+      list.forEach((ref, i) => {
+        const ln = theirs[k][i];
+        if (!ln || bad.has(ln)) return;
+        const had = pairs.get(ln);
+        if (!ref || (had && had !== ref)) return bad.add(ln), pairs.delete(ln);
+        pairs.set(ln, ref);
       });
-    }
-    let all = null;
-    const named = (n) => {
-      all ||= [...ctx.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
-      return all.filter((f) => baseName(f) === n);
-    };
-    return { doc, byLoaded: pairs, named };
-  })().catch(() => null);
-  return page._fontResources;
+    });
+  }
+  let all = null;
+  const named = (n) => {
+    all ||= [...ctx.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
+    return all.filter((f) => baseName(f) === n);
+  };
+  return { doc, byLoaded: pairs, named };
+})().catch(() => null);
 }
 
 // { fsType, names } of font dictionary `font`'s program (Type0: its
