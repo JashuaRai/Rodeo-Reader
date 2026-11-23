@@ -11,6 +11,10 @@
 //   line's own gap (and own start, fixed lines); every other line has none;
 // - the first line keeps the block's position; no two lines overlap; the saved file has the
 //   text once, at the laid-out baselines; Undo restores the page exactly.
+// Round 4: the text panel's controls (alignment, font, size, colour, bold, italic, line gap,
+// spacing, indent) on the whole text or a word, and caret moves (arrows, Home / End, a click,
+// Shift-selections) followed by an edit where the caret then is, are operations too; after
+// every operation the open editor's lines are where a commit at that moment puts them.
 // The seed of a failing session is printed.
 import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
@@ -39,6 +43,36 @@ function apply(st, a, b, s) {
 }
 // the line starts of the text as it is now (hard breaks; soft lines aren't known until laid out)
 const starts = (text) => [0, ...[...text.matchAll(/\n/g)].map((m) => m.index + 1)];
+// the editor's selection as offsets of editorText (anchor, focus)
+const caret = (t) => t.eval(() => {
+  const ed = document.querySelector('.text-editor'), s = getSelection(), blocks = [...ed.children];
+  const off = (node, o) => {
+    let n = 0;
+    for (const [i, d] of blocks.entries()) {
+      if (i && !d.dataset.soft) n += 1;
+      if (node === ed && o === i) return n;
+      if (d === node) return n + [...d.childNodes].slice(0, o).reduce((k, c) => k + c.textContent.length, 0);
+      if (d.contains(node)) {
+        const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+        for (let x = w.nextNode(); x; x = w.nextNode()) {
+          if (x === node) return n + o;
+          n += x.data.length;
+        }
+        return n;
+      }
+      n += d.textContent.length;
+    }
+    return n;
+  };
+  return [off(s.anchorNode, s.anchorOffset), off(s.focusNode, s.focusOffset)];
+});
+// a panel field set as a person would (its value, then its change or input event)
+const field = (t, sel, v, ev = 'change') => t.eval(([sel, v, ev]) => {
+  const f = document.querySelector(sel);
+  f.value = v;
+  f.dispatchEvent(new Event(ev, { bubbles: true }));
+}, [sel, v, ev]);
+const NAV = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Shift+ArrowRight', 'Shift+ArrowLeft', 'Shift+End', 'Shift+Home', 'click'];
 
 async function op(t, st, r, kind) {
   const T = st.text, hs = starts(T);
@@ -101,6 +135,69 @@ async function op(t, st, r, kind) {
       apply(st, ls - 1, ls, '');
       return kind;
     }
+    case 'panel': {
+      // on the whole text or on one word (none: what is typed next, nothing to see)
+      if (r() < 0.5 || words.length < 1) await select(t, 0, T.length);
+      else { const [a, b] = words[Math.floor(r() * words.length)]; await select(t, a, b); }
+      const c = ['align', 'family', 'size', 'color', 'bold', 'italic', 'lh', 'spacing', 'indent'][Math.floor(r() * 9)];
+      if (c === 'align') {
+        const al = ['left', 'center', 'right', 'justify'][Math.floor(r() * 4)];
+        const was = await t.eval(() => window.__ls.editor.active.obj.align);
+        await t.win.locator(`[data-align="${al}"]`).click();
+        if (al !== was && st.fixed) st.dx = 'zero'; // (fixed lines' starts go with a new alignment)
+      } else if (c === 'family') await t.eval(() => { const f = document.querySelector('[data-t=family]'); f.selectedIndex = (f.selectedIndex + 1) % f.options.length; f.dispatchEvent(new Event('change', { bubbles: true })); });
+      else if (c === 'size') await field(t, '[data-t=size]', String(Math.round((await t.eval(() => window.__ls.editor.currentStyle().size)) * 1.25 * 2) / 2));
+      else if (c === 'color') await field(t, '[data-t=color]', '#aa2200', 'input');
+      else if (c === 'bold' || c === 'italic') await t.win.locator(`[data-t=${c}]`).click();
+      else if (c === 'lh') await field(t, '[data-t=lh]', String(Math.round((await t.eval(() => window.__ls.editor.active.obj.lineHeight)) * 1.2 * 2) / 2));
+      else if (c === 'spacing') await field(t, '[data-t=spacing]', '0.05', 'input');
+      else if (c === 'indent') {
+        await select(t, ls);
+        await t.win.locator(`[data-indent="${r() < 0.7 ? 1 : -1}"]`).click();
+        st.dx = 'shown'; // (an indented line's start is the one the editor shows)
+      }
+      await t.idle(60);
+      return `${kind}:${c}`;
+    }
+    case 'nav': {
+      // a caret move from a place in the text, then an edit where the caret is
+      await select(t, Math.floor(r() * (T.length + 1)));
+      const n = 1 + Math.floor(r() * 3);
+      const keys = [];
+      for (let i = 0; i < n; i++) {
+        const k = NAV[Math.floor(r() * NAV.length)];
+        keys.push(k);
+        if (k === 'click') {
+          const p = await t.eval((f) => {
+            const ed = document.querySelector('.text-editor'), w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), xs = [];
+            for (let x = w.nextNode(); x; x = w.nextNode()) for (let i = 0; i < x.data.length; i++) xs.push([x, i]);
+            if (!xs.length) return null;
+            const [x, i] = xs[Math.floor(f * xs.length)], rg = document.createRange();
+            rg.setStart(x, i);
+            rg.setEnd(x, i + 1);
+            const b = rg.getBoundingClientRect();
+            return { x: b.left + Math.min(1, b.width / 3), y: (b.top + b.bottom) / 2 };
+          }, r());
+          if (p) await t.win.mouse.click(p.x, p.y);
+        } else await t.win.keyboard.press(k);
+      }
+      await t.idle(30);
+      const [a0, b0] = await caret(t), a = Math.min(a0, b0), b = Math.max(a0, b0);
+      const e = ['type', 'enter', 'backspace'][Math.floor(r() * 3)];
+      if (e === 'type') {
+        const s = `${w()} `;
+        await t.type(s);
+        apply(st, a, b, s);
+      } else if (e === 'enter') {
+        await t.key('Enter');
+        apply(st, a, b, '\n');
+      } else {
+        if (a === b && a === 0) return null;
+        await t.key('Backspace');
+        apply(st, a === b ? a - 1 : a, b, '');
+      }
+      return `${kind}:${keys.join('+')}:${e}`;
+    }
     case 'paste': {
       const s = `${w()} ${w()} pasted\n`;
       await select(t, ls);
@@ -113,7 +210,20 @@ async function op(t, st, r, kind) {
     }
   }
 }
-const KINDS = ['replace', 'typeStart', 'typeMid', 'typeEnd', 'deleteWord', 'deleteAcross', 'deleteLine', 'enter', 'join', 'paste'];
+const KINDS = ['replace', 'typeStart', 'typeMid', 'typeEnd', 'deleteWord', 'deleteAcross', 'deleteLine', 'enter', 'join', 'paste', 'panel', 'nav', 'nav'];
+// the open editor's visual lines against the lines a commit now gives (client px, each line with
+// text: an empty line shows no glyph)
+async function shownIsCommit(t, where) {
+  const d = await t.eval(() => {
+    const e = window.__ls.editor, s = e.shownLines(), p = e.previewLines().filter((l) => l.text.length);
+    const pi = window.__ls.doc.pages.indexOf(e.active.page);
+    return { shown: s.map((l) => l.base), commit: p.map((l) => window.__ls.toClient(pi, l.x, l.base).y) };
+  });
+  const ok = d.shown.length === d.commit.length && d.shown.every((v, i) => Math.abs(v - d.commit[i]) < 0.75);
+  if (!ok && process.env.GAP_DEBUG) console.log(JSON.stringify(await t.eval(() => { const ed = document.querySelector('.text-editor'), w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), out = [], rg = document.createRange(); for (let x = w.nextNode(); x; x = w.nextNode()) for (let i = 0; i < x.data.length; i++) { rg.setStart(x, i); rg.setEnd(x, i + 1); const r = rg.getBoundingClientRect(); out.push([x.data[i], +r.left.toFixed(1), +r.top.toFixed(1), +r.bottom.toFixed(1)]); } return out; })));
+  if (!ok && process.env.GAP_DEBUG) console.log(await t.eval(() => document.querySelector('.text-editor').innerHTML), JSON.stringify(await t.eval(() => window.__ls.editor.current().map((l) => [l.runs.map((r) => [r.text, r.style.rise || 0, r.style.size]), l.gap]))));
+  assert(ok, `${where}: the open editor's lines are not where a commit puts them: shown ${d.shown.map((v) => v.toFixed(1))} vs ${d.commit.map((v) => v.toFixed(1))}`);
+}
 
 // (letters and digits, counted: a raised or lowered mark is a word of its own to pdftotext)
 const bagOf = (s) => {
@@ -157,6 +267,8 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         st.text0 = st.text;
         const base0 = variant === 'aftermove' ? (await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const o = window.__ls.editor.active.obj; return layoutText(o).lines[0].baseline; })) : first[2];
         const fixed = await t.eval(() => !window.__ls.editor.active.obj.wrap);
+        st.fixed = fixed;
+        st.dx = 'own';
         const L0ext = await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const l = layoutText(window.__ls.editor.active.obj).lines[0]; return +(l.baseline - window.__ls.editor.active.obj.y).toFixed(3); });
         const count = 1 + Math.floor(r() * 4);
         for (let q = 0; q < count; q++) {
@@ -164,10 +276,13 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
             const done = await op(t, st, r, KINDS[Math.floor(r() * KINDS.length)]);
             if (done) {
               ops.push(done);
+              await shownIsCommit(t, `${where} [${ops}]`);
               break;
             }
           }
         }
+        // (an indented line's start: the one the editor shows for its block)
+        const shownDx = st.dx === 'shown' && (await t.eval(() => [...document.querySelector('.text-editor').children].filter((d) => !d.dataset.soft).map((d) => parseFloat(d.dataset.dx || '0') || 0)));
         const live = await editorText(t);
         assert(live === st.text, `${where} [${ops}]: setup: the editor's text ${JSON.stringify(live)} vs the model ${JSON.stringify(st.text)}`);
         await t.key('Escape');
@@ -180,7 +295,11 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         for (let i = 1; i < c.length; i++) {
           const m = st.marks.find((x) => x.pos === c[i].at), want = m ? L[m.k].gap : 0;
           assert(Math.abs(c[i].gap - want) < 1e-6, `${where} [${ops}]: line ${i + 1} "${c[i].text.slice(0, 20)}" gap ${c[i].gap}, want ${want} (${m ? 'original line ' + (m.k + 1) : 'a new or re-wrapped line'})`);
-          if (fixed && m) assert(Math.abs(c[i].dx - L[m.k].dx) < 1e-6, `${where} [${ops}]: line ${i + 1} start ${c[i].dx}, want its own ${L[m.k].dx}`);
+          if (fixed && m) {
+            const hard = c.slice(0, i + 1).filter((l, j) => !j || !c[j - 1].soft).length - 1;
+            const wantDx = st.dx === 'zero' ? 0 : st.dx === 'shown' ? shownDx[hard] : L[m.k].dx;
+            assert(Math.abs(c[i].dx - wantDx) < 1e-6, `${where} [${ops}]: line ${i + 1} start ${c[i].dx}, want ${wantDx} (${st.dx})`);
+          }
           assert(c[i].base - c[i - 1].base > 0.5 * Math.min(c[i].size, c[i - 1].size), `${where} [${ops}]: lines ${i} and ${i + 1} overlap: ${c[i - 1].base} ${c[i].base}`);
         }
         // the first line keeps its place: its baseline, unless its own line box changed (the

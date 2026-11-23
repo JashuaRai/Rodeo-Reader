@@ -738,7 +738,8 @@ export default async ({ launch, OUT }) => {
   await t.eval(() => window.__ls.setTool('sign'));
   await steps('signature placement', () => t.click(dp, 480, 560));
   // blur evidence: blur, leaving the window and coming back, or releasing outside the window
-  // don't end a drag; it commits as usual
+  // don't end a drag; it commits as usual, except that a release where no page is (outside the
+  // window) cancels it (W5-I r4: nothing lands where no page is)
   for (const how of ['blur', 'leave and return', 'release outside']) {
     await steps('selection move with ' + how, async () => {
       await startLift(false);
@@ -748,7 +749,7 @@ export default async ({ launch, OUT }) => {
       assert(await dragOn(), how + ': the drag ended');
       await endMouse(false);
       assert(!(await dragOn()), how + ': the release did not end the drag');
-    });
+    }, how === 'release outside' ? 0 : 1);
   }
   await t.tool('move');
   await events();

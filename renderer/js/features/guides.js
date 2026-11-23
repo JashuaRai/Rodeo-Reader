@@ -54,9 +54,16 @@ function collect(page, view, r0, skipIds) {
     if (base != null) ys.push(base);
     c = c ? { x0: Math.min(c.x0, b.x), y0: Math.min(c.y0, b.y), x1: Math.max(c.x1, b.x + b.w), y1: Math.max(c.y1, b.y + b.h) } : { x0: b.x, y0: b.y, x1: b.x + b.w, y1: b.y + b.h };
   };
+  // (by the active tool, whatever else is cached, r4: the Text tools align to the blocks they
+  // show; the other tools to the PDF's own text runs, read while the pointer rested, else the
+  // read model's blocks)
   const m = freshModel(page), byId = m && new Map(m.lines.map((l) => [l.id, l]));
-  const boxes = view && paintedBoxes(view);
-  if (boxes?.length) {
+  // (runs are the file's own text: once a line of the page was edited, the model's blocks,
+  // which leave out what an edit took)
+  const text = !!app.isTextTool?.(), runs = runBoxes.get(page), edited = m?.lines.some((l) => isConsumed(page, l));
+  const boxes = text && view && paintedBoxes(view);
+  if (!text && runs?.length && !edited) for (const b of runs) add(b, b.base);
+  else if (boxes?.length) {
     // (the blocks as the Text tools show them; their first line's baseline from the model)
     for (const b of boxes) if (!b.obj && !b.turn && b.kind === 'text') add(b, b.ids && byId?.get(b.ids[0])?.baseline);
   } else if (m) {
@@ -64,7 +71,7 @@ function collect(page, view, r0, skipIds) {
       const L = blk.lines.filter((l) => !isConsumed(page, l) && !(l.angle && Math.abs(Math.sin(2 * l.angle)) > 0.02));
       if (L.length) add(linesBox(L), L[0].baseline);
     }
-  } else for (const b of runBoxes.get(page) || []) add(b, b.base); // (the runs read while the pointer rested)
+  } else for (const b of runs || []) add(b, b.base); // (the runs read while the pointer rested)
   for (const o of page.objects) if (!skipIds?.has(o.id) && !(o.rot && Math.abs(Math.sin((o.rot * Math.PI) / 90)) > 0.02)) add(objectBounds(o), firstBaseline(o));
   if (c) xs.push(c.x0, c.x1), ys.push(c.y0, c.y1);
   return { xs: sortedUnique(xs), ys: sortedUnique(ys) };
@@ -189,9 +196,9 @@ function hoverWarm(e) {
   clearTimeout(restTimer);
   if (!on || e.buttons || app.drag || !app.doc || !['move', 'lasso', 'marquee', 'wand'].includes(app.tool)) return;
   const page = app.pointer?.page;
-  if (!page || page._textModel || page.source.type !== 'pdf') return;
+  if (!page || runBoxes.has(page) || page.source.type !== 'pdf') return;
   restTimer = setTimeout(() => {
-    if (app.drag || app.pointer?.page !== page || page._textModel || runBoxes.has(page)) return;
+    if (app.drag || app.pointer?.page !== page || runBoxes.has(page)) return;
     runBoxes.set(page, null);
     withPage(page.pdfPage, () => textContent(page.pdfPage)).then((tc) => runBoxes.set(page, boxesOfRuns(page, tc)), () => runBoxes.delete(page));
   }, 250);

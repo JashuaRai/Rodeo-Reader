@@ -792,8 +792,9 @@ export function layoutText(o) {
       const rw = runWidth(r);
       const out = { ...r, x: w, w: rw };
       w += rw;
-      if (r.text) {
-        // a raised run (rise, CSS vertical-align in the editor) moves its box up
+      if (r.text || ln.runs.length === 1) {
+        // a raised run (rise, CSS vertical-align in the editor) moves its box up (a blank line's
+        // one empty run too: the editor's line box holds its <br> in that style, r4)
         const [t, b] = lineExtent(r.style, L), rise = r.style.rise || 0;
         top = Math.min(top, t - rise);
         bottom = Math.max(bottom, b - rise);
