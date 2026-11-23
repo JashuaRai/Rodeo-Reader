@@ -159,6 +159,22 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
   return out;
 }
 
+// `o` as a box with a width to wrap to. A box of fixed lines: every line stays a hard line at its
+// own start, the width its widest line's (a hair more, so that line fits its own width).
+export function asWrapped(o) {
+  if (o.wrap) return o;
+  return { ...o, wrap: layoutText(o).w + 0.5, lines: o.lines.map(({ jw, soft, ...l }) => ({ ...l, rest: l.dx || 0 })) };
+}
+// a width drag's two edges: never narrower than minW, and (an upright box) the dragged one not past
+// the page's edge, where its handle couldn't be taken any more (a box already past it: no further)
+export function limits(side, L, R, { L0, R0, minW, page, zoom }) {
+  const m = page ? 14 / zoom : 0;
+  if (side === 'w') return [Math.min(page ? Math.max(L, Math.min(L0, m)) : L, R0 - minW), R0];
+  return [L0, Math.max(page ? Math.min(R, Math.max(R0, page.width - m)) : R, L0 + minW)];
+}
+// a paragraph's own narrower column when its box goes from width W0 to W: it keeps its width until
+// the box's limit reaches it; a wider box gives it the room too
+export const insetAt = (inset, W0, W) => Math.max(0, (inset || 0) - Math.max(0, W0 - W));
 // what a paragraph's every line carries: its own narrower column, its own justification
 const own = (ln) => ({ ...(ln.inset ? { inset: ln.inset } : {}), ...(ln.just ? { just: true } : {}) });
 // justified lines at the width the box gives them now (a justified block's, or a justified paragraph's)
@@ -618,12 +634,14 @@ export class TextEditor {
     el.spellcheck = this.app.spelling !== false;
     Object.assign(el.style, { pointerEvents: 'auto', position: 'relative' });
     box.appendChild(el);
-    for (const side of ['w', 'e']) {
-      const h = document.createElement('div');
-      h.className = 'ed-h ' + side;
+    // the width handles: at the middle of each side and at the corners (a corner is its side's)
+    for (const at of ['w', 'e', 'nw', 'ne', 'sw', 'se']) {
+      const h = document.createElement('div'), side = at.includes('w') ? 'w' : 'e';
+      h.className = 'tb-h ed-h ' + at;
       h.dataset.side = side;
-      h.title = 'Drag to change the paragraph width';
+      h.title = 'Drag to change the box width';
       h.addEventListener('pointerdown', (e) => this.sideDrag(e, side));
+      h.addEventListener('mousedown', (e) => e.preventDefault()); // (the caret and the selection stay)
       box.appendChild(h);
     }
     wrap.appendChild(box);
@@ -923,8 +941,6 @@ export class TextEditor {
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
     el.style.minHeight = lay.h + 'px';
-    // width handles on paragraphs (a box of fixed lines grows as you type)
-    box.classList.toggle('wraps', !!obj.wrap);
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
@@ -934,38 +950,78 @@ export class TextEditor {
     e.preventDefault();
     e.stopPropagation();
     const a = this.active, app = this.app;
-    if (!a || e.button !== 0 || !a.obj.wrap || app.drag) return;
+    if (!a || e.button !== 0 || app.drag) return;
     // (no pointer capture here: the app's drag takes it for the viewport at the
     // first move, and a capture lost on the way would cancel the drag)
-    const o0 = a.obj, W0 = o0.wrap, anchor0 = a.anchor;
-    const L0 = o0.align === 'right' ? o0.ax - W0 : o0.align === 'center' ? o0.ax - W0 / 2 : o0.ax, R0 = L0 + W0;
+    const o0 = a.obj, anchor0 = a.anchor, el = a.el;
+    // a box of fixed lines gets a width to wrap to with the first move: the markup as it is, every
+    // line a hard line at its own start (asWrapped)
+    const w = asWrapped({ ...o0, lines: this.current() }), W0 = w.wrap;
+    const L0 = w.align === 'right' ? w.ax - W0 : w.align === 'center' ? w.ax - W0 / 2 : w.ax, R0 = L0 + W0;
     const r = ((o0.rot || 0) * Math.PI) / 180;
-    const size = primaryStyle(o0).size || 10, minW = 2 * size;
+    const minW = 3 * (primaryStyle(w).size || 10);
+    const insets = [...el.children].map((b) => [b, parseFloat(b.dataset.inset || '0') || 0, b.style.paddingRight]).filter((x) => x[1]);
     // the pointer along the text's baseline, in the units of ax
     const frameX = (u) => (anchor0 ? o0.ax + (u.x - anchor0.x) * Math.cos(r) + (u.y - anchor0.y) * Math.sin(r) : u.x);
     // where on the handle it was grabbed: the edge keeps that distance
-    const grab = frameX(a.view.toUnits(e.clientX, e.clientY)) - (side === 'e' ? R0 : L0);
+    const x0 = frameX(a.view.toUnits(e.clientX, e.clientY));
+    let moved = false, g = null, lines = null;
+    const wrapNow = () => {
+      if (o0.wrap) return;
+      Object.assign(el.style, { whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+      for (const b of el.children) b.dataset.rest = b.dataset.dx || 0;
+    };
+    const unwrap = () => {
+      if (o0.wrap) return;
+      Object.assign(el.style, { whiteSpace: '', overflowWrap: '' });
+      for (const b of el.children) delete b.dataset.rest;
+    };
+    const end = () => (g?.end(), lines?.end());
     app.drag = {
       pointerId: e.pointerId,
       ownerPage: a.page,
       editorWidth: true,
       move: (ev) => {
         if (this.active !== a) return;
-        const x = frameX(a.view.toUnits(ev.clientX, ev.clientY)) - grab;
-        const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
-        const ax = o0.align === 'right' ? R : o0.align === 'center' ? (L + R) / 2 : L;
+        let d = frameX(a.view.toUnits(ev.clientX, ev.clientY)) - x0;
+        if (!moved && Math.abs(d) * app.zoom < 4) return; // (a click changes nothing)
+        if (!moved) {
+          moved = true;
+          a.track?.flat();
+          wrapNow();
+          if (!o0.rot) g = app.guideKit?.startGuides(a.page, a.view, { x: L0, y: w.y, w: W0, h: el.offsetHeight }, new Set([w.id]));
+          lines = app.guideKit?.edgeLines();
+        }
+        const edge = (side === 'e' ? R0 : L0) + d;
+        if (g) d += g.edges([edge], [], ev).dx;
+        const [L, R] = limits(side, L0 + (side === 'w' ? d : 0), R0 + (side === 'e' ? d : 0), { L0, R0, minW, page: o0.rot ? null : a.page, zoom: app.zoom });
+        const ax = w.align === 'right' ? R : w.align === 'center' ? (L + R) / 2 : L;
         if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
-        a.obj = { ...a.obj, ax, wrap: R - L };
-            this.reposition();
+        a.obj = { ...w, ax, wrap: R - L };
+        for (const [b, inset] of insets) {
+          const n = insetAt(inset, W0, R - L);
+          if (n) b.dataset.inset = n;
+          else delete b.dataset.inset;
+          b.style.paddingRight = n ? `max(0px, min(${n}px, calc(100% - ${(parseFloat(b.dataset.rest || '0') || 0) + 4 * (w.style?.size || 10)}px)))` : '';
+        }
+        this.reposition();
         a.track?.show(); // (re-wrapped: which lines start at a marker)
         this.checkOverlapSoon();
+        const c = el.getBoundingClientRect(), p = a.view.toUnits(c.left, c.top), q = a.view.toUnits(c.right, c.bottom);
+        const b = o0.rot ? { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) } : { x: L, y: Math.min(p.y, q.y), w: R - L, h: Math.abs(q.y - p.y) };
+        lines?.place(a.view, b, g?.hits(b, ev, [side === 'w' ? 'l' : 'r']) || null, true);
       },
-      up: () => {}, // the editor already has the width; its commit saves it
+      up: () => end(), // the editor already has the width; its commit saves it
       cancel: () => {
-        if (this.active !== a) return;
-        a.obj = { ...a.obj, ax: o0.ax, wrap: W0 };
+        end();
+        if (this.active !== a || !moved) return;
+        a.track?.flat();
+        unwrap();
+        for (const [b, inset, pad] of insets) (b.dataset.inset = inset), (b.style.paddingRight = pad);
+        a.obj = o0;
         a.anchor = anchor0;
         this.reposition();
+        a.track?.show();
         this.checkOverlapSoon();
       },
     };

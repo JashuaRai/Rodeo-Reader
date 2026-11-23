@@ -1,8 +1,8 @@
 // Width handles as drags under the app's rules. Move tool: a selected text
 // object has side handles; dragging one shows the re-wrapped text over the
 // page while the document stays as it was, and the release commits it as one
-// undo step; Escape drops the preview. A box of fixed lines turns line ends
-// into wraps where the next word now fits. In the open editor the side
+// undo step; Escape drops the preview. A box of fixed lines keeps its hard
+// line ends at any width (the user's resize request, p320). In the open editor the side
 // handle is a drag too: other keys wait while it is live and Escape puts the
 // width back.
 import { assert, FIX, truth, shown, select, commitSame, objLines } from './lib_reflow.mjs';
@@ -75,7 +75,7 @@ export default async ({ launch }) => {
   assert(!(await t.eval(() => document.querySelector('.wrap-preview'))), 'Escape: preview gone');
   assert(await t.eval((id) => window.__ls.views.get(window.__ls.doc.pages[0]).objEls.get(id)?.el.style.visibility !== 'hidden', para), 'Escape: the object shows again');
 
-  // --- a box of fixed lines, wider: line ends become wraps where the next word fits ---
+  // --- a box of fixed lines, wider: every line stays a hard line; narrower than a line, it wraps; wider again, it unwraps ---
   await t.click(0, 420, Y(T.address[1].y));
   const a0 = await objLines(t, 0, addr);
   h = await handle(t, '.sel-box .h.e');
@@ -85,9 +85,22 @@ export default async ({ launch }) => {
   await t.win.mouse.up();
   await t.idle();
   const a1 = await objLines(t, 0, addr);
-  assert(a1.wrap > 300 && a1.lines.length < a0.lines.length && a1.lines.some((l) => l.soft), 'fixed lines joined where they fit: ' + JSON.stringify(a1));
-  assert(joined(a1.lines) === joined(a0.lines), 'same text: ' + joined(a1.lines));
-  assert(a1.lines[0].text.startsWith('Office Manager 1200 Example Avenue'), 'first line took the next one: ' + a1.lines[0].text);
+  const texts = (o) => JSON.stringify(o.lines.map((l) => l.text));
+  // (not past the page's edge: its handle stays in reach)
+  assert(a1.wrap > 140 && a1.wrap < 212 && texts(a1) === texts(a0) && !a1.lines.some((l) => l.soft), 'fixed lines stay as they are: ' + JSON.stringify(a1));
+  const drag = async (dx) => {
+    h = await handle(t, '.sel-box .h.e');
+    await t.win.mouse.move(h.x, h.y);
+    await t.win.mouse.down();
+    await t.win.mouse.move(h.x + dx * z, h.y, { steps: 4 });
+    await t.win.mouse.up();
+    await t.idle();
+    return objLines(t, 0, addr);
+  };
+  const a2 = await drag(-120);
+  assert(a2.lines.some((l) => l.soft) && a2.lines.filter((l) => !l.soft).length === a0.lines.length && joined(a2.lines) === joined(a0.lines), 'narrower than a line: it wraps, the hard ends stay: ' + JSON.stringify(a2));
+  const a3 = await drag(120);
+  assert(texts(a3) === texts(a0) && !a3.lines.some((l) => l.soft), 'wider again: it unwraps: ' + JSON.stringify(a3));
 
   // --- the editor's side handle is a drag: keys wait, Escape puts the width back ---
   await t.tool('text');

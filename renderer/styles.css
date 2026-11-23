@@ -150,10 +150,25 @@ input, select, textarea { font: inherit; }
 .text-drag-box { position: absolute; border: 1px dashed var(--accent); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
 .text-editor.offpage, .text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
-.text-box:not(.wraps) .ed-h { display: none; }
-.text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: #fff; border: calc(1px * var(--k)) solid var(--accent); border-radius: calc(2px * var(--k)); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
-.text-box .ed-h.w { left: calc(-9px * var(--k)); }
-.text-box .ed-h.e { right: calc(-9px * var(--k)); }
+/* a text box's width handles (the open editor's, a selected block's): against the outline from
+   outside, so neither they nor their 14 px hit area cover a letter. --k: one screen px */
+.tb-h {
+  --k: var(--iz, 1); --o: calc(-3px - 8px * var(--k)); /* (the editor's outline is 3 of its own px out) */
+  position: absolute; box-sizing: border-box; width: calc(8px * var(--k)); height: calc(8px * var(--k));
+  background: var(--tb-h-fill, #fff); box-shadow: inset 0 0 0 calc(1px * var(--k)) var(--tb-h-line, var(--accent)); border-radius: calc(2px * var(--k));
+  pointer-events: auto; cursor: ew-resize;
+}
+.bm-sel > .tb-h { --o: -10px; }
+.tb-h.w, .tb-h.e { top: calc(50% - 8px * var(--k)); height: calc(16px * var(--k)); }
+.tb-h.w, .tb-h.nw, .tb-h.sw { left: var(--o); }
+.tb-h.e, .tb-h.ne, .tb-h.se { right: var(--o); }
+.tb-h.nw, .tb-h.ne { top: var(--o); }
+.tb-h.sw, .tb-h.se { bottom: var(--o); }
+.tb-h::before { content: ''; position: absolute; inset: 0; } /* (its line is a shadow: a border is rounded to whole pixels before the zoom) */
+.tb-h.w::before, .tb-h.nw::before, .tb-h.sw::before { left: calc(-6px * var(--k)); }
+.tb-h.e::before, .tb-h.ne::before, .tb-h.se::before { right: calc(-6px * var(--k)); }
+.tb-h.nw::before, .tb-h.ne::before { top: calc(-6px * var(--k)); }
+.tb-h.sw::before, .tb-h.se::before { bottom: calc(-6px * var(--k)); }
 
 /* panel */
 #panel { width: 260px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px; }

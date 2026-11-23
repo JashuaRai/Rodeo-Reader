@@ -663,6 +663,16 @@ What happens when a second thing comes along (each row has a check in
 
 ## Text blocks and alignment guides (W5-I)
 
+- A text box's width (`.tb-h` handles: a selected block's, `data-bm`; the open editor's; a corner is
+  its side's): a drag moves one limit and scales nothing. `asWrapped` gives a box of fixed lines a
+  width (every line a hard line at its own start); each paragraph wraps within the limits, its indent
+  kept from the left; a paragraph's narrower column (`inset`) keeps its width until the limit
+  reaches it (`insetAt`); never under three ems or past the page's edge (`limits`). Selected:
+  `startWrapDrag` (`rewrapped`, `mapLines`), for the page's own lines with what `buildTextEdit`
+  reads, put on the page at the release (blockmove.js `linesWidth`). Open: `sideDrag` changes the
+  editor's width in place (no re-render: the caret, the selection and native Undo stay); text and width
+  commit as one step. Once a narrower width is committed, a wrapped line that no longer starts a
+  line has lost its own gap (the markers' rule).
 - Grabbing (`dragmove.js` `GRAB`, `boxDist`; screen px at any zoom): a selected object or a pixel
   selection moves from anywhere in its box and 8 px around it, before anything else there (the
   wand's: its own pixels only); a press that doesn't travel 4 px does what a click there does

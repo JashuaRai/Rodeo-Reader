@@ -1,13 +1,6 @@
 /* a selected text block (blockmove.js): a stronger outline, side handles on a text object */
 .page .bm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid #2f6fe0; pointer-events: none; }
-.bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: #fff; border: 1.5px solid #2f6fe0; border-radius: 2px; pointer-events: auto; cursor: ew-resize; }
-/* (outside the outline, its 14 px hit area too: never over the box's own letters) */
-.bm-sel > .bm-h::before { content: ''; position: absolute; inset: -4.5px; }
-.bm-sel > .bm-h.w { left: -10px; }
-.bm-sel > .bm-h.w::before { left: -7.5px; right: -1.5px; }
-.bm-sel > .bm-h.e { right: -10px; }
-.bm-sel > .bm-h.e::before { left: -1.5px; right: -7.5px; }
 #viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
 /* the pointer is where a press would move this block */
 .page .bm-hover { position: absolute; box-sizing: border-box; border: 2px solid rgba(47, 111, 224, .75); pointer-events: none; z-index: 5; }

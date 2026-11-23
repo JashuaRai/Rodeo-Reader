@@ -8,7 +8,7 @@ import {
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap, mapLines } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -3361,99 +3361,109 @@ function textToolChosen(t) {
 // committed on release, one undo step; a cancel just drops the preview.
 // (target { page, id }: the Move tool's selected object, or a block the Text tools selected,
 // whose `done(page, result)` follows the commit instead of the Move tool's selection, w5-i)
-function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(page, r)) {
-  const page = target.page, o = getObj(target), v = app.views.get(page);
-  if (!o || !v) return;
-  const g = !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null; // (guides: the moving side snaps)
+// The width of a text box: `side` ('w', 'e') dragged moves that edge, the text re-wrapped live, the
+// other edge stays; one undo step at the release. target: { page, id }, a text object; or src, for a
+// block of the page's own lines: { box, load(): Promise<{ obj, patches }> (what opening it takes, not
+// yet on the page), cover(on), commit(result, built) }.
+function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(page, r), src = null) {
+  const page = target.page, v = app.views.get(page);
+  let o = src ? null : getObj(target), built = null, k = null;
+  if (!v || (!src && !o)) return;
+  const g = src || !o.rot ? startGuides(page, v, src ? src.box : objectBounds(o), new Set(o ? [o.id] : [])) : null; // (guides: the moving side snaps)
   const lines = edgeLines();
-  const W0 = o.wrap || layoutText(o).w;
-  const L0 = o.align === 'right' ? o.ax - W0 : o.align === 'center' ? o.ax - W0 / 2 : o.ax, R0 = L0 + W0;
-  const minW = 2 * (primaryStyle(o).size || 10);
-  const grab = objLocal(o, hit.u).x - (side === 'e' ? R0 : L0);
-  const at0 = anchorOf(o), rec = v.objEls.get(o.id);
-  let result = null, frame = 0, last = null, preview = null;
+  const u0 = hit.u, rec = o && v.objEls.get(o.id);
+  const know = () => {
+    const w = asWrapped(o), W0 = w.wrap, L0 = w.align === 'right' ? w.ax - W0 : w.align === 'center' ? w.ax - W0 / 2 : w.ax;
+    k = { L0, R0: L0 + W0, minW: 3 * (primaryStyle(o).size || 10), x0: objLocal(o, u0).x, at0: anchorOf(o) };
+  };
+  if (o) know();
+  let result = null, frame = 0, last = null, preview = null, moved = false, over = false;
   const show = () => {
     frame = 0;
-    let x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
+    const u = v.toUnits(last.clientX, last.clientY);
+    if (!o) {
+      // (the block's text isn't read yet: its box's edge)
+      const b = { ...src.box };
+      let x = side === 'e' ? b.x + b.w + u.x - u0.x : b.x + u.x - u0.x;
+      if (g) x += g.edges([x], [], last).dx;
+      if (side === 'e') b.w = Math.max(4, x - b.x);
+      else (b.w = Math.max(4, b.x + b.w - x)), (b.x = src.box.x + src.box.w - b.w);
+      return lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r']), true);
+    }
+    let x = (side === 'e' ? k.R0 : k.L0) + objLocal(o, u).x - k.x0;
     if (g) x += g.edges([x], [], last).dx;
-    const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
-    result = rewrapped(o, L, R, at0);
-    const b = objectBounds(result);
+    const [L, R] = limits(side, x, x, { ...k, page: o.rot ? null : page, zoom: app.zoom });
+    result = rewrapped(o, L, R, k.at0);
+    const b = o.rot ? objectBounds(result) : { x: L, y: result.y, w: R - L, h: result.h };
     lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r']), true); // (snapped: only the edge, as it ends up, r1)
     if (rec) rec.el.style.visibility = 'hidden';
+    src?.cover(true);
     preview?.remove();
     const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
-    preview = canvas;
-    canvas.className = 'wrap-preview';
-    Object.assign(canvas.style, { position: 'absolute', left: rect.x * z + 'px', top: rect.y * z + 'px', width: rect.w * z + 'px', height: rect.h * z + 'px', pointerEvents: 'none' });
-    v.objs.appendChild(canvas);
+    // (its own copy: a cached bitmap stays with its element)
+    preview = canvas.cloneNode();
+    preview.getContext('2d').drawImage(canvas, 0, 0);
+    preview.className = 'wrap-preview';
+    Object.assign(preview.style, { position: 'absolute', left: rect.x * z + 'px', top: rect.y * z + 'px', width: rect.w * z + 'px', height: rect.h * z + 'px', pointerEvents: 'none' });
+    v.objs.appendChild(preview);
     if (v.selBox) Object.assign(v.selBox.style, { left: result.x * z + 'px', top: result.y * z + 'px', width: result.w * z + 'px', height: result.h * z + 'px' });
   };
   const clear = () => {
+    over = true;
     cancelAnimationFrame(frame);
     lines.end();
+    g?.end();
     preview?.remove();
+    src?.cover(false);
     if (rec) rec.el.style.visibility = '';
   };
-  app.drag = {
+  const loaded = src && src.load().then((b) => {
+    (built = b), (o = b.obj);
+    know();
+    if (moved && !over) frame ||= requestAnimationFrame(show);
+  });
+  loaded?.catch((err) => !over && (cancelDrag(), fail(err)));
+  const d = (app.drag = {
+    ...(src ? { page } : {}),
     move: (ev) => {
+      const u = v.toUnits(ev.clientX, ev.clientY);
+      if (!moved && Math.abs((o ? objLocal(o, u).x - objLocal(o, u0).x : u.x - u0.x)) * app.zoom < GRAB.start) return; // (a click changes nothing)
+      moved = true;
       last = { clientX: ev.clientX, clientY: ev.clientY, ctrlKey: ev.ctrlKey };
       frame ||= requestAnimationFrame(show);
     },
-    up: () => {
-      if (frame) show(); // the last move, not yet shown
+    up: async () => {
+      if (!moved) return clear();
+      if (frame && o) show(); // the last move, not yet shown
+      const late = src && !o;
       clear();
-      g?.end();
-      if (!result || !page.objects.some((x) => x.id === o.id)) return;
+      if (late) {
+        await loaded;
+        show();
+        clear();
+      }
+      if (!result) return;
+      if (src) return src.commit(result, built);
+      if (!page.objects.some((x) => x.id === o.id)) return;
       app.history.push();
       replaceObj(page, result);
       refresh(page);
       done(page, result);
     },
-    cancel: () => (clear(), g?.end()),
-  };
+    cancel: clear,
+  });
+  void d;
 }
 // `o` re-wrapped between L and R (its own frame); its first baseline only
 // moves along itself (a turned box turns about its new centre)
 function rewrapped(o, L, R, at0) {
-  const ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
-  const n = { ...o, ax, wrap: R - L };
-  if (!o.wrap) n.lines = softenLines(o, R - L);
+  const w = asWrapped(o), ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
+  const n = { ...w, ax, wrap: R - L };
+  // (hard lines stay hard; each paragraph wraps within the limits, its indent from the left kept)
+  n.lines = w.lines.map(({ inset, ...l }) => (inset ? { ...l, ...((x) => (x ? { inset: x } : {}))(insetAt(inset, w.wrap, R - L)) } : l));
   n.lines = mapLines(o.lines, reflowLines(n)); // (lines that still start at the same word keep their own place, w5-i r3)
   const d = ax - o.ax, a = ((o.rot || 0) * Math.PI) / 180;
   return keepAnchor(withBox(n), { x: at0.x + d * Math.cos(a), y: at0.y + d * Math.sin(a) });
-}
-// A box of fixed lines at width W: each line end where the next line's first
-// word would fit after the paragraph so far becomes a wrap.
-function softenLines(o, W) {
-  const text = (l) => l.runs.map((r) => r.text).join('');
-  const left = o.align === 'left' || o.align === 'justify';
-  const out = [];
-  let first = null; // the current paragraph's first line
-  for (const ln of o.lines) {
-    const prev = out.at(-1);
-    if (prev && text(prev).trim() && text(ln).trim()) {
-      const runs = out.slice(out.indexOf(first)).flatMap((l) => l.runs);
-      const vis = greedyWrap([{ dx: first.dx || 0, rest: first.dx || 0, runs }], W).at(-1);
-      const used = (left ? vis.dx || 0 : 0) + vis.runs.reduce((w, r) => w + runWidth(r), 0);
-      let fw = 0;
-      for (const r of ln.runs) {
-        const m = r.text.match(/^\S*/)[0];
-        fw += runWidth({ ...r, text: m });
-        if (m.length < r.text.length) break;
-      }
-      const glue = /[-\s]$/.test(text(prev)) ? '' : ' ';
-      if (used + (glue ? runWidth({ ...prev.runs.at(-1), text: ' ' }) : 0) + fw <= W - (left ? first.dx || 0 : 0)) {
-        const r = prev.runs.at(-1);
-        out[out.length - 1] = { ...prev, soft: true, runs: [...prev.runs.slice(0, -1), { ...r, text: r.text + glue }] };
-        if (prev === first) first = out.at(-1);
-        out.push({ ...ln, dx: first.dx || 0 });
-        continue;
-      }
-    }
-    out.push((first = { ...ln, rest: ln.dx || 0 }));
-  }
-  return out;
 }
 
 // The page of a text click left the document while its text loaded (deleted,
@@ -5381,6 +5391,7 @@ const afterCancel = (fn) => {
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
+app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, texteditor.js)
 app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
