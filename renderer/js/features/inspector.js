@@ -30,15 +30,18 @@ function moves() {
 }
 function show(on, opener = null) {
   panel.hidden = !on;
-  held = on && opener === 'object' && app.tool === 'move' && !pinned;
+  held = on && opener === 'object' && !pinned;
   shift();
   if (!on) return;
   panel.classList.add('opening');
 }
+// (the views are the document's pages': an edit that adds or removes pages is through)
+const settled = () => !app.doc || (app.views.size === app.doc.pages.length && app.doc.pages.every((p) => app.views.has(p)));
 function apply() {
   clearTimeout(timer);
   timer = 0;
   if (pressed || app.drag || wanted() === !panel.hidden) return;
+  if (!settled()) return void (timer = setTimeout(apply, 50));
   app.relayoutSide(() => show(wanted(), kind));
 }
 function soon() {
@@ -49,10 +52,15 @@ function soon() {
   if (wait > 0 && moves()) timer = setTimeout(apply, wait);
   else apply();
 }
+// (after the code that asked: an edit redraws the inspector between changing the pages and laying
+// them out)
+let asked = false;
 function update(k) {
   kind = k;
   if (!k) dismissed = false;
-  soon();
+  if (asked) return;
+  asked = true;
+  queueMicrotask(() => ((asked = false), soon()));
 }
 // a tab coming forward: before its pages are laid out, so nothing has to move
 function settle(k) {
