@@ -79,9 +79,9 @@ async function measure(t, file, z, failures, OUT) {
   // Record when the box layer appears, the caret is in the focused editor, and the typed
   // letter changes its DOM. Use a page coordinate known from the fixture so the click
   // can arrive during the first read, before the text model and its outlines are ready.
-  async function visit(n, { resume = false } = {}) {
+  async function visit(n, { resume = false, click = true } = {}) {
     const before = await requests();
-    const pt = await t.eval(([n, point, resume]) => {
+    const pt = await t.eval(([n, point, resume, click]) => {
       const a = window.__ls, page = a.doc.pages[n - 1], probe = window.p406;
       const sample = probe.sample = { start: performance.now() };
       if (resume) a.setTool('text');
@@ -111,13 +111,13 @@ async function measure(t, file, z, failures, OUT) {
       const poll = () => {
         if (sample !== probe.sample) return;
         observe();
-        if (sample.boxes == null || sample.caret == null) setTimeout(poll, 4);
+        if (sample.boxes == null || (click && sample.caret == null)) setTimeout(poll, 4);
       };
       poll();
       return a.toClient(n - 1, point.x, point.y);
-    }, [n, region, resume]);
-    await t.win.mouse.click(pt.x, pt.y);
-    const opened = await t.win.waitForFunction(() => window.p406.sample.caret != null, null, { polling: 10, timeout: 5000 }).then(() => true, () => false);
+    }, [n, region, resume, click]);
+    if (click) await t.win.mouse.click(pt.x, pt.y);
+    const opened = click && await t.win.waitForFunction(() => window.p406.sample.caret != null, null, { polling: 10, timeout: 5000 }).then(() => true, () => false);
     if (opened) {
       await t.win.keyboard.press('z');
       if (process.env.LS_P406_SAVE === '1' && n === pages[0] && z === 1 && !visit.saved) {
@@ -175,6 +175,11 @@ async function measure(t, file, z, failures, OUT) {
     await quiet();
   }
   const afterRest = await procs(t);
+
+  for (const page of [211, 999]) {
+    const sample = await visit(page, { click: false });
+    check(sample.boxes != null && sample.boxes <= slow.boxes, `page ${page}: editable boxes did not appear without a click`);
+  }
 
   // The ruled table has a drawn tick on a page with real text. A click on it
   // must leave the editor closed and must never request recognition.
