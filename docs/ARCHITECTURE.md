@@ -438,12 +438,36 @@ indent moves the start of the markers at the indented lines' starts. A change is
 input itself (`beforeinput`'s target range, or the selection at a paste, cut or drop), never
 at a key press that makes no edit. A
 wrapping paragraph stays one flowing block: its text from a gapped line on sits in a nested
-wrapper (`.ln-tail`), plain inline text, and `showTails` makes a wrapper a block with the gap
-as its margin only while its text starts a visual line at a surviving marker (the break is
-where the text breaks anyway, so nothing re-wraps). The wrappers are inline again for every
-edit (`beforeinput`, the panel's styles), so Backspace, Enter and Undo work on an ordinary
-paragraph; the markup itself is never changed by it. A blank line keeps its own style (its
+wrapper (`.ln-tail`), plain inline text, and `showTails` draws it that much lower
+(`position: relative`, so no break moves), with all that follows it in the paragraph, only
+while its text starts a visual line at a surviving marker; the next block's margin takes the
+paragraph's growth. The wrappers are back in place for every edit (`beforeinput`, the panel's
+styles), so Backspace, Enter and Undo work on an ordinary paragraph; the markup itself is never
+changed by it. A blank line keeps its own style (its
 `<br>`'s), which `layoutText` counts.
+
+**Which lines are one box** (`textmodel.js` `groupBlocks`, the only place that decides; the
+boxes, the click, the hover, the block move and the guides all read `line.block`). Two steps.
+`chainBlocks` finds the paragraphs: single pitch, one font, a list marker starts a new one.
+`stackBlocks` (the file's own text only; recognized lines stop at the paragraphs, since a
+scan's lines are retyped in a matched face) then joins what stacks in one column: line b joins
+the box whose last line a is nearest above it when
+- they overlap sideways (30% of the narrower) and their left edges are within 3 em (4 at up to
+  1.6 em of pitch, a half-inch first-line indent), or b starts within 0.5 em of an earlier line
+  of the box; at that tight pitch equal right edges or centres (0.5 em) will do;
+- sizes within 15%; baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
+  when that is more, at most 3.2 em: `pitchLimit`); two amounts also need an edge in common;
+- a right-aligned or centred paragraph only meets lines on its own edge (0.8 unit);
+- nothing is drawn between them (`markBarriers`: a rule over half of what they share, or a
+  picture, read from the page without text that the line reader renders anyway);
+- the box it makes holds no other text (`intruder`): another column's or cell's. A paragraph's
+  own next line needs only no bar, unless it heads two columns.
+Fonts, weight and colour never split. Inside a block each line knows its paragraph (`l.para`);
+`paragraphs` wraps each one on its own as if it were the whole block: hard lines stay hard,
+wrapped ones wrap in their own column (`inset`, from the box's right) and their own
+justification (`just`, when the block mixes), and the line spacing is the paragraphs' own, so
+a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
+marker with the break (`moveMarks`).
 
 ## Pages
 
@@ -644,9 +668,9 @@ What happens when a second thing comes along (each row has a check in
   wand's: its own pixels only); a press that doesn't travel 4 px does what a click there does
   anyway. Handles come first, 14 px squares (`.sel-box.small`: a box too small to hold them has
   them outside it). `provisionalKind` follows the same rule as the press.
-- `features/blockmove.js`: in the Text tools a press near a block's outline (up to 8 px outside it
-  as Show Editable Boxes paints it and 4 px inside, never on a glyph box, the nearest edge of
-  several; not deep inside another box unless the block lies in it) or anywhere inside the selected
+- `features/blockmove.js`: in the Text tools a press on a block's outline (as Show Editable
+  Boxes paints it, or up to 8 px outside, never on a glyph box, the nearest edge of several; inside
+  the outline every press is the caret's; not inside another box unless the block lies in it) or anywhere inside the selected
   block (a press there that doesn't travel is a Text click) moves the block (a pure drag; one
   queued edit at release) or, as a plain click on the edge, selects it. The selection is the feature's own state, never `app.selObj`; its keys
   (arrows, ⇧arrows, Delete, Backspace, Escape) act only while `#viewport` has the focus and
