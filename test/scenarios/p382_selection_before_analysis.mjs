@@ -76,6 +76,21 @@ export default async ({ launch }) => {
   const patch = await t.eval((p) => { const l = window.__ls.doc.pages[p].layers[0]; return { x: l.x, y: l.y, w: l.w, h: l.h }; }, page);
   assert(patch.x + patch.w / 2 > e.x && patch.x + patch.w / 2 < e.x + e.w && patch.w < e.w + 250, 'the patch is at the rectangle: ' + JSON.stringify({ patch, e }));
 
+  // 3b. Delete, and another rectangle drawn at once: the first is erased where it was, the second stays
+  await next();
+  [A, B] = await box();
+  e = await m.rect(page, A, B);
+  await m.drag(A, B);
+  await m.done();
+  await t.win.keyboard.press('Backspace');
+  const F = await m.client(page, 60, 400), G = await m.client(page, 300, 520), e3 = await m.rect(page, F, G);
+  await m.drag(F, G);
+  await t.win.waitForTimeout(100);
+  await open();
+  const p3 = await t.eval((p) => { const l = window.__ls.doc.pages[p].layers; return l.length === 1 && { x: l[0].x, y: l[0].y, w: l[0].w, h: l[0].h }; }, page);
+  assert(p3 && Math.abs(p3.x + p3.w / 2 - (patch.x + patch.w / 2)) < 2 && Math.abs(p3.y + p3.h / 2 - (patch.y + patch.h / 2)) < 2 && Math.abs(p3.w - patch.w) < 2, 'Delete, then another rectangle: ' + JSON.stringify({ p3, patch }));
+  await there('the second rectangle', e3);
+
   // 4. Copy before the analysis
   await next();
   [A, B] = await box();

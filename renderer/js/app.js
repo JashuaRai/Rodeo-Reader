@@ -2795,17 +2795,19 @@ function setSelection(page, mask, make = null) {
   renderPanel();
 }
 app.setSelection = setSelection;
-analysis.done = (page) => {
-  for (const s of new Set([app.sel, ...tabs.map((t) => t.sel)])) {
-    if (s?.page !== page || !s.make) continue;
-    // (never null from a drawing over the page; if it were: one pixel, nothing selected in it)
-    s.mask = s.make() || { x: 0, y: 0, w: 1, h: 1, data: new Uint8ClampedArray(1) };
-    s.make = s._outline = s._tint = null;
-  }
-};
-// what acts on a selection's pixels waits for its page's analysis first: its mask and the work
-// scale belong together
-const selAnalyzed = (sel) => rasterInfo(sel.page).catch(() => {});
+function remakeMask(s) {
+  if (!s?.make || !s.page._infoDone) return;
+  // (never null from a drawing over the page; if it were: one pixel, nothing selected in it)
+  s.mask = s.make() || { x: 0, y: 0, w: 1, h: 1, data: new Uint8ClampedArray(1) };
+  s.make = s._outline = s._tint = null;
+}
+analysis.done = (page) => [app.sel, ...tabs.map((t) => t.sel)].forEach((s) => s?.page === page && remakeMask(s));
+// What acts on a selection's pixels waits for its page's analysis first: its mask and the work
+// scale belong together (the selection asked about may no longer be the one on screen).
+async function selAnalyzed(sel) {
+  await rasterInfo(sel.page).catch(() => {});
+  remakeMask(sel);
+}
 function inSelection(page, u) {
   const s = app.sel;
   if (!s || s.page !== page) return false;
@@ -3023,7 +3025,7 @@ function pieceScale(page, rect, n) {
   return Math.min(cap, Math.max(ws, ws * Math.sqrt(PIECE_PX / Math.max(1, n))));
 }
 async function selectionPiece({ objects = true } = {}, sel = app.sel) {
-  if (!sel.page._infoDone) await selAnalyzed(sel);
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
@@ -3048,7 +3050,7 @@ const liftStates = new WeakMap(); // lifted piece -> history state right after i
 // under it stay as they are: a recognized block's move, w5-i r1)
 async function liftSelectionNow(sel, copy, { objects = true } = {}) {
   if (!sel) throw new Error('Nothing selected');
-  if (!sel.page._infoDone) await selAnalyzed(sel);
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   app.history.push();
@@ -3150,7 +3152,7 @@ function startSelectionMove(e, hit, copy) {
 
 async function eraseSelection(sel = app.sel) {
   if (!sel) return;
-  if (!sel.page._infoDone) await selAnalyzed(sel);
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   app.history.push();
@@ -5002,7 +5004,8 @@ function restoreDragStart(s) {
     }
     if (app.sel && app.sel !== s.sel && app.doc.pages.includes(app.sel.page)) return; // (a selection drawn since the drag ended stays)
     clearSelection();
-    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask);
+    remakeMask(s.sel);
+    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask, s.sel.make);
     const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
     selectObject(o ? s.selObj.page : null, o || null);
   }, null).catch(fail).finally(() => app.pending--);
