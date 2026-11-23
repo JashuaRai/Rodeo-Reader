@@ -104,6 +104,10 @@ export default async ({ launch }) => {
     const st = await t.eval(() => { const l = document.querySelector('.drag-layer').getBoundingClientRect(), v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return { drag: !!window.__ls.drag, d: Math.max(Math.abs(l.left - r.left - v.clientLeft), Math.abs(l.width - v.clientWidth)) }; });
     check(st.drag && st.d < 1, `${what}: the drag is live, its layer over the page view (${JSON.stringify(st)})`);
     await grabbed(Q, what);
+    // (a release with no page under the pointer is cancelled, w5-i r4: back over its page first)
+    const R = await t.eval(([x, y]) => { const a = window.__ls; if (a.pageUnder(x, y)) return { x, y }; const r = document.getElementById('viewport').getBoundingClientRect(); for (let k = r.left + 100; k < r.right - 60; k += 20) if (a.pageUnder(k, y)) return { x: k, y }; }, [Q.x, Q.y]);
+    await t.win.mouse.move(R.x, R.y, { steps: 5 });
+    await grabbed(R, `${what}, over its page`);
     await release(what);
   }
   if (fails.length) throw new Error(fails.join('\n'));

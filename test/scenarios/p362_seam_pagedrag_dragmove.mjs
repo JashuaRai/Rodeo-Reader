@@ -94,15 +94,9 @@ export default async ({ launch }) => {
     s = await state();
     check(!s.block && !s.page && !s.preview, `${how}: no drag after the release: ` + JSON.stringify(s));
     check((await ids()).join() === ids0.join(), `${how}: no page moved`);
-    if (how === 'escape') check((await objs()) === objs0, `escape: nothing placed: ${await objs()} vs ${objs0}`);
-    else {
-      const where = await t.eval(() => window.__ls.doc.pages.map((p) => p.objects.map((o) => ({ kind: o.kind, x: Math.round(o.x), y: Math.round(o.y) }))));
-      console.log('  (released over the sidebar: ' + JSON.stringify(where) + ')');
-      await t.eval(() => window.__ls.run('undo'));
-      await t.idle(300);
-      check((await objs()) === objs0, 'release: Undo puts it back');
-      await showPage(t, 0);
-    }
+    // (no page under the pointer: the drop is cancelled, w5-i r4)
+    check((await objs()) === objs0, `${how}: nothing placed: ${await objs()} vs ${objs0}`);
+    await showPage(t, 0);
   }
 
   // 3. each still works

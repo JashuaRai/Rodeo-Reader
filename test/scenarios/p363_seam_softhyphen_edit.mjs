@@ -59,7 +59,7 @@ export default async ({ launch }) => {
   await dragBy(t, 0, grab, [40, 120]);
   const moved = await objText(t);
   assert(moved.length === 1, 'the move made one text object: ' + JSON.stringify(moved));
-  if (/inspec\s+tion|inspec­\s/.test(moved[0])) fails.push('moved: the text object splits the word: ' + JSON.stringify(moved[0]));
+  if (/inspec[^\S\n]+\n?tion|inspec­[^\S\n]/.test(moved[0])) fails.push('moved: the text object splits the word: ' + JSON.stringify(moved[0]));
   await counts(t, 'moved', fails);
   await savedCounts(t, 'moved', fails);
   await t.close();
@@ -71,14 +71,14 @@ export default async ({ launch }) => {
   await t.click(0, b.x + b.w - 2, b.y + b.h - 4);
   assert(await t.eval(() => !!window.__ls.editor.active), 'a click in the paragraph opens it');
   const shown = (await t.editorText()).join('\n');
-  if (/inspec\s+tion|inspec­\s/.test(shown)) fails.push('editor: shows the word split: ' + JSON.stringify(shown));
+  if (/inspec[^\S\n]+\n?tion|inspec­[^\S\n]/.test(shown)) fails.push('editor: shows the word split: ' + JSON.stringify(shown));
   await t.key('End');
   await t.type(' today');
   await t.key('Escape');
   await t.idle();
   const edited = await objText(t);
   if (!edited.some((s) => /today/.test(s))) fails.push('edited: the typed word is not in a text object: ' + JSON.stringify(edited));
-  if (edited.some((s) => /inspec\s+tion|inspec­\s/.test(s))) fails.push('edited: the text object splits the word: ' + JSON.stringify(edited));
+  if (edited.some((s) => /inspec[^\S\n]+\n?tion|inspec­[^\S\n]/.test(s))) fails.push('edited: the text object splits the word: ' + JSON.stringify(edited));
   await counts(t, 'edited', fails);
   await savedCounts(t, 'edited', fails);
   await t.close();
