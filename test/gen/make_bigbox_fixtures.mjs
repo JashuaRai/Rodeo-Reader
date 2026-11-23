@@ -202,7 +202,7 @@ export async function makeBigBox(path) {
     y += 12.05;
     one('Nothing else was seen.');
     y += 12.05;
-    one('TO:'), one('the office, a copy of this page'), one('the workshop, the list of hinges');
+    one('TO:'), one('The office, a copy of this page'), one('The workshop, the list of hinges');
     y += 12.05;
     y = para('note', 'H10.0 - lamp, broken in the hall, two more behind it that were not tried because the ladder was out, they are to be tried as soon as it is back from the other wing of the house', 54, y, 500, P);
     one('H13.1 - door, sticks');

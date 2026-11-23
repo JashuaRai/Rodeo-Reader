@@ -195,6 +195,8 @@ async function linesFrom(page, items, angle) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
+          // (set a little over the run before it, or a hair after: that run ends where this one starts)
+          if (r && !r.gap && Math.abs(it.x - prevEnd) > 0.3 && Math.abs(it.x - prevEnd) < 0.3 * it.size) r.w = it.x - r.x;
           runs.push({ text: str, font: it.font, size: it.size, ...(it.hs && { hs: it.hs }), x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
         }
         prevEnd = it.x + it.w;
@@ -2342,7 +2344,8 @@ export function paragraphize(obj) {
   for (let i = 0; i < L.length; i++) if (!i || !soft[i - 1]) firsts.push(i);
   const pairs = firsts.filter((s) => soft[s]).map((s) => [dx[s], dx[s + 1]]);
   const lines = L.map((ln, i) => {
-    const out = { ...ln };
+    // (a justified line that is no wrap keeps the stretch it is printed with)
+    const out = just && !soft[i] && !soft[i - 1] ? { ...obj.lines[i] } : { ...ln };
     if (soft[i]) {
       out.soft = true;
       const runs = [...ln.runs], r = runs.at(-1);

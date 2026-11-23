@@ -252,7 +252,7 @@ async function shownIsCommit(t, where) {
     const L = e.current();
     for (let i = 0; i + 1 < L.length; i++) {
       if (!L[i].soft) continue;
-      const plain = (r) => ({ ...r, style: { ...r.style, ...(o.align === 'justify' ? { wordSpacing: 0 } : {}) } });
+      const plain = (r) => r; // (as the editor sets it: a justified paragraph's words unspread; a hard line joined onto one brings its own)
       let w = L[i].dx || 0, next = 0, done = false;
       for (const r of L[i].runs) w += runWidth(plain(r));
       for (const r of L[i + 1].runs) {
@@ -289,7 +289,6 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
     await t.eval(() => window.__lsGuides.set(false));
     await t.tool('text');
     const box0 = (await boxesOf(t, 0)).filter((b) => b.ids).sort((a, c) => c.ids.length - a.ids.length || a.y - c.y)[0];
-    const printedLines = await modelOf(t, 0, box0.ids);
     const s0 = await pageState(t, 0), u0 = await t.eval(() => window.__ls.history.undoStack.length);
     const pageText = execFileSync('pdftotext', ['-raw', file, '-'], { encoding: 'utf8' }); // (all the page's text, as the fixture has it)
     for (let k = 0; k < perLayout; k++) {
@@ -311,7 +310,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         } else await t.click(0, first[1] + 3, first[2] - 3);
         assert(await t.eval(() => window.__ls.editor.isOpen), `${where}: the block opens`);
         if (variant !== 'aftermove') {
-          const c = await compareOpen(t, 0, printedLines);
+          const c = await compareOpen(t, 0, await modelOf(t, 0, await t.eval(() => window.__ls.doc.pages[0].layers.flatMap((y) => y.srcLines || []))));
           assert(!c.bad.length, `${where}: opened as printed: ${JSON.stringify(c.bad)}`);
         }
         const L = await openLines(t), st = { text: await editorText(t), marks: L.map((l, i) => ({ k: i, pos: l.at })).filter((m) => m.k > 0) };
