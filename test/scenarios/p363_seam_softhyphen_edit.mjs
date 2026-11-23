@@ -8,7 +8,8 @@
 //    the saved file reopened; nothing is found at the old place;
 //  - opened and edited (a word typed at its end): the same;
 //  - the editor opened on it shows the word's two halves with no space between them;
-//  - its edit box holds the two lines and nothing else.
+//  - its edit box holds the two lines and nothing else;
+//  - moved as a block and then edited: the same as each alone.
 import { assert, grabPoint, dragBy } from './lib_blocks.mjs';
 import { showPage, boxesOf } from './lib_editboxes.mjs';
 import { findCount } from './lib_find.mjs';
@@ -62,6 +63,20 @@ export default async ({ launch }) => {
   if (/inspec[^\S\n]+\n?tion|inspec­[^\S\n]/.test(moved[0])) fails.push('moved: the text object splits the word: ' + JSON.stringify(moved[0]));
   await counts(t, 'moved', fails);
   await savedCounts(t, 'moved', fails);
+  // the moved block opened and edited (w5-i keeps line positions through it, w5-k the word)
+  const o = await t.eval(() => { const o = window.__ls.doc.pages[0].objects.find((o) => o.kind === 'text'); return { x: o.x, y: o.y, w: o.w, h: o.h }; });
+  await t.tool('text');
+  await t.click(0, o.x + o.w / 2, o.y + o.h - 5);
+  assert(await t.eval(() => window.__ls.editor.isOpen), 'the moved block opens');
+  await t.key('End');
+  await t.type(' again');
+  await t.key('Escape');
+  await t.idle();
+  const both = await objText(t);
+  if (both.length !== 1 || !/again/.test(both[0])) fails.push('moved then edited: ' + JSON.stringify(both));
+  if (/inspec[^\S\n]+\n?tion|inspec\u00ad[^\S\n]/.test(both[0])) fails.push('moved then edited: the word is split: ' + JSON.stringify(both[0]));
+  await counts(t, 'moved then edited', fails);
+  await savedCounts(t, 'moved_edited', fails);
   await t.close();
 
   // 3. opened in the editor, a word typed at its end, committed
