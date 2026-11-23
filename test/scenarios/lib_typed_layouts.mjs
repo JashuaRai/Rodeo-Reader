@@ -52,6 +52,9 @@ export const build = (t, spec, style) => t.eval(async ([spec, style]) => {
       o = { ...o, lines: [{ dx: 0, runs }], rot: b.rot };
       if (b.wrap) (o.wrap = b.wrap), (o.lines = reflowLines({ ...o, lines: [{ dx: 0, runs }] }));
       o = withBox(o);
+      // (a box on the shared baseline that would pass the page's edge starts the next row: text
+      // off the page is no text of the saved file)
+      if (b.gap != null && x != null && o.x + o.w > 580) (row += 40), (o = withBox({ ...o, ax: b.x, y: o.y + 40 }));
       if (b.gap != null) { const l = layoutText(o); x = l.x + l.w; }
       objs.push(o);
     }
