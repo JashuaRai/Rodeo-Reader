@@ -99,7 +99,7 @@ export default async ({ launch }) => {
   }
   { // a typed box
     await toMid();
-    await t.eval(() => { window.__ls.selectObject(null); window.__ls.setTool('text'); });
+    await t.eval(() => { window.__ls.selectObject(null); window.__ls.setTool('addtext'); });
     const d0 = await depth(), p = await at(3, 350, 340);
     await m.click(p.x, p.y);
     await w.waitForFunction(() => document.activeElement?.closest('.text-editor'), null, { timeout: 8000 });
