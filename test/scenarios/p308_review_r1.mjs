@@ -5,7 +5,7 @@
 //  3 a menu command clears the block selection (then Backspace removes nothing)
 //  4 moving a recognized block leaves a typed note overlapping it exactly as it was
 //  5 a moved block, and an edit of it, keep each line's own baseline (16 / 20 / 16 pt)
-//  6 a corner resize shows only the guides the final corner meets
+//  6 a corner resize shows as snapped only the edges of the final corner
 //  7 Control pressed after the last pointer move: the release applies no snap
 //  8 Escape in Add Text with a block selected: one press clears it, the next goes to Edit Text
 //  9 arrows move in screen directions, 1 pt whatever the page's unit
@@ -42,10 +42,10 @@ const square = (t, i, x, y, s = 40) => t.eval(async ([i, x, y, s]) => {
   c.getContext('2d').fillRect(0, 0, 80, 80);
   await window.__ls.features.addImageObject(c, s, s, { page: window.__ls.doc.pages[i], x, y });
 }, [i, x, y, s]);
-// the guide lines shown now, in page units of page i
+// the lines of the edges that are snapped now, in page units of (unturned) page i
 const guides = (t, i) => t.eval((i) => {
-  const p = window.__ls.doc.pages[i];
-  return [...document.querySelectorAll('.guides-layer > div')].map((d) => (d.className === 'guide-v' ? { x: (parseFloat(d.style.left) / 100) * p.width } : { y: (parseFloat(d.style.top) / 100) * p.height }));
+  const a = window.__ls, o = a.toClient(i, 0, 0);
+  return window.__lsGuides.shown().filter((l) => l.snapped).map((l) => (l.vertical ? { x: (l.at - o.x) / a.zoom } : { y: (l.at - o.y) / a.zoom }));
 }, i);
 
 export default async ({ launch }) => {
@@ -209,7 +209,7 @@ export default async ({ launch }) => {
     const r = (await objs(t, 0)).find((o) => o.id === s1.id), corner = { x: r.x + r.w, y: r.y + r.h };
     console.log('6: guides', JSON.stringify(shown), 'corner', JSON.stringify(corner));
     assert(shown.length > 0, '6: a guide showed');
-    for (const gl of shown) assert(gl.x != null ? Math.abs(gl.x - corner.x) < 0.05 : Math.abs(gl.y - corner.y) < 0.05, `6: a guide the corner doesn't land on: ${JSON.stringify(gl)} vs ${JSON.stringify(corner)}`);
+    for (const gl of shown) assert(gl.x != null ? Math.abs(gl.x - corner.x) < 0.51 : Math.abs(gl.y - corner.y) < 0.51, `6: a guide the corner doesn't land on: ${JSON.stringify(gl)} vs ${JSON.stringify(corner)}`);
     console.log('ok 6');
     await t.close();
   }
@@ -227,7 +227,7 @@ export default async ({ launch }) => {
     await t.win.mouse.down();
     await t.win.mouse.move(eh.x + ((398 - (n.x + n.w)) * z) / 2, eh.y, { steps: 3 });
     await t.win.mouse.move(eh.x + (398 - (n.x + n.w)) * z, eh.y, { steps: 3 });
-    await t.win.waitForFunction(() => document.querySelectorAll('.guides-layer > .guide-v').length > 0, null, { timeout: 8000 });
+    await t.win.waitForFunction(() => document.querySelectorAll('.guides-layer > .guide-v.snapped').length > 0, null, { timeout: 8000 });
     await t.win.keyboard.down('Control');
     await t.win.waitForTimeout(300);
     const shown = await guides(t, 0);
@@ -236,7 +236,7 @@ export default async ({ launch }) => {
     await t.idle();
     const m = (await objs(t, 0)).find((o) => o.id === n.id), edge = m.ax + m.wrap;
     console.log('7: guides after Control', JSON.stringify(shown), 'edge', edge);
-    assert(!shown.length, '7: guides still shown with Control down');
+    assert(!shown.length, '7: an edge still shown as snapped with Control down');
     assert(Math.abs(edge - 400) > 0.3 && Math.abs(edge - 398) < 1.5, '7: the release snapped after Control hid the guide: ' + edge);
     console.log('ok 7');
     await t.close();

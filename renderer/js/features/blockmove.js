@@ -261,10 +261,10 @@ function startMove(e, hit, blk) {
       const u = v.toUnits(ev.clientX, ev.clientY);
       if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
       moved = true;
-      (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
+      (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
     },
     up: (ev) => {
-      const L = md?.release(ev.clientX, ev.clientY, ev.ctrlKey);
+      const L = md?.release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
       md?.end();
       own = false;
       if (!moved) return select(blk);

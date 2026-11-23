@@ -3,10 +3,11 @@
 // one page to the next and back, the view scrolled by the wheel while the pointer holds still
 // (through the gutter between the pages, across the page group boundary of the ninth page),
 // Control pressed and let go. At every step:
-// - the guides shown belong to the page under the pointer, or there are none (in the gutter);
+// - the moving box's four lines lie on its edges, across the view, stronger exactly where it sits on
+//   a candidate of the page under the pointer (lib_guides.mjs; in the gutter: light);
 // - the preview shows, and the pointer sits at the grab point of it (as calibrated with Control
-//   held, turned with the page under the pointer), exactly on an axis with no guide, within the
-//   snap on one with a guide, and every guide shown lies on the preview;
+//   held, turned with the page under the pointer), exactly on an axis with no snap, within the
+//   snap on one with a snap;
 // after the release, the thing's screen rectangle is the last preview's (within half a pixel;
 // a text block, whose preview is the page's own picture of it: the same ink in the same place),
 // and nothing of the drag is left on screen.
@@ -15,6 +16,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TMP } from '../tmp.mjs';
 import { assert, grabPoint, pixels } from './lib_blocks.mjs';
 import { boxesOf, showPage } from './lib_editboxes.mjs';
+import { checkEdges } from './lib_guides.mjs';
 
 const SIZES = [[612, 792], [595, 842], [612, 1008], [420, 595], [792, 612]];
 export async function makeMixed(n = 10) {
@@ -34,12 +36,6 @@ const turn = ([fx, fy], d) => ({ 0: [fx, fy], 90: [1 - fy, fx], 180: [1 - fx, 1 
 async function state(t, x, y) {
   return t.eval(([x, y]) => {
     const a = window.__ls, hit = a.pageUnder(x, y), pi = hit ? a.doc.pages.indexOf(hit.page) : -1;
-    const layers = [...document.querySelectorAll('.guides-layer')].filter((l) => l.children.length);
-    const lpages = layers.map((l) => a.doc.pages.indexOf(l.closest('.page')?._view?.page));
-    const lines = layers.flatMap((l) => [...l.children].map((d) => {
-      const r = d.getBoundingClientRect();
-      return r.width < r.height ? { v: r.left + r.width / 2 } : { h: r.top + r.height / 2 };
-    }));
     // (the last frame's box, on screen through its page's transform)
     const last = window.__lsDragMove.last();
     let box = null;
@@ -47,7 +43,7 @@ async function state(t, x, y) {
       const q = [a.toClient(last.page, last.rect.x, last.rect.y), a.toClient(last.page, last.rect.x + last.rect.w, last.rect.y + last.rect.h)];
       box = { left: Math.min(q[0].x, q[1].x), top: Math.min(q[0].y, q[1].y), width: Math.abs(q[1].x - q[0].x), height: Math.abs(q[1].y - q[0].y) };
     }
-    return { pi, rot: hit ? hit.page.userRotation || 0 : null, lpages, lines, pv: window.__lsDragMove.preview(), last, box };
+    return { pi, rot: hit ? hit.page.userRotation || 0 : null, pv: window.__lsDragMove.preview(), last, box };
   }, [x, y]);
 }
 
@@ -57,16 +53,11 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
   const at = async (x, y, label) => {
     const s = await state(t, x, y);
     assert(s.pv && s.pv.width > 0 && s.pv.height > 0, `${what} ${label}: no preview`);
-    if (s.pi < 0) assert(!s.lines.length, `${what} ${label}: guides shown with the pointer over no page: ${JSON.stringify(s.lpages)}`);
-    else assert(s.lpages.every((p) => p === s.pi), `${what} ${label}: guides on page ${s.lpages} while the pointer is over page ${s.pi + 1}`);
+    await checkEdges(t, `${what} ${label}`, to - dir);
     const rot = s.pi < 0 ? srcRot : s.rot, [fx, fy] = turn(frac, rot - srcRot);
     const ex = s.pv.left + fx * s.pv.width, ey = s.pv.top + fy * s.pv.height;
-    const gv = s.lines.some((l) => l.v != null), gh = s.lines.some((l) => l.h != null);
-    assert(Math.abs(ex - x) <= (gv ? 5.6 : 0.6) && Math.abs(ey - y) <= (gh ? 5.6 : 0.6), `${what} ${label}: the preview isn't at the pointer: grab point at ${ex.toFixed(2)},${ey.toFixed(2)}, pointer ${x},${y} (guides v ${gv} h ${gh})`);
-    for (const l of s.lines) {
-      if (l.v != null) assert(l.v >= s.pv.left - 1 && l.v <= s.pv.left + s.pv.width + 1, `${what} ${label}: a vertical guide off the preview`);
-      else assert(l.h >= s.pv.top - 1 && l.h <= s.pv.top + s.pv.height + 1, `${what} ${label}: a horizontal guide off the preview`);
-    }
+    const sw = s.pi >= 0 && s.rot % 180 !== 0, sn = s.last.snap || {}, gv = !!(sw ? sn.dy : sn.dx), gh = !!(sw ? sn.dx : sn.dy);
+    assert(Math.abs(ex - x) <= (gv ? 5.6 : 0.6) && Math.abs(ey - y) <= (gh ? 5.6 : 0.6), `${what} ${label}: the preview isn't at the pointer: grab point at ${ex.toFixed(2)},${ey.toFixed(2)}, pointer ${x},${y} (snapped v ${gv} h ${gh})`);
     return s;
   };
   await t.win.mouse.move(P.x, P.y);
@@ -78,7 +69,7 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
   await t.win.waitForFunction(() => !!window.__lsDragMove.preview(), null, { timeout: 8000, polling: 50 });
   const c = await state(t, x, y);
   const frac = [(x - c.pv.left) / c.pv.width, (y - c.pv.top) / c.pv.height];
-  assert(!c.lines.length, `${what}: guides with Control held`);
+  await checkEdges(t, `${what}, Control held`, to - dir, { ctrl: true });
   await t.win.keyboard.up('Control');
   await t.idle(30);
   await at(x, y, 'Control let go');
@@ -165,7 +156,7 @@ export async function release(t, what, fin, find) {
     await t.key('Escape'); // (no selection outline over it)
     await t.idle(100);
   }
-  const left = await t.eval(() => ({ layer: window.__lsDragMove.layerCount(), guides: document.querySelectorAll('.guides-layer > *').length, covers: document.querySelectorAll('.bm-cover').length }));
+  const left = await t.eval(() => ({ layer: window.__lsDragMove.layerCount(), guides: document.querySelectorAll('.guides-layer').length, covers: document.querySelectorAll('.bm-cover').length }));
   assert(!left.layer && !left.guides && !left.covers, `${what}: left on screen after the release: ${JSON.stringify(left)}`);
   if (find.ink) {
     // (a text block: its first line where the last frame's box put it; its preview is the page's
