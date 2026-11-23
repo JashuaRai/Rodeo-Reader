@@ -139,6 +139,14 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   clear(); // (no outline at the old place while it is applied; the moved block is selected after)
   return ops.mutate(async () => {
     if (!app.doc?.pages.includes(page)) return;
+    // (never placed outside its page, r4: refused before anything changes)
+    if (!gone) {
+      const b = boxOf(blk), P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
+      const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
+      const r = { kind: 'shape', x, y, w: b.w * k, h: b.h * k };
+      if (!u0 && !ops.onPage(P, r)) return; // (arrows: a block already at the page's edge goes no further)
+      ops.assertOnPage(P, r);
+    }
     let o = objOf(blk);
     if (blk.id) {
       if (!o) return;
@@ -218,8 +226,9 @@ function linesPicture(v, b) {
     count.set(key, (count.get(key) || 0) + 1);
   }
   const paper = [...count].sort((a, b2) => b2[1] - a[1])[0]?.[0] || '255,255,255';
-  const z = app.zoom, cover = Object.assign(document.createElement('div'), { className: 'bm-cover' });
-  Object.assign(cover.style, { background: `rgb(${paper})`, left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px' });
+  // (in the page's own fractions: it follows the page through any zoom during the drag, r4)
+  const z = app.zoom, cover = Object.assign(document.createElement('div'), { className: 'bm-cover' }), pc = (n, of) => (n / of) * 100 + '%';
+  Object.assign(cover.style, { background: `rgb(${paper})`, left: pc(r.x, page.width), top: pc(r.y, page.height), width: pc(r.w, page.width), height: pc(r.h, page.height) });
   return {
     picture: { canvas: c, rect: r },
     sharp: areaRegion(page, r, z * (window.devicePixelRatio || 1)).then((canvas) => ({ canvas, rect: r })),
@@ -255,11 +264,12 @@ function startMove(e, hit, blk) {
       (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
     },
     up: (ev) => {
-      const L = md?.settle(ev.clientX, ev.clientY, ev.ctrlKey);
+      const L = md?.release(ev.clientX, ev.clientY, ev.ctrlKey);
       md?.end();
       own = false;
-      if (!moved || !L) return select(blk);
-      const to = L.page && L.page !== page ? md.hit() : null, dx = L.rect.x - r0.x, dy = L.rect.y - r0.y;
+      if (!moved) return select(blk);
+      if (!L) return void paintSel(); // (released where no page is: cancelled, nothing changes, r4)
+      const to = L.page !== page ? md.hit() : null, dx = L.rect.x - r0.x, dy = L.rect.y - r0.y;
       if (!to && Math.hypot(dx, dy) < 0.5) return select(blk); // (dropped where it was: nothing changes)
       return commit(blk, dx, dy, { to, u0 });
     },

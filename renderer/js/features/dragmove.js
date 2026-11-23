@@ -33,9 +33,22 @@ function fitLayer() {
 // null; skipIds: objects that are never candidates (itself); picture: { canvas, rect } (rect in
 // page units, may differ from box), or null until setPicture; hide(on): the thing on its page
 // hidden while the preview shows; framed: a thin frame around the preview (text blocks).
+// The drag's own copy of a picture (r4): the canvas it is given may be the source element's own
+// (a rasterized object's cached bitmap); the drag never shows, moves or frees that one.
+function ownPicture(p) {
+  if (!p?.canvas) return p;
+  const c = document.createElement('canvas');
+  c.width = p.canvas.width;
+  c.height = p.canvas.height;
+  c.getContext('2d').drawImage(p.canvas, 0, 0);
+  return { ...p, canvas: c };
+}
 export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false }) {
   const fx = box.w ? (grab.x - box.x) / box.w : 0, fy = box.h ? (grab.y - box.y) / box.h : 0;
-  let g = null, gp = undefined, pt = null, pic = picture, el = null, done = false;
+  let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false;
+  // Control's state: the latest event's (a pointer event's own, or Control pressed or let go),
+  // read by every frame, the ones a scroll or zoom runs too (r4: a guide session or not)
+  let ctrlNow = false;
   const md = { last: null };
   const guidesFor = (P, v) => {
     if (gp === P) return g;
@@ -87,15 +100,21 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     }
     return L;
   };
-  md.frame = (x, y, ctrl = false) => {
+  md.frame = (x, y, ctrl = ctrlNow) => {
     if (done) return md.last;
-    pt = { x, y, ctrl, at: stateNow() };
-    md.last = compute(x, y, ctrl, true);
+    ctrlNow = !!ctrl;
+    pt = { x, y, ctrl: ctrlNow, at: stateNow() };
+    md.last = compute(x, y, ctrlNow, true);
     place();
     return md.last;
   };
   // (whatever moves the pages under a still pointer runs the frame again)
-  const again = () => pt && md.frame(pt.x, pt.y, pt.ctrl);
+  const again = () => pt && md.frame(pt.x, pt.y, ctrlNow);
+  const onKey = (e) => {
+    if (e.key !== 'Control' || (e.type === 'keydown') === ctrlNow) return;
+    ctrlNow = e.type === 'keydown';
+    again();
+  };
   // The release: the last frame, unless something changed since that no event has reported yet
   // (a jump and a release in the same task, the pointer or Control at the release): then the
   // frame for the release point, as the next event would have shown it.
@@ -111,7 +130,20 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   fitLayer();
   vp.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onResize);
-  md.setPicture = (p) => ((pic = p), place());
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKey, true);
+  // The release, for every kind of drag (r4): the settled frame, then the end; null when no page is
+  // under the pointer (the gutter, outside the view or the window), or none of the thing would lie
+  // on that page (a block held by its outline, a few px outside its box, at the page's very
+  // edge): the drop is cancelled, wherever the thing's own page is. Nothing is placed where no
+  // page is.
+  md.release = (x, y, ctrl = false) => {
+    const L = md.settle(x, y, ctrl);
+    md.end();
+    const r = L?.rect, P = L?.page;
+    return P && r.x < P.width && r.x + r.w > 0 && r.y < P.height && r.y + r.h > 0 ? L : null;
+  };
+  md.setPicture = (p) => ((pic = ownPicture(p)), place());
   // the drop point on the last frame's page: the press point carried along with the box
   md.hit = () => {
     const L = md.last;
@@ -125,6 +157,8 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     hide(false);
     vp.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onResize);
+    window.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('keyup', onKey, true);
     if (live === md) live = null;
   };
   md.again = again;

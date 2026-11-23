@@ -463,7 +463,18 @@ own start, fixed lines); any other line (Enter, a re-wrap) the normal leading; t
 keeps its top, as the editor shows it while typing (its baseline moves only when its own line
 box changes: a size or a raised mark in it). Should the session lose track (the editor's markup in a shape it doesn't
 follow), the opened and committed texts are compared by words instead. The side handle's
-re-wrap uses the same `mapLines`.
+re-wrap uses the same `mapLines`. Each marker carries its own line's gap and start (r4), so a
+panel change that rebuilds the line array (alignment, font, size) never refers back to it; an
+indent moves the start of the markers at the indented lines' starts. A change is taken at the
+input itself (`beforeinput`'s target range, or the selection at a paste, cut or drop), never
+at a key press that makes no edit. A
+wrapping paragraph stays one flowing block: its text from a gapped line on sits in a nested
+wrapper (`.ln-tail`), plain inline text, and `showTails` makes a wrapper a block with the gap
+as its margin only while its text starts a visual line at a surviving marker (the break is
+where the text breaks anyway, so nothing re-wraps). The wrappers are inline again for every
+edit (`beforeinput`, the panel's styles), so Backspace, Enter and Undo work on an ordinary
+paragraph; the markup itself is never changed by it. A blank line keeps its own style (its
+`<br>`'s), which `layoutText` counts.
 
 ## Pages
 
@@ -707,6 +718,17 @@ What happens when a second thing comes along (each row has a check in
   transform (rotation, zoom) in one fixed layer over all the pages (`.drag-layer`, the view's
   size). The last frame is what the release lands (`md.last`, `md.hit()`): nothing is worked
   out again then. A Control press replays the drag only after a pointer move of this drag.
+  r4: the release (`md.release`) is the settled frame and the end, null when no page is under
+  the pointer: every kind of drag then cancels, wherever its own page is; each commit path
+  refuses a placement whose box misses its page (`app.js` `assertOnPage`) before anything
+  changes. The drag shows its own copy of the picture (`ownPicture`): a rasterized object's
+  cached canvas stays with its element. Control's state is the drag's own (a pointer event's,
+  or Control pressed or let go), read by every frame, the ones a scroll or zoom runs too. A
+  printed block's paper patch is placed in the page's own fractions, so it follows a zoom;
+  an object's handles redrawn mid-drag stay hidden (`v.dragHidden`). Guide candidates follow
+  the active tool: the Text tools the painted boxes or the read model's blocks, the other
+  tools the PDF's text runs read while the pointer rested (until a line of the page was
+  edited: then the model's blocks), whichever is cached.
 
 ## Main-process modules
 
