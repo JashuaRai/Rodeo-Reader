@@ -73,6 +73,9 @@ async function fetchBytes(pdf) {
   if (b && b.length === f.length && markOf(b) === f.mark) return b;
   throw err || new Error("the file's contents could not be read");
 }
+// The bytes for a caller to give away (a worker): its own, not kept here; null when the source has
+// bytes of its own (those stay where they are: copy them).
+export const takeBytes = (src) => (src.bytes ? Promise.resolve(null) : fetchBytes(src.pdf));
 export async function sourceBytes(src) {
   if (src.bytes) return src.bytes;
   const pdf = src.pdf;
@@ -195,7 +198,7 @@ export async function acquireEdit(page) {
   let e = editDocs.get(pdf);
   if (!e) {
     // (its own fetch of the bytes, handed over; a source with bytes of its own lends them)
-    const open = page.source.bytes ? openPdf(page.source.bytes, { password: pdf._lsPassword }) : fetchBytes(pdf).then((b) => openPdf(b, { password: pdf._lsPassword, give: true }));
+    const open = takeBytes(page.source).then((b) => openPdf(b || page.source.bytes, { password: pdf._lsPassword, give: !!b }));
     open.catch(() => editDocs.get(pdf) === e && editDocs.delete(pdf)); // (tried again next time)
     editDocs.set(pdf, (e = { doc: open, users: 0, drop: false, timer: 0, pages: new Map(), recent: [] }));
   }
@@ -230,10 +233,14 @@ export async function editPage(page) {
 }
 // The copy's pages keep what their renders decoded (a scan page's 33 MB picture) only for the
 // last two pages used (their text boxes, too): reading a page left one behind for every page visited.
-const EDIT_PAGES = 2;
+// Those two let the pictures go as well once the copy has rested.
+const EDIT_PAGES = 2, EDIT_REST = 10000;
 function trimEdit(e, p2) {
   e.recent = [p2, ...e.recent.filter((x) => x !== p2)];
-  for (const old of e.recent.splice(EDIT_PAGES)) serial(async () => { e.pages.get(old) || old.destroyed || (delete old._lsTextOps, old.cleanup()); });
+  const clean = (p, ops) => serial(async () => { e.pages.get(p) || p.destroyed || (ops && delete p._lsTextOps, p.cleanup()); });
+  for (const old of e.recent.splice(EDIT_PAGES)) clean(old, true);
+  clearTimeout(e.rest);
+  e.rest = setTimeout(() => e.recent.forEach((p) => clean(p, false)), EDIT_REST);
 }
 // A copy nobody has used for a while is closed (it is a second parse of the file, its bytes
 // included), unless the app wants it warm (keepEditDocs: the Text tools' own document); whenever
@@ -251,6 +258,7 @@ export function settleEditDocs() {
 }
 function closeEdit(pdf, e) {
   clearTimeout(e.timer);
+  clearTimeout(e.rest);
   if (editDocs.get(pdf) === e) editDocs.delete(pdf);
   e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
 }

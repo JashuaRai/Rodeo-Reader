@@ -275,7 +275,12 @@ class PageView {
     this.dropPristine();
     this.renderedScale = 0;
     this.paintedAt = 0;
-    this.base.width = this.base.height = 1;
+    // (a new canvas: the painted one's drawing context keeps the page's shaped text, ~0.1 MB)
+    if (this.base.width > 1) {
+      const c = el('canvas');
+      c.width = c.height = 1;
+      this.setBase(c);
+    }
     this.overlay.width = this.overlay.height = 1;
   }
   // pristine: the untouched page. With no layers over it that canvas itself is the base shown (one
