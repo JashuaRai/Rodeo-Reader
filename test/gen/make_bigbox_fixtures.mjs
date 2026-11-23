@@ -14,6 +14,7 @@
 //   just     justified paragraphs a blank line apart, with a heading and a short line
 //   quote    ragged paragraphs and one in a narrower column of its own
 //   loose    9 pt text at 12 pt spacing: a blank line is 2.67 em
+//   grid     a flow-sheet grid (gridpath: thin dotted rules in one path; gridfill: column fills, no column rules)
 //   acrobat  a 22-line note in one box, a rule, an item, a right column and a page number apart
 //   faces    bold, italic and a second face at the start, middle and end of groups
 //   mixed    a justified paragraph between two ragged ones
@@ -179,6 +180,31 @@ export async function makeBigBox(path) {
     let y = para('o', P3, 72, 100, 300, { size: 9, pitch: 12 }) + 12;
     for (const s of ['One blank line above', 'and one more above this']) put('o', s, 72, y, { size: 9 }), (y += 24);
     put('two', 'Two blank lines above this one', 72, y + 12, { size: 9 });
+  }
+  for (const [name, o] of [['grid', {}], ['gridpath', { onePath: true, dash: [1, 2], thick: 0.5 }], ['gridfill', { fills: true }]]) {
+    // a flow-sheet grid: heavy column rules, a solid rule under the header row, dashed ones
+    // between the rows, alternate columns grey, short centred items (gridpath: the rules one
+    // thin dotted path; gridfill: no column rules, the fills alone)
+    const { p, rule } = page(name), rec = pages.at(-1), X = 60, W = 27, n = 14, Y = [100, 122, 152, 174, 196, 232];
+    const zd = await d.embedFont(StandardFonts.ZapfDingbats);
+    const cell = (c, r, text, k = 0, of = 1, font = hv, size = 9) => {
+      const w = wid(font, text, size), x = X + c * W + (W - w) / 2, base = (Y[r] + Y[r + 1]) / 2 + 3 + (k - (of - 1) / 2) * 11;
+      p.drawText(text, { x, y: H - base, size, font });
+      rec.lines.push({ box: `${c}.${r}`, text, x, base, size });
+    };
+    for (let c = 0; c < n; c += 2) p.drawRectangle({ x: X + c * W, y: H - Y.at(-1), width: W, height: Y.at(-1) - Y[0], color: rgb(0.9, 0.9, 0.9) });
+    const thick = o.thick || 1.5, dash = o.dash || [6, 4];
+    const all = [];
+    if (!o.fills) for (let c = 0; c <= n; c++) all.push([X + c * W, Y[0], X + c * W, Y.at(-1)]);
+    if (o.onePath) p.pushOperators(pushGraphicsState(), setLineWidth(thick), ...all.flatMap(([x0, y0, x1, y1]) => [moveTo(x0, H - y0), lineTo(x1, H - y1)]), stroke(), popGraphicsState());
+    else for (const l of all) rule(...l, thick);
+    for (const [r, y] of Y.entries()) p.drawLine({ start: { x: X, y: H - y }, end: { x: X + n * W, y: H - y }, thickness: r > 1 && r < 5 ? thick * 0.7 : thick, ...(r > 1 && r < 5 ? { dashArray: dash } : {}) });
+    for (let c = 0; c < n; c++) {
+      cell(c, 0, String(3 + c));
+      if (c >= 10) for (const r of [1, 2, 3]) cell(c, r, 'X', 0, 1, hb, 16);
+      else if (c < 3) cell(c, 1, ['120/', '118/', '131/'][c], 0, 2), cell(c, 1, ['60', '72', '8'][c], 1, 2), cell(c, 2, ['97', '93', '98'][c]), cell(c, 3, ['18', '93', '20'][c]), cell(c, 4, '\u2714', 0, 2, zd), cell(c, 4, ['jab', 'NAMI', 'NAMI'][c], 1, 2);
+      else cell(c, 1, String(60 + 7 * c)), cell(c, 2, String(101 + c)), cell(c, 3, String(88 + c));
+    }
   }
   {
     // the reference: a note Acrobat's edit mode shows as one box (9 pt, line spacing 1.34)
