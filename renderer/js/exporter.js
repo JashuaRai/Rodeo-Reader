@@ -10,7 +10,7 @@ import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, clea
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds } from './render.js';
-import { textWriter, progress as textProgress } from './textpdf.js';
+import { textWriter } from './textpdf.js';
 import { cssFont } from './fonts.js';
 import { loadShared } from './pdfsource.js';
 import { decryptPdf } from './decrypt.js';
@@ -3291,7 +3291,7 @@ export async function exportPdf(doc, opts = {}) {
   // edit copies this export opens (to find the glyphs edits hide) are closed after it
   const had = new Set(doc.sources.filter((s) => s.pdf && hasEditDoc(s.pdf)).map((s) => s.pdf));
   try {
-    return await writePdf(doc, opts);
+    return await writePdfNow(doc, opts);
   } finally {
     shareStreams(false);
     for (const s of doc.sources) {
@@ -3300,31 +3300,23 @@ export async function exportPdf(doc, opts = {}) {
     }
   }
 }
-// The running save's progress callback: every step of it calls it (pdf-lib
-// writing the file's objects too), so a save that stops moving can be told
-// from a slow one (app.js's watchdog). One save runs at a time per window.
-let saveTick = null;
+// Each export's progress callback: every step of it calls it (pdf-lib writing the
+// file's objects too, by the export's own document context; its text writer), so a
+// save that stops moving can be told from a slow one (app.js's watchdog). Exports
+// overlap (Find's in-memory page saves with a Save): each has its own.
+const ticks = new WeakMap(); // pdf-lib context -> its export's onProgress
 for (const W of [PDFWriter, PDFStreamWriter]) {
   const make = W.forContext;
   W.forContext = function (...a) {
-    const w = make.apply(this, a);
+    const w = make.apply(this, a), tick = ticks.get(a[0]);
     const wait = w.shouldWaitForTick;
-    w.shouldWaitForTick = (n) => (saveTick?.(), wait(n));
+    if (tick) w.shouldWaitForTick = (n) => (tick(), wait(n));
     return w;
   };
 }
-async function writePdf(doc, opts) {
-  const tick = opts.onProgress || null;
-  saveTick = textProgress.tick = tick;
-  try {
-    return await writePdfNow(doc, opts);
-  } finally {
-    // (a save given up on by the watchdog may end after the next one began)
-    if (saveTick === tick) saveTick = textProgress.tick = null;
-  }
-}
 async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null, warnings = [] } = {}) {
   const out = await PDFDocument.create();
+  if (onProgress) ticks.set(out.context, onProgress);
   const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
   st.breathe = async () => {
@@ -3425,7 +3417,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     }
     // text on vector content becomes real text (textpdf.js); the rest, and
     // text that can't be, is drawn as pictures
-    st.text ||= textWriter(out);
+    st.text ||= textWriter(out, onProgress);
     const texts = new Map();
     // (anything going wrong there, the shaper not loading included, only
     // makes that object a picture: Save always succeeds)

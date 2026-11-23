@@ -26,15 +26,18 @@ export async function pdfText(page) {
   return textOf(page.pdfPage || (await page.source.pdf.getPage(page.index + 1)));
 }
 // A recognized page's text as a normal Save writes it, read back the way a reopened file
-// is (post/kept-layer): the page alone, its objects left out (Find indexes them as
-// objects), saved in memory, opened with pdf.js, its text content. Tagged with the
-// recognition result and layers it was made for; `saved`: no exact glyph placement.
+// is (post/kept-layer): the page alone with its text objects (typed text reads in the
+// saved file's order, beside the recognized words; other objects carry no text Save
+// writes, and their textSpans are indexed as before), saved in memory, opened with
+// pdf.js, its text content. Tagged with the recognition result, layers and objects it
+// was made for; `saved`: no exact glyph placement (savedPositions places what it can).
 export async function savedText(doc, page) {
-  const R = currentOcr(page), layers = page.layers;
+  const R = currentOcr(page), layers = page.layers, objects = page.objects;
   // (the recognized lines Save writes, worked out first: where their words go, savedPositions)
   await settleFindLines(page).catch(() => {});
   const lines = findLines(page) || [];
-  const view = Object.create(page, { objects: { value: [] }, layers: { value: layers } }); // (layers: an accessor of the page itself)
+  const typed = objects.filter((o) => o.kind === 'text');
+  const view = Object.create(page, { objects: { value: typed }, layers: { value: layers } }); // (layers: an accessor of the page itself)
   const bytes = await exportPdf(Object.create(doc, { pages: { value: [view] } }), { warnings: [] });
   const pdf = await openPdf(bytes);
   try {
@@ -42,7 +45,7 @@ export async function savedText(doc, page) {
     // base viewport, whatever rotation the app added; an image or blank page by its scale)
     const k = page.ptPerUnit || 1;
     const M = page.source.type === 'pdf' ? baseViewport(page.pdfPage).transform : [1 / k, 0, 0, -1 / k, 0, page.height];
-    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, lines });
+    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, typed });
   } finally {
     pdf.loadingTask?.destroy?.();
   }
@@ -51,6 +54,8 @@ export async function savedText(doc, page) {
 async function textOf(pp, M = null) {
   const tc = await pp.getTextContent();
   const vp = M ? { transform: M } : pp.getViewport({ scale: 1 });
+  // (an item's advance is in PDF points: into the same units as its matrix, M's scale)
+  const k = M ? Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])) : 1;
   const items = tc.items.filter((it) => 'str' in it);
   const n = items.length;
   const str = new Array(n), font = new Uint16Array(n), flags = new Uint8Array(n), geo = new Float32Array(n * G);
@@ -63,7 +68,7 @@ async function textOf(pp, M = null) {
     let f = fonts.indexOf(it.fontName);
     if (f < 0) f = fonts.push(it.fontName) - 1;
     font[i] = f;
-    geo.set([m[0], m[1], m[2], m[3], m[4], m[5], st.vertical ? it.height : it.width, st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85, st.descent < 0 && st.descent > -0.6 ? -st.descent : 0.22], i * G);
+    geo.set([m[0], m[1], m[2], m[3], m[4], m[5], (st.vertical ? it.height : it.width) * k, st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85, st.descent < 0 && st.descent > -0.6 ? -st.descent : 0.22], i * G);
   });
   return { str, font, fonts, flags, geo, n };
 }
@@ -452,9 +457,9 @@ export function buildEntry(page, raw) {
     }
     b.bound();
   }
-  // 2. text objects; any object's textSpans
+  // 2. text objects (a saved form has them already, in the saved file's order); any object's textSpans
   for (const o of page.objects) {
-    if (o.kind === 'text') {
+    if (o.kind === 'text' && !raw?.saved) {
       const lay = layoutText(o);
       o.lines.forEach((ln, li) => {
         if (li) b.eol();
@@ -630,7 +635,8 @@ const glyphCache = new WeakMap(); // page -> { raw, promise, value }
 const made = new WeakMap(); // page -> the edit page whose text-op data Find had computed
 // A saved form's characters on the page: each word of an item that is a recognized word
 // Save wrote (the same text, in order along the line where placeWords put it) on that
-// word's own box; the rest unplaced (its whole item). { items: [Int32Array], quads }.
+// word's own box, a typed word (a text object's, where the layout draws it) on its own
+// characters; the rest unplaced (its whole item). { items: [Int32Array], quads }.
 function savedPositions(page, raw) {
   const quads = [], items = new Array(raw.n);
   const placed = [];
@@ -639,6 +645,19 @@ function savedPositions(page, raw) {
       const w = p.w, x = p.px + p.dx * p.by, y = p.py + p.dy * p.by;
       placed.push({ key: w.text.normalize('NFC'), x, y, dx: p.dx, dy: p.dy, L: p.end - p.start, H, q: quads.push([w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h]) - 1 });
     }
+  }
+  for (const o of raw.typed || []) {
+    const lay = layoutText(o);
+    o.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
+      if (!r.text) return;
+      const xs = runOffsets(lay, li, ri, r.text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+      for (const m of r.text.matchAll(/\S+/g)) {
+        const qs = [];
+        for (let c = m.index; c < m.index + m[0].length; c++) qs.push(quads.push(objQuad(o, lay, li, ri, xs[c], xs[c + 1])) - 1);
+        const w = objQuad(o, lay, li, ri, xs[m.index], xs[m.index + m[0].length]);
+        placed.push({ key: m[0].normalize('NFC'), x: w[0] + (w[6] - w[0]) * f, y: w[1] + (w[7] - w[1]) * f, q: quads.push(w) - 1, qs });
+      }
+    }));
   }
   for (let i = 0; i < raw.n; i++) {
     const str = raw.str[i], map = (items[i] = new Int32Array(str.length).fill(-1));
@@ -655,7 +674,9 @@ function savedPositions(page, raw) {
       // (a token that is none of the next two recognized words is the page's own text)
       const j = [k, k + 1].find((j) => j < on.length && on[j].p.key === t);
       if (j == null) continue;
-      map.fill(on[j].p.q, m.index, m.index + m[0].length);
+      const P = on[j].p;
+      if (P.qs?.length === m[0].length) P.qs.forEach((q, c) => (map[m.index + c] = q));
+      else map.fill(P.q, m.index, m.index + m[0].length);
       k = j + 1;
     }
   }

@@ -33,3 +33,32 @@ export const bagDiff = (a, b) => {
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if ((a[k] || 0) !== (b[k] || 0)) out.push(`${k}: find ${a[k] || 0}, file ${b[k] || 0}`);
   return out.join('; ');
 };
+// Each hit of the current query on page i (0-based) against the recognized words that
+// spell it: every quad's centre inside the box of a run of recognized words on one line
+// that reads the query (whole words, case and punctuation aside). Hits no recognized run
+// spells (the page's own printed text) are counted as `unchecked`.
+// { hits, checked, unchecked, bad: [{ hit, c, boxes }] }
+export const hitsOnWords = (t, i, q) => t.eval(([i, q]) => {
+  const n = (w) => w.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const want = q.split(/\s+/).map(n).filter(Boolean);
+  const boxes = [];
+  for (const l of window.__ls.doc.pages[i].ocr?.lines || []) {
+    const ws = l.words || [];
+    for (let a = 0; a + want.length <= ws.length; a++) {
+      if (!want.every((t, k) => n(ws[a + k].text) === t)) continue;
+      const run = ws.slice(a, a + want.length), x0 = Math.min(...run.map((w) => w.x)), y0 = Math.min(...run.map((w) => w.y));
+      boxes.push([x0, y0, Math.max(...run.map((w) => w.x + w.w)), Math.max(...run.map((w) => w.y + w.h))]);
+    }
+  }
+  const out = { hits: 0, checked: 0, unchecked: 0, bad: [] };
+  for (const [h, qs] of window.__ls.search.quads(i).entries()) {
+    out.hits++;
+    if (!boxes.length) { out.unchecked++; continue; }
+    out.checked++;
+    for (const qd of qs) {
+      const cx = (qd[0] + qd[2] + qd[4] + qd[6]) / 4, cy = (qd[1] + qd[3] + qd[5] + qd[7]) / 4;
+      if (!boxes.some((b) => cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], boxes: boxes.map((b) => b.map(Math.round)) });
+    }
+  }
+  return out;
+}, [i, q]);

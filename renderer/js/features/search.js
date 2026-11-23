@@ -45,9 +45,10 @@ class DocIndex {
       if (e && isStale(e, p)) {
         // (a recognized page whose saved form is out of date: read again by build)
         const R = currentOcr(p);
-        if (R ? !(e.raw && e.raw.forR === R && e.raw.forLayers === p.layers) : !!e.raw?.forR) {
+        if (R ? !(e.raw && e.raw.forR === R && e.raw.forLayers === p.layers && (!e.raw.saved || e.raw.forObjects === p.objects)) : !!e.raw?.forR) {
           this.entries.delete(p);
           this.order = null; // (the build's walk has passed this page: it starts again)
+          pageDropped(this, p);
           continue;
         }
         this.entries.set(p, safeEntry(p, e.raw));
@@ -84,19 +85,21 @@ class DocIndex {
       for (let p; !this.dead && (p = next()); ) {
         this.inflight.add(p);
         let raw = null;
+        // (what the page was when the read started: every reply is checked against it)
+        const R = currentOcr(p), layers = p.layers, objects = p.objects;
         try {
           // (a recognized page: its saved form; if that can't be made, the file's text,
           // tagged all the same so the sweep doesn't ask again until the page changes)
-          const R = currentOcr(p), layers = p.layers;
           raw = R ? await savedText(this.doc, p).catch(async (e) => (console.debug('search: saved form not made', e), Object.assign((await pdfText(p)) || {}, { forR: R, forLayers: layers }))) : await pdfText(p);
         } catch {
           raw = null; // a page pdf.js can't read has no PDF text
         }
         this.inflight.delete(p);
         if (this.dead || !this.doc.pages.includes(p)) continue;
-        // (made for a recognition result or layers the page no longer has, an edit while it
-        // was being saved: dropped, and the page read again)
-        if (raw?.forR && (raw.forR !== currentOcr(p) || raw.forLayers !== p.layers)) {
+        // (read for a recognition result or layers the page no longer has: recognition that
+        // finished, or an edit, while it was being read; the file's own text too, read before
+        // the page had a result: dropped, and the page read again)
+        if (R !== currentOcr(p) || (R && (layers !== p.layers || (raw?.saved && objects !== p.objects)))) {
           this.order = null;
           continue;
         }
@@ -182,6 +185,20 @@ function searchPage(idx, p) {
   S.total += (m.length - (had?.length || 0)) / 2;
   S.paths.delete(p);
   return !!(had || m.length);
+}
+
+// a page's entry went stale and is being read again: its hits go from the count, the
+// list and the page now (the selection stays on its page until the page is back)
+function pageDropped(idx, p) {
+  const had = idx.doc === S.doc && S.q && S.res.get(p);
+  if (!had) return;
+  if (S.cur?.page === p && !S.cur.lost) S.cur.had ||= had;
+  S.res.delete(p);
+  S.keys.delete(p);
+  S.paths.delete(p);
+  S.total -= had.length / 2;
+  if (S.open) ctx.redrawOverlays(p);
+  update();
 }
 
 // a page got (re)indexed
@@ -605,7 +622,7 @@ function sweepNow() {
   }
   idx.sweep();
   if (!idx.done) idx.build(idx.anchor);
-  if (S.doc === doc && S.cur && (S.cur.lost || indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0)) {
+  if (S.doc === doc && S.cur && (S.cur.lost || (idx.entries.has(S.cur.page) && indexOfStart(S.res.get(S.cur.page), S.cur.s) < 0))) {
     // the selected hit is gone: the next in document order (else the last before)
     resolveLost();
     if (S.open && S.cur) ctx.redrawOverlays(S.cur.page);
