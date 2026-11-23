@@ -16,7 +16,7 @@ const want = new Set(); // views waiting for their boxes
 let running = false;
 const tries = new WeakMap(); // view -> reads in a row that found the page changed again
 
-const active = () => on && app.tool === 'text' && !!app.doc;
+const active = () => on && !!app.isTextTool?.() && !!app.doc; // (Edit Text and Add Text, w5-i)
 // the pixel edits erasedPart looks at (textmodel.js coreEdited / wordErased): without
 // any, no line can be refused, so the model is read without its ink pass
 const pixelEdited = (page) => page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
@@ -54,9 +54,16 @@ function boxesOf(page, model) {
     if (ed?.page === page && ed.obj?.id === o.id) continue; // (the editor has its own frame)
     // (a turned object: its own turned box, turned about its middle as the object is)
     const turned = o.rot && Math.abs(Math.sin((o.rot * Math.PI) / 90)) > 0.02;
-    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...(o.kind === 'text' && { obj: o.id }), ...(turned && { turn: { x: o.x, y: o.y, w: o.w, h: o.h, deg: o.rot, origin: 'center' } }) });
+    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...(o.kind === 'text' && { obj: o.id }), ...(o.fromBlock && { obj: o.id, block: true }), ...(turned && { turn: { x: o.x, y: o.y, w: o.w, h: o.h, deg: o.rot, origin: 'center' } }) });
   }
   return out;
+}
+
+// The boxes painted on view v now (page units), for the outline hit test and the guides
+// (w5-i); [] while hidden (a drag) or not drawn.
+export function paintedBoxes(v) {
+  const rec = layers.get(v);
+  return rec && rec.el.isConnected ? rec.boxes : [];
 }
 
 function paint(v, model) {

@@ -112,7 +112,7 @@ input, select, textarea { font: inherit; }
 .page .loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #999; font-size: 12px; }
 
 #viewport.tool-lasso .page, #viewport.tool-marquee .page, #viewport.tool-wand .page { cursor: crosshair; }
-#viewport.tool-text .page { cursor: text; }
+#viewport.tool-text .page, #viewport.tool-addtext .page { cursor: text; }
 #viewport.tool-heal .page { cursor: none; }
 #viewport.tool-sign .page { cursor: copy; }
 #viewport.tool-hand .page, #viewport.panning .page { cursor: grab; }

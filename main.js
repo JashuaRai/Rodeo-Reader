@@ -284,6 +284,7 @@ function buildMenu(list = featureMenu) {
         item('Magic Wand', 'W', 'tool:wand'),
         item('Remove Brush', 'B', 'tool:heal'),
         item('Edit Text', 'T', 'tool:text'),
+        item('Add Text', 'Shift+T', 'tool:addtext'),
         item('Signatures…', 'S', 'signature'),
       ],
     },

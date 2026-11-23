@@ -6,7 +6,7 @@ import {
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
-import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, erasedPart, editableRun } from './textmodel.js';
+import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
@@ -16,6 +16,7 @@ import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
+import { startGuides } from './features/guides.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -1762,7 +1763,16 @@ function settlePendingText(doc) {
   return Promise.all(mine.map((r) => r.done));
 }
 app.settlePendingText = settlePendingText;
+// Edit Text: a click that the page's model, already read, says opens nothing does nothing
+// at all (no type-ahead, no request); one whose model is still being read finds out later
+function editOpensNothing(hit, alt) {
+  const { page, u } = hit, m = freshModel(page);
+  if (app.tool !== 'text' || !m || !page._infoDone || textTarget(page, m, u, alt)) return false;
+  // (a scan's click recognizes its line where there is ink: only a page that can't need that)
+  return m.ocrDone || (page.source.type === 'pdf' && !page.images?.length && m.lines.length > 0);
+}
 async function textToolDown(e, hit, opts) {
+  if (editOpensNothing(hit, e.altKey)) return;
   const req = newTextRequest();
   const press = trackPress(e, hit, () => (req.cancelled = true)); // (a cancelled press makes nothing)
   startTypeAhead(req.ops);
@@ -2009,16 +2019,20 @@ const HINTS = {
   marquee: 'Drag a rectangle. Drag inside it to move, onto another page or tab to copy, ⌥ drag to duplicate, ⌫ to erase. ⇧ adds, ⌥ subtracts.',
   wand: 'Click a color to select similar pixels. ⇧ adds, ⌥ subtracts. Then move, copy or erase.',
   heal: 'Paint over anything you want gone. It is replaced with the surrounding background.',
-  text: 'Click any text to retype it in the same font. ⌥ click edits a single line. Click empty space to add text.',
+  text: 'Click text to edit it. Drag a box\u2019s edge to move it. Use Add Text (⇧T) to make a new box. ⌥ click edits a single line.',
+  addtext: 'Click to place a new text box, or drag to draw one. Click a text box you made to edit it. Esc goes back to Edit Text.',
   sign: 'Pick a signature, then click anywhere to stamp it. Keep clicking to stamp more copies.',
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
+// Edit Text (`text`, T) and Add Text (`addtext`, ⇧T): both show the boxes, both open text objects (w5-i)
+const isTextTool = (t = app.tool) => t === 'text' || t === 'addtext';
+app.isTextTool = isTextTool;
 function setTool(t) {
   if (t !== app.tool) newGesture();
-  if (editor.isOpen && t !== 'text') commitText();
+  if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool()))) commitText();
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
-  if (t === 'text' && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
+  if (isTextTool(t) && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
   const was = app.tool;
   app.tool = t;
   if (t !== was) emit('tool', t);
@@ -2039,7 +2053,7 @@ app.setTool = setTool;
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead
-viewport.addEventListener('mousedown', (e) => app.tool === 'text' && !e.target.closest('.text-editor') && e.preventDefault());
+viewport.addEventListener('mousedown', (e) => isTextTool() && !e.target.closest('.text-editor') && e.preventDefault());
 window.addEventListener('pointermove', (e) => onPointerMove(e));
 window.addEventListener('pointerup', guard(onPointerUp));
 viewport.addEventListener('dblclick', guard(onDblClick));
@@ -2101,11 +2115,13 @@ async function onPointerDown(e, live = false) {
   const hit = downHit(e, handle);
   gesturePage = hit?.page || null; // what a pure drag belongs to
   if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
+  // a text block's outline or the selected block's side handle: select or move it (blockmove.js, w5-i)
+  if (isTextTool() && hit && app.blockPress?.(e, hit)) return;
   if (editor.isOpen) {
     commitText();
-    // Text tool: the click is a Text click like any other (other text opens;
-    // on blank paper a box whose keys follow, gone again if none do)
-    if (app.tool === 'text') {
+    // Text tools: the click is a Text click like any other (other text opens; Edit Text
+    // makes nothing elsewhere, Add Text a box whose keys follow, gone again if none do)
+    if (isTextTool()) {
       if (!hit) return;
       app.current = hit.page;
       viewport.focus({ preventScroll: true });
@@ -2136,7 +2152,8 @@ async function onPointerDown(e, live = false) {
     case 'marquee':
     case 'wand': return selectToolDown(e, hit);
     case 'heal': return healDown(e, hit);
-    case 'text': return textToolDown(e, hit);
+    case 'text':
+    case 'addtext': return textToolDown(e, hit);
     case 'sign': return signDown(e, hit);
   }
 }
@@ -2155,11 +2172,11 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (app.tool === 'text' && !app.drag) !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) ? textHover(hit, e.altKey) : textHoverOff(); // (a button down, Space held: a press pans; a Text press may be drawing out a box)
+    if (isTextTool() && !app.drag) !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) && !app.blockHover?.(e, hit) ? textHover(hit, e.altKey) : textHoverOff(); // (over a block's outline: the move cursor, no hover, blockmove.js) // (a button down, Space held: a press pans; a Text press may be drawing out a box)
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
-  } else if (app.tool === 'text') textHoverOff(); // in the gutter: nothing warms, nothing is outlined
+  } else if (isTextTool()) textHoverOff(); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -2293,15 +2310,18 @@ function startObjectDrag(e, hit, o, pushHistory) {
   const u0 = hit.u;
   let moved = false;
   const carry = { tab: activeTab, page, id: o.id, u0 };
+  // alignment guides on its own page (w5-i, guides.js): the move snaps; arrows don't
+  const r0 = objectBounds(o), g = startGuides(page, view(), r0, new Set([o.id])), snapped = (ev, dx, dy) => (g ? g.move(r0, dx, dy, ev, guideBaseline(o)) : { dx, dy });
   const drag = (app.drag = {
     carry,
     move: (ev, h) => {
       if (carry.tab !== activeTab) return;
       const v = view();
       const u = v.toUnits(ev.clientX, ev.clientY);
-      const dx = u.x - u0.x, dy = u.y - u0.y;
+      let dx = u.x - u0.x, dy = u.y - u0.y;
       if (!moved && Math.hypot(dx, dy) * app.zoom < 2) return;
       moved = true;
+      ({ dx, dy } = snapped(ev, dx, dy));
       v.previewTransform(o.id, `translate(${dx * app.zoom}px, ${dy * app.zoom}px)`);
       if (v.selBox) v.selBox.style.translate = `${dx * app.zoom}px ${dy * app.zoom}px`;
     },
@@ -2314,7 +2334,8 @@ function startObjectDrag(e, hit, o, pushHistory) {
       // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
       if (!h && !onScreen(v)) return void cancelDrag(true, drag);
       const u = v.toUnits(ev.clientX, ev.clientY);
-      let dx = u.x - u0.x, dy = u.y - u0.y;
+      let { dx, dy } = snapped(ev, u.x - u0.x, u.y - u0.y);
+      g?.end();
       if (pushHistory) app.history.push();
       // dropped on another page: move it there
       if (h && h.page !== page) {
@@ -2338,6 +2359,8 @@ function startObjectDrag(e, hit, o, pushHistory) {
   });
 }
 const getObjById = (page, id) => page.objects.find((o) => o.id === id);
+// a text object's first baseline (page units) for the guides, else null
+const guideBaseline = (o) => (o.kind === 'text' && !o.rot ? o.y + layoutText(o).baseOff : null);
 function translateObj(o, dx, dy) {
   if (o.kind === 'text') return withBox({ ...o, ax: o.ax + dx, y: o.y + dy });
   return { ...o, x: o.x + dx, y: o.y + dy };
@@ -2354,17 +2377,24 @@ function scaleText(o, k, x, y) {
 }
 
 function startHandleDrag(e, hit, handle) {
-  if ((handle === 'e' || handle === 'w') && getObj()?.kind === 'text') return startWrapDrag(e, hit, handle);
+  if ((handle === 'e' || handle === 'w') && getObj()?.kind === 'text') return startWrapDrag(e, hit, handle, app.selObj);
   const page = app.selObj.page;
   const o = getObj();
   if (!o) return;
   const v = app.views.get(page);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   let result = null;
+  // (guides: the moving corner of an unturned box snaps, w5-i)
+  const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null;
   app.drag = {
     page, // (pins its view, see isPinned)
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
+      if (g) {
+        const s = g.edges([u.x], [u.y], ev);
+        u.x += s.dx;
+        u.y += s.dy;
+      }
       if (handle === 'rot') {
         let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
         if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
@@ -2401,6 +2431,7 @@ function startHandleDrag(e, hit, handle) {
       if (v.selBox) Object.assign(v.selBox.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px', transform: r.rot ? `rotate(${r.rot}deg)` : '' });
     },
     up: () => {
+      g?.end();
       const rec = v.objEls.get(o.id);
       if (rec) {
         rec.el.style.transform = '';
@@ -2717,6 +2748,14 @@ function startSelectionMove(e, hit, copy) {
   let lifting = null;
   let last = null;
   const carry = { tab: activeTab, page, id: null, u0 };
+  // guides (w5-i): the selection's bounds snap; what lies inside them never counts
+  const ws = page.workScale, m = app.sel?.page === page ? app.sel.mask : null;
+  const r0 = m && { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws }, g = r0 && startGuides(page, view(), r0);
+  const snap = (ev, u) => {
+    if (!g) return u;
+    const s = g.move(r0, u.x - u0.x, u.y - u0.y, ev);
+    return { x: u0.x + s.dx, y: u0.y + s.dy };
+  };
   const drag = (app.drag = {
     carry,
     move: (ev) => {
@@ -2725,6 +2764,7 @@ function startSelectionMove(e, hit, copy) {
       const u = v.toUnits(ev.clientX, ev.clientY);
       last = u;
       if (!lifting && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 3) return;
+      last = snap(ev, u);
       if (!lifting) {
         lifting = liftSelection(copy || ev.altKey);
         lifting.then((o) => ((carry.id = o.id), (carry.liftState = liftStates.get(o))), () => {});
@@ -2732,6 +2772,7 @@ function startSelectionMove(e, hit, copy) {
       lifting.then((o) => v.previewTransform(o.id, `translate(${(last.x - u0.x) * app.zoom}px, ${(last.y - u0.y) * app.zoom}px)`));
     },
     up: async (ev, h) => {
+      g?.end();
       if (!lifting) return;
       const o = await lifting;
       const v = view();
@@ -2751,7 +2792,7 @@ function startSelectionMove(e, hit, copy) {
         refresh(page);
         return landPiece(carry, o, h);
       }
-      const u = v.toUnits(ev.clientX, ev.clientY);
+      const u = snap(ev, v.toUnits(ev.clientX, ev.clientY));
       const n = translateObj(o, u.x - u0.x, u.y - u0.y);
       // saved (or being saved) mid-drag: the move gets its own checkpoint so it
       // never counts as part of what was written
@@ -2843,8 +2884,10 @@ function healDown(e, hit) {
 }
 
 // ---------- text ----------
-async function textToolDownNow(e, hit, { existingOnly = false, press = null, req = newTextRequest() } = {}) {
+async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } = {}) {
   const { page, u } = hit;
+  // Add Text makes boxes; Edit Text only opens what is there (w5-i: the user's two buttons)
+  const add = app.tool === 'addtext';
   // (type-ahead is already taking keys: textToolDown starts it before anything waits)
   if (!page._infoDone && !(await analyzedFor(page))) return;
   const owner = here(page); // the tab and page the click was in, whatever happens while it loads
@@ -2873,7 +2916,7 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       // a newer click is waiting (or the Text tool was left): this one has its
       // keys, it commits now and the focus goes back to the latest click's keys
       const latest = [...pendingText].at(-1) === req;
-      if (!latest || app.tool !== 'text' || req.escaped || ctl) {
+      if (!latest || !isTextTool() || req.escaped || ctl) {
         req.madeId = editor.active.obj.id;
         req.madeFresh = editor.active.fresh || !!editor.active.amendFresh;
         lastMadeFresh = req.madeFresh ? req.madeId : null;
@@ -2885,17 +2928,24 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
       return r;
     }
   };
-  // the click's own keys at a point that holds no editable text any more (an
-  // earlier click's edit moved its text away, or the line there is erased):
-  // a new text box there, as on empty paper; keys are never dropped
-  const newBoxHere = async () => {
+  // Add Text: a click makes a box that grows as you type; a drag, a box of that width
+  // that wraps (decided once the button is up)
+  const newBoxAt = async () => {
+    const box = press ? await press.box() : null;
     const base = app.lastTextStyle || defaultTextStyle(page);
-    const { obj } = await newTextLike(page, u.x, u.y, base);
-    app.history.push();
-    page.objects = [...page.objects, obj];
-    refresh(page);
-    editor.open(page, editView(page), obj, { fresh: true });
-    flushTypeAhead(req.ops);
+    const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
+    if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
+    await openNow(() => {
+      if (!app.views.get(page)) return;
+      // its turn: an earlier click may have made a text box here meanwhile:
+      // open that one, the caret at this click's point (its keys go there)
+      if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
+      app.history.push();
+      page.objects = [...page.objects, obj];
+      refresh(page);
+      editor.open(page, editView(page), obj, { fresh: true });
+      flushTypeAhead(req.ops);
+    });
   };
   // (a click on a text object that was there already: as always, the caret at
   // its end; gone by its turn (an earlier click deleted it), a click on
@@ -2903,15 +2953,16 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
   // (an object right under the point, no margin: opened before anything is read; one
   // whose margin only covers the point waits for the page's boxes, textTarget)
   const openObject = async (o0) => openNow(() => { const o = page.objects.find((x) => x.id === o0.id); return o ? openTextObject(page, o, req.ops, u, burst(o)) : 'gone'; });
-  const onObject = hitObject(page, u, (x) => x.kind === 'text', 0);
+  const onObject = hitObject(page, u, (x) => x.kind === 'text', add ? undefined : 0);
   if (onObject) {
     const r = await openObject(onObject);
     if (r !== 'gone') return r;
   }
+  if (add) return newBoxAt();
   if (app.textDelay) await busy('Reading text…', () => new Promise((r) => setTimeout(r, app.textDelay))); // tests: a slow load
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  if (live() && !tgt && !model.ocrDone && ((!existingOnly && !model.lines.length) || (await inkNear(page, u)))) {
+  if (live() && !tgt && !model.ocrDone && (await inkNear(page, u))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -2929,16 +2980,14 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
     // made it an object), and the untouched lines around it: a line taken by
     // an earlier edit, erased or covered is a boundary (none of its words come
     // back, and the paragraph never reaches past it)
-    let refused = false;
     await openNow(async () => {
       // (an earlier click made it an object while this one waited: the caret at this click's point)
       const now = textTarget(page, model, u, e.altKey);
       if (now?.obj) return openTextObject(page, now.obj, req.ops, u, burst(now.obj));
       const at = now?.line, lines = at && editableRun(page, at, e.altKey);
-      // (no editable text here: a box at the point, keys or not, so typing
-      // after the click is never lost; left empty, it goes again unrecorded)
-      // (the message only for erased or covered text: a line an earlier edit took is no news)
-      if (!lines) return (refused = !isConsumed(page, at || ln) && erasedPart(page, at || ln)), newBoxHere();
+      // (no editable text here any more: Edit Text makes nothing, w5-i; what was typed for
+      // this click is dropped)
+      if (!lines) return req.ops.splice(0), 'none';
       if (!holds(lines)) return 'none';
       app.history.push();
       try {
@@ -2957,29 +3006,11 @@ async function textToolDownNow(e, hit, { existingOnly = false, press = null, req
         throw err;
       }
     });
-    if (refused) toast('Part of this line was erased or covered, so it can\u2019t be retyped without bringing that back.', 4200);
     return;
   }
-  if (existingOnly) return;
-  // on empty paper a click makes a box that grows as you type; a drag, a box
-  // of that width that wraps (decided once the button is up)
-  const box = press ? await press.box() : null;
-  const base = app.lastTextStyle || defaultTextStyle(page);
-  const { obj } = await newTextLike(page, box ? box.x : u.x, box ? box.y + base.size * 0.9 : u.y, base);
-  if (box) Object.assign(obj, withBox({ ...obj, wrap: Math.max(box.w, 2 * base.size) }));
-  await openNow(() => {
-    if (!app.views.get(page)) return;
-    // its turn: an earlier click may have made a text box here meanwhile:
-    // open that one, the caret at this click's point (its keys go there)
-    if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-    app.history.push();
-    page.objects = [...page.objects, obj];
-    refresh(page);
-    editor.open(page, editView(page), obj, { fresh: true });
-    flushTypeAhead(req.ops);
-  });
+  // (Edit Text, nothing under the click: nothing is made, w5-i; keys typed while it was read go)
+  req.ops.splice(0);
 }
-
 // A Text tool press: follows its pointer until it comes up, showing the box
 // being dragged out. box() resolves when the button is up: null for a click,
 // else the dragged rectangle (page units, at least 6 CSS px wide).
@@ -3064,14 +3095,14 @@ function textHover(hit, alt = hoverAlt) {
   hoverAlt = alt;
   showTextHover(hit);
   textHoverTimer = setTimeout(() => {
-    if (lastHover !== hit || app.tool !== 'text' || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
+    if (lastHover !== hit || !isTextTool() || app.drag || !app.doc?.pages.includes(page) || !hit.v.inner.isConnected) return;
     warmText(app, page)?.then(() => lastHover === hit && showTextHover(hit));
   }, 120);
 }
 function showTextHover(hit) {
   const { page, u, v } = hit;
   let r = null;
-  if (app.tool === 'text' && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
+  if (isTextTool() && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
     // exactly what a click here would open (nothing, if it would open nothing)
     const ed = editor.active, t = textTarget(page, freshModel(page), u, hoverAlt);
     if (t?.obj) r = ed?.obj.id === t.obj.id ? null : objectBounds(t.obj);
@@ -3105,7 +3136,7 @@ for (const type of ['keydown', 'keyup', 'paste']) window.addEventListener(type, 
 // ⌥ changes what a click opens (one line): the outline follows the key (as released: the
 // hover the pointer made, at the same point; a scroll or any change has cleared it already)
 for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
-  if (e.key !== 'Alt' || !lastHover || app.tool !== 'text') return;
+  if (e.key !== 'Alt' || !lastHover || !isTextTool()) return;
   hoverAlt = type === 'keydown';
   showTextHover(lastHover);
 }, true);
@@ -3178,19 +3209,19 @@ app.textOffPage = textOffPage;
 // with another tool doesn't get one until the Text tool is chosen; a-perf's
 // memory budget, p111.)
 function warmEditCopy(doc) {
-  if (app.tool !== 'text') return;
+  if (!isTextTool()) return;
   const page = doc?.pages.find((p) => p.source.type === 'pdf');
   if (page) requestIdleCallback(() => app.doc === doc && editPage(page).catch(() => {}), { timeout: 3000 });
 }
 function textToolChosen(t) {
   if (t === app.tool) return;
-  if (t !== 'text') {
+  if (!isTextTool(t)) {
     for (const r of pendingText) if (!r.ops.length) r.cancelled = true; // ones with keys still open
     clearTimeout(textHoverTimer);
     return hideTextHover();
   }
   const page = app.current;
-  if (page) requestIdleCallback(() => app.tool === 'text' && app.doc?.pages.includes(page) && warmText(app, page), { timeout: 1000 });
+  if (page) requestIdleCallback(() => isTextTool() && app.doc?.pages.includes(page) && warmText(app, page), { timeout: 1000 });
 }
 
 // Move tool: a text object's side handles set its wrap width. A paragraph
@@ -3198,9 +3229,12 @@ function textToolChosen(t) {
 // line's first word now fits. A provisional drag: the new layout is shown
 // over the page while the button is down (the document is unchanged) and
 // committed on release, one undo step; a cancel just drops the preview.
-function startWrapDrag(e, hit, side) {
-  const page = app.selObj.page, o = getObj(), v = app.views.get(page);
+// (target { page, id }: the Move tool's selected object, or a block the Text tools selected,
+// whose `done(page, result)` follows the commit instead of the Move tool's selection, w5-i)
+function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(page, r)) {
+  const page = target.page, o = getObj(target), v = app.views.get(page);
   if (!o || !v) return;
+  const g = !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null; // (guides: the moving side snaps)
   const W0 = o.wrap || layoutText(o).w;
   const L0 = o.align === 'right' ? o.ax - W0 : o.align === 'center' ? o.ax - W0 / 2 : o.ax, R0 = L0 + W0;
   const minW = 2 * (primaryStyle(o).size || 10);
@@ -3209,7 +3243,8 @@ function startWrapDrag(e, hit, side) {
   let result = null, frame = 0, last = null, preview = null;
   const show = () => {
     frame = 0;
-    const x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
+    let x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
+    if (g) x += g.edges([x], [], last).dx;
     const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
     result = rewrapped(o, L, R, at0);
     if (rec) rec.el.style.visibility = 'hidden';
@@ -3228,19 +3263,20 @@ function startWrapDrag(e, hit, side) {
   };
   app.drag = {
     move: (ev) => {
-      last = { clientX: ev.clientX, clientY: ev.clientY };
+      last = { clientX: ev.clientX, clientY: ev.clientY, ctrlKey: ev.ctrlKey };
       frame ||= requestAnimationFrame(show);
     },
     up: () => {
       if (frame) show(); // the last move, not yet shown
       clear();
+      g?.end();
       if (!result || !page.objects.some((x) => x.id === o.id)) return;
       app.history.push();
       replaceObj(page, result);
       refresh(page);
-      selectObject(page, result);
+      done(page, result);
     },
-    cancel: clear,
+    cancel: () => (clear(), g?.end()),
   };
 }
 // `o` re-wrapped between L and R (its own frame); its first baseline only
@@ -4795,13 +4831,14 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (TOOL_KEYS[k] && !e.altKey) {
-    setTool(TOOL_KEYS[k]);
+    setTool(k === 't' && e.shiftKey ? 'addtext' : TOOL_KEYS[k]); // (⇧T: Add Text)
     e.preventDefault();
     return;
   }
   if (e.key === 'Escape') {
     if (uiOf(app.doc).sel.size) setPageSel([], null);
     if (app.tool === 'sign') setTool('move');
+    if (app.tool === 'addtext') setTool('text'); // (Add Text: Escape with nothing open goes back to Edit Text)
     clearSelection();
     selectObject(null);
     return;
@@ -4891,10 +4928,11 @@ function renderPanel() {
     case 'wand': return selectionPanel();
     case 'heal': return healPanel();
     case 'sign': return signPanel();
-    case 'text': return (panel.innerHTML = `<h3>Edit text</h3><p>${HINTS.text}</p><div class="note">Works on real PDF text and on scans or photos (OCR). The font, size, color, spacing and alignment are matched automatically, and you can change them while editing.</div>`);
+    case 'text': return (panel.innerHTML = `<h3>Edit text</h3><p>${HINTS.text}</p><div class="note">Works on real PDF text and on scans or photos (OCR). The font, size, color, spacing and alignment are matched automatically, and you can change them while editing. Drag a box\u2019s edge to move the block with its words; click the edge to select it (arrows nudge, ⌫ removes).</div>`);
+    case 'addtext': return (panel.innerHTML = `<h3>Add text</h3><p>${HINTS.addtext}</p><div class="note">The font and size follow the text you typed last. After a box is done the tool stays Add Text; press Esc or T for Edit Text.</div>`);
     default:
       panel.innerHTML = `<h3>${escapeHtml(app.doc.name)}</h3><p>${app.doc.pages.length} page${app.doc.pages.length > 1 ? 's' : ''}</p><h3>Quick start</h3>
-        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph (boxes show what opens)<br><kbd>⌥⌘G</kbd> Type a page number in the bar at the top<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
+        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph (boxes show what opens; drag a box\u2019s edge to move it)<br><kbd>⇧T</kbd> Add a new text box<br><kbd>⌥⌘G</kbd> Type a page number in the bar at the top<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
         <button class="btn" data-pcmd="tutorial">Open tutorial</button>`;
   }
   bindPanel();
@@ -5201,6 +5239,8 @@ const afterCancel = (fn) => {
 };
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
+// what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)

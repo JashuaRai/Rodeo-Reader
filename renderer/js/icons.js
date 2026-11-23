@@ -8,6 +8,7 @@ export const ICONS = {
   wand: svg('<path d="M4 20l11-11"/><path d="M13.5 7.5l3 3"/><path d="M18 3v3M16.5 4.5h3M20 9v2M19 10h2M10 3v2M9 4h2"/>'),
   heal: svg('<path d="M15.5 4.5l4 4-9.5 9.5H6l-2.5-2.5z"/><path d="M12 8l4 4"/><path d="M10 18h10"/>'),
   text: svg('<path d="M5 6V4.5h14V6"/><path d="M12 4.5v15"/><path d="M9 19.5h6"/>'),
+  addtext: svg('<path d="M3.5 6V4.5h11V6"/><path d="M9 4.5v15"/><path d="M6.5 19.5h5"/><path d="M18 11v8M14 15h8"/>'),
   sign: svg('<path d="M3 16c1.6-4 3.4-4.4 4.2-1.6.8 2.8 2.2 2.8 3.6-.2 1-2.2 2.2-2 2.6.2.3 1.6 1.4 1.8 2.6.6"/><path d="M3 20h18"/><path d="M17 3.5l3 3-5 5h-3v-3z"/>'),
   image: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.6"/><path d="M4 17l5-5 4 4 2.5-2.5L20 18"/>'),
   hand: svg('<path d="M8 12V6.5a1.5 1.5 0 013 0V11"/><path d="M11 10.5V5a1.5 1.5 0 013 0v5.5"/><path d="M14 10.5V6.5a1.5 1.5 0 013 0V14c0 3.6-2.6 6.5-6 6.5-2.2 0-3.6-1-4.8-2.6L4 14.3a1.4 1.4 0 012.1-1.8L8 14"/>'),

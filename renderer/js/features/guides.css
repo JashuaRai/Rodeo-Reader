@@ -1,0 +1,4 @@
+/* alignment guides (guides.js): 1 screen px, green, across the page, only during a drag */
+.guides-layer { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.guides-layer > .guide-v { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: #12b24b; }
+.guides-layer > .guide-h { position: absolute; left: 0; right: 0; height: 1px; margin-top: -0.5px; background: #12b24b; }

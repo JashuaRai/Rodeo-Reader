@@ -79,7 +79,7 @@
 
 <h2 id="text">4. Edit any text in its original font</h2>
 <ol>
-  <li>Press <kbd>T</kbd>. Every paragraph and text box a click can open gets a thin outline (hold <kbd>⌥</kbd> to see single lines), and resting the pointer over one outlines it more strongly. Clicking anywhere inside an outline opens that block with the caret where you clicked; a line with part of it erased gets no outline (clicking it starts a new text box). To take a whole block out, click into it, press <kbd>⌘A</kbd>, then <kbd>Delete</kbd> and <kbd>Esc</kbd>. Placed images and signatures get a lighter outline; move them with <kbd>V</kbd>. View ▸ Show Editable Boxes turns the outlines off.</li>
+  <li>Press <kbd>T</kbd>. Every paragraph and text box a click can open gets a thin outline (hold <kbd>⌥</kbd> to see single lines), and resting the pointer over one outlines it more strongly. Clicking anywhere inside an outline opens that block with the caret where you clicked; a line with part of it erased gets no outline. A click anywhere that is not inside an outline makes nothing; to make a new text box use <b>Add Text</b> (<kbd>⇧T</kbd>, the T with a plus under the Text button). To move a block with its words, drag its outline's edge (the pointer turns into a move cursor); while you drag, thin green guide lines show where its edges line up with other blocks, and it snaps to them (hold <kbd>⌃</kbd> to place it freely; View ▸ Snap to Guides turns snapping off). Click the edge instead to select the block: the arrow keys nudge it (<kbd>⇧</kbd> for 10 points), <kbd>Delete</kbd> removes it, <kbd>Esc</kbd> or a click elsewhere deselects it. Placed images and signatures get a lighter outline; move them with <kbd>V</kbd>. View ▸ Show Editable Boxes turns the outlines off.</li>
   <li>Click any text. The whole paragraph opens as one box at its own width, with the same font, size, color, letter and word spacing, line spacing, alignment and indents. <kbd>⌥</kbd>-click edits just that one line.</li>
   <li>Type. Lines re-wrap inside the paragraph's width as in a word processor, and a paragraph that grows runs on downwards. Lists, addresses and other separate lines stay separate. Press <kbd>Esc</kbd> or click outside to finish.</li>
 </ol>
@@ -94,11 +94,11 @@
 <ul>
   <li><b>Fonts change automatically.</b> A character the matched font doesn't have comes from the closest installed font of the same weight and slant, on screen and in the saved file. Moving the caret into a bold or differently sized word types in that style.</li>
   <li><b>Format bar.</b> Font, size, bold, italic, underline, color, alignment (including justified), line spacing and indent, in the right panel while the caret is in text. <kbd>⌘B</kbd> <kbd>⌘I</kbd> <kbd>⌘U</kbd>, <kbd>⇧⌘&gt;</kbd> / <kbd>⇧⌘&lt;</kbd> for size, <kbd>⌘A</kbd> selects the paragraph.</li>
-  <li><b>Wider or narrower.</b> With the Move tool, drag a text box's side handle: the text re-wraps to the new width. On empty paper, drag out a box with the Text tool to get a fixed-width box that wraps.</li>
+  <li><b>Wider or narrower.</b> With the Move tool, drag a text box's side handle: the text re-wraps to the new width. With Add Text, drag out a box to get a fixed-width box that wraps.</li>
   <li><b>Spelling.</b> Red underlines while you edit, with suggestions on right-click. <b>Edit → Check Spelling While Typing</b> turns them off.</li>
   <li><b>Numbers stay aligned.</b> Right-aligned amounts like invoice totals keep their right edge, and justified paragraphs keep their width.</li>
   <li><b>Styling.</b> Select part of the text to make just that part bold, italic, a different size or color, or another font. With nothing selected, changes apply to the whole box.</li>
-  <li><b>New text.</b> Click on empty space to add new text. It reuses your last style.</li>
+  <li><b>New text.</b> Choose Add Text (<kbd>⇧T</kbd>) and click where the text goes, or drag to draw a box of that width. It reuses your last style. The tool stays Add Text for the next box; <kbd>Esc</kbd> goes back to Edit Text.</li>
   <li><b>Re-editing.</b> Click edited text again, or double-click it with the Move tool, to keep editing.</li>
   <li><b>Undo.</b> If you open text and change nothing, the page is left exactly as it was. <kbd>Cancel</kbd> undoes the whole edit.</li>
 </ul>
@@ -164,7 +164,8 @@
   <tr><td><kbd>V</kbd></td><td>Move / select objects</td></tr>
   <tr><td><kbd>L</kbd> <kbd>M</kbd> <kbd>W</kbd></td><td>Lasso, rectangle select, magic wand</td></tr>
   <tr><td><kbd>B</kbd></td><td>Remove brush</td></tr>
-  <tr><td><kbd>T</kbd></td><td>Edit text (<kbd>⌥</kbd>-click for one line)</td></tr>
+  <tr><td><kbd>T</kbd></td><td>Edit text (<kbd>⌥</kbd>-click for one line; drag a box's edge to move it)</td></tr>
+  <tr><td><kbd>⇧T</kbd></td><td>Add text (click or drag for a new box)</td></tr>
   <tr><td><kbd>⌘F</kbd> <kbd>⌘G</kbd> <kbd>⇧⌘G</kbd></td><td>Find, next match, previous match</td></tr>
   <tr><td><kbd>⌥⌘R</kbd></td><td>Recognize text</td></tr>
   <tr><td><kbd>⌥⌘G</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Go to page, first page, last page</td></tr>
