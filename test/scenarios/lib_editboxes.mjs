@@ -151,6 +151,8 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
         const rr = h.getBoundingClientRect(), p = v.toUnits(rr.left, rr.top), q = v.toUnits(rr.right, rr.bottom), pad = 2 / z;
         hov = { x: Math.min(p.x, q.x) + pad, y: Math.min(p.y, q.y) + pad, w: Math.abs(q.x - p.x) - 2 * pad, h: Math.abs(q.y - p.y) - 2 * pad };
       }
+      // (on a box's edge, where a press grabs it: no hover of what a click opens, p319)
+      if (window.__lsBlocks.grabAt(i, x, y)) continue;
       const want = window.__lsEditBoxes.clickBox(i, x, y);
       out.n++;
       if (!want && painted(x, y) && out.fresh.length < 5) out.fresh.push({ x, y });
@@ -182,8 +184,8 @@ export async function hoverEqualsClick(t, i, what, { step = 9, clicks = 6 } = {}
 }
 
 // Just inside every upright box's painted border (0.5 px in, along all four sides), at each
-// zoom, a click opens a block (the click's own hit test, app.textHitAt); at the largest
-// zoom, a few of those points are clicked for real.
+// zoom, the click's own hit test (app.textHitAt) finds a block; at the largest zoom, a few of
+// those points are clicked for real: each is on a glyph and opens, or grabs a box (p319).
 export async function ringAtZooms(t, i, what, zooms = [0.5, 1, 3]) {
   for (const zz of zooms) {
     await t.eval((zz) => window.__ls.setZoom(zz), zz);
@@ -204,7 +206,8 @@ export async function ringAtZooms(t, i, what, zooms = [0.5, 1, 3]) {
     assert(!r.miss.length, `${what} at ${zz * 100}%: just inside a painted border, nothing opens at ${JSON.stringify(r.miss)}`);
     if (zz === Math.max(...zooms)) for (const [x, y] of r.sample) {
       const o = await clickOpens(t, i, x, y);
-      assert(o.kind === 'run' || o.kind === 'object', `${what} at ${zz * 100}%: a real click just inside the border at ${x},${y} opened ${JSON.stringify(o)}`);
+      const g = o.kind === 'none' && (await t.eval(([i, x, y]) => window.__lsBlocks.grabAt(i, x, y), [i, x, y]));
+      assert(o.kind === 'run' || o.kind === 'object' || g, `${what} at ${zz * 100}%: a real click just inside the border at ${x},${y} opened ${JSON.stringify(o)}`);
     }
   }
   await t.eval(() => window.__ls.setZoom(1));

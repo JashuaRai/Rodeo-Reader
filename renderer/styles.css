@@ -157,6 +157,8 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 /* (the element is what a press hits; the white square and its ring are drawn on it) */
 .sel-box .h { position: absolute; width: 10px; height: 10px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: 0 0 0 1px var(--paper), 0 0 0 2.5px var(--ink), 0 1px 3px 2px var(--ink-band); pointer-events: auto; }
 .sel-box .h:hover { background: var(--ink); box-shadow: 0 0 0 1px var(--ink), 0 0 0 2.5px var(--ink); }
+/* (a press within 14 px squares gets the handle) */
+.sel-box .h::before { content: ''; position: absolute; inset: -3px; }
 .sel-box .h.nw { left: -6px; top: -6px; cursor: nwse-resize; }
 .sel-box .h.ne { right: -6px; top: -6px; cursor: nesw-resize; }
 .sel-box .h.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
@@ -180,6 +182,10 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .sel-box .h.e, .sel-box .h.w { top: 50%; height: clamp(8px, calc(100% - 4px), 18px); transform: translateY(-50%); border-radius: var(--s2); cursor: ew-resize; }
 .sel-box .h.e { right: -6px; }
 .sel-box .h.w { left: -6px; }
+.sel-box.small .h.nw, .sel-box.small .h.ne { top: -17px; }
+.sel-box.small .h.sw, .sel-box.small .h.se { bottom: -17px; }
+.sel-box.small .h.nw, .sel-box.small .h.sw, .sel-box.small .h.w { left: -17px; }
+.sel-box.small .h.ne, .sel-box.small .h.se, .sel-box.small .h.e { right: -17px; }
 /* Text tool: what a click will open */
 .text-hover { position: absolute; outline: 1.5px solid var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 4; }
 /* a text box being dragged out with the Text tool */

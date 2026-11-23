@@ -17,6 +17,7 @@ async function grid(t, i, what, { boxed = true, nx = 7, ny = 9 } = {}) {
     const x = (W * (gx + 0.5)) / nx, y = (H * (gy + 0.5)) / ny;
     const before = await state(t, i);
     const box = boxed ? await t.eval(([i, x, y]) => window.__lsEditBoxes.clickBox(i, x, y), [i, x, y]) : null;
+    const grab = await t.eval(([i, x, y]) => window.__lsBlocks.grabAt(i, x, y), [i, x, y]);
     await t.click(i, x, y);
     const r = await t.eval(() => ({ open: !!window.__ls.editor.active, ta: !!document.querySelector('.type-ahead'), tool: window.__ls.tool }));
     assert(r.tool === 'text', `${what} ${x | 0},${y | 0}: the tool stays Edit Text`);
@@ -27,7 +28,9 @@ async function grid(t, i, what, { boxed = true, nx = 7, ny = 9 } = {}) {
     } else {
       nothing++;
       assert(!r.ta, `${what} ${x | 0},${y | 0}: a type-ahead field was left`);
-      if (boxed) assert(!box, `${what} ${x | 0},${y | 0}: a box is here but nothing opened`);
+      // (on a box's edge a press grabs it: the click selects the block, p319)
+      if (boxed) assert(!box || grab, `${what} ${x | 0},${y | 0}: a box is here but nothing opened`);
+      if (grab) await t.key('Escape');
     }
     const after = await state(t, i);
     assert(after.objs === before.objs && after.layers === before.layers, `${what} ${x | 0},${y | 0}: the page changed: ${JSON.stringify([before, after])}`);

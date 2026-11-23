@@ -776,10 +776,16 @@ What happens when a second thing comes along (each row has a check in
 
 ## Text blocks and alignment guides (W5-I)
 
-- `features/blockmove.js`: in the Text tools a press on a block's outline (outside its box
-  as Show Editable Boxes paints it, at most 5 CSS px beyond, where the caret test takes
-  nothing) moves the block (a pure drag; one queued edit at release) or, as a plain click,
-  selects it. The selection is the feature's own state, never `app.selObj`; its keys
+- Grabbing (`dragmove.js` `GRAB`, `boxDist`; screen px at any zoom): a selected object or a pixel
+  selection moves from anywhere in its box and 8 px around it, before anything else there (the
+  wand's: its own pixels only); a press that doesn't travel 4 px does what a click there does
+  anyway. Handles come first, 14 px squares (`.sel-box.small`: a box too small to hold them has
+  them outside it). `provisionalKind` follows the same rule as the press.
+- `features/blockmove.js`: in the Text tools a press near a block's outline (up to 8 px outside it
+  as Show Editable Boxes paints it and 4 px inside, never on a glyph box, the nearest edge of
+  several; not deep inside another box unless the block lies in it) or anywhere inside the selected
+  block (a press there that doesn't travel is a Text click) moves the block (a pure drag; one
+  queued edit at release) or, as a plain click on the edge, selects it. The selection is the feature's own state, never `app.selObj`; its keys
   (arrows, ⇧arrows, Delete, Backspace, Escape) act only while `#viewport` has the focus and
   no dialog, drag or editor is open, and any other press, focus leaving the page area, a tool
   change, a tab switch, `pages-changed`, `history`, `page-edited` of its page or another drag
