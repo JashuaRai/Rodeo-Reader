@@ -1951,6 +1951,19 @@ export async function buildTextEdit(page, lines) {
   };
   // (a justified paragraph's wrapped lines stretched as the editor will show them)
   obj = rejustify(paragraphize(obj));
+  // every line at its own baseline: where the source's leading is uneven (16, 20, 16 pt), a
+  // line gets the difference as its own extra space above it (w5-i r1)
+  if (obj.lines.length === outLines.length) {
+    const L0 = layoutText(obj).lines;
+    let shift = 0;
+    obj.lines = obj.lines.map((ln, i) => {
+      if (!i) return ln;
+      const gap = baselines[i] - baselines[0] - (L0[i].baseline - L0[0].baseline) - shift;
+      if (Math.abs(gap) < 0.01) return ln;
+      shift += gap;
+      return { ...ln, gap };
+    });
+  }
   const lay = layoutText(obj);
   obj.y = baselines[0] - lay.baseOff;
   // laid out in the text's frame: turn it back and pin its anchor in place

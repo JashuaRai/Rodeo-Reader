@@ -119,7 +119,8 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
     }
     return out;
   };
-  const snapFeatures = (fx, fy, ev) => {
+  // (draw: false, the caller constrains the result first, then shows what it meets, r1)
+  const snapFeatures = (fx, fy, ev, draw = true) => {
     const t0 = performance.now();
     if (!on || ev?.ctrlKey) {
       paint([], []);
@@ -127,7 +128,7 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
     }
     const tol = SNAP_PX / app.zoom;
     const dx = axis(cand.xs, fx, tol), dy = axis(cand.ys, fy, tol);
-    paint(meets(cand.xs, fx.map((x) => x + dx)), meets(cand.ys, fy.map((y) => y + dy)));
+    if (draw) paint(meets(cand.xs, fx.map((x) => x + dx)), meets(cand.ys, fy.map((y) => y + dy)));
     const ms = performance.now() - t0;
     stats.moves++;
     stats.total += ms;
@@ -144,7 +145,12 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
       const s = snapFeatures([x, x + r.w / 2, x + r.w], fy, ev);
       return { dx: dx + s.dx, dy: dy + s.dy };
     },
-    edges: (fx, fy, ev) => snapFeatures(fx, fy, ev),
+    edges: (fx, fy, ev, draw = true) => snapFeatures(fx, fy, ev, draw),
+    // the lines for the features as they finally are (nothing with Control or the setting off)
+    show(fx, fy, ev) {
+      if (!on || ev?.ctrlKey) return paint([], []);
+      paint(meets(cand.xs, fx), meets(cand.ys, fy));
+    },
     // the lines off until the next move (Control pressed)
     hide() {
       shown = '';
@@ -163,7 +169,7 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
 // Pages hovered with the Move, Lasso, Marquee or Wand tool get their text read while the
 // pointer rests (the Text tool's own warm-up), so their blocks are candidates by the time a
 // drag starts; nothing is read during a drag.
-let restTimer = 0;
+let restTimer = 0, lastPtr = null;
 function hoverWarm(e) {
   clearTimeout(restTimer);
   if (!on || e.buttons || app.drag || !app.doc || !['move', 'lasso', 'marquee', 'wand'].includes(app.tool)) return;
@@ -197,7 +203,13 @@ registerFeature({
     c.on('drag', (d) => !d && (live?.end(), clearAll()));
     window.addEventListener('pointermove', hoverWarm, { passive: true });
     // ⌃ pressed or let go mid-drag: the guides follow at once (the snap at the next move)
-    window.addEventListener('keydown', (e) => e.key === 'Control' && live?.hide(), true);
+    // Control pressed or let go mid-drag: the drag is run again at the pointer's last place with
+    // the key's new state, so what shows is what a release then applies (r1)
+    window.addEventListener('pointermove', (e) => (lastPtr = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, pointerId: e.pointerId, buttons: e.buttons }), { capture: true, passive: true });
+    for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
+      if (e.key !== 'Control' || !live || !app.drag?.move || !lastPtr || lastPtr.pointerId !== app.drag.pointerId) return;
+      app.drag.move({ ...lastPtr, ctrlKey: type === 'keydown', type: 'pointermove' }, null);
+    }, true);
     window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     window.__lsGuides = {
       on: () => on,

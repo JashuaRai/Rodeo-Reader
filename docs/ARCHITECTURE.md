@@ -419,7 +419,9 @@ real-text writer (`textpdf.js`) shapes with HarfBuzz's `kern`, `liga`, `clig`,
 `dlig`, `hlig` and `calt` off. Letter spacing goes after every character, word
 spacing on spaces; a soft-wrapped line's last run ends with its break space;
 a raised or lowered run carries `style.rise` (drawn and saved at
-`baseline - rise`).
+`baseline - rise`). A line may carry `gap`: extra space above it (units), so a block taken
+from the page keeps each line's own baseline where the source's leading is uneven; layout,
+the editor (a block's `margin-top`, `data-gap`), scaling and Save all follow it (W5-I r1).
 
 ## Pages
 
@@ -626,13 +628,28 @@ What happens when a second thing comes along (each row has a check in
   commit) and `app.blockHover(e, hit)` (onPointerMove, the move cursor instead of the hover);
   the internals it uses are `app.blockOps`. Taking the page's own lines uses `buildTextEdit`
   (what opening them for editing does) and keeps its patches and text object; a recognized
-  scan block is lifted as a marquee would lift its rectangle.
+  scan block is lifted as a marquee would lift its rectangle, taking the page's own picture
+  only (`liftSelectionNow(sel, copy, { objects: false })`: placed objects stay as they are).
+  The selection lasts only while it is visibly selected (part of its outline in the viewport,
+  the page area at that point); a scroll, zoom or resize that takes it out of view, or any
+  command (`runCommand` calls `app.blockClear`), clears it. Arrows move it in screen
+  directions, 1 pt (⇧ 10 pt) in the page's own units. Escape in Add Text with a block
+  selected clears the selection; the next Escape goes back to Edit Text.
+- With a text tool, `delete` never erases a pixel selection that isn't drawn on screen, and a
+  Text click that opens nothing ends a pixel selection (as a click elsewhere does with the
+  selection tools). In the release (e7df612) Backspace erased the selection with any tool.
 - `features/guides.js`: `startGuides(page, view, r0, skipIds)` at a drag's start collects the
   page's candidate lines once (the painted boxes, else a read model's blocks; objects; the
   page's centre lines and content edges; nothing inside `r0`) into sorted arrays, and returns
   `{ move(r0, dx, dy, ev, baseline), edges(xs, ys, ev), hide(), end() }`; `move` and `edges`
   snap within 5 CSS px (not with Control held, not with View ▸ Snap to Guides off) and draw
-  the lines in a `.guides-layer` in the view. Every guide layer goes when any drag ends.
+  the lines in a `.guides-layer` in the view; `edges(..., false)` snaps without drawing and
+  `show(xs, ys, ev)` draws only what a constrained result (a corner resize with its aspect
+  kept, a side handle at its minimum width) finally meets. Control pressed or let go mid-drag
+  runs the drag's `move` again at the pointer's last place with the key's new state, so a
+  release applies what is shown. Every guide layer goes when any drag ends. While a drag is
+  live, the viewport's, the pages' and the tab strip's boxes are read once
+  (`dragRect`) and kept until a scroll, zoom, resize, relayout or tab switch.
   Used by the object move, corner handles, the text box side handle, the selection move
   and block moves.
 

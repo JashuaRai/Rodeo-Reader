@@ -123,6 +123,9 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
         } else if (isBlock(ch)) {
           const dx = parseFloat(ch.dataset.dx || '0') || 0;
           newLine(dx, parseFloat(ch.dataset.jw || '0') || 0, ch, ch.dataset.rest != null ? parseFloat(ch.dataset.rest) || 0 : dx);
+          const gap = parseFloat(ch.dataset.gap || '0') || 0;
+          if (gap) cur.gap = gap;
+          else delete cur.gap;
           afterBlock = false;
           walk(ch, ch);
           afterBlock = true; // text after a nested block starts a new line
@@ -170,7 +173,7 @@ function visualLines(ln, angle, pitch) {
   }
   if (!cuts.length) return [{ ...ln }];
   const pieces = [];
-  let at = 0, k = 0, piece = { dx: ln.dx, rest: ln.rest, runs: [] };
+  let at = 0, k = 0, piece = { dx: ln.dx, rest: ln.rest, runs: [], ...(ln.gap ? { gap: ln.gap } : {}) };
   if (ln.jw) piece.jw = ln.jw;
   for (const r of ln.runs) {
     let text = r.text;
@@ -249,11 +252,12 @@ export function fillEditor(el, obj) {
     if (obj.wrap && b?.open) {
       b.runs.push(...ln.runs);
       b.open = !!ln.soft;
-    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, runs: [...ln.runs], open: !!ln.soft });
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, runs: [...ln.runs], open: !!ln.soft });
   }
   for (const b of blocks) {
     const d = document.createElement('div');
     d.dataset.dx = b.dx;
+    if (b.gap) Object.assign(d.style, { marginTop: b.gap + 'px' }), (d.dataset.gap = b.gap); // (the line's own extra space above it, w5-i r1)
     if (obj.wrap) {
       d.dataset.rest = b.rest;
       if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });

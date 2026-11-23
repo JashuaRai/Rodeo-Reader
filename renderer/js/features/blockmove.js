@@ -11,7 +11,7 @@ import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
 import { startGuides } from './guides.js';
 import { freshModel, buildTextEdit, isConsumed } from '../textmodel.js';
-import { objectBounds, layoutText } from '../render.js';
+import { objectBounds, layoutText, areaRegion } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
@@ -20,6 +20,7 @@ let ctx = null, app = null, ops = null, viewport = null;
 let sel = null; // { page, v, box, id } (an object) or { page, v, box, ids, scan } (the page's lines)
 let own = false; // one of this file's drags is live
 let layer = null; // the selection's outline and handles
+let cur = null; // the block a move or nudge being applied started from (its view turns arrows into page units)
 let committing = false; // a move or nudge is being applied (its own events don't clear; keys wait)
 let interrupted = false; // something that clears the selection happened while it was applied: nothing is selected after
 const nudge = { dx: 0, dy: 0 }; // arrows pressed meanwhile, applied once it is in
@@ -97,8 +98,20 @@ function drop() {
   if (committing) (interrupted = true), (nudge.dx = nudge.dy = 0);
   clear();
 }
-// visibly selected: its outline is on screen
-const shown = () => !!sel && !!layer?.isConnected && sel.v.visible;
+// visibly selected: part of its outline is inside the viewport, and what is at that part is
+// the page area (nothing over it: a dialog, the Organize grid), r1
+function shown() {
+  if (!sel || !layer?.isConnected || !sel.v.visible || !app.doc?.pages.includes(sel.page)) return false;
+  const b = layer.firstElementChild.getBoundingClientRect(), r = viewport.getBoundingClientRect();
+  const L = r.left + viewport.clientLeft, T = r.top + viewport.clientTop;
+  const x0 = Math.max(b.left, L), x1 = Math.min(b.right, L + viewport.clientWidth), y0 = Math.max(b.top, T), y1 = Math.min(b.bottom, T + viewport.clientHeight);
+  if (x1 <= x0 || y1 <= y0) return false;
+  const el = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
+  return !!el && viewport.contains(el);
+}
+// the selection goes as soon as it isn't visibly selected any more (scrolled or zoomed out of
+// view, covered, unmounted)
+const keepIfShown = () => sel && !shown() && drop();
 
 // ---------- moving ----------
 // One queued edit, one checkpoint: the block is taken (a text object: as it is; the page's
@@ -109,6 +122,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   const { page } = blk;
   committing = true;
   interrupted = false;
+  cur = blk;
   clear(); // (no outline at the old place while it is applied; the moved block is selected after)
   return ops.mutate(async () => {
     if (!app.doc?.pages.includes(page)) return;
@@ -123,7 +137,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         const ws = page.workScale, b = blk.box, e = 1; // (1 unit around the ink)
         const { W, H } = ops.pageWork(page);
         const mask = clipMask(maskFromRect((b.x - e) * ws, (b.y - e) * ws, (b.w + 2 * e) * ws, (b.h + 2 * e) * ws), W, H);
-        o = await ops.liftSelectionNow({ page, mask }, false); // (its own checkpoint)
+        o = await ops.liftSelectionNow({ page, mask }, false, { objects: false }); // (its own checkpoint; placed objects stay, r1)
         o = { ...o, fromBlock: true };
         ops.replaceObj(page, o);
       } else {
@@ -197,7 +211,15 @@ function linesPreview(v, b) {
   place(cover);
   place(pic);
   v.inner.append(cover, pic);
-  return { show: (dx, dy) => (pic.style.transform = `translate(${dx * z}px, ${dy * z}px)`), remove: () => (cover.remove(), pic.remove()) };
+  // (sharp: the area drawn again at the screen's own resolution, in place of the cut once it
+  // is ready; the cut is the page's rendering, which may be coarser, r1)
+  let gone = false;
+  areaRegion(page, r, z * (window.devicePixelRatio || 1)).then((sharp) => {
+    if (gone) return;
+    sharp.style.cssText = 'width:100%;height:100%;display:block';
+    c.replaceWith(sharp);
+  }, () => {});
+  return { show: (dx, dy) => (pic.style.transform = `translate(${dx * z}px, ${dy * z}px)`), remove: () => ((gone = true), cover.remove(), pic.remove()) };
 }
 function objectPreview(v, id) {
   const rec = v.objEls.get(id), z = app.zoom;
@@ -275,13 +297,21 @@ function press(e, hit) {
 }
 // a pointer move in a Text tool, no button down (app.js onPointerMove): over an outline or
 // the selected block's handle, the move (or resize) cursor and no hover outline
-function hover(e, hit) {
+function hover(e, hit, ask = true) {
+  if (!ask || !hit) return void viewport.classList.remove('over-block'); // (not asked: no move cursor left behind, r1)
   const side = e.target?.dataset?.bm;
   const on = !side && !!outlineAt(hit.v, hit.u);
   viewport.classList.toggle('over-block', on);
   return on || !!side;
 }
 
+// An arrow's move in the page's units: the screen direction (a rotated page turns it), `pt`
+// points long whatever the page's unit (an image page's pixels), r1
+function nudgeUnits(blk, [x, y], pt) {
+  const v = blk.v, a = v.toUnits(0, 0), b = v.toUnits(x, y);
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1, k = pt / (blk.page.ptPerUnit || 1) / len;
+  return { dx: (b.x - a.x) * k, dy: (b.y - a.y) * k };
+}
 function onKey(e) {
   if ((!sel && !committing) || e.isComposing) return;
   // (only the page area's own keys, no dialog, no drag, no editor or waiting text click)
@@ -289,13 +319,14 @@ function onKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (committing) {
-    // (a nudge being applied: arrows add to the next one, Escape drops them; nothing else waits)
+    // (a nudge being applied: arrows add to the next one, Escape drops them; Delete and
+    // Backspace do nothing until it is in and selected again)
     if (arrows[e.key]) {
-      const step = e.shiftKey ? 10 : 1;
-      nudge.dx += arrows[e.key][0] * step;
-      nudge.dy += arrows[e.key][1] * step;
+      const d = nudgeUnits(cur, arrows[e.key], e.shiftKey ? 10 : 1);
+      nudge.dx += d.dx;
+      nudge.dy += d.dy;
     } else if (e.key === 'Escape') nudge.dx = nudge.dy = 0;
-    else return;
+    else if (e.key !== 'Delete' && e.key !== 'Backspace') return;
   } else if (e.key === 'Escape') {
     clear();
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -305,8 +336,8 @@ function onKey(e) {
     commit(blk, 0, 0, { gone: true }).catch(ctx.fail);
   } else if (arrows[e.key]) {
     if (!shown()) return;
-    const step = e.shiftKey ? 10 : 1, [x, y] = arrows[e.key];
-    commit(sel, x * step, y * step).catch(ctx.fail); // (no snapping for nudges)
+    const d = nudgeUnits(sel, arrows[e.key], e.shiftKey ? 10 : 1);
+    commit(sel, d.dx, d.dy).catch(ctx.fail); // (no snapping for nudges)
   } else return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -343,7 +374,11 @@ registerFeature({
     c.on('page-edited', (page) => !committing && sel?.page === page && clear());
     c.on('drag', (d) => (d ? !own && drop() : ((own = false), paintSel()))); // (own drag over: its selection back, unless it went)
     c.on('view-hidden', (page) => sel?.page === page && clear());
-    c.on('zoom', () => sel && paintSel());
+    c.on('zoom', () => sel && (paintSel(), setTimeout(keepIfShown, 0)));
+    viewport.addEventListener('scroll', () => keepIfShown(), { passive: true });
+    window.addEventListener('resize', () => setTimeout(keepIfShown, 0));
+    // any command (the native menu, a toolbar button, a shortcut) clears it before it runs, r1
+    app.blockClear = () => drop();
     // tests
     window.__lsBlocks = {
       selected: () => sel && { page: app.doc.pages.indexOf(sel.page), id: sel.id || null, ids: sel.ids || null, box: { ...boxOf(sel) }, shown: shown() },

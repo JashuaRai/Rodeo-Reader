@@ -56,6 +56,18 @@ app.toClient = (pageIndex, x, y) => {
   return unitsToClient(v, x, y);
 };
 const editor = new TextEditor(app);
+// While a drag is live, the boxes it reads on every pointer move (the viewport's, the pages')
+// are read once and kept until a scroll, zoom, resize, relayout or tab switch (w5-i r1).
+let dragRects = null;
+const dragRect = (key, read) => {
+  if (!dragRects) return read();
+  let r = dragRects.get(key);
+  if (!r) dragRects.set(key, (r = read()));
+  return r;
+};
+function forgetDragRects() {
+  if (dragRects) dragRects = new Map();
+}
 app.editor = editor;
 
 // ---------- small UI helpers ----------
@@ -898,6 +910,7 @@ let lastAnchor = null; // where the view was after the last scroll or layout cha
 const noteAnchor = () => (lastAnchor = captureAnchor());
 // the change `fn` (it lays the pages out again), then the anchor, then the current page, once
 function relayout(fn, pointer, a = captureAnchor(pointer)) {
+  forgetDragRects();
   const cur0 = app.current;
   holdCurrent++;
   try {
@@ -915,7 +928,7 @@ function relayout(fn, pointer, a = captureAnchor(pointer)) {
 // its group in the DOM and laid out) answers from its own box, to the layout
 // unit; any other page from the layout model.
 function pageRect(v) {
-  if (v.visible && v.mounted && v.el.isConnected) return v.el.getBoundingClientRect();
+  if (v.visible && v.mounted && v.el.isConnected) return dragRect(v, () => v.el.getBoundingClientRect());
   return modelRect(v);
 }
 function modelRect(v) {
@@ -950,7 +963,7 @@ function pageIndexIn({ tops }, ys) {
   return k;
 }
 // content y (scroll coordinates) of a client y
-const contentY = (y) => y - viewport.getBoundingClientRect().top - viewport.clientTop + viewport.scrollTop;
+const contentY = (y) => y - dragRect(viewport, () => viewport.getBoundingClientRect()).top - viewport.clientTop + viewport.scrollTop;
 // the page nearest client y (in a gap: the closer neighbour; ties to the earlier)
 function pageNearY(y) {
   if (!app.doc?.pages.length) return null;
@@ -1268,6 +1281,7 @@ function closeMenu(e) {
 // zooming waits until it settles.
 let shownZoom = 0;
 function setZoom(z, anchor, now = false, fresh = false) {
+  forgetDragRects();
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
   if (waitingDrag) cancelDrag(); // a provisional drag waiting for the queue: dropped
@@ -1331,7 +1345,7 @@ function zoomFit() {
 // per pointer event on a 600-page document than on a 5-page one.
 function viewFromPoint(x, y) {
   if (!app.doc) return null;
-  const r = viewport.getBoundingClientRect();
+  const r = dragRect(viewport, () => viewport.getBoundingClientRect());
   const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
   if (x < left || y < top || x >= left + viewport.clientWidth || y >= top + viewport.clientHeight) return null;
   const i = pageIndexAt(contentY(y));
@@ -1680,6 +1694,7 @@ async function whenTabFree() {
 // Show tab `t` (null = none) once the lock is free; re-checked inside the edit
 // queue so a holder that started in between is waited for too.
 async function activate(t, ok = () => true) {
+  forgetDragRects();
   if (waitingDrag) cancelDrag(); // a tab switch asked for: a drag waiting to start is dropped
   for (;;) {
     await whenTabFree();
@@ -1772,7 +1787,7 @@ function editOpensNothing(hit, alt) {
   return m.ocrDone || (page.source.type === 'pdf' && !page.images?.length && m.lines.length > 0);
 }
 async function textToolDown(e, hit, opts) {
-  if (editOpensNothing(hit, e.altKey)) return;
+  if (editOpensNothing(hit, e.altKey)) return void clearSelection(); // (a click that opens nothing ends a pixel selection, as with those tools, r1)
   const req = newTextRequest();
   const press = trackPress(e, hit, () => (req.cancelled = true)); // (a cancelled press makes nothing)
   startTypeAhead(req.ops);
@@ -1918,7 +1933,7 @@ let hoverTab = null, hoverTimer = 0, carryGhost = null;
 // The tab under the pointer: a hit test only when the pointer is over the tab
 // strip (on every move of a drag, elementFromPoint costs more the bigger the file).
 function tabAt(e) {
-  const r = tabsEl.getBoundingClientRect();
+  const r = dragRect(tabsEl, () => tabsEl.getBoundingClientRect());
   if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) return null;
   return document.elementFromPoint(e.clientX, e.clientY)?.closest('.tab') || null;
 }
@@ -2172,11 +2187,17 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (isTextTool() && !app.drag) !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY) && !app.blockHover?.(e, hit) ? textHover(hit, e.altKey) : textHoverOff(); // (over a block's outline: the move cursor, no hover, blockmove.js) // (a button down, Space held: a press pans; a Text press may be drawing out a box)
+    if (isTextTool() && !app.drag) {
+      // (a button down, Space held: a press pans; a Text press may be drawing out a box; over a
+      // block's outline: the move cursor and no hover, blockmove.js, which is told every time it
+      // isn't asked so it drops the cursor, r1)
+      const ok = !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY);
+      ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
+    } else app.blockHover?.(e, hit, false);
     if (!app.drag && ['lasso', 'marquee', 'wand'].includes(app.tool)) {
       viewport.classList.toggle('over-selection', !!(app.sel && app.sel.page === hit.page && inSelection(hit.page, hit.u)));
     }
-  } else if (isTextTool()) textHoverOff(); // in the gutter: nothing warms, nothing is outlined
+  } else if (isTextTool()) textHoverOff(), app.blockHover?.(e, null, false); // in the gutter: nothing warms, nothing is outlined
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -2311,7 +2332,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
   let moved = false;
   const carry = { tab: activeTab, page, id: o.id, u0 };
   // alignment guides on its own page (w5-i, guides.js): the move snaps; arrows don't
-  const r0 = objectBounds(o), g = startGuides(page, view(), r0, new Set([o.id])), snapped = (ev, dx, dy) => (g ? g.move(r0, dx, dy, ev, guideBaseline(o)) : { dx, dy });
+  const r0 = objectBounds(o), base0 = guideBaseline(o), g = startGuides(page, view(), r0, new Set([o.id])), snapped = (ev, dx, dy) => (g ? g.move(r0, dx, dy, ev, base0) : { dx, dy });
   const drag = (app.drag = {
     carry,
     move: (ev, h) => {
@@ -2369,7 +2390,7 @@ function placeAt(o, k, x, y) {
   return withBox(o.kind === 'text' ? scaleText({ ...o }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
 }
 function scaleText(o, k, x, y) {
-  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
+  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
   const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k, ...(o.wrap ? { wrap: o.wrap * k } : {}) };
   const lay = layoutText({ ...out, y: 0, ax: 0 });
   const ax = o.align === 'right' ? x + lay.w : o.align === 'center' ? x + lay.w / 2 : x;
@@ -2390,11 +2411,6 @@ function startHandleDrag(e, hit, handle) {
     page, // (pins its view, see isPinned)
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
-      if (g) {
-        const s = g.edges([u.x], [u.y], ev);
-        u.x += s.dx;
-        u.y += s.dy;
-      }
       if (handle === 'rot') {
         let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
         if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
@@ -2404,11 +2420,33 @@ function startHandleDrag(e, hit, handle) {
         // scale about the opposite corner, in the object's local frame
         const p = objLocal(o, u);
         const fx = handle.includes('w') ? o.x + o.w : o.x, fy = handle.includes('n') ? o.y + o.h : o.y;
-        let w = Math.max(4 / app.zoom, Math.abs(p.x - fx)), h = Math.max(4 / app.zoom, Math.abs(p.y - fy));
-        if (!ev.shiftKey || o.kind === 'text') {
-          const k = Math.max(w / o.w, h / o.h);
-          w = o.w * k;
-          h = o.h * k;
+        const keep = !ev.shiftKey || o.kind === 'text', min = 4 / app.zoom;
+        const size = (px, py) => {
+          let w = Math.max(min, Math.abs(px - fx)), h = Math.max(min, Math.abs(py - fy));
+          if (keep) {
+            const k = Math.max(w / o.w, h / o.h);
+            w = o.w * k;
+            h = o.h * k;
+          }
+          return { w, h };
+        };
+        let { w, h } = size(p.x, p.y);
+        if (g) {
+          // guides (w5-i r1): the moving corner as the size rule leaves it is snapped, the size
+          // rule applied again (aspect kept: the snap that moves the corner least sets the
+          // scale), and only the lines the final corner meets are shown
+          const corner = (w, h) => ({ x: handle.includes('w') ? fx - w : fx + w, y: handle.includes('n') ? fy - h : fy + h });
+          const c = corner(w, h), s = g.edges([c.x], [c.y], ev, false);
+          if (!keep) ({ w, h } = size(c.x + s.dx, c.y + s.dy));
+          else {
+            const k0 = w / o.w, diag = Math.hypot(o.w, o.h), ks = [];
+            if (s.dx) ks.push(Math.abs(c.x + s.dx - fx) / o.w);
+            if (s.dy) ks.push(Math.abs(c.y + s.dy - fy) / o.h);
+            const k = ks.filter((x) => x * Math.min(o.w, o.h) >= min && Math.abs(x - k0) * diag * app.zoom <= 7.5).sort((a, b) => Math.abs(a - k0) - Math.abs(b - k0))[0];
+            if (k) (w = o.w * k), (h = o.h * k);
+          }
+          const f = corner(w, h);
+          g.show([f.x], [f.y], ev);
         }
         // new box in the object's local frame, then rotate its center back so
         // the opposite corner stays put on the page
@@ -2611,6 +2649,15 @@ function selectToolDown(e, hit) {
   };
 }
 
+// a pixel selection drawn on screen: its page in the render window and part of its box
+// inside the viewport
+function selectionShown(sel) {
+  const v = app.views.get(sel.page);
+  if (!v?.visible || !app.doc?.pages.includes(sel.page)) return false;
+  const ws = sel.page.workScale, m = sel.mask, a = unitsToClient(v, m.x / ws, m.y / ws), b = unitsToClient(v, (m.x + m.w) / ws, (m.y + m.h) / ws);
+  const r = viewport.getBoundingClientRect();
+  return Math.max(a.x, b.x) > r.left && Math.min(a.x, b.x) < r.right && Math.max(a.y, b.y) > r.top && Math.min(a.y, b.y) < r.bottom;
+}
 function applySelection(page, m, mode) {
   const cur = app.sel && app.sel.page === page ? app.sel.mask : null;
   let out = m;
@@ -2715,7 +2762,9 @@ function liftSelection(copy) {
   return mutate(() => liftSelectionNow(sel, copy), here(sel?.page));
 }
 const liftStates = new WeakMap(); // lifted piece -> history state right after its checkpoint
-async function liftSelectionNow(sel, copy) {
+// (objects false: only the page's own picture, the scan and the pixel edits; placed objects
+// under it stay as they are: a recognized block's move, w5-i r1)
+async function liftSelectionNow(sel, copy, { objects = true } = {}) {
   if (!sel) throw new Error('Nothing selected');
   const { page, mask } = sel;
   const ws = page.workScale;
@@ -2723,8 +2772,8 @@ async function liftSelectionNow(sel, copy) {
   const liftState = app.history.stateId;
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
   // captured before objects under it are baked into the page, so they stay sharp too
-  const piece = await selectionPiece({ objects: true }, sel);
-  if (!copy) flattenObjectsIn(page, rect);
+  const piece = await selectionPiece({ objects }, sel);
+  if (!copy && objects) flattenObjectsIn(page, rect);
   // the piece leaves its background behind (runs while the hole is filled)
   const cut = cutBackground(piece.canvas, page);
   if (!copy) {
@@ -2988,7 +3037,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
       const at = now?.line, lines = at && editableRun(page, at, e.altKey);
       // (no editable text here any more: Edit Text makes nothing, w5-i; what was typed for
       // this click is dropped)
-      if (!lines) return req.ops.splice(0), 'none';
+      if (!lines) return req.ops.splice(0), clearSelection(), 'none';
       if (!holds(lines)) return 'none';
       app.history.push();
       try {
@@ -3009,8 +3058,10 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
     });
     return;
   }
-  // (Edit Text, nothing under the click: nothing is made, w5-i; keys typed while it was read go)
+  // (Edit Text, nothing under the click: nothing is made, w5-i; keys typed while it was read
+  // go; a pixel selection ends, r1)
   req.ops.splice(0);
+  if (live()) clearSelection();
 }
 // A Text tool press: follows its pointer until it comes up, showing the box
 // being dragged out. box() resolves when the button is up: null for a click,
@@ -3247,8 +3298,9 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
   const show = () => {
     frame = 0;
     let x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
-    if (g) x += g.edges([x], [], last).dx;
+    if (g) x += g.edges([x], [], last, false).dx;
     const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
+    g?.show([side === 'w' ? L : R], [], last); // (only what the edge, as it ends up, meets, r1)
     result = rewrapped(o, L, R, at0);
     if (rec) rec.el.style.visibility = 'hidden';
     preview?.remove();
@@ -4458,6 +4510,8 @@ const commands = {
     return mutate(() => app.history?.redo() && afterHistory());
   },
   delete: async () => {
+    // (with a text tool, a pixel selection that isn't drawn on screen is never erased, w5-i r1)
+    if (app.sel && isTextTool() && !selectionShown(app.sel)) return;
     if (app.sel) {
       const sel = app.sel;
       return mutate(() => eraseSelection(sel), here(sel.page));
@@ -4601,6 +4655,7 @@ Object.defineProperty(app, 'drag', {
     dragFrom = null;
     const was = dragNow;
     dragNow = d;
+    dragRects = d ? new Map() : null;
     if (!d) queueMicrotask(wake);
     // (every drag's start and end, cancels included: the registry hears it as 'drag'; Show
     // Editable Boxes hides the boxes while one is in progress, the hover is cleared: w4-h)
@@ -4671,6 +4726,8 @@ function cancelDrag(restore = false, d = app.drag) {
 }
 // (not on window blur: a menu, dialog or DevTools can blur; a missed release shows as a move with no button)
 viewport.addEventListener('scroll', () => waitingDrag && cancelDrag());
+viewport.addEventListener('scroll', forgetDragRects, { capture: true, passive: true });
+window.addEventListener('resize', forgetDragRects);
 const dragPointer = (e) => e.pointerId === (app.drag?.pointerId ?? waitingDrag?.pointerId);
 window.addEventListener('pointercancel', (e) => dragPointer(e) && cancelDrag(true));
 window.addEventListener('lostpointercapture', (e) => dragPointer(e) && cancelDrag(true), true); // (wherever the capture was; pointerup clears app.drag first)
@@ -4745,6 +4802,7 @@ function runCommand(cmd, arg) {
     if (cmd !== 'save-and-close') return;
     cancelDrag(true);
   }
+  app.blockClear?.(); // (a command from the menu, a button or a shortcut: no text block stays selected, w5-i r1)
   // typing in a field outside the page (a find bar, a panel field, a feature's editable):
   // undo/redo are the field's, never the document's
   if ((cmd === 'undo' || cmd === 'redo') && editableField(document.activeElement)) {

@@ -782,9 +782,12 @@ export function layoutText(o) {
   const strutExt = lineExtent(o.style || primaryStyle(o), L);
   let y = o.y;
   let firstOff = null;
-  const lines = o.lines.map((ln) => {
+  const lines = o.lines.map((ln, i) => {
     let w = 0;
     let [top, bottom] = strutExt;
+    // (a line's own extra space above it: the source's uneven leading, kept by a move or an
+    // edit of the page's text, w5-i r1)
+    if (i && ln.gap) y += ln.gap;
     const runs = ln.runs.map((r) => {
       const rw = runWidth(r);
       const out = { ...r, x: w, w: rw };
