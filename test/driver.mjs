@@ -44,7 +44,7 @@ function makeHelpers(app, win, logs, proc) {
     app, win, logs,
     async idle(ms = 300) {
       await win.waitForTimeout(60);
-      await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000 });
+      await win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden, null, { timeout: 120000, polling: 30 });
       await win.waitForTimeout(ms);
     },
     // a page point off screen (its view may still be in the render window, 600 px around
