@@ -5,7 +5,7 @@ import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
+import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, greedyWrap, mapLines } from './texteditor.js';
@@ -2281,13 +2281,15 @@ viewport.addEventListener('dblclick', guard(onDblClick));
 function pagePoint(e) {
   const v = viewFromPoint(e.clientX, e.clientY);
   if (!v) return null;
-  // on screen but not reported yet (right after a jump): it is shown now
-  if (!v.visible) {
-    ensureChunk(v.page);
-    v.inWindow = true;
-    setVisible(v, true);
-  }
+  showNow(v);
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
+}
+// on screen but not reported yet (right after a jump): it is shown now
+function showNow(v) {
+  if (v.visible) return;
+  ensureChunk(v.page);
+  v.inWindow = true;
+  setVisible(v, true);
 }
 
 // The gesture generation: a newer pointer-down, a real tool change, a tab switch
@@ -2295,6 +2297,13 @@ function pagePoint(e) {
 // for the page's raster analysis (the wand) runs only if it is still current.
 let gestureGen = 0;
 const newGesture = () => gestureGen++;
+// where a pointer event is, and what the view shows there: the place a drag last heard of
+const eventAt = (e) => `${e.clientX},${e.clientY},${viewport.scrollLeft},${viewport.scrollTop},${app.zoom}`;
+// a move's points, the release's too (a pointerup's own list of coalesced events is empty)
+const eventPoints = (e) => {
+  const l = e.getCoalescedEvents?.();
+  return l?.length ? l : [e];
+};
 window.addEventListener('pointerdown', newGesture, true);
 // A pure drag's release (or a text click) that needs the work scale: wait for the
 // analysis, then go on only if it is still the same tab and document and the
@@ -2330,6 +2339,7 @@ async function onPointerDown(e, live = false) {
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
   gesturePointer = e.pointerId;
+  gestureAt = eventAt(e);
   closeMenu();
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
@@ -2349,8 +2359,11 @@ async function onPointerDown(e, live = false) {
     }
   }
   if (!hit) {
-    if (!e.shiftKey) clearSelection();
+    const draws = app.tool === 'lasso' || app.tool === 'marquee', mode = selectMode(e);
+    if (draws ? mode === 'new' : !e.shiftKey) clearSelection();
     selectObject(null);
+    // a drawing can start off the page (its gutter, the gap between two)
+    if (draws) startDrawing(mode, pagesBeside(e.clientX, e.clientY));
     return;
   }
   app.current = hit.page;
@@ -2413,6 +2426,7 @@ function onPointerMove(e) {
     }
     // captured: a release outside the window still ends the drag here
     if (!viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
+    app.drag.at = eventAt(e);
     app.drag.move?.(e, hit);
   }
 }
@@ -2430,6 +2444,9 @@ async function onPointerUp(e) {
   // tab (hovered a tab, or released over one)
   if (overTab) d.carriedTo = overTab;
   if (st && !overTab && activeTab !== st.tab && d.carriedTo !== activeTab) return cancelDrag(true);
+  // The release is the drag's last point: a quick flick's can lie past its last move, or come with
+  // no move at all, and the page can have scrolled under a still pointer since.
+  if (!overTab && d.at !== eventAt(e)) d.move?.(e, app.doc && pagePoint(e));
   app.drag = null;
   removeCarryGhost();
   if (overTab && overTab !== activeTab) await activate(overTab);
@@ -2790,9 +2807,11 @@ function clearSelection() {
   renderPanel();
   refreshPins();
 }
-function setSelection(page, mask) {
+// `make` (a selection drawn before its page's analysis is in): the mask at the work scale of the
+// moment; it is made again when the analysis brings the page's own (below).
+function setSelection(page, mask, make = null) {
   const prev = app.sel?.page;
-  app.sel = mask ? { page, mask } : null;
+  app.sel = mask ? { page, mask, make } : null;
   if (prev && prev !== page) {
     const v = app.views.get(prev);
     v._dirtyOverlay = true;
@@ -2805,6 +2824,19 @@ function setSelection(page, mask) {
   renderPanel();
 }
 app.setSelection = setSelection;
+function remakeMask(s) {
+  if (!s?.make || !s.page._infoDone) return;
+  // (never null from a drawing over the page; if it were: one pixel, nothing selected in it)
+  s.mask = s.make() || { x: 0, y: 0, w: 1, h: 1, data: new Uint8ClampedArray(1) };
+  s.make = s._outline = s._tint = null;
+}
+analysis.done = (page) => [app.sel, ...tabs.map((t) => t.sel)].forEach((s) => s?.page === page && remakeMask(s));
+// What acts on a selection's pixels waits for its page's analysis first: its mask and the work
+// scale belong together (the selection asked about may no longer be the one on screen).
+async function selAnalyzed(sel) {
+  await rasterInfo(sel.page).catch(() => {});
+  remakeMask(sel);
+}
 function inSelection(page, u) {
   const s = app.sel;
   if (!s || s.page !== page) return false;
@@ -2831,14 +2863,48 @@ function selectToolDown(e, hit) {
     selectObject(page, placed);
     return startObjectDrag(e, hit, placed, true);
   }
-  const mode = e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new';
+  const mode = selectMode(e);
   if (app.tool === 'wand') {
     selectObject(null);
     return whenAnalyzed(page, () => wandClick(page, u, mode));
   }
-  const pts = [[u.x, u.y]];
+  startDrawing(mode, [{ v, pts: [[u.x, u.y]] }], true);
+}
+const selectMode = (e) => (e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new');
+
+// the pages next to a point of the view that is on none of them, the nearest first, with the
+// point in their units; none on the scrollbars
+function pagesBeside(x, y) {
+  const r = viewport.getBoundingClientRect(), i = Math.max(0, pageIndexAt(contentY(y)));
+  if (x >= r.left + viewport.clientLeft + viewport.clientWidth || y >= r.top + viewport.clientTop + viewport.clientHeight) return [];
+  const out = [];
+  for (const k of [i - 1, i, i + 1]) {
+    const v = app.views.get(app.doc.pages[k]);
+    if (!v) continue;
+    const b = pageRect(v), u = v.toUnits(x, y);
+    out.push({ v, pts: [[u.x, u.y]], d: Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)) });
+  }
+  return out.sort((a, b) => a.d - b.d);
+}
+
+// Draws a marquee or lasso. `on`: the page pressed on, as [{ v, pts }] with the press point in its
+// units; pressed off every page (`known` false): the pages next to the point, and the drawing is on
+// the first one it reaches over.
+function startDrawing(mode, on, known = false) {
+  if (!on.length) return;
   const marquee = app.tool === 'marquee';
-  app.drag = {
+  let v = null, page = null, pts = null;
+  const take = (c) => {
+    ({ v, pts } = c);
+    page = v.page;
+    on = [c];
+  };
+  if (known) take(on[0]);
+  const reached = ({ v, pts }) => {
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    return app.views.get(v.page) === v && Math.min(...xs) < v.page.width && Math.max(...xs) > 0 && Math.min(...ys) < v.page.height && Math.max(...ys) > 0;
+  };
+  const drag = (app.drag = {
     view: v,
     paint: (ctx, s) => {
       ctx.save();
@@ -2859,48 +2925,58 @@ function selectToolDown(e, hit) {
       ctx.restore();
     },
     move: (ev) => {
-      const evs = ev.getCoalescedEvents?.() || [ev];
-      for (const ce of evs) {
-        const p = v.toUnits(ce.clientX, ce.clientY);
-        if (marquee) pts[1] = [p.x, p.y];
-        else {
-          const last = pts[pts.length - 1];
-          if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
+      for (const { v, pts } of on)
+        for (const ce of eventPoints(ev)) {
+          const p = v.toUnits(ce.clientX, ce.clientY);
+          if (marquee) pts[1] = [p.x, p.y];
+          else {
+            const last = pts[pts.length - 1];
+            if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
+          }
         }
+      const first = !v && on.find(reached);
+      if (first) {
+        take(first);
+        drag.view = v;
+        drag.ownerPage = page;
+        showNow(v);
+        app.current = page;
+        if (uiOf(app.doc).sel.size) setPageSel([], null);
       }
-      v.drawOverlay();
+      v?.drawOverlay();
     },
-    up: async () => {
+    up: () => {
+      if (!v) return; // drawn beside the pages only
       selectObject(null); // on release, so a cancelled drawing keeps the selected object
-      // drawing started at once; the mask is made at the page's work scale, once
-      // its analysis is in (rarely late: analysis runs for pages as they show)
-      if (!page._infoDone && !(await analyzedFor(page))) return;
-      const ws = page.workScale;
-      let m = null;
+      let shape = null; // the drawing at a work scale
       if (marquee) {
         if (pts.length < 2) return mode === 'new' && clearSelection();
         const [a, b] = pts;
         const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
         if (w * app.zoom < 3 || h * app.zoom < 3) return mode === 'new' && clearSelection();
-        m = maskFromRect(x * ws, y * ws, w * ws, h * ws);
+        shape = (ws) => maskFromRect(x * ws, y * ws, Math.max(1, w * ws), Math.max(1, h * ws));
       } else {
         if (pts.length < 3) return mode === 'new' && clearSelection();
-        m = maskFromPolygons([pts.map(([x, y]) => [x * ws, y * ws])]);
+        shape = (ws) => maskFromPolygons([pts.map(([x, y]) => [x * ws, y * ws])]);
       }
-      const { W, H } = pageWork(page);
-      m = clipMask(m, W, H);
-      applySelection(page, m, mode);
+      const make = () => {
+        const { W, H } = pageWork(page);
+        return clipMask(shape(page.workScale), W, H);
+      };
+      // Selected now, whether the page's analysis (its work scale) is in or not: right after a
+      // jump it can be most of a second away, and the next key or press is about this selection.
+      applySelection(page, make(), mode, page._infoDone ? null : make);
+      if (!page._infoDone) rasterInfo(page).then(wake, wake);
     },
-  };
+  });
 }
 
-function applySelection(page, m, mode) {
-  const cur = app.sel && app.sel.page === page ? app.sel.mask : null;
-  let out = m;
-  if (mode === 'add') out = combineMasks(cur, m, 'add');
-  else if (mode === 'sub') out = cur ? combineMasks(cur, m, 'sub') : null;
+function applySelection(page, m, mode, make = null) {
+  const cur = app.sel?.page === page ? app.sel : null, was = cur?.make;
+  const join = (a, b) => (mode === 'add' ? combineMasks(a, b, 'add') : mode === 'sub' ? a && combineMasks(a, b, 'sub') : b);
+  const out = join(cur?.mask || null, m);
   if (!out) return clearSelection();
-  setSelection(page, out);
+  setSelection(page, out, make && (() => join(was ? was() : cur?.mask || null, make())));
 }
 app.applySelection = applySelection;
 
@@ -2978,6 +3054,7 @@ function pieceScale(page, rect, n) {
   return Math.min(cap, Math.max(ws, ws * Math.sqrt(PIECE_PX / Math.max(1, n))));
 }
 async function selectionPiece({ objects = true } = {}, sel = app.sel) {
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
@@ -3002,6 +3079,7 @@ const liftStates = new WeakMap(); // lifted piece -> history state right after i
 // under it stay as they are: a recognized block's move, w5-i r1)
 async function liftSelectionNow(sel, copy, { objects = true } = {}) {
   if (!sel) throw new Error('Nothing selected');
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   app.history.push();
@@ -3103,6 +3181,7 @@ function startSelectionMove(e, hit, copy) {
 
 async function eraseSelection(sel = app.sel) {
   if (!sel) return;
+  if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
   const ws = page.workScale;
   app.history.push();
@@ -3139,7 +3218,7 @@ function healDown(e, hit) {
       ctx.restore();
     },
     move: (ev) => {
-      for (const ce of ev.getCoalescedEvents?.() || [ev]) {
+      for (const ce of eventPoints(ev)) {
         const p = v.toUnits(ce.clientX, ce.clientY);
         pts.push([p.x, p.y]);
       }
@@ -4753,17 +4832,19 @@ const commands = {
   exportImage: exportPageImage,
   exportFlat,
   undo: async () => {
+    const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
-    return mutate(() => app.history?.undo() && afterHistory());
+    return mutate(() => app.history?.undo() && afterHistory(sel));
   },
   redo: async () => {
+    const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending;
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
-    return mutate(() => app.history?.redo() && afterHistory());
+    return mutate(() => app.history?.redo() && afterHistory(sel));
   },
   delete: async () => {
     // (with a text tool a pixel selection is never erased: choosing one ends it, and one made
@@ -4834,7 +4915,7 @@ app.commands = commands;
 // docs/ARCHITECTURE.md "Drags and dialogs". Pure drags (drawing, brush, pan) only paint until
 // release. Provisional ones (move, copy, handles, lift, carry) change the document while the
 // button is down: a transaction that begins on an idle edit queue, with a snapshot to restore.
-let dragNow = null, dragFrom = null, gesturePointer = null, gesturePage = null, waitingDrag = null;
+let dragNow = null, dragFrom = null, gesturePointer = null, gestureAt = '', gesturePage = null, waitingDrag = null;
 app._held = () => ({ from: !!dragFrom, drag: !!dragNow, waiting: !!waitingDrag, waiters: waiters.size }); // test hook
 // The provisional drag a pointer-down at `hit` would start, as a key naming what is under it,
 // else null. ponytail: mirrors moveToolDown / selectToolDown / startHandleDrag; keep in step
@@ -4906,6 +4987,7 @@ Object.defineProperty(app, 'drag', {
   set(d) {
     if (d) {
       d.pointerId ??= gesturePointer;
+      d.at ??= gestureAt; // where it last heard of the pointer (onPointerUp: the release past it)
       d.ownerTab ??= activeTab; // pure drags: checked at release (onPointerUp)
       d.ownerPage ??= gesturePage;
       if (!d.start && dragFrom) d.start = dragFrom; // provisional: the snapshot from pointer-down
@@ -4952,8 +5034,10 @@ function restoreDragStart(s) {
       refreshAll();
       h.onChange?.();
     }
+    if (app.sel && app.sel !== s.sel && app.doc.pages.includes(app.sel.page)) return; // (a selection drawn since the drag ended stays)
     clearSelection();
-    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask);
+    remakeMask(s.sel);
+    if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask, s.sel.make);
     const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
     selectObject(o ? s.selObj.page : null, o || null);
   }, null).catch(fail).finally(() => app.pending--);
@@ -5002,8 +5086,9 @@ function external(fn) {
   externalChain = run.catch(() => {});
   return run;
 }
-function afterHistory() {
-  clearSelection();
+// (`sel`: the selection there when it was asked for; one drawn since, while it waited, stays)
+function afterHistory(sel) {
+  if (app.sel === sel || !app.doc.pages.includes(app.sel?.page)) clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
   // undo/redo can take the current page away (an inserted page): the anchor rule picks
   // its replacement from what is visible, announced once (refreshAll)
@@ -5195,6 +5280,11 @@ window.addEventListener('keyup', (e) => {
     app.spaceDown = false;
     viewport.classList.remove('panning');
   }
+});
+// (Space let go in another window never reaches this one; a pan under way keeps its cursor)
+window.addEventListener('blur', () => {
+  app.spaceDown = false;
+  if (!app.drag?.pan) viewport.classList.remove('panning');
 });
 
 // ---------- drag & drop files ----------

@@ -99,6 +99,7 @@ const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(i
 // over a background image).
 // tests: `info` set to a promise holds every analysis until it settles
 export const testGates = { info: null, work: null }; // tests: hold an analysis / a work render (work: a function returning a promise)
+export const analysis = { done: null }; // app.js: told as an analysis ends, before anything reads the page's new work scale
 export function rasterInfo(page) {
   return (page._raster ||= (async () => {
     if (testGates.info) await testGates.info;
@@ -125,6 +126,7 @@ export function rasterInfo(page) {
     page.scanScale = page.scan && !heavy ? Math.max(...fine) : null;
     if (page.scanScale && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
     page._infoDone = true; // (app.js: safe to free its pdf.js objects now)
+    analysis.done?.(page);
     return page;
   })());
 }
