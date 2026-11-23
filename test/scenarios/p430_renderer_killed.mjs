@@ -5,6 +5,7 @@
 // too. Closing it without saving leaves nothing in Recovery.
 import { profile, copyOf, mixedSession, settled, killRenderer, back, messages, saveHere, samePdf, inPage, journals, until, assert, sleep } from './lib_recovery.mjs';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const userData = profile('p430'), file = copyOf('word_letter.pdf', TMP + 'p430.pdf'), before = readFileSync(file);
@@ -13,6 +14,8 @@ export default async ({ launch }) => {
   const s = await settled(t);
   console.log('journal:', JSON.stringify(s), JSON.stringify(journals(userData).map((j) => [j.files.length, j.state?.changes, j.state?.pages.length])));
   await t.save(TMP + 'p430-a.pdf');
+  const text = execFileSync('pdftotext', [TMP + 'p430-a.pdf', '-']).toString();
+  for (const w of ['Margaret', 'Typed before the crash', 'recognized']) assert(text.includes(w), 'the session lacks ' + w);
   const was = await t.eval(() => ({ n: window.__ls.doc.pages.length, cur: window.__ls.doc.pages.indexOf(window.__ls.current), path: window.__ls.doc.path }));
   assert(!t.errors().length, t.errors().join('\n'));
   await killRenderer(t);

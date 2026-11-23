@@ -63,13 +63,6 @@ export async function mixedSession(t) {
     page.objects = [...page.objects, f.newTextObject(300, 60, { family: 'Helvetica, sans-serif', weight: 400, size: 14, color: '#aa0000' })].map((o, i, all) => (i === all.length - 1 ? { ...o, lines: [{ dx: 0, runs: [{ text: 'Typed before the crash', style: o.style }] }] } : o));
     f.refresh(page);
   }, { doc: a.doc, page: a.doc.pages[0] }); });
-  await t.lassoRect(0, 60, 60, 80, 30).catch(() => {});
-  await t.tool('marquee'); // an erase
-  await t.drag(0, [[70, Y(420)], [300, Y(395)]]);
-  await t.eval(() => window.__ls.run('delete'));
-  await t.idle();
-  await t.drag(0, [[70, Y(330)], [260, Y(300)]]); // a move
-  await t.drag(0, [[150, Y(315)], [250, Y(280)]]);
   await t.eval(() => { const a = window.__ls, c = document.createElement('canvas'); // a pasted image, half transparent
     c.width = 90; c.height = 60;
     const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 90, 60);
@@ -81,6 +74,15 @@ export async function mixedSession(t) {
   await t.eval(() => { const a = window.__ls; a.setPageSelection([a.doc.pages.at(-1)]); return a.run('addPages'); });
   await t.win.waitForFunction(() => window.__ls.doc.pages.length > 140, null, { timeout: 60000 });
   await t.idle();
+  await t.tool('marquee'); // an erase, a move: on a page of the inserted file each
+  await t.drag(2, [[70, 200], [300, 260]]);
+  await t.eval(() => window.__ls.run('delete'));
+  await t.idle();
+  await t.drag(3, [[70, 200], [260, 240]]);
+  await t.drag(3, [[150, 220], [250, 420]]);
+  await t.key('Escape');
+  const edits = await t.eval(() => window.__ls.doc.pages.slice(2, 4).map((p) => [p.layers.length, p.objects.length]));
+  assert(edits[0][0] === 1 && edits[1][0] === 1 && edits[1][1] === 1, 'erase and move: ' + JSON.stringify(edits));
   await t.eval(() => { const a = window.__ls, p = a.doc.pages; a.setPageSelection([p[5]]); a.run('rotatePage'); });
   await t.idle();
   await t.eval(() => { const a = window.__ls, p = a.doc.pages; return a.movePagesTo([p[8]], p[2]); });
@@ -90,6 +92,7 @@ export async function mixedSession(t) {
     a.features.sideChange(a.doc); });
   await t.eval(() => { const a = window.__ls; a.setPageSelection(a.doc.pages.slice(30, 130)); a.run('deletePage'); });
   await t.idle();
+  assert(await t.eval(() => window.__ls.doc.pages[0].objects.some((o) => o.kind === 'text' && /lsr-/.test(JSON.stringify(o)))), 'an edited block in the file\'s own font');
   await t.eval(() => window.__ls.goToPage(12));
   await t.idle();
 }
