@@ -1,32 +1,26 @@
-/* the page navigator (navigator.js): its own rail at the right edge of the document area, the
-   controls at its lower end; the view ends where the rail begins */
-#page-rail { flex: none; width: 60px; display: flex; flex-direction: column; align-items: center; padding: 8px 0 12px; overflow: hidden auto; background: var(--panel); border-left: 1px solid var(--line); box-sizing: border-box; }
+/* the rail (navigator.js): where you are in the document, the outermost column at the right edge,
+   its controls at its lower end; the view and the inspector end where it begins */
+#page-rail { flex: none; width: var(--w-rail); display: flex; flex-direction: column; align-items: center; padding: var(--s3) 0; overflow: hidden auto; background: var(--chrome); border-left: 1px solid var(--line); order: 9; }
 #page-rail::-webkit-scrollbar { width: 6px; } /* (only in a window too short for the column) */
-#page-rail::-webkit-scrollbar-thumb { background: #6a6c73; border-radius: 3px; }
 #main:not(.has-doc) > #page-rail { display: none; }
 #page-rail.covered { visibility: hidden; }
-#main.side-right > #page-rail { order: 1; } /* (after the view, before the docked sidebar) */
-#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; } /* (margin-top: at the lower end, and from the top when the rail has to scroll) */
+.rail-top { flex: none; display: flex; flex-direction: column; gap: var(--s1); }
+#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: var(--s3); font-variant-numeric: tabular-nums; } /* (margin-top: at the lower end, and from the top when the rail has to scroll) */
 #page-nav[hidden] { display: none; }
-#page-nav .nav-btn { flex: none; width: 44px; height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--text); display: flex; align-items: center; justify-content: center; padding: 0; }
-#page-nav .nav-btn:hover { background: var(--panel-2); }
-#page-nav .nav-btn:disabled { opacity: .35; }
-#page-nav .nav-btn svg { width: 22px; height: 22px; }
-#page-nav .pg-step svg { width: 24px; height: 24px; }
-/* (four digits and more: the width is the rail's, not the digit count's, gotopage.js) */
-#nav-page-box { flex: none; height: 32px; width: 48px !important; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 6px; color: inherit; font: inherit; font-size: 15px; text-align: center; padding: 0 1px; box-sizing: border-box; }
-#nav-page-box:focus { outline: none; border-color: var(--accent); }
-#nav-page-count { font-size: 13px; color: var(--muted); line-height: 18px; }
-#page-nav .nav-sep { flex: none; width: 30px; height: 1px; background: var(--line); margin: 9px 0; }
-#page-nav .lock-btn { margin-top: 10px; }
+.nav-group { display: flex; flex-direction: column; align-items: center; padding: var(--s1); border-radius: var(--r-g); background: var(--fill); }
+.nav-btn { flex: none; width: 52px; height: 42px; border-radius: var(--r-t); display: grid; place-items: center; color: var(--text); }
+.inspector-btn svg { transform: scaleX(-1); }
+.nav-btn svg { width: 22px; height: 22px; }
+.nav-btn.small { height: 32px; font-size: var(--fs-3); }
+.nav-btn:hover { background: var(--fill-hover); }
+.nav-btn:active { background: var(--fill-on); }
+.nav-btn.on { background: var(--fill-on); color: var(--accent-ink); }
+.nav-btn:disabled { color: var(--text-3); background: none; }
+#nav-page-box { flex: none; width: 52px; height: 38px; border-radius: var(--r-t); padding: 0; text-align: center; font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 600; letter-spacing: -.01em; }
+#nav-page-count { height: 20px; line-height: 20px; font-size: var(--fs-2); color: var(--text-2); white-space: nowrap; }
 /* a short window: less space between things first; below that the rail scrolls */
-@media (max-height: 460px) {
-  #page-rail { padding: 2px 0; }
-  #page-nav { gap: 0; }
-  #page-nav .nav-sep { margin: 2px 0; }
-  #page-nav .lock-btn { margin-top: 2px; }
+@media (max-height: 560px) {
+  #page-rail { padding: var(--s2) 0; }
+  #page-nav { gap: var(--s2); }
+  .rail-top .nav-btn, #page-nav .nav-btn { height: 34px; }
 }
-/* the lock: on is filled blue, off plain */
-.lock-btn.on { color: #fff; background: var(--accent-2); }
-.lock-btn.on:hover { background: var(--accent); }
-#page-nav .lock-btn.on { background: var(--accent-2); }

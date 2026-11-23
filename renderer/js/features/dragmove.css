@@ -1,4 +1,4 @@
 /* the moving thing's preview (dragmove.js): one layer over all the pages, the view's size */
 .drag-layer { position: fixed; overflow: hidden; pointer-events: none; z-index: 40; }
 .drag-layer > .drag-preview { position: absolute; }
-.drag-layer > .drag-preview.framed > canvas { outline: 1px solid rgba(47, 111, 224, .9); }
+.drag-layer > .drag-preview.framed > canvas { outline: 1px solid var(--ink); }

@@ -1,22 +1,31 @@
-/* Header & Footer and Remove Page Numbers dialogs: docked right, light
+/* Header & Footer and Remove Page Numbers dialogs: docked right against the rail, light
    backdrop, so the page preview / highlights stay visible beside them. */
-.modal-bg:has(.pn-dialog) { background: rgba(0,0,0,.12); justify-content: flex-end; padding-right: 24px; }
-.pn-dialog { font-size: 12px; max-height: 72vh; overflow: auto; }
-.pn-dialog .pn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; margin-bottom: 8px; }
-.pn-dialog .pn-grid label { display: flex; flex-direction: column; gap: 2px; color: var(--muted, #999); }
-.pn-dialog .pn-grid input { width: 100%; box-sizing: border-box; }
-.pn-dialog .pn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; }
-.pn-dialog .pn-row label { display: inline-flex; align-items: center; gap: 4px; }
-.pn-dialog input[type=number] { width: 58px; }
-.pn-dialog .pn-row input[type=text] { width: 90px; }
-.pn-dialog .pn-tokens .btn, .pn-dialog .pn-step .btn { padding: 2px 8px; }
-.pn-dialog .pn-note { color: var(--muted, #999); }
-.pn-dialog .pn-series { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
-.pn-dialog .pn-count { margin: 0 0 6px; }
-.pn-dialog .pn-serie { border-top: 1px solid var(--line, #444); padding: 4px 0; }
-.pn-dialog .pn-serie.maybe .pn-tag { color: #d9a400; }
-.pn-dialog .pn-serie .pn-tag { color: var(--muted, #999); }
-.pn-dialog details summary { cursor: pointer; color: var(--muted, #999); margin: 2px 0 2px 20px; }
-.pn-dialog .pn-items { display: flex; flex-direction: column; gap: 1px; margin-left: 24px; max-height: 160px; overflow: auto; }
-.pn-dialog .pn-errors { color: #e0664a; margin-top: 6px; }
-.pn-dialog h3.pn-group { font-size: 12px; margin: 10px 0 2px; color: var(--muted, #999); font-weight: 600; }
+.modal-bg:has(.pn-dialog) { background: var(--scrim-light); justify-content: flex-end; padding-right: calc(var(--w-rail) + var(--s4)); }
+.pn-dialog { max-height: 72vh; overflow: auto; margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s1); }
+.pn-dialog .pn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--inset) var(--s4); margin-bottom: var(--inset); }
+.pn-dialog .pn-grid.four { grid-template-columns: repeat(4, 1fr); }
+.pn-dialog .pn-grid .two { grid-column: span 2; }
+.pn-dialog .fl { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; color: var(--text-2); font-size: var(--fs-2); line-height: var(--lh-2); }
+.pn-dialog .fl :is(input, select) { font-size: var(--fs-3); color: var(--text); }
+.pn-dialog hr { border: 0; height: 1px; background: var(--line); margin: var(--s4) 0; }
+.pn-dialog .pn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin: var(--s3) 0; }
+.pn-dialog .pn-row label { display: inline-flex; align-items: center; gap: var(--s3); }
+.pn-dialog .pn-row input[type=number] { width: 64px; }
+.pn-dialog .pn-line { gap: var(--s7); }
+.pn-dialog .pn-end { align-self: end; min-height: 28px; display: flex; align-items: center; gap: var(--s3); white-space: nowrap; }
+.pn-dialog .pn-wide { grid-column: span 3; white-space: normal; }
+.pn-dialog .pn-step input[type=number] { width: 56px; text-align: center; padding: 0; }
+.pn-dialog .pn-tokens { color: var(--text-2); font-size: var(--fs-2); }
+.pn-dialog .pn-tokens .btn { font-size: var(--fs-2); padding: 0 var(--inset); }
+.pn-dialog .pn-note { color: var(--text-2); font-size: var(--fs-2); line-height: var(--lh-2); }
+.pn-dialog .pn-series { display: flex; flex-direction: column; margin: var(--s3) 0 var(--s4); }
+.pn-dialog .pn-count { margin: 0 0 var(--s3); }
+.pn-dialog .pn-serie { border-top: 1px solid var(--line); padding: var(--s3) 0; }
+.pn-dialog .pn-serie > label, .pn-dialog .pn-items > label { display: flex; align-items: center; gap: var(--s3); min-height: 24px; }
+.pn-dialog .pn-serie > .pn-note { margin-left: var(--s7); }
+.pn-dialog details { margin-left: var(--s7); }
+.pn-dialog details summary { color: var(--text-2); font-size: var(--fs-2); line-height: var(--lh-2); padding: var(--s2) 0; border-radius: var(--r-s); width: max-content; }
+.pn-dialog .pn-items { display: flex; flex-direction: column; max-height: 160px; overflow: auto; }
+.pn-dialog .pn-errors { color: var(--danger-ink); font-size: var(--fs-2); line-height: var(--lh-2); margin-top: var(--s3); }
+.pn-dialog .pn-errors:empty { display: none; }
+.pn-dialog h3.pn-group { font-size: var(--fs-2); line-height: var(--lh-2); margin: var(--s4) 0 var(--s2); font-weight: 600; }

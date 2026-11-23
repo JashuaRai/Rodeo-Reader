@@ -2,7 +2,7 @@
    and under what is moved (dragmove.css), only during a drag; always 1 px, pale, a little fuller where
    the edge sits on something */
 .guides-layer { position: fixed; overflow: hidden; pointer-events: none; z-index: 39; }
-.guides-layer > .guide { position: absolute; left: 0; top: 0; background: rgba(60, 200, 90, .55); }
+.guides-layer > .guide { position: absolute; left: 0; top: 0; background: var(--guide); }
 .guides-layer > .guide-v { width: 1px; height: 100%; }
 .guides-layer > .guide-h { width: 100%; height: 1px; }
-.guides-layer > .snapped { background: rgba(40, 190, 80, .95); }
+.guides-layer > .snapped { background: var(--guide-on); }

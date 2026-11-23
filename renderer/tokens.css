@@ -1,0 +1,90 @@
+/* Every colour, radius, spacing step, type size and shadow of the interface (design system in
+   lasso-pro-ui/design-system.md). Components name tokens only, so a light set is one more block of
+   the first group (:root[data-theme="light"]) and nothing else. The app is dark only today. */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  /* surfaces, lowest first: behind the paper, sidebar and inspector, bars and columns, floating */
+  --canvas: #1c1c1e;
+  --pane: #242427;
+  --chrome: #2b2b2e;
+  --pop: #353539;
+  --well: #1f1f22;
+  /* edges: between regions; field edges and separators in a bar */
+  --line: rgba(255, 255, 255, .085);
+  --line-2: rgba(255, 255, 255, .17);
+  /* plates: rest, hover, pressed or on, the raised segment */
+  --fill: rgba(255, 255, 255, .065);
+  --fill-hover: rgba(255, 255, 255, .105);
+  --fill-on: rgba(255, 255, 255, .155);
+  --thumb-on: #5d5d63;
+  /* text: primary, secondary, disabled */
+  --text: #e9e9eb;
+  --text-2: #aaaab1;
+  --text-3: #74747c;
+  /* the one accent: fill under white text, ink for what is on, soft for what is selected */
+  --accent: #2c6bd9;
+  --accent-hover: #2f6fdf;
+  --accent-press: #235cc0;
+  --accent-ink: #93bcff;
+  --accent-soft: rgba(96, 156, 255, .2);
+  --on-accent: #fff;
+  --on-accent-2: rgba(255, 255, 255, .8);
+  --focus: #6aa3ff;
+  --danger-ink: #ff8a82;
+  --warn-ink: #f0b44c;
+  --knob: #e9e9eb;
+  --scroll: rgba(255, 255, 255, .24);
+  --scroll-hover: rgba(255, 255, 255, .4);
+  --scrim: rgba(0, 0, 0, .45);
+  --scrim-light: rgba(0, 0, 0, .12);
+  --sh-page: 0 0 0 .5px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35), 0 6px 18px rgba(0, 0, 0, .3);
+  --sh-thumb: 0 0 0 .5px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .4);
+  --sh-pop: 0 0 0 .5px rgba(0, 0, 0, .6), inset 0 0 0 .5px rgba(255, 255, 255, .12), 0 2px 6px rgba(0, 0, 0, .25), 0 10px 28px rgba(0, 0, 0, .4);
+  --sh-dialog: 0 0 0 .5px rgba(0, 0, 0, .7), inset 0 0 0 .5px rgba(255, 255, 255, .12), 0 24px 64px rgba(0, 0, 0, .5);
+  --sh-seg: 0 .5px 1.5px rgba(0, 0, 0, .22);
+  --sh-knob: 0 0 0 .5px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .3);
+  --sh-swatch: inset 0 0 0 .5px rgba(255, 255, 255, .25);
+  /* glyphs a native control can only take as a picture (a menu's arrows, a number's steps) */
+  --img-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%23aaaab1'%3E%3Cpath d='M181.66,170.34a8,8,0,0,1,0,11.32l-48,48a8,8,0,0,1-11.32,0l-48-48a8,8,0,0,1,11.32-11.32L128,212.69l42.34-42.35A8,8,0,0,1,181.66,170.34Zm-96-84.68L128,43.31l42.34,42.35a8,8,0,0,0,11.32-11.32l-48-48a8,8,0,0,0-11.32,0l-48,48A8,8,0,0,0,85.66,85.66Z'/%3E%3C/svg%3E");
+  --img-steps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24' fill='none' stroke='%23aaaab1' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 7.8 9 4.8 12 7.8M6 16.2 9 19.2 12 16.2'/%3E%3C/svg%3E");
+}
+:root {
+  /* spacing */
+  --s1: 2px; --s2: 4px; --s3: 8px; --s4: 12px; --s5: 16px; --s6: 20px; --s7: 24px; --s8: 32px;
+  --gap-icon: 6px; /* a control and its icon or unit */
+  --inset: 10px; /* a worded button's sides */
+  --inset-2: 14px; /* a wider one's: Save, a dialog's buttons, a group in the inspector */
+  /* radius: paper, small (inside a tray), control, 40 px target, group and menu, window */
+  --r-paper: 0; --r-s: 4px; --r-c: 6px; --r-t: 8px; --r-g: 10px; --r-w: 12px;
+  /* type, size / line */
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  --fs-1: 11px; --lh-1: 14px;
+  --fs-2: 12px; --lh-2: 16px;
+  --fs-3: 13px; --lh-3: 18px;
+  --fs-4: 15px; --lh-4: 20px;
+  --fs-5: 17px; --lh-5: 22px;
+  --fs-6: 20px; --lh-6: 26px;
+  /* the frame */
+  --h-bar: 48px; --h-status: 24px; --w-tools: 56px; --w-rail: 68px; --w-panel: 272px;
+  /* what lies on the paper is the same in every appearance: paper is white (the colours drawn on
+     canvases are js/papercolors.js) */
+  --paper: #fff;
+  --paper-text: #111;
+  --paper-text-2: #666;
+  --paper-check: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 50% / 16px 16px;
+  --ink-rest: rgba(72, 98, 142, .68);
+  --ink: #1f66d6;
+  --ink-fill: rgba(31, 102, 214, .07);
+  --ink-band: rgba(31, 102, 214, .16);
+  --ink-line: rgba(31, 102, 214, .55);
+  --object-rest: rgba(72, 98, 142, .5);
+  --caret: #e0245e;
+  --warn-paper: rgba(184, 104, 0, .85);
+  --warn-fill: rgba(255, 170, 40, .08);
+  --sh-lift: 0 8px 22px rgba(15, 30, 60, .28);
+  --sh-ink: 0 1px 2px rgba(15, 30, 60, .3);
+  --sh-ghost: 0 4px 18px rgba(0, 0, 0, .35);
+  --guide: rgba(60, 200, 90, .55);
+  --guide-on: rgba(40, 190, 80, .95);
+  --ease: cubic-bezier(.2, .8, .3, 1);
+}
