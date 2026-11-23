@@ -251,6 +251,26 @@ export async function grab({ launch }, zooms) {
       await t.key('Escape');
       await t.idle(40);
     }
+    // a selected image's handle over a block, in Edit Text (a pasted image): the handle's; and its
+    // resize starts from the size it has (no jump by the handle's distance)
+    await t.tool('text');
+    const over = await image(block.x + 8, block.y + 2, 14 / zoom);
+    await t.tool('text'); // (adding an image picks Move)
+    await pickObj(over)();
+    await t.eval((b) => { const a = window.__ls, v = document.getElementById('viewport'), r = v.getBoundingClientRect(), c = a.toClient(0, b.x + 8, b.y); v.scrollTop += c.y - (r.top + r.bottom) / 2; v.scrollLeft += c.x - (r.left + r.right) / 2; }, block);
+    await t.idle(200);
+    const hp = await t.eval(() => { const r = document.querySelector('.sel-box .h.se').getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; }), o0 = await objBox(over), w0 = JSON.stringify((await pageState(t, 0)).objs.filter((o) => o.id !== over));
+    await t.win.mouse.move(hp.x, hp.y);
+    await t.win.mouse.down();
+    await t.win.mouse.move(hp.x + 10, hp.y + 10, { steps: 4 });
+    await t.win.mouse.up();
+    await t.idle(100);
+    const o1 = await objBox(over);
+    assert(Math.abs((o1.w - o0.w) * zoom - 10) < 1.5 && Math.abs((o1.h - o0.h) * zoom - 10) < 1.5, `${zoom * 100}%: a handle over a block resizes its object by what the pointer moved: ${JSON.stringify([o0, o1])}`);
+    assert(JSON.stringify((await pageState(t, 0)).objs.filter((o) => o.id !== over)) === w0, `${zoom * 100}%: a handle over a block moved the block`);
+    await t.eval(() => window.__ls.run('undo'));
+    await t.idle(80);
+    await t.eval(() => window.__ls.selectObject(null));
     // two close boxes: the nearest edge, and the selected one first
     await boxesOf(t, 0);
     const L = boxes.find((b) => b.ids && Math.abs(b.x - 150) < 3 && Math.abs(b.y + b.h - 395) < 8 && b.w < 100), R = boxes.find((b) => b.ids && Math.abs(b.x - 262) < 4);
