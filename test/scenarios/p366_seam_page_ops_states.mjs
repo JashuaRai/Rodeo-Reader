@@ -4,7 +4,7 @@
 // hits (k-ocr). For each: no error; a block selection never outlives the command (any command
 // clears it); an open editor's text is committed before the page operation and Find finds it;
 // during a block drag every command is refused and the drag goes on (Escape then cancels it);
-// during a page drag any command ends the drag and still runs, the release moves nothing; with Find
+// during a page drag any command only ends the drag (w5-j r6), the release moves nothing; with Find
 // open the hit count follows each operation and its Undo, and equals a fresh count.
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
@@ -114,8 +114,8 @@ export default async ({ launch }) => {
     check(!(await t.eval(() => !!window.__ls.drag)) && (await t.eval(() => window.__ls.doc.pages[0].objects.length)) === objs0, 'Escape cancelled the block drag, nothing moved');
   }
 
-  // 4. a page drag in progress: any command ends it (w5-j r5) and still runs, the release over
-  // the list then moves nothing
+  // 4. a page drag in progress: any command only ends it (w5-j r6: it doesn't run), the release
+  // over the list then moves nothing; the same command runs once the pointer is up
   for (const cmd of ['rotatePage', 'deletePage', 'search.find']) {
     const tag = `page drag, ${cmd}`;
     await t.eval(() => document.getElementById('viewport').focus());
@@ -133,8 +133,12 @@ export default async ({ launch }) => {
     await t.win.mouse.up();
     await t.idle(300);
     const d = await doc(), open = await t.eval(() => window.__ls.search.state().open);
-    const ran = cmd === 'rotatePage' ? d.rot.startsWith('90') && d.ids === d1.ids : cmd === 'deletePage' ? d.n === d1.n - 1 && d1.ids.endsWith(d.ids) : d.ids === d1.ids && open;
-    check(ran, `${tag}: the command ran, the release moved nothing: ${JSON.stringify(d)}`);
+    check(JSON.stringify(d) === JSON.stringify(d1) && !open, `${tag}: nothing ran, the release moved nothing: ${JSON.stringify(d)}`);
+    await page0();
+    await t.eval((c) => window.__ls.run(c), cmd);
+    await t.idle(300);
+    const e = await doc();
+    check(cmd === 'rotatePage' ? e.rot.startsWith('90') : cmd === 'deletePage' ? e.n === d1.n - 1 : await t.eval(() => window.__ls.search.state().open), `${tag}: with the pointer up it runs: ${JSON.stringify(e)}`);
     if (cmd === 'search.find') await t.eval(() => window.__ls.run('search.close'));
     else await undo();
     check(JSON.stringify(await doc()) === JSON.stringify(d1), `${tag}: back as it was`);
