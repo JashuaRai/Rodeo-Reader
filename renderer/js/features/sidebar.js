@@ -111,9 +111,7 @@ function makeDrag() {
     scroller: thumbs, layer: thumbs, host: ctx.host, ctx, gapAt, markerAt,
     pagesFor: (p) => {
       const sel = app.selectedPages();
-      if (sel.includes(p)) return sel;
-      app.setPageSelection([p]);
-      return [p];
+      return sel.includes(p) ? sel : [p];
     },
     label: (pages, p) => (pages.length > 1 ? `${pages.length} pages` : `Page ${app.doc.pages.indexOf(p) + 1}`),
     drop: (pages, g) => {

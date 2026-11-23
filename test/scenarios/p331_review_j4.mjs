@@ -190,12 +190,14 @@ export default async ({ launch }) => {
     await tb.win.mouse.down();
     await tb.win.mouse.move(c1.x + 10, c1.y + 10, { steps: 3 });
     await tb.win.mouse.move(fbPt.x, fbPt.y, { steps: 5 });
-    await tb.eval(() => window.__ls.run('search.find'));
+    // (its command only cancels a held drag, review r6: here Find comes up without one, the second line of defence)
+    await tb.eval(() => window.__ls.commands['search.find']());
     await tb.idle(300);
     const covered = await tb.eval((p) => !!document.elementFromPoint(p.x, p.y)?.closest('#find-bar'), fbPt);
     await tb.win.mouse.up();
     await tb.idle(300);
-    check(!covered || (await ids()) === ids0, 'B: Find came up over a still drag; the release there moved nothing: ' + JSON.stringify({ covered }));
+    check(covered, 'B (setup): the Find bar covers the point the drag is held at: ' + JSON.stringify(fbPt));
+    check((await ids()) === ids0, 'B: Find came up over a still drag; the release there moved nothing');
     await tb.eval(() => window.__ls.run('search.close'));
     if ((await ids()) !== ids0) await tb.eval(() => window.__ls.run('undo'));
     // C: More near the bottom of the window, double-clicked: no file picker, no change
@@ -252,7 +254,7 @@ export default async ({ launch }) => {
     }, e1);
     await tb.idle(800);
     const n = await tb.eval(() => window.__ls.doc.pages.length);
-    check(n === 120 || (shown.gap != null && shown.on), 'E: a file dropped in the sidebar where its marker would be above the list: nothing inserted: ' + JSON.stringify({ shown, n }));
+    check(shown.gap == null && n === 120, 'E: a file dropped in the sidebar where its marker would be above the list: no marker, nothing inserted: ' + JSON.stringify({ shown, n }));
     if (n !== 120) await tb.eval(() => window.__ls.run('undo'));
     // F: 900 x 600, the sidebar on the left, 12 across: a triple click 3 px inside page 2's
     // picture opens page 2, and the third press doesn't reach the sidebar under it
@@ -269,6 +271,7 @@ export default async ({ launch }) => {
     await tb.idle(400);
     const f = await tb.eval(() => ({ open: window.__o.isOpen(), cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1 }));
     check(!f.open && f.cur === 2, 'F: a triple click opens page 2 and the third press goes nowhere: ' + JSON.stringify(f));
+    await tb.eval(() => window.__o.setAcross(6)); // (remembered: the default back for later scenarios)
     await tb.win.setViewportSize({ width: 1440, height: 900 });
     await tb.close();
   }

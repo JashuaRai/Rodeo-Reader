@@ -35,27 +35,51 @@ export const MAC = /Mac/.test(navigator.platform);
 // (on macOS a Control-click is a context click: never a press, a toggle or a drag)
 export const contextClick = (e) => e.button === 2 || (MAC && e.button === 0 && e.ctrlKey);
 // Whatever else takes the stage cancels a page drag (or a press that isn't one yet), in the sidebar
-// as in the grid: any other button pressed, a context click, a dialog or Find opening, a command
-// (menu bar or shortcut; app.js emits `stage`), any other key, the window losing the focus. The
-// marker goes at once and the release does nothing. A Finder drag can't be cancelled: its drop is
-// refused until the pointer leaves the list and comes back. Undo and Redo while a page drag is live
-// only end it. Set up once, for every PageDrag.
-const all = new Set(), live = new Set();
+// as in the grid: any other button pressed, a context click, a dialog opening, a command (menu bar or
+// shortcut; app.js emits `stage`), any key, the window losing the focus. The marker goes at once,
+// the release and its click do nothing. A Finder drag can't be cancelled: its drop is refused until
+// the pointer leaves the list and comes back. Set up once, for every PageDrag.
+const all = new Set();
 const stage = () => all.forEach((d) => d.stage());
+// From a pointer-down on a page of a list until that pointer comes up (`held`, also once the press
+// or drag was cancelled) the keyboard is the list's: every key down is consumed here, before any
+// other listener (this one is on the window, in the capture phase, from the module's start), the
+// first one cancels, and commands only cancel (app.pageHold, app.js runCommand). A key that went
+// down meanwhile stays consumed, its repeats and its release, until it is up. A modifier alone
+// cancels nothing; a key that was down before keeps its release.
+let held = null; // the pointer's id
+const eaten = new Map(); // e.code -> 'all', or 'repeats' for a key that was down before
+const MODIFIER = /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/;
+window.addEventListener('keydown', (e) => {
+  if (held == null) {
+    if (!e.repeat) eaten.delete(e.code); // (a fresh press; macOS sends no keyup for a key under ⌘)
+    if (!eaten.has(e.code)) return all.forEach((d) => d.fileIn && !MODIFIER.test(e.key) && d.stage()); // (a Finder drag over the list: refused)
+  } else if (!eaten.has(e.code)) eaten.set(e.code, e.repeat ? 'repeats' : 'all');
+  if (held != null && !MODIFIER.test(e.key)) stage();
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+window.addEventListener('keyup', (e) => {
+  const how = eaten.get(e.code);
+  eaten.delete(e.code);
+  if (how !== 'all') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+const letGo = (e) => e.pointerId === held && (held = null);
+window.addEventListener('pointerup', letGo, true);
+window.addEventListener('pointercancel', letGo, true);
+window.addEventListener('pointermove', (e) => !e.buttons && letGo(e), { capture: true, passive: true }); // (a release the window never saw)
 let wired = false;
 function wire(ctx) {
   if (wired) return;
   wired = true;
-  const t = ctx._tables.commands;
-  for (const name of ['undo', 'redo']) {
-    const orig = t[name];
-    t[name] = (arg) => (live.size ? [...live].forEach((d) => d.end()) : orig(arg));
-  }
-  ctx.on('stage', (cmd) => !(live.size && (cmd === 'undo' || cmd === 'redo')) && stage());
+  ctx.app.pageHold = () => held != null;
+  ctx.on('stage', stage);
   window.addEventListener('mousedown', (e) => e.button !== 0 && stage(), true); // (a second button during a press: no pointerdown for it)
   window.addEventListener('pointerdown', (e) => all.forEach((d) => d.drag && e.pointerId !== d.drag.pointerId && d.stage()), true);
   window.addEventListener('contextmenu', stage, true);
-  window.addEventListener('blur', () => all.forEach((d) => d.stage(false))); // (a Finder drag comes from another app's window)
+  window.addEventListener('blur', () => (eaten.clear(), stage())); // (a Finder drag already over the list is refused too)
   // the click a started drag's release would make (cancelled or not) is nobody's
   window.addEventListener('pointerdown', () => all.forEach((d) => (d.eat = false)), true);
   window.addEventListener('pointerup', () => setTimeout(() => all.forEach((d) => (d.eat = false)), 0), true);
@@ -69,6 +93,7 @@ export class PageDrag {
   // o: { scroller, layer, gapAt, markerAt, pagesFor(page) -> pages, label(pages, page),
   //      drop(pages, gap), files(paths, gap), active() (files are taken now), onChange() (a
   //      drag started or ended), host (the preload bridge), markerClass, ctx }
+  // (pagesFor changes no selection: the drop does, a cancelled drag leaves it as it was)
   // A drop counts only while what lies under the pointer is the list itself (an element inside the
   // scroller, its scrollbar included; elementFromPoint, the one test for the marker, the release,
   // the edge scrolling and Finder files): over the document, the sidebar's head, Find, a dialog, a
@@ -86,15 +111,6 @@ export class PageDrag {
     this.marker.className = 'pd-marker' + (o.markerClass ? ' ' + o.markerClass : '');
     this.marker.hidden = true;
     o.layer.appendChild(this.marker);
-    // Escape cancels; a modifier alone is nothing; a ⌘ / Ctrl shortcut goes on to its command
-    // (which cancels: wire; ⌘Z only that); any other key cancels and does nothing else
-    this.onKey = (e) => {
-      if (!this.drag || /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/.test(e.key)) return;
-      if ((e.metaKey || e.ctrlKey) && e.key !== 'Escape') return void (e.key.toLowerCase() !== 'z' && this.stage());
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      this.end();
-    };
     // One gap for the marker and the drop: aim() works it out from the pointer's last screen
     // point (a page drag's or a Finder file drag's) on every pointer move, every dragover and
     // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel);
@@ -156,11 +172,12 @@ export class PageDrag {
   }
   // something else took the stage (wire): the press or drag is over; a Finder drag is refused
   // until it leaves the list
-  stage(files = true) {
+  stage() {
+    if (this.press || this.drag) this.eat = true; // (its release makes no click either)
     this.press = null;
     this.o.onStage?.();
     if (this.drag) return this.end();
-    if (files && this.fileIn) (this.refused = true), this.clear();
+    if (this.fileIn) (this.refused = true), this.clear();
   }
   clear() {
     this.point = this.shown = null;
@@ -172,6 +189,7 @@ export class PageDrag {
   down(e, page) {
     if (this.drag) return;
     this.press = page && e.button === 0 && !contextClick(e) ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
+    if (this.press) held = e.pointerId;
   }
   // true when the move belongs to a press or drag of ours
   move(e) {
@@ -205,7 +223,6 @@ export class PageDrag {
     const pages = o.pagesFor(page);
     if (!pages.length) return;
     const d = (this.drag = { pages, gap: null, pointerId: e.pointerId, client: { clientX: e.clientX, clientY: e.clientY } });
-    live.add(this);
     this.eat = true;
     try { o.scroller.setPointerCapture(e.pointerId); } catch {}
     d.badge = document.createElement('div');
@@ -216,11 +233,11 @@ export class PageDrag {
     d.timer = setInterval(() => {
       if (this.drag !== d) return;
       const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, x = d.client.clientX, edge = 48;
-      if (!this.over(x, y)) return void (this.shown != null && this.aim()); // (off the list, or something came up over it: no scrolling, no marker)
+      this.aim(); // (what lies under the pointer, or over the marker, may have changed with both still)
+      if (!this.over(x, y)) return; // (off the list, or something came up over it: no scrolling)
       const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
       if (v) o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v)); // (its scroll event aims again)
     }, 30);
-    window.addEventListener('keydown', this.onKey, true);
     o.onChange?.();
     this.track();
   }
@@ -249,10 +266,8 @@ export class PageDrag {
     this.clear();
     if (!d) return;
     this.drag = null;
-    live.delete(this);
     clearInterval(d.timer);
     d.badge.remove();
-    window.removeEventListener('keydown', this.onKey, true);
     try { this.o.scroller.releasePointerCapture(d.pointerId); } catch {}
     this.o.onChange?.();
   }

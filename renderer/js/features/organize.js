@@ -3,7 +3,7 @@
 // (ctx.pageOps) on the grid's selection, which is the sidebar's page selection, so each is
 // one Undo step and goes through the edit queue like the sidebar's. See
 // docs/briefs/W3-G-organize-combine.md.
-import { registerFeature, dialogOpen } from '../features.js';
+import { registerFeature, dialogOpen, clampMenu } from '../features.js';
 import { renderComposite } from '../render.js';
 import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
@@ -379,6 +379,7 @@ function menu(x, y, items, above = y) {
   const r = m.getBoundingClientRect();
   if (r.bottom > innerHeight) m.style.top = Math.max(0, above - r.height - 2) + 'px';
   if (r.right > innerWidth) m.style.left = Math.max(0, x - r.width) + 'px';
+  clampMenu(m);
   // (one module-level handler, removed on close: a closure made here would hold this menu's
   // document and pages for as long as it stayed on the window)
   setTimeout(() => document.querySelector('.org-menu') && window.addEventListener('pointerdown', outsideMenu, true), 0);
@@ -566,7 +567,7 @@ function makeDrag() {
       const pos = gapPos(g, Math.round((x - geo.x0) / geo.cellW) >= geo.cols);
       return { left: pos.x - 2, top: pos.y + GAP, width: 4, height: geo.boxH };
     },
-    pagesFor: (p) => (sel.has(p) || setSel([p], p, p), ordered()),
+    pagesFor: (p) => (sel.has(p) ? ordered() : [p]),
     label: (pages, p) => (pages.length > 1 ? `${pages.length} pages` : `Page ${doc.pages.indexOf(p) + 1}`),
     drop: (pages, g) => ctx.guard(() => act.move(pages, g))(),
     files: (paths, g) => ctx.guard(() => act.files(gapRef(g), paths))(),
@@ -609,7 +610,6 @@ function onKey(e) {
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
   if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
-  if (dnd.dragging) return; // (pagedrag.js has the keys during a drag)
   if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
