@@ -268,7 +268,7 @@ export function fillEditor(el, obj) {
     const b = blocks.at(-1);
     if (obj.wrap && b?.open) {
       // (a wrapped line with its own space above it: the paragraph's text from here on sits in a
-      // wrapper, inline, so the paragraph flows as one; trackLines shows the space while the
+      // wrapper, inline, so the paragraph flows as one; showTails shows the space while the
       // line starts there, r4)
       if (ln.gap) b.tails.add(b.runs.length);
       b.runs.push(...ln.runs);
@@ -472,12 +472,14 @@ function moveMarks(marks, { a, b, s }, t0 = null) {
 // Follows the original line starts through an editing session (w5-i r3): each input's change
 // from the text before it and the selection it started from; the editor's own Undo and Redo put
 // back the markers the text they restore had. null marks: lost track (mapLines' diff decides).
-// Gapped lines' wrappers made inline (the paragraph one flowing block); false when none was shown.
+// Gapped lines' wrappers back in place (showTails); false when none was shown.
 function flat(el) {
-  let any = false;
-  for (const w of el.querySelectorAll('.ln-tail.gapped')) (any = true), w.classList.remove('gapped'), w.removeAttribute('style');
-  if (any) for (const b of el.children) b.style.textAlignLast = '';
-  return any;
+  const on = el.querySelectorAll('[data-shift]');
+  for (const w of on) {
+    delete w.dataset.shift;
+    Object.assign(w.style, { position: '', top: '', paddingBottom: '' });
+  }
+  return on.length > 0;
 }
 // lineStarts(): the offsets (editorModel's text) where the visual lines start, read with the
 // paragraph as one flowing block.
@@ -544,17 +546,21 @@ function trackLines(el, lines, lineStarts, wraps) {
   // (the editor shows each block's own space above it from the marker at its start: a line Enter
   // made doesn't keep the copy of its source line's margin the browser gives it)
   const showGaps = (m) => {
-    showTails(m);
+    const grow = showTails(m);
     for (const g of m.segs) {
       if (g.node.nodeType !== 1 || g.len || !/^(DIV|P)$/.test(g.node.tagName) || g.node.parentNode !== el) continue;
       const k = g.at ? tr.marks.find((x) => x.pos === g.at) : null, gap = k ? k.gap : 0;
-      g.node.style.marginTop = gap ? gap + 'px' : '';
+      const top = gap + (grow.get(g.node.previousElementSibling) || 0);
+      g.node.style.marginTop = top ? top + 'px' : '';
       if (gap) g.node.dataset.gap = gap;
       else delete g.node.dataset.gap;
     }
   };
-  // inside a wrapping paragraph: a wrapper whose text starts a visual line at a marker with a gap
-  // is a block with that margin (the break is where the text breaks anyway, so nothing re-wraps)
+  // inside a wrapping paragraph: the text from a wrapper that starts a visual line at a marker
+  // with a gap on is drawn that much lower (relative positioning: the layout, so every break,
+  // stays that of one flowing paragraph), what follows the wrapper in the paragraph too (a line
+  // joined onto it lands there). Returns how much lower each paragraph ends: the next block's
+  // margin has it (showGaps)
   const showTails = (m) => {
     flat(el);
     const tails = [...el.querySelectorAll('.ln-tail')], at = new Map();
@@ -562,15 +568,23 @@ function trackLines(el, lines, lineStarts, wraps) {
       const g = m.segs.find((g) => g.node.nodeType === 3 && g.len && w.contains(g.node)), k = g && tr.marks.find((x) => x.pos === g.at && x.gap);
       if (k) at.set(w, k);
     }
-    if (!at.size) return;
-    const starts = lineStarts();
-    const on = [...at].filter(([, k]) => starts.has(k.pos));
-    for (const [w, k] of on) {
-      w.classList.add('gapped');
-      w.style.marginTop = k.gap + 'px';
+    if (!at.size) return new Map();
+    const starts = lineStarts(), shift = new Map(), grow = new Map();
+    for (const [w, k] of at) {
+      if (!starts.has(k.pos)) continue;
+      const block = w.closest('.text-editor > *'), after = [];
+      for (let x = w; x !== block; x = x.parentNode) for (let s = x.nextSibling; s; s = s.nextSibling) after.push(s);
+      // (text with no element to move: the line has no space of its own from here on, shown or committed)
+      if (after.some((s) => s.nodeType === 3 && s.data)) {
+        tr.marks = tr.marks.map((x) => (x === k ? { ...x, gap: 0 } : x));
+        continue;
+      }
+      for (const e of [w, ...after.filter((s) => s.nodeType === 1)]) shift.set(e, (shift.get(e) || 0) + k.gap);
+      grow.set(block, (grow.get(block) || 0) + k.gap);
     }
-    // (justified: the line before a gapped one is stretched as any wrapped line)
-    for (const n of new Set(on.flatMap(([w]) => [w, w.closest('.text-editor > *')]).filter((n) => getComputedStyle(n).textAlign === 'justify'))) n.style.textAlignLast = n.querySelector('.ln-tail.gapped') ? 'justify' : 'left';
+    for (const [e, v] of shift) (e.dataset.shift = 1), Object.assign(e.style, { position: 'relative', top: v + 'px' });
+    for (const [b, v] of grow) if (b === el.lastElementChild && v > 0) (b.dataset.shift = 1), (b.style.paddingBottom = v + 'px');
+    return grow;
   };
   tr.flat = () => flat(el);
   tr.show = () => tr.marks && showGaps(editorModel(el));

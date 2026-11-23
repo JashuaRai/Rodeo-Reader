@@ -438,11 +438,12 @@ indent moves the start of the markers at the indented lines' starts. A change is
 input itself (`beforeinput`'s target range, or the selection at a paste, cut or drop), never
 at a key press that makes no edit. A
 wrapping paragraph stays one flowing block: its text from a gapped line on sits in a nested
-wrapper (`.ln-tail`), plain inline text, and `showTails` makes a wrapper a block with the gap
-as its margin only while its text starts a visual line at a surviving marker (the break is
-where the text breaks anyway, so nothing re-wraps). The wrappers are inline again for every
-edit (`beforeinput`, the panel's styles), so Backspace, Enter and Undo work on an ordinary
-paragraph; the markup itself is never changed by it. A blank line keeps its own style (its
+wrapper (`.ln-tail`), plain inline text, and `showTails` draws it that much lower
+(`position: relative`, so no break moves), with all that follows it in the paragraph, only
+while its text starts a visual line at a surviving marker; the next block's margin takes the
+paragraph's growth. The wrappers are back in place for every edit (`beforeinput`, the panel's
+styles), so Backspace, Enter and Undo work on an ordinary paragraph; the markup itself is never
+changed by it. A blank line keeps its own style (its
 `<br>`'s), which `layoutText` counts.
 
 **Which lines are one box** (`textmodel.js` `groupBlocks`, the only place that decides; the
