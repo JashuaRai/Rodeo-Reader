@@ -119,6 +119,8 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
         if (ch.tagName === 'BR') {
           // a trailing <br> inside a line just keeps an empty line open
           const isLast = endsBlock(ch);
+          // (a blank line's look is its <br>'s: the line box the editor shows, r4)
+          if (cur && !cur.runs.length && !cur.blank) cur.blank = readStyle(parentEl);
           if (!isLast) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0);
         } else if (isBlock(ch)) {
           const dx = parseFloat(ch.dataset.dx || '0') || 0;
@@ -143,7 +145,8 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
       delete pc.segs;
       if (!wrap) delete pc.rest;
       pc.runs = pc.runs.filter((r) => r.text);
-      if (!pc.runs.length) pc.runs.push({ text: '', style: fallbackStyle || readStyle(root) });
+      if (!pc.runs.length) pc.runs.push({ text: '', style: pc.blank || fallbackStyle || readStyle(root) });
+      delete pc.blank;
       out.push(pc);
     }
   }
@@ -250,9 +253,13 @@ export function fillEditor(el, obj) {
   for (const ln of obj.lines) {
     const b = blocks.at(-1);
     if (obj.wrap && b?.open) {
+      // (a wrapped line with its own space above it: the paragraph's text from here on sits in a
+      // wrapper, inline, so the paragraph flows as one; trackLines shows the space while the
+      // line starts there, r4)
+      if (ln.gap) b.tails.add(b.runs.length);
       b.runs.push(...ln.runs);
       b.open = !!ln.soft;
-    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, runs: [...ln.runs], open: !!ln.soft });
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(), runs: [...ln.runs], open: !!ln.soft });
   }
   for (const b of blocks) {
     const d = document.createElement('div');
@@ -265,13 +272,15 @@ export function fillEditor(el, obj) {
       if (b.jw) d.dataset.jw = b.jw;
       if (left && b.dx) d.style.paddingLeft = b.dx + 'px';
     }
-    for (const r of b.runs) {
+    let into = d;
+    for (const [i, r] of b.runs.entries()) {
+      if (b.tails.has(i)) into = into.appendChild(Object.assign(document.createElement('span'), { className: 'ln-tail' }));
       if (!r.text) continue;
       const s = document.createElement('span');
       // justified: the browser stretches the spaces itself
       s.style.cssText = styleCss(just && obj.wrap ? { ...r.style, wordSpacing: 0 } : r.style);
       s.textContent = r.text;
-      d.appendChild(s);
+      into.appendChild(s);
     }
     if (!d.childNodes.length) d.appendChild(document.createElement('br'));
     el.appendChild(d);
@@ -366,7 +375,7 @@ export function mapLines(before, lines, fixed = false, tracked = null) {
   const at = new Map();
   // (the markers carried through the editing session itself, when it could follow every edit:
   // a text alone can't tell an Enter at a line's end from one at the next line's start)
-  if (tracked) for (const m of tracked) at.set(m.pos, m.k);
+  if (tracked) for (const m of tracked) at.set(m.pos, m);
   else marks.forEach((p, k) => {
     if (p < 0) return;
     const q = where(p);
@@ -377,7 +386,7 @@ export function mapLines(before, lines, fixed = false, tracked = null) {
     void gap;
     const k = i ? at.get(B.starts[i]) : undefined;
     if (k == null) return rest;
-    const o = before[k], out = o.gap ? { ...rest, gap: o.gap } : rest;
+    const o = typeof k === 'object' ? k : before[k], out = o.gap ? { ...rest, gap: o.gap } : rest;
     return fixed && o.dx != null ? { ...out, dx: o.dx } : out;
   });
 }
@@ -441,26 +450,49 @@ function moveMarks(marks, { a, b, s }) {
 // Follows the original line starts through an editing session (w5-i r3): each input's change
 // from the text before it and the selection it started from; the editor's own Undo and Redo put
 // back the markers the text they restore had. null marks: lost track (mapLines' diff decides).
-function trackLines(el, lines) {
+// Gapped lines' wrappers made inline (the paragraph one flowing block); false when none was shown.
+function flat(el) {
+  let any = false;
+  for (const w of el.querySelectorAll('.ln-tail.gapped')) (any = true), w.classList.remove('gapped'), w.removeAttribute('style');
+  if (any) for (const b of el.children) b.style.textAlignLast = '';
+  return any;
+}
+// lineStarts(): the offsets (editorModel's text) where the visual lines start, read with the
+// paragraph as one flowing block.
+function trackLines(el, lines, lineStarts) {
   const m0 = editorModel(el);
   let t = '';
   const marks = [];
+  // (each marker carries its line's own space above it and start: nothing refers back to a line
+  // array that a panel change (alignment, font, size) rebuilds, r4)
   lines.forEach((l, i) => {
-    if (i) marks.push({ k: i, pos: t.length });
+    if (i) marks.push({ k: i, pos: t.length, gap: l.gap || 0, dx: l.dx ?? null });
     t += l.runs.map((r) => r.text).join('') + (i < lines.length - 1 && !l.soft ? '\n' : '');
   });
   const tr = { marks: m0.ok && m0.text === t ? marks : null, text: t, undo: [], redo: [], pending: null };
-  const snap = () => {
-    if (tr.pending || !tr.marks) return;
-    const m = editorModel(el), sel = getSelection();
+  // the change an edit makes is taken at the edit itself (beforeinput: its own target range, or
+  // the selection then; a paste, cut or drop: the selection then), never at a key press that
+  // makes no edit (an arrow, Home, End): a snapshot no input follows is dropped (r4)
+  const snap = (e) => {
+    if (!tr.marks) return;
+    const m = editorModel(el);
     let range = null;
-    if (sel.rangeCount && el.contains(sel.anchorNode)) {
-      const r = sel.getRangeAt(0), x = offsetIn(m, r.startContainer, r.startOffset), y = offsetIn(m, r.endContainer, r.endOffset);
+    const rs = e.type === 'beforeinput' && e.getTargetRanges ? e.getTargetRanges() : [];
+    const r = rs[0] || (getSelection().rangeCount && el.contains(getSelection().anchorNode) ? getSelection().getRangeAt(0) : null);
+    if (r) {
+      const x = offsetIn(m, r.startContainer, r.startOffset), y = offsetIn(m, r.endContainer, r.endOffset);
       if (x != null && y != null) range = [Math.min(x, y), Math.max(x, y)];
     }
-    tr.pending = { text: m.text, sel: range };
+    const p = (tr.pending = { text: m.text, sel: range });
+    setTimeout(() => tr.pending === p && (tr.pending = null), 0);
   };
-  for (const type of ['keydown', 'beforeinput', 'paste', 'cut', 'drop', 'compositionstart']) el.addEventListener(type, snap, true);
+  for (const type of ['beforeinput', 'paste', 'cut', 'drop']) el.addEventListener(type, snap, true);
+  // an edit runs on the paragraph as it is, one flowing block (its gapped lines' wrappers inline);
+  // what they show is worked out again after it (or at once, when no input follows)
+  el.addEventListener('beforeinput', () => {
+    if (!flat(el)) return;
+    setTimeout(() => tr.show(), 0);
+  }, true);
   el.addEventListener('input', (e) => {
     const p = tr.pending;
     tr.pending = null;
@@ -468,7 +500,7 @@ function trackLines(el, lines) {
     const m = editorModel(el);
     if (!m.ok) return void (tr.marks = null);
     const t0 = p?.text ?? tr.text, t1 = m.text;
-    if (t0 === t1) return void (tr.text = t1);
+    if (t0 === t1) return void ((tr.text = t1), showGaps(m));
     if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
       // (native undo groups edits: back to the entry whose text it restored)
       const from = e.inputType === 'historyUndo' ? tr.undo : tr.redo, to = e.inputType === 'historyUndo' ? tr.redo : tr.undo;
@@ -490,17 +522,40 @@ function trackLines(el, lines) {
   // (the editor shows each block's own space above it from the marker at its start: a line Enter
   // made doesn't keep the copy of its source line's margin the browser gives it)
   const showGaps = (m) => {
+    showTails(m);
     for (const g of m.segs) {
       if (g.node.nodeType !== 1 || g.len || !/^(DIV|P)$/.test(g.node.tagName) || g.node.parentNode !== el) continue;
-      const k = g.at ? tr.marks.find((x) => x.pos === g.at)?.k : null, gap = k != null ? lines[k].gap || 0 : 0;
+      const k = g.at ? tr.marks.find((x) => x.pos === g.at) : null, gap = k ? k.gap : 0;
       g.node.style.marginTop = gap ? gap + 'px' : '';
       if (gap) g.node.dataset.gap = gap;
       else delete g.node.dataset.gap;
     }
   };
+  // inside a wrapping paragraph: a wrapper whose text starts a visual line at a marker with a gap
+  // is a block with that margin (the break is where the text breaks anyway, so nothing re-wraps)
+  const showTails = (m) => {
+    flat(el);
+    const tails = [...el.querySelectorAll('.ln-tail')], at = new Map();
+    for (const w of tails) {
+      const g = m.segs.find((g) => g.node.nodeType === 3 && g.len && w.contains(g.node)), k = g && tr.marks.find((x) => x.pos === g.at && x.gap);
+      if (k) at.set(w, k);
+    }
+    if (!at.size) return;
+    const starts = lineStarts();
+    const on = [...at].filter(([, k]) => starts.has(k.pos));
+    for (const [w, k] of on) {
+      w.classList.add('gapped');
+      w.style.marginTop = k.gap + 'px';
+    }
+    // (justified: the line before a gapped one is stretched as any wrapped line)
+    if (on.length && getComputedStyle(el).textAlign === 'justify') for (const n of new Set(on.flatMap(([w]) => [w, w.closest('.text-editor > *')]))) n.style.textAlignLast = n.querySelector('.ln-tail.gapped') ? 'justify' : 'left';
+  };
+  tr.flat = () => flat(el);
+  tr.show = () => tr.marks && showGaps(editorModel(el));
   return tr;
 }
 
+const shownLines = {}; // (a canvas for shownLines' font measures)
 export class TextEditor {
   constructor(app) {
     this.app = app;
@@ -542,8 +597,16 @@ export class TextEditor {
     this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
-    this.active.track = trackLines(el, this.active.obj.lines); // (the original line starts through the session, r3)
+    this.active.lines0 = this.active.obj.lines; // (the lines as opened, for the whole session: r4)
+    // (the original line starts through the session, r3; the visual lines' starts for showTails)
+    this.active.track = trackLines(el, this.active.obj.lines, () => {
+      const at = new Set(), lines = this.parse();
+      let n = 0;
+      lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
+      return at;
+    });
     this.active.baseline = JSON.stringify(this.parse());
+    this.active.track.show();
     this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
     // the app keeps them (the clipboard itself gets the native copy)
@@ -662,6 +725,52 @@ export class TextEditor {
     }
   }
 
+  // The lines a commit would give now: as the editor shows them, each line's own place from the
+  // markers the session carried when they followed every edit and the editor's text is the parsed
+  // lines' text, else from the texts compared (r3); against the lines as opened (r4).
+  current(parsed = this.parse()) {
+    const a = this.active, tr = a.track;
+    const joined = parsed.map((l, i) => l.runs.map((r) => r.text).join('') + (i < parsed.length - 1 && !l.soft ? '\n' : '')).join('');
+    const tracked = tr?.marks && editorModel(a.el).text === joined ? tr.marks : null;
+    this.lastMapping = tracked ? 'tracked' : 'diff'; // (tests)
+    let lines = mapLines(a.lines0 || a.obj.lines, parsed, !a.obj.wrap, tracked);
+    // a justified paragraph's wrapped lines are stretched to the box
+    if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
+    return lines;
+  }
+  // (tests) each visual line's first glyph box, client px: what the editor shows now
+  shownLines() {
+    const a = this.active, out = [], range = document.createRange();
+    let prev = null;
+    const w = document.createTreeWalker(a.el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      for (let i = 0; i < n.data.length; i++) {
+        range.setStart(n, i);
+        range.setEnd(n, i + 1);
+        const r = range.getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+        // (a new visual line: well below the glyph before, or back to the left and below it; a
+        // raised or lowered mark stays on its line)
+        const h = prev && prev.bottom - prev.top, down = prev && r.top - prev.top;
+        if (!prev || down > 0.6 * h || (r.left < prev.left - 0.5 && down > 0.3 * h)) {
+          // (its baseline: the glyph box's bottom less the font's descent, scaled to the box)
+          const st = getComputedStyle(n.parentElement), g = (shownLines.ctx ||= document.createElement('canvas').getContext('2d'));
+          g.font = `${st.fontStyle} ${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+          const mt = g.measureText(n.data[i]), k = r.height / (mt.fontBoundingBoxAscent + mt.fontBoundingBoxDescent);
+          out.push({ top: r.top, bottom: r.bottom, left: r.left, base: r.bottom - mt.fontBoundingBoxDescent * k });
+        }
+        prev = r;
+      }
+    }
+    return out;
+  }
+  // (tests) the baselines a commit now would give, page units
+  previewLines() {
+    const a = this.active;
+    const lines = this.current();
+    return layoutText(withBox({ ...a.obj, lines })).lines.map((l, i) => ({ base: l.baseline, x: l.x, text: lines[i].runs.map((r) => r.text).join('') }));
+  }
+
   // The lines as the editor shows them now.
   parse() {
     const a = this.active;
@@ -747,6 +856,7 @@ export class TextEditor {
     const { el } = this.active;
     const keep = this.selOffsets();
     fillEditor(el, obj);
+    this.active.track?.show(); // (each block's own space from the markers, r4)
     if (keep) this.setSelOffsets(keep);
     this.reposition();
   }
@@ -804,6 +914,7 @@ export class TextEditor {
         if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
         a.obj = { ...a.obj, ax, wrap: R - L };
             this.reposition();
+        a.track?.show(); // (re-wrapped: which lines start at a marker)
         this.checkOverlapSoon();
       },
       up: () => {}, // the editor already has the width; its commit saves it
@@ -909,13 +1020,14 @@ export class TextEditor {
     const a = this.active;
     if (!a) return;
     if (patch.all) {
-      const lines = this.parse();
+      const lines = this.current(); // (each line's own place kept, r4)
       for (const ln of lines) for (const r of ln.runs) Object.assign(r.style, patch.toggle ? patch.toggle(r.style) : patch.set);
       a.obj = { ...a.obj, lines, style: { ...a.obj.style, ...(patch.toggle ? patch.toggle(a.obj.style) : patch.set) } };
       this.render(a.obj);
       a.el.focus({ preventScroll: true });
       return this.checkOverlapSoon();
     }
+    a.track?.flat(); // (the edit runs on the paragraph as one flowing block)
     this.restoreSelection();
     document.execCommand('styleWithCSS', false, true);
     if (patch.family) document.execCommand('fontName', false, patch.family);
@@ -931,6 +1043,7 @@ export class TextEditor {
       document.execCommand('fontSize', false, '7');
       this.fixSizes();
     }
+    a.track?.show();
     this.saveSelection();
     this.checkOverlapSoon();
   }
@@ -956,12 +1069,15 @@ export class TextEditor {
     this.restoreSelection();
     const sel = getSelection();
     if (!sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
+    const range = sel.getRangeAt(0), model = editorModel(a.el);
     for (const b of a.el.children) {
       if (!range.intersectsNode(b)) continue;
       const dx = parseFloat(b.dataset.dx || '0') || 0, rest = b.dataset.rest != null ? parseFloat(b.dataset.rest) || 0 : dx;
       const k = Math.max(d, -Math.min(dx, rest)); // never left of the box
       b.dataset.dx = dx + k;
+      // (the line that starts this block: its own start is now this, r4)
+      const at = model.segs.find((g) => g.node === b)?.at, mk = at != null && a.track?.marks?.find((x) => x.pos === at);
+      if (mk && mk.dx != null) mk.dx = dx + k;
       if (a.obj.wrap) Object.assign(b.style, { paddingLeft: rest + k + 'px', textIndent: dx - rest + 'px' }), (b.dataset.rest = rest + k);
       else b.style.paddingLeft = dx + k + 'px';
     }
@@ -972,13 +1088,16 @@ export class TextEditor {
   setObjProps(props) {
     const a = this.active;
     if (!a) return;
-    const lines = this.parse();
+    const lines = this.current(); // (each line's own place kept, r4)
     let obj = { ...a.obj, lines, ...props };
     if (props.align && props.align !== a.obj.align) {
       const lay = layoutText({ ...a.obj, lines });
       obj.ax = props.align === 'right' ? lay.x + lay.w : props.align === 'center' ? lay.x + lay.w / 2 : lay.x;
       // a paragraph keeps its indents (they apply when it's left or justified)
-      if (!obj.wrap) obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
+      if (!obj.wrap) {
+        obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
+        for (const mk of a.track?.marks || []) if (mk.dx != null) mk.dx = 0; // (fixed lines' starts go with it, r4)
+      }
       if (a.anchor) {
         // the anchor moves along the rotated baseline to the new edge
         const d = obj.ax - a.obj.ax, r = ((obj.rot || 0) * Math.PI) / 180;
@@ -1006,15 +1125,7 @@ export class TextEditor {
     let obj = a.obj, parsed = null;
     if (commit) {
       parsed = this.parse();
-      // (each line's own place: the markers the session carried when they followed every edit and
-      // the editor's text is the parsed lines' text, else the texts compared, r3)
-      const tr = a.track, joined = parsed.map((l, i) => l.runs.map((r) => r.text).join('') + (i < parsed.length - 1 && !l.soft ? '\n' : '')).join('');
-      const tracked = tr?.marks && editorModel(a.el).text === joined ? tr.marks : null;
-      let lines = mapLines(a.obj.lines, parsed, !a.obj.wrap, tracked);
-      this.lastMapping = tracked ? 'tracked' : 'diff'; // (tests)
-      // a justified paragraph's wrapped lines are stretched to the box
-      if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.dx || 0) } : l));
-      obj = withBox({ ...a.obj, lines });
+      obj = withBox({ ...a.obj, lines: this.current(parsed) });
       if (a.anchor) obj = keepAnchor(obj, a.anchor);
       // (the first line's top stays where it is, as the editor shows it while typing: its baseline
       // moves only when its own line box changes, a size or a raised mark in it, r3)

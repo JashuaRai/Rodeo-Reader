@@ -353,6 +353,7 @@ class PageView {
       d.dataset.h = h;
       box.appendChild(d);
     }
+    if (this.dragHidden === so.id) box.style.visibility = 'hidden'; // (its drag shows it elsewhere: a redraw mid-drag, a zoom, keeps them hidden, r4)
     this.handles.appendChild(box);
     this.selBox = box;
   }
@@ -2174,8 +2175,9 @@ function landPiece(c, cur, h) {
   const k = c.page.ptPerUnit / to.ptPerUnit;
   const x = h ? h.u.x - (c.u0.x - cur.x) * k : to.width / 2 - (cur.w * k) / 2;
   const y = h ? h.u.y - (c.u0.y - cur.y) * k : to.height / 2 - (cur.h * k) / 2;
-  app.history.push();
   const n = placeAt({ ...cur, id: uid() }, k, x, y);
+  if (h) assertOnPage(to, n);
+  app.history.push();
   to.objects = [...to.objects, n];
   refresh(to);
   selectObject(to, n);
@@ -2530,6 +2532,7 @@ function startObjectDrag(e, hit, o, pushHistory) {
     hide: (on) => {
       const v = view();
       if (v.objEls.get(o.id)) v.objEls.get(o.id).el.style.visibility = on ? 'hidden' : '';
+      v.dragHidden = on ? o.id : null;
       if (v.selBox) v.selBox.style.visibility = on ? 'hidden' : '';
     },
   });
@@ -2548,22 +2551,22 @@ function startObjectDrag(e, hit, o, pushHistory) {
       const v = view();
       // what the last frame showed is what lands (nothing is worked out again at release, unless
       // something changed since that no event reported: a jump in the same task)
-      const L = moved && carry.tab === activeTab ? (md ||= startMd()).settle(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      const L = moved && carry.tab === activeTab ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey) : null;
       md?.end();
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
-      // released where no page is while its own page is off screen (it jumped away):
-      // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
-      if (!L.page && !onScreen(v)) return void cancelDrag(true, drag);
-      if (pushHistory) app.history.push();
+      // released where no page is (the gutter, outside the view): cancelled, an ⌥-copy too (r4)
+      if (!L) return void cancelDrag(true, drag);
       // dropped on another page: move it there
-      if (L.page && L.page !== page) {
+      if (L.page !== page) {
         const cur = page.objects.find((x) => x.id === o.id);
         if (!cur) return;
-        page.objects = page.objects.filter((x) => x.id !== o.id);
-        refresh(page);
         const k = L.k, to = L.page;
         const moved2 = placeAt(cur, k, L.rect.x + (cur.x - r0.x) * k, L.rect.y + (cur.y - r0.y) * k);
+        assertOnPage(to, moved2);
+        if (pushHistory) app.history.push();
+        page.objects = page.objects.filter((x) => x.id !== o.id);
+        refresh(page);
         to.objects = [...to.objects, moved2];
         refresh(to);
         selectObject(to, moved2);
@@ -2571,7 +2574,10 @@ function startObjectDrag(e, hit, o, pushHistory) {
       }
       const cur = page.objects.find((x) => x.id === o.id);
       if (!cur) return;
-      replaceObj(page, translateObj(cur, L.rect.x - r0.x, L.rect.y - r0.y));
+      const n = translateObj(cur, L.rect.x - r0.x, L.rect.y - r0.y);
+      assertOnPage(page, n);
+      if (pushHistory) app.history.push();
+      replaceObj(page, n);
       refresh(page);
       selectObject(page, getObjById(page, o.id));
     },
@@ -2579,6 +2585,17 @@ function startObjectDrag(e, hit, o, pushHistory) {
   });
 }
 const getObjById = (page, id) => page.objects.find((o) => o.id === id);
+// Every drop's placement (r4): an object put by a move lies (at least partly) on its page's box;
+// any other placement is refused before anything changes (a drop where no page is is cancelled
+// before this, dragmove.js release).
+function onPage(page, o) {
+  const b = objectBounds(o);
+  return b.x < page.width && b.x + b.w > 0 && b.y < page.height && b.y + b.h > 0;
+}
+function assertOnPage(page, o) {
+  const b = objectBounds(o);
+  if (!onPage(page, o)) throw new Error(`A placement outside its page was refused (${b.x.toFixed(1)}, ${b.y.toFixed(1)} on ${page.width.toFixed(0)} x ${page.height.toFixed(0)})`);
+}
 // a text object's first baseline (page units) for the guides, else null
 const guideBaseline = (o) => (o.kind === 'text' && !o.rot ? o.y + layoutText(o).baseOff : null);
 function translateObj(o, dx, dy) {
@@ -3019,7 +3036,8 @@ function startSelectionMove(e, hit, copy) {
     },
     up: async (ev, h) => {
       // what the last frame showed is what lands (r3)
-      const L = carry.tab === activeTab && lifting ? (md ||= startMd()).settle(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      const here = carry.tab === activeTab;
+      const L = here && lifting ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey) : null;
       md?.end();
       if (!lifting) return;
       const o = await lifting;
@@ -3027,9 +3045,9 @@ function startSelectionMove(e, hit, copy) {
       const rec = v.objEls.get(o.id);
       if (rec) rec.el.style.visibility = '';
       if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
-      // released where no page is while its own page is off screen: cancelled (the lift goes back)
-      if (L && !L.page && !onScreen(v)) return void cancelDrag(true, drag);
-      if (carry.tab !== activeTab || (L?.page && L.page !== page)) {
+      // released where no page is (the gutter, outside the view): cancelled, the lift goes back (r4)
+      if (here && !L) return void cancelDrag(true, drag);
+      if (carry.tab !== activeTab || L.page !== page) {
         // landing on another page or file copies it: undo the lift so the
         // original stays where it was, then add the piece where it was dropped
         if (carry.tab.history.stateId === carry.liftState) carry.tab.history.revertLast();
@@ -3042,6 +3060,7 @@ function startSelectionMove(e, hit, copy) {
         return landPiece(carry, o, L ? md.hit() : h);
       }
       const n = translateObj(o, L.rect.x - r0.x, L.rect.y - r0.y);
+      assertOnPage(page, n);
       // saved (or being saved) mid-drag: the move gets its own checkpoint so it
       // never counts as part of what was written
       if (app.history.stateId === app.savedTop || app.history.stateId === app.savingTop) app.history.push();
@@ -5509,7 +5528,7 @@ const afterCancel = (fn) => {
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)
