@@ -5,7 +5,15 @@ const out = new URL('../renderer/vendor/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
 copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
-copy('pdfjs-dist/build/pdf.worker.mjs', 'pdf.worker.mjs');
+// pdf.js's worker, keeping a soft hyphen in text content (it drops every format character):
+// Find reads one at a line end as a hyphen there, so a word broken by one is found whole
+{
+  let src = readFileSync(nm + 'pdfjs-dist/build/pdf.worker.mjs', 'utf8');
+  const was = '        if (category.isInvisibleFormatMark) {\n          continue;\n        }';
+  if (!src.includes(was)) throw new Error('pdf.worker.mjs changed: update the soft hyphen patch in scripts/vendor.mjs');
+  src = src.replace(was, '        if (category.isInvisibleFormatMark && glyph.unicode !== "\\u00ad") {\n          continue;\n        }');
+  writeFileSync(out + 'pdf.worker.mjs', src);
+}
 copy('pdfjs-dist/cmaps', 'cmaps');
 copy('pdfjs-dist/standard_fonts', 'standard_fonts');
 copy('pdfjs-dist/wasm', 'wasm');

@@ -47,7 +47,13 @@ Pages without recognized text keep the object path.
   word may be spelled by several tokens across items (small caps in two sizes, a
   letter-spaced heading read letter by letter). Each matched character takes its source's
   identity (`glyphKey`): a recognized word by its values, a glyph of the page by operator
-  and element, a typed character by object id, line, run and offset. An edit elsewhere,
+  and element (the same on a page read from the file once its glyphs are placed, so a
+  printed word stays itself when recognition begins or ends), a typed character by object
+  id, the object's text revision and its offset in the whole text (`typedCharId`: no line,
+  no run; the same on a page indexed from its objects). Typed text in a saved form is not
+  matched by words: an item that is typed text is found by where it starts (the typed
+  character on its baseline nearest the item's start) and read character by character
+  along that layout line, so style runs and wrapping take no part. An edit elsewhere,
   one that splits the line's item or moves a box, leaves those alone, so the selection
   stays on its hit (p349). What no source word matches is placed by its share of its item,
   never the whole item; right-to-left and vertical text stay whole (`geomStats` counts
@@ -172,3 +178,31 @@ more than two text heights out of register doubles its words.
 Probes from round 5 still in `/tmp/lasso-post-r5/` while it lasts; everything they
 showed is now a scenario (p340 to p343), with the fixtures copied or generated
 (`test/gen/make_post_images.py`).
+
+## Round 8 (2026-11-23, review r7 of `a15503a`: FAIL)
+
+1. Major: a word formatted across runs (`reg` `ister` `ed`) lost the selection on a move,
+   and `fee` with `ee` bold was highlighted off its word: typed identity and placement as
+   above. p350 (bold and colour; recognized and vector pages; move, Undo, Redo; `fee`).
+2. Major: deleting `Distribution: ` before a typed hit moved the selection to a later `the`:
+   the text revision is part of a typed character's identity, so an exact match holds only
+   for the same text, and a changed text is mapped through the edit first. p350.
+3. Minor: `I completed` took the standalone `I` beside it: of the source words that spell a
+   token, the nearest along the item and on its baseline. p351.
+4. Older: a soft hyphen at a line end: pdf.js drops every format character from its text,
+   U+00AD too, so Find never saw it. The vendored worker keeps it (`scripts/vendor.mjs`,
+   one line, checked when vendoring); Find's builder already reads one at a line end as an
+   optional hyphen. p352: soft hyphen, hyphen, compound (`follow-up` / `followup`), hyphen
+   before a capital, on vector, painted-over-scan and scan pages and in typed boxes, in the
+   session and in both saved files.
+5. Older: recognizing the page of a selected printed word sent the selection to another
+   page: glyph identity shared between the file's text and the saved form, and a last
+   resort before "gone": the same words in the same place. p353 (painted label, old
+   layer, vector, typed; recognize its page, another, again; erase elsewhere; Undo; Redo).
+
+Hardening: p354 and p355, seeded typed sessions (recognized and vector page; LP_SEED runs
+one): two boxes of the same text, the word two to four times, style runs at, in and across
+it; one to four steps (insert or delete before, after, inside; delete the hit; restyle;
+move; resize; delete the box), each undone and redone; after each, the selection on its
+word (or, once gone, any hit or none), the hits equal to the reopened normal Save, Next and
+Previous in list order.

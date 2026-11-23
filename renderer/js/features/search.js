@@ -5,7 +5,7 @@
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
 import { settleFindLines, current as currentOcr } from '../ocrpage.js';
-import { geomStats, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
+import { geomStats, hitBox, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -403,7 +403,7 @@ const typedId = (E, k) => {
     return x.kind === 'obj' ? x.o.id : null;
   }
   if (!E.raw?.saved) return null;
-  const m = /^qo(.+?):\d+:\d+:\d+(?::\d+)?$/.exec(glyphKey(E, k)); // (object, line, run, offset; a word placed whole adds its place in it)
+  const m = /^o(.+?)@[0-9a-z]+:\d+(?::\d+)?$/.exec(glyphKey(E, k)); // (object, text revision, offset: typedCharId)
   return m ? E.objects.find((o) => String(o.id) === m[1])?.id ?? m[1] : null;
 };
 const isText = (E, k, test) => {
@@ -489,6 +489,24 @@ function reconcileCur(e, m, had) {
       if (inSrc < 0 && d[0] >= mapped[0]) inSrc = j;
     }
     if (over >= 0) return set(over);
+  }
+  // 2b. the same words in the same place: its page read another way (recognition began
+  // or finished, so the page is read from its saved form or from the file), where a glyph's
+  // identity wasn't known on both sides (review r7): the hit with its text whose box holds
+  // its centre, or whose centre its box holds, the nearest
+  const ob = hitBox(old, cur.s, cur.e), ot = old.text.slice(cur.s, cur.e);
+  if (ob) {
+    const cx = (ob.x0 + ob.x1) / 2, cy = (ob.y0 + ob.y1) / 2;
+    let best = -1, bd = Infinity;
+    for (let j = 0; j < m.length; j += 2) {
+      if (e.text.slice(m[j], m[j + 1]) !== ot) continue;
+      const b = hitBox(e, m[j], m[j + 1]);
+      if (!b) continue;
+      const bx = (b.x0 + b.x1) / 2, by = (b.y0 + b.y1) / 2, d = Math.hypot(bx - cx, by - cy);
+      const inside = (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) || (bx >= ob.x0 && bx <= ob.x1 && by >= ob.y0 && by <= ob.y1);
+      if (inside && d < bd) (best = j), (bd = d);
+    }
+    if (best >= 0) return set(best);
   }
   // 3. gone: the first hit after its old place (m is in document order)
   const jc = indexOfStart(had, cur.s), later = new Set();

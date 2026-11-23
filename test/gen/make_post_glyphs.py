@@ -104,3 +104,76 @@ for x in (75, 325, 565):
 c.setFont('Arial', 20)
 c.drawString(95, 480, 'Of\ufb01ce of Emergency Management')  # (O f fi-ligature c e)
 c.save()
+
+# Review r7's fixtures. post_placement.pdf: two "I"s that spell the same close together, a
+# phrase's and a standalone smaller one. post_repeated_kinds.pdf: "the" two and three
+# times a line in every kind of hit: page 1 a scan with a kept invisible layer on two
+# lines, two lines only recognition reads, a painted label of two lines; page 2 vector
+# lines; page 3 a scan line of its own.
+for f in ('Arial Bold', 'Georgia Italic'):
+    pdfmetrics.registerFont(TTFont(f, f'/System/Library/Fonts/Supplemental/{f}.ttf'))
+
+
+def show(c, x, y, s, font='Arial', em=16):
+    t = c.beginText(x, H - y)
+    t.setFont(font, em)
+    t.textOut(s)
+    c.drawText(t)
+
+
+c = Canvas(str(root / 'post_placement.pdf'), pagesize=(W, H))
+c.drawImage(scan([(55, 475, 'Confirm the shipping schedule'), (55, 510, 'before opening the central depot')]), 0, 0, W, H)
+show(c, 64, 65, 'I finished', 'Georgia', 16)
+show(c, 56, 65, 'I', 'Georgia', 16)
+show(c, 64, 105, 'I completed', 'Georgia', 18)
+show(c, 56, 111, 'I', 'Georgia', 13)
+show(c, 55, 145, 'Ärztliche Prüfung', 'Arial', 16)
+c.save()
+
+c = Canvas(str(root / 'post_repeated_kinds.pdf'), pagesize=(W, H))
+kept = [(55, 155, 'File the letter and the form or the receipt'), (55, 185, 'Write the name and the code')]
+recognized = [(55, 265, 'Plan the route and the meeting or the trip'), (55, 300, 'Check the seal and the number')]
+c.drawImage(scan(kept + recognized), 0, 0, W, H)
+c.saveState()
+for x, y, s in kept:
+    t = c.beginText(x, H - y)
+    t.setFont('Arial', 14)
+    t.setTextRenderMode(3)
+    t.textOut(s)
+    c.drawText(t)
+c.restoreState()
+for x, y, s in [(55, 75, 'Check the desk and the drawer or the cabinet'), (55, 105, 'Open the door and the window')]:
+    show(c, x, y, s)
+c.showPage()
+for x, y, s in [(55, 75, 'Move the table and the chair or the shelf'), (55, 110, 'Join the team and the group')]:
+    show(c, x, y, s)
+c.showPage()
+c.drawImage(scan([(55, 75, 'Inspect the valve and the pump')]), 0, 0, W, H)
+c.showPage()
+c.save()
+
+# post_hyphens.pdf: words broken at a line end, by a soft hyphen, by a hyphen, a compound
+# broken at its own hyphen, a hyphen before a capital. Page 1 vector, page 2 the same
+# painted over a scan (a recognized page), page 3 a scan of it (a printed hyphen, also for
+# the soft one).
+HY = [(60, 80, 'routine inspec­'), (60, 100, 'tion complete'),
+      (60, 150, 'please re-'), (60, 170, 'view the file'),
+      (60, 220, 'the follow-'), (60, 240, 'up visit'),
+      (60, 290, 'the Anglo-'), (60, 310, 'Saxon era')]
+c = Canvas(str(root / 'post_hyphens.pdf'), pagesize=(W, H))
+for x, y, s in HY:
+    show(c, x, y, s, 'Georgia', 16)
+c.showPage()
+c.drawImage(scan([(60, 400, 'Confirm the shipping schedule'), (60, 440, 'before opening the central depot')]), 0, 0, W, H)
+for x, y, s in HY:
+    show(c, x, y, s, 'Georgia', 16)
+c.showPage()
+c.drawImage(scan([(x, y, s.replace('­', '-')) for x, y, s in HY]), 0, 0, W, H)
+c.showPage()
+c.save()
+
+# post_vector_page.pdf: one vector page with a little text, room below it to type.
+c = Canvas(str(root / 'post_vector_page.pdf'), pagesize=(W, H))
+show(c, 60, 80, 'Shipping manifest', 'Georgia', 16)
+show(c, 60, 110, 'Review pending items', 'Georgia', 16)
+c.save()

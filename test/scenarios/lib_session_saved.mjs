@@ -60,7 +60,8 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
   Object.assign(out, stats());
   for (const [h, { quads: qs }] of geo.entries()) {
     out.hits++;
-    const on = boxes.length ? boxes : parts;
+    // (a run that spells it, or, for a phrase across lines or sources, a word holding part of it)
+    const on = [...boxes, ...parts];
     if (!on.length) { out.unchecked++; continue; }
     out.checked++;
     for (const qd of qs) {
@@ -70,10 +71,10 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
       const fits = (b) => { const m = Math.max(2, 0.3 * (b[3] - b[1])); return cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1 && w <= b[2] - b[0] + m && hh <= b[3] - b[1] + m; };
       // (a phrase's quad may run over neighbouring words of its line: their span)
       const span = () => {
-        const L = on.filter((b) => cy >= b[1] - 1 && cy <= b[3] + 1 && b[2] > Math.min(...xs) - 2 && b[0] < Math.max(...xs) + 2).sort((u, v) => u[0] - v[0]);
+        const L = parts.filter((b) => cy >= b[1] - 1 && cy <= b[3] + 1 && b[2] > Math.min(...xs) - 2 && b[0] < Math.max(...xs) + 2).sort((u, v) => u[0] - v[0]);
         return L.length > 1 && fits([L[0][0], Math.min(...L.map((b) => b[1])), Math.max(...L.map((b) => b[2])), Math.max(...L.map((b) => b[3]))]);
       };
-      if (!on.some(fits) && !(on === parts && span())) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], size: [Math.round(w), Math.round(hh)], boxes: on.map((b) => b.map(Math.round)) });
+      if (!on.some(fits) && !span()) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], size: [Math.round(w), Math.round(hh)], boxes: on.map((b) => b.map(Math.round)) });
     }
   }
   return out;
@@ -148,6 +149,8 @@ export async function compareSaved(t, k, what, { fails, tally, OUT, tag, files =
     }
     for (const q of k.phrases) if (JSON.stringify(live.hits[q]) !== JSON.stringify(r.hits[q])) fails.push(`${k.file} ${what}: "${q}" ${live.hits[q]} in the session, ${r.hits[q]} in ${name} reopened`);
   }
+  // (expect: phrase -> the fewest hits each page must have, in the session)
+  for (const [q, want] of Object.entries(k.expect || {})) k.pages.forEach((i, j) => { const w = Array.isArray(want) ? want[j] : want; if ((live.hits[q]?.[j] ?? 0) < w) fails.push(`${k.file} ${what}: "${q}" ${live.hits[q]?.[j] ?? 0} hits on p${i + 1}, want ${w} or more`); });
   console.log(`${k.file} ${what}: ${JSON.stringify(live.hits)}`);
 }
 
@@ -212,9 +215,11 @@ export async function runKinds({ launch, OUT }, KINDS, tag) {
     if (!k.pages) k.pages = [...Array(await t.eval(() => window.__ls.doc.pages.length)).keys()];
     if (k.rotate === 'before') await rotate(t, k.pages);
     await t.idle(300);
-    const ocred = await recognize(t, k.pages, k.redo);
-    if (!ocred) fails.push(`${k.file}: nothing recognized`);
+    // (ocr: false, a kind with nothing to recognize)
+    const ocred = k.ocr === false ? null : await recognize(t, k.pages, k.redo);
+    if (ocred === 0) fails.push(`${k.file}: nothing recognized`);
     if (k.rotate === 'after') await rotate(t, k.pages);
+    if (k.pre) await k.pre(t);
     if (k.auto) k.phrases.push(...(await ocrPhrases(t, k.pages)));
     const label = (s) => (k.rotate ? `(rotated ${k.rotate}) ${s}` : s);
     await compareSaved(t, k, label(k.redo ? 'Redo' : 'recognized'), opts);
