@@ -3,12 +3,13 @@
 // ends there too. (Before: a press off every page started nothing: no rectangle, no selection.)
 // A plain click there still only ends the selection, and ⇧ or ⌥ keep it to add or subtract.
 import { mouse } from './lib_marquee.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
   for (const file of ['scanned.pdf', 'scanned_page.jpg']) {
-    const t = await launch('test/fixtures/' + file);
+    const t = await launch('test/fixtures/' + file, { userData: TMP + 'profile-p381' });
     const m = await mouse(t);
-    await t.eval(() => { window.__ls.inspector?.pinned() || window.__ls.run('view.inspector'); localStorage.removeItem('inspectorPinned'); }); // (pinned, this run only: the page stays put while a selection comes and goes, w6)
+    await t.eval(() => window.__ls.inspector?.pinned() || window.__ls.run('view.inspector')); // (pinned, in this scenario's own profile: the page stays put while a selection comes and goes, w6)
     await t.idle(200);
     for (const z of [0.25, 0.5, 1]) {
       await m.zoom(z);

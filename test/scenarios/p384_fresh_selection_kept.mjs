@@ -3,11 +3,12 @@
 // back. (Before: the undo's end dropped every selection, the put-back replaced it with the old one.)
 // The selection there when the undo was asked for still ends with it.
 import { mouse } from './lib_marquee.mjs';
+import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
-  const t = await launch('test/fixtures/scanned.pdf');
+  const t = await launch('test/fixtures/scanned.pdf', { userData: TMP + 'profile-p384' });
   const m = await mouse(t);
-  await t.eval(() => { window.__ls.inspector?.pinned() || window.__ls.run('view.inspector'); localStorage.removeItem('inspectorPinned'); }); // (pinned, this run only: the page stays put while a selection comes and goes, w6)
+  await t.eval(() => window.__ls.inspector?.pinned() || window.__ls.run('view.inspector')); // (pinned, in this scenario's own profile: the page stays put while a selection comes and goes, w6)
   await t.idle(200);
   await m.zoom(1);
   await t.eval(async () => {
