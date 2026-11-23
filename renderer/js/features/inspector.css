@@ -5,3 +5,5 @@
 .kr { display: flex; justify-content: space-between; align-items: center; gap: var(--s4); min-height: 26px; color: var(--text-2); }
 .kr span:last-child { display: flex; gap: var(--s1); flex: none; }
 .modal-actions .btn.left { margin-right: auto; }
+/* the pages held where they are (hold): the scroll range a hold needs beyond the pages' own */
+#pages.held::after { content: ''; position: absolute; left: var(--hx, 0); top: var(--hy, 0); width: 1px; height: 1px; visibility: hidden; }

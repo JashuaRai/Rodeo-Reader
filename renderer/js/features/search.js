@@ -1014,7 +1014,7 @@ registerFeature({
     b.innerHTML = ICONS.search;
     b.onclick = () => ctx.runCommand(S.open ? 'search.close' : 'search.find');
     document.getElementById('tb-doc').append(b);
-    ctx.on('sidebar-layout', place);
+    for (const ev of ['sidebar-layout', 'panel-layout']) ctx.on(ev, place);
     ctx.on('sidebar-tab', (id) => S.ui.bar?.querySelector('[data-f=list]').classList.toggle('on', id === 'search'));
     window.addEventListener('resize', place);
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());

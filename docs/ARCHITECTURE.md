@@ -228,6 +228,7 @@ await ctx.mutate(() => {
 | `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag` (block moves included), and Add Text drawing out a new box (`{ page, textBox: true }`) |
 | `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
 | `stage` | command name, or `'dialog'` | a command is about to run or a dialog to open: a page drag in the sidebar or the Organize grid is cancelled (pagedrag.js, which also cancels it for another button, a context click and the window's blur, and refuses a Finder drop until it leaves the list and comes back). From a press on a page of a list until that pointer is up, every key is the list's (the first listener on the window, pagedrag.js) and `runCommand` only cancels (`app.pageHold`); only `save-and-close` goes on |
+| `panel-layout` | none | the inspector opened or closed (after its `relayoutHeld`): the view's width changed, the pages did not move |
 | `sidebar-layout` | none | the page sidebar's width, side or shown state changed (after its `relayout`); the view may have moved without resizing |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
@@ -365,7 +366,7 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   user's scrolls a jump's page stops being held, and, locked, the page at the anchor height
   (vertical position alone) is current and gets the rule when it changes (`lockAcross`); a jump
   sets that page to its target. When the view's own width or left edge changed (the sidebar, the
-  right panel, Find's results, the window; not a zoom), the page is then placed across again
+  window, Find's results; not a zoom, and not the inspector, which holds the pages), the page is then placed across again
   (`placeBeside`, locked or not): centred if it fits, else its left edge stays where it was from
   the view's left edge (or the same page point, if it was out of view) and the rest is cut off on
   the right. A
@@ -456,8 +457,11 @@ whether anyone holds it.
 - The rail (navigator.js) is `#main`'s last column on every layout, and the only page box, zoom, Fit
   Width and lock.
 - `#panel` is the inspector (features/inspector.js): `renderPanel` fills it and says what it shows
-  (`panelKind`, null for nothing); inspector.js opens and closes it through `app.relayoutSide`, after the
-  code that asked, never during a press or a drag, and pinned (`inspectorPinned`) always.
+  (`panelKind`, null for nothing); inspector.js opens and closes it through `app.relayoutHeld`, after the
+  code that asked, never during a press or a drag, and pinned (`inspectorPinned`) always. The pages stay
+  where they are on screen (its `hold`), but for the least move that brings what it opened for 16 px
+  clear; `release` ends a hold, and whatever places a page across calls it first (a jump, the lock's page
+  change, a zoom, the sidebar, a view whose width changed otherwise).
 - The commands of a pixel selection are on the bar under it (features/selbar.js, `app.panelCmd`).
 
 ## Text objects

@@ -1059,6 +1059,7 @@ function refreshAll() {
       for (const p of app.doc.pages) sizeThumb(thumbOf(p));
       sizeChunks();
     }
+    app.inspector?.relaid();
   });
   for (const v of shown) {
     v.compose();
@@ -1193,7 +1194,7 @@ function setSideWidth(w, remember = false) {
     mainEl.dataset.thumbCols = String(cols);
     sizeChunks();
   };
-  if (app.doc) relayout(set); // (the anchor rule)
+  if (app.doc) relayout(() => (app.inspector?.release(), set())); // (the anchor rule)
   else set();
   if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
   emit('sidebar-layout');
@@ -1202,9 +1203,15 @@ function setSideWidth(w, remember = false) {
 // a change to the sidebar's place (features/sidebar.js: its side, shown or hidden), through
 // the anchor rule
 app.relayoutSide = (fn) => {
-  if (app.doc) relayout(fn);
+  if (app.doc) relayout(() => (app.inspector?.release(), fn()));
   else fn();
   emit('sidebar-layout');
+};
+// the inspector opening or closing (features/inspector.js): the anchor rule up and down; across,
+// `place` puts the pages where they were on screen, recorded as the program's own scroll
+app.relayoutHeld = (fn, place) => {
+  relayout(fn, null, captureAnchor(), () => (place(), windowChunks(), markProg(), noteLocked()));
+  emit('panel-layout');
 };
 // The thumbnails' rows from the layout model (groups stacked under #thumbs' padding, rows of
 // thumbCols in a group): { tops, hs, first (page index of each row's first thumbnail), rowOf
@@ -1366,8 +1373,8 @@ function placeAcross(page) {
   const left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : x0;
   viewport.scrollLeft = clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
 }
-// The view's own width or left edge changed (the sidebar shown, hidden, resized or moved, the right
-// panel, Find's results, the window): the anchor rule keeps the middle of the view, which cuts a
+// The view's own width or left edge changed (the sidebar shown, hidden, resized or moved, Find's
+// results, the window; not the inspector, which holds the pages where they are: relayoutHeld): the anchor rule keeps the middle of the view, which cuts a
 // page that no longer fits on both sides, and with the lock on its left part is then out of reach.
 // So the page is placed across again (`a`: the anchor from before): centred if it fits; else its
 // left edge where it was from the view's left edge (at most the usual margin if it fit before), or,
@@ -1394,10 +1401,10 @@ function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
   const changed = z !== shownZoom;
   shownZoom = z;
   const apply = () => {
+    app.inspector?.release();
     app.zoom = z;
     for (const v of app.views.values()) v.layout();
     sizeChunks();
-    app.inspector?.shift();
     editor.updateZoom();
   };
   // (a tab switch lays a fresh view out: it puts its own anchor back afterwards)
@@ -1484,6 +1491,7 @@ let scrollGen = 0; // bumped by whoever sets the scroll position: a delayed corr
 function scrollToPage(p, smooth = false, at = null) {
   const v = app.views.get(p);
   if (!v) return;
+  app.inspector?.release(); // (a jump places its page across itself)
   const aim = () => {
     const g = layoutOf(uiOf(app.doc)), i = g.index.get(p), b = modelRect(v), vr = viewportRect();
     let top = g.tops[i] - 24, left = viewport.scrollLeft;
@@ -1575,6 +1583,7 @@ function lockAcross(program) {
   if (!p || p === lockedPage) return;
   lockedPage = p;
   if (app.drag?.pan || barHeld) return;
+  app.inspector?.release();
   const left = acrossLeft(modelRect(app.views.get(p)), viewportRect());
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
 }
@@ -1660,7 +1669,7 @@ viewport.addEventListener('scroll', () => {
 });
 // a window resize (or anything else that resizes the viewport): the view as it was after
 // the last scroll or layout change, put back by the anchor rule
-new ResizeObserver(() => app.doc && lastAnchor && relayout(() => app.inspector?.shift(), null, lastAnchor)).observe(viewport);
+new ResizeObserver(() => app.doc && lastAnchor && relayout(() => lastAnchor.ow !== viewport.offsetWidth && app.inspector?.release(), null, lastAnchor)).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {

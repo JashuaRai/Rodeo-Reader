@@ -89,7 +89,7 @@ registerFeature({
     vp = document.getElementById('viewport');
     app.selBar = update; // (app.js renderPanel: every change of the selection or the tool)
     c.on('drag', (d) => ((dragging = !!d), update()));
-    for (const ev of ['zoom', 'sidebar-layout']) c.on(ev, () => at && requestAnimationFrame(place));
+    for (const ev of ['zoom', 'sidebar-layout', 'panel-layout']) c.on(ev, () => at && requestAnimationFrame(place));
     for (const ev of ['pages-changed', 'tab-switch', 'view-hidden', 'view-visible', 'doc-close']) c.on(ev, () => app.sel || at ? update() : 0);
     vp.addEventListener('scrollend', place, { passive: true });
   },

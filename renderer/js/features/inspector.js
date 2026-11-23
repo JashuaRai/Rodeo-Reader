@@ -1,10 +1,13 @@
 // The inspector (#panel): the properties of something, closed when there is nothing to show
 // (app.js renderPanel says what, `kind`). ⌥⌘I, View ▸ Inspector and the rail's switch pin it open
-// (remembered). It sits between the view and the rail and opens and closes through the anchor rule
-// (app.relayoutSide), never while a press is down; and as the page must not move under the pointer
-// of a double-click, a click that opens or closes it does so once a second press can't follow.
-// Opened by a click on an object, the pages keep their place over the canvas it takes as far as
-// there is room (the margin, `shift`). Also the shortcut sheet (⌘/, Help, the rail's ?).
+// (remembered). It sits between the view and the rail and takes its width from the view's right
+// side. The paper does not move when it opens or closes (the user clicks boxes all day): the pages
+// are held where they were on screen (hold), what lies under it is cut off on the right, and closing
+// leaves them there too. One exception: what it opened for is brought 16 px clear of it, by the
+// least move. Whatever next places a page across the view (a jump, a page change under the lock, a
+// zoom, the sidebar, the window) ends the hold (release) and applies its own rule. Never while a
+// press is down; a move waits until a double-click's second press can't follow. Also the shortcut
+// sheet (⌘/, Help, the rail's ?).
 import { registerFeature } from '../features.js';
 
 const KEY = 'inspectorPinned', DOUBLE = 350;
@@ -12,30 +15,85 @@ let pinned = false;
 try { pinned = localStorage.getItem(KEY) === '1'; } catch {}
 let ctx, app, vp, panel, pagesEl;
 let kind = null, dismissed = false; // (`dismissed`: closed with its ×, until the tool changes or there is nothing to show)
-let pressed = false, pressInView = false, lastUp = -1e9, timer = 0, held = false;
+let pressed = false, pressInView = false, lastUp = -1e9, timer = 0;
 
+const CLEAR = 16, PAD2 = 64; // (#pages' 32 px on both sides)
 const wanted = () => !!app.doc && (pinned || (!!kind && !dismissed));
-const P = () => panel.offsetWidth || 272;
-// how far right the pages stay of where a narrower view would centre them
-const room = (w) => Math.max(0, Math.min(P(), w - app.widestPage() - 64));
-function shift() {
-  const m = held && !panel.hidden ? room(vp.clientWidth) : 0;
-  pagesEl.style.marginLeft = m ? m + 'px' : '';
+
+// ---------- the pages held where they are ----------
+// `hold(x, t)` lays the column of pages out so that its middle is x px from the view's left edge and
+// the view is scrolled down to t, whatever the view's width: by nothing where the layout does that
+// itself, else by the column's own left margin and width, a sideways scroll, and where the scroll
+// range is too short for it one pixel beyond (::after, inspector.css).
+let heldFor = null; // { mw }: the widest page it was laid out for
+function release() {
+  if (!heldFor) return;
+  heldFor = null;
+  pagesEl.classList.remove('held');
+  for (const k of ['margin-left', 'width', '--hx', '--hy']) pagesEl.style.removeProperty(k);
 }
-// does opening or closing it move what is under the pointer?
-function moves() {
-  if (!app.doc) return false;
-  if (!panel.hidden) return !(held && room(vp.clientWidth) >= P());
-  return room(vp.clientWidth - 272) < 272 && app.widestPage() <= vp.clientWidth;
+const axis = () => {
+  const r = pagesEl.getBoundingClientRect(), v = vp.getBoundingClientRect();
+  return r.left + r.width / 2 - v.left - vp.clientLeft;
+};
+function hold(x, t) {
+  release();
+  const w = vp.clientWidth, mw = app.widestPage() + PAD2, half = mw / 2;
+  let s = 0;
+  if (mw <= w ? Math.abs(x - w / 2) >= 0.5 : half - x < -0.5 || half - x > mw - w + 0.5) {
+    let m = 0, p = mw;
+    if (x < half) s = half - x;
+    else {
+      (m = 2 * x - w), (p = 2 * (w - x)); // (right up to the view's edge: no empty range to scroll)
+      if (m < 0) (m = 0), (p = 2 * x);
+      if (p < mw) (p = mw), (m = x - half);
+    }
+    heldFor = { mw };
+    pagesEl.style.marginLeft = m + 'px';
+    pagesEl.style.width = p + 'px';
+    if (s + w > m + p) pagesEl.style.setProperty('--hx', s + w - 1 + 'px'), pagesEl.classList.add('held');
+  } else if (mw > w) s = Math.max(0, half - x);
+  vp.scrollLeft = s;
+  if (Math.abs(vp.scrollTop - t) >= 0.5) vp.scrollTop = t;
+  // (a sideways scrollbar that went made the view taller: the last pages would come down by it)
+  if (Math.abs(vp.scrollTop - t) >= 0.5) {
+    heldFor ||= { mw };
+    pagesEl.style.setProperty('--hy', t + vp.clientHeight - 1 + 'px');
+    pagesEl.classList.add('held');
+    vp.scrollTop = t;
+  }
 }
-function show(on, opener = null) {
+// the widest page changed under a hold (a page turned, inserted, deleted): the layout's own rule
+const relaid = () => heldFor && Math.abs(app.widestPage() + PAD2 - heldFor.mw) >= 0.5 && release();
+
+// ---------- what it opened for ----------
+function thing() {
+  const e = kind === 'object' ? vp.querySelector('.sel-box') : app.editor.isOpen ? app.editor.active.box : vp.querySelector('.bm-sel');
+  const r = e?.getBoundingClientRect(), v = vp.getBoundingClientRect();
+  return r && r.bottom > v.top && r.top < v.bottom ? r : null; // (none of it in the view's rows: nothing to bring clear)
+}
+// how far left the pages go for it to be clear of the right edge of a view `w` wide
+function need(r, w) {
+  if (!r) return 0;
+  const left = vp.getBoundingClientRect().left + vp.clientLeft, over = r.right - (left + w - CLEAR);
+  if (over <= 0) return 0;
+  return Math.max(0, r.width > w - 2 * CLEAR ? r.left - left - CLEAR : over);
+}
+// A box opened for editing while it is open already for the tool (Edit Text, nothing open before):
+// the same exception, for a box it covers and that fits beside it. Once for each time a box opens.
+let seen = null;
+function covered() {
+  const a = !panel.hidden && !pinned && app.editor.isOpen ? app.editor.active : null;
+  if (!a || a === seen) return 0;
+  const r = thing(), w = vp.clientWidth, left = vp.getBoundingClientRect().left + vp.clientLeft;
+  return !r || r.width > w - 2 * CLEAR || r.right > left + w + panel.offsetWidth ? 0 : need(r, w);
+}
+
+function show(on) {
   panel.hidden = !on;
-  held = on && opener === 'object' && !pinned;
-  shift();
-  if (!on) return;
-  panel.classList.add('opening');
+  if (on) panel.classList.add('opening');
 }
-// (the views are the document's pages': an edit that adds or removes pages is through)
+// (the views are the document's pages: an edit that adds or removes pages is through)
 const settled = () => !app.doc || (app.views.size === app.doc.pages.length && app.doc.pages.every((p) => app.views.has(p)));
 // (a wait counts as pending: a test that waits for quiet sees the layout it leaves)
 function later(ms) {
@@ -50,15 +108,22 @@ function unwait() {
 }
 function apply() {
   unwait();
-  if (pressed || app.drag || wanted() === !panel.hidden) return;
+  if (pressed || app.drag) return;
+  const on = wanted(), change = on !== !panel.hidden, by = change ? 0 : covered();
+  if (!change && !by) return void (seen = app.editor.active);
   if (!settled()) return later(50);
-  app.relayoutSide(() => show(wanted(), kind));
+  if (!app.doc) return release(), show(on);
+  const x = axis(), t = vp.scrollTop, r = change && on ? thing() : null;
+  app.relayoutHeld(() => change && show(on), () => hold(x - (change ? need(r, vp.clientWidth) : by), t));
+  seen = app.editor.active;
 }
 function soon() {
   unwait();
-  if (wanted() === !panel.hidden || pressed) return;
+  if (!app.doc) release();
+  if (pressed) return;
+  const change = wanted() !== !panel.hidden, moves = change ? panel.hidden && need(thing(), vp.clientWidth - 272) : covered();
   const wait = lastUp + DOUBLE - performance.now();
-  if (wait > 0 && moves()) later(wait);
+  if (moves && wait > 0) later(wait);
   else apply();
 }
 // (after the code that asked: an edit redraws the inspector between changing the pages and laying
@@ -74,9 +139,9 @@ function update(k) {
 // a tab coming forward: before its pages are laid out, so nothing has to move
 function settle(k) {
   unwait();
+  release();
   kind = k;
-  if (wanted() !== !panel.hidden) show(wanted(), null);
-  else if (held) (held = false), shift();
+  if (wanted() !== !panel.hidden) show(wanted());
 }
 function setPinned(on, remember = true) {
   pinned = !!on;
@@ -127,7 +192,7 @@ registerFeature({
     vp = document.getElementById('viewport');
     pagesEl = document.getElementById('pages');
     panel = document.getElementById('panel');
-    app.inspector = { update, settle, shift, close, pinned: () => pinned, held: () => held }; // (app.js; tests)
+    app.inspector = { update, settle, release, relaid, close, pinned: () => pinned, held: () => !!heldFor }; // (app.js; tests)
     panel.addEventListener('animationend', () => panel.classList.remove('opening'));
     c.on('tool', () => (dismissed = false));
     const down = (e) => {
