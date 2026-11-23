@@ -604,10 +604,10 @@ function build() {
   const tb = document.createElement('div');
   tb.className = 'tb-group';
   const b = document.createElement('button');
-  b.className = 'tb';
+  b.className = 'tb text org-tb';
   b.id = 'organize-btn';
-  b.title = 'Organize Pages (⇧⌘O)';
-  b.innerHTML = ICON;
+  b.title = 'Organize Pages: move, rotate, delete and insert pages (⇧⌘O)';
+  b.innerHTML = ICON + '<span>Organize</span>';
   b.onclick = () => ctx.runCommand('organize.toggle');
   tb.appendChild(b);
   const first = document.querySelector('#titlebar .tb-group');

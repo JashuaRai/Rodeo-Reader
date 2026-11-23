@@ -1,9 +1,10 @@
 // Page navigation: Go to Page… (⌥⌘G, View menu; the sample feature docs/ARCHITECTURE.md
 // walks through) and the page box, in the title bar (◀ [212] of 455 ▶, where Acrobat has
-// it) and in the status bar ("Page [212] / 455"). One implementation for both boxes
-// (PageField): they follow page-current, and steps and jumps go through one queue (request)
-// to app.goToPage, which Organize wraps (a jump closes the grid), each after any text edit
-// has settled.
+// it) and in the status bar ("Page [212] / 455"). One implementation for every page box
+// (PageField; also the right-edge navigator's, navigator.js, and the Organize strip's,
+// through pageField below): they follow page-current, and steps and jumps go through one
+// queue (request) to app.goToPage, which Organize wraps (a jump closes the grid), each after
+// any text edit has settled.
 import { registerFeature } from '../features.js';
 
 let ctx, app;
@@ -45,6 +46,7 @@ async function jump(value, settle = true) {
   return true;
 }
 const step = (d) => app.doc && request('step', d);
+export const stepPage = (d) => step(d);
 
 // A page box: SHOWING (it mirrors the current page) or DRAFT (the user typed in it since it
 // last showed a page). DRAFT starts only on the user's own input (a key, a paste, a delete in
@@ -54,9 +56,11 @@ const step = (d) => app.doc && request('step', d);
 // In DRAFT nothing written by code touches the value or selection: not page-current, not a
 // step or jump landing, not a text edit finishing in the background (app.js keepControl
 // asks keepState() for a snapshot that puts DRAFT back with the value and selection).
+// (`opts`, for a box that is not the page view's, the Organize strip: `num()` the number it
+// shows, `go(i)` its jump, `home` where Enter and Escape leave the focus)
 class PageField {
-  constructor(input, count, wrap, fmt) {
-    Object.assign(this, { input, count, wrap, fmt, state: 'showing' });
+  constructor(input, count, wrap, fmt, opts = {}) {
+    Object.assign(this, { input, count, wrap, fmt, state: 'showing', num: opts.num || pageNo, go: opts.go || ((i) => request('jump', i)), home: opts.home || (() => document.getElementById('viewport')) });
     input._keepState = () => this.keepState();
     input.addEventListener('input', (e) => e.isTrusted && (this.state = 'draft'));
     input.addEventListener('keydown', (e) => this.key(e));
@@ -80,7 +84,7 @@ class PageField {
   }
   // SHOWING: the current page (focused and all selected: still all selected)
   show() {
-    const n = pageCount(), i = pageNo(), b = this.input;
+    const n = pageCount(), i = this.num(), b = this.input;
     this.wrap.hidden = !n;
     if (!n) return;
     b.style.width = String(n).length + 1 + 'ch';
@@ -97,14 +101,14 @@ class PageField {
       e.preventDefault();
       const v = b.value, i = pageOf(v);
       this.state = 'showing';
-      document.getElementById('viewport').focus({ preventScroll: true });
-      if (i) request('jump', i);
+      this.home().focus({ preventScroll: true });
+      if (i) this.go(i);
       else noPage(v);
       this.show();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       this.state = 'showing';
-      document.getElementById('viewport').focus({ preventScroll: true });
+      this.home().focus({ preventScroll: true });
       this.show();
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       // (a step from the field discards a draft and steps, a page up the document for ↑)
@@ -132,13 +136,24 @@ class PageField {
 }
 const show = () => fields.forEach((f) => f.show());
 const reset = () => fields.forEach((f) => f.toShowing());
+// every ◀ ▶ / ▲ ▼ pair (the title bar's, the navigator's)
 function showSteps() {
   const n = pageCount(), i = pageNo();
-  for (const btn of document.querySelectorAll('#tb-pages .pg-step')) btn.disabled = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
+  for (const btn of document.querySelectorAll('.pg-step')) {
+    const off = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
+    if (btn.disabled !== off) btn.disabled = off;
+  }
 }
-function bind(input, count, wrap, fmt) {
-  const f = new PageField(input, count, wrap, fmt);
+function bind(input, count, wrap, fmt, opts) {
+  const f = new PageField(input, count, wrap, fmt, opts);
   fields.push(f);
+  return f;
+}
+// another page box (navigator.js, organize.js): the same PageField, kept in step with the others
+export function pageField(input, count, wrap, fmt, opts) {
+  const f = bind(input, count, wrap, fmt, opts);
+  f.toShowing();
+  showSteps();
   return f;
 }
 
@@ -190,6 +205,6 @@ registerFeature({
     reset();
     showSteps();
     app.pageBoxJump = jump; // tests
-    window.__lsPageFields = fields.map((f) => ({ id: f.input.id, state: () => f.state })); // tests
+    Object.defineProperty(window, '__lsPageFields', { configurable: true, get: () => fields.map((f) => ({ id: f.input.id, state: () => f.state })) }); // tests
   },
 });

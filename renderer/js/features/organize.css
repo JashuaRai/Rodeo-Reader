@@ -26,3 +26,6 @@
 .org-menu { position: fixed; z-index: 70; background: #2c2d32; border: 1px solid #3a3c42; border-radius: 8px; padding: 4px; min-width: 170px; }
 .org-menu div { padding: 6px 10px; border-radius: 5px; }
 .org-menu div:hover { background: #2f6fe0; }
+/* the title-bar button: the grid icon and the word */
+#organize-btn.org-tb { gap: 6px; padding: 0 10px 0 8px; }
+#organize-btn.org-tb svg { width: 16px; height: 16px; }

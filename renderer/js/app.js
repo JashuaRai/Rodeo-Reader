@@ -896,12 +896,16 @@ function visibleNearY(y, orNear = true) {
 let lastAnchor = null; // where the view was after the last scroll or layout change (a resize restores it)
 const noteAnchor = () => (lastAnchor = captureAnchor());
 // the change `fn` (it lays the pages out again), then the anchor, then the current page, once
-function relayout(fn, pointer, a = captureAnchor(pointer)) {
+// (`after(page)`: the change's own sideways placement of the page holding the anchor, before
+// the current page is worked out: a locked zoom or Fit Width centring a page that fits)
+function relayout(fn, pointer, a = captureAnchor(pointer), after = null) {
   const cur0 = app.current;
   holdCurrent++;
   try {
     fn();
-    settleCurrent(cur0, applyAnchor(a));
+    const took = applyAnchor(a);
+    if (took && after) after(took);
+    settleCurrent(cur0, took);
   } finally {
     holdCurrent--;
   }
@@ -1266,7 +1270,16 @@ function closeMenu(e) {
 // `now`: a zoom command (button, menu, key) repaints at once; wheel and pinch
 // zooming waits until it settles.
 let shownZoom = 0;
-function setZoom(z, anchor, now = false, fresh = false) {
+// a page that fits across the view, centred (the sideways lock and Fit Width; navigator.js)
+function centreFitting(page) {
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page), vr = viewportRect();
+  if (i == null || g.ws[i] > vr.width) return;
+  const b = geoRect(g, i);
+  const left = clamp(viewport.scrollLeft + (b.left - vr.left) - (vr.width - b.width) / 2, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), windowChunks();
+}
+// (`centre`: the page holding the anchor is centred when it fits across; locked, every zoom)
+function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
   if (waitingDrag) cancelDrag(); // a provisional drag waiting for the queue: dropped
@@ -1282,7 +1295,7 @@ function setZoom(z, anchor, now = false, fresh = false) {
   };
   // (a tab switch lays a fresh view out: it puts its own anchor back afterwards)
   if (fresh) apply();
-  else relayout(apply, anchor);
+  else relayout(apply, anchor, undefined, centre ? centreFitting : null);
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1311,13 +1324,21 @@ function fitZoom() {
   const w = swap ? page.height : page.width, h = swap ? page.width : page.height;
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
+// Fit Width: the current page's width fills the view (inside #pages' 32 px padding)
+function fitWidthZoom() {
+  const page = app.current || app.doc?.pages[0];
+  if (!page) return 1;
+  return (viewport.clientWidth - 2 * PAGES_PAD) / (page.userRotation % 180 ? page.height : page.width);
+}
 // Fit: a zoom like any other (the anchor rule); only a fitted page that was not on screen
-// (a page command's target) is then brought in. page-current once, at the end.
-function zoomFit() {
+// (a page command's target) is then brought in. page-current once, at the end. (`width`:
+// Fit Width, the page centred across)
+function zoomFit(width = false) {
   const page = app.current;
   holdCurrent++;
   try {
-    setZoom(fitZoom(), null, true);
+    if (width === true) setZoom(fitWidthZoom(), null, true, false, true);
+    else setZoom(fitZoom(), null, true);
     if (page && !visiblePage(page) && app.doc.pages.includes(page)) scrollToPage(page, false);
   } finally {
     holdCurrent--;
@@ -1365,11 +1386,11 @@ function scrollToPage(p, smooth = false, at = null) {
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
     } else {
       // across: a page that fits and is cut is centred; a wider one that leaves part of the
-      // view empty shows its nearer edge
+      // view empty shows its nearer edge (sideways lock on: a wider page keeps where it is)
       const x0 = viewport.scrollLeft + (b.left - vr.left);
       if (b.width <= vr.width) {
         if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
-      } else if (b.left > vr.left || b.right < vr.right) {
+      } else if (!app.lockX && (b.left > vr.left || b.right < vr.right)) {
         left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
       }
     }
@@ -4466,7 +4487,8 @@ const commands = {
   },
   zoomIn: () => setZoom(app.zoom * 1.25, null, true),
   zoomOut: () => setZoom(app.zoom / 1.25, null, true),
-  zoomFit,
+  zoomFit: () => zoomFit(),
+  zoomFitWidth: () => zoomFit(true),
   zoom100: () => setZoom(1, null, true),
   signature: () => setTool('sign'),
   insertImage: insertImageFile,

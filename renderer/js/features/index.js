@@ -2,6 +2,7 @@
 import './combine.js';
 import './editboxes.js';
 import './gotopage.js';
+import './navigator.js';
 import './ocr.js';
 import './organize.js';
 import './pagenumbers.js';
