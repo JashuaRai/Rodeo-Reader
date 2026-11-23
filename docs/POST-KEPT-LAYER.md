@@ -47,11 +47,18 @@ Pages without recognized text keep the object path.
   layer each recognized word, its box and baseline start; in memory only). One walk pairs
   pdf.js's characters, one after another, with those glyphs, comparing each glyph's text as
   is or NFKC'd (a ligature is two letters in pdf.js's text), past the spaces pdf.js makes up
-  and the glyphs it leaves out (whitespace glyphs; format characters but the vendored soft
-  hyphen; a glyph drawn again on the one before, `compareWithLastPosition`). Position only
-  checks it: an item whose first glyph lies off its start, or text that stops agreeing,
-  starts the walk again at the next glyph that spells the item and lies on it, counted in
-  `raw.resync` (zero on every generated layout). Each character then has its glyph's box
+  and the glyphs it leaves out. What it leaves out, from its source and held to its output
+  by p363: whitespace glyphs, format characters (but the vendored soft hyphen), and glyphs
+  off the page (`ocrpage.js leftOut`, its own test in PDF space; `ownWords` uses it too). A
+  glyph drawn twice in one place is kept twice (67539f1's comment and this file said
+  otherwise; that was never checked, and wrong). Position only checks the walk: an item
+  whose first glyph lies off its start, or text that stops agreeing, starts it again at the
+  next glyph that spells the item and lies on it. `raw.walk { resync, lost }` (`geomStats`,
+  `search.walk(i)`, which is null for a page without a saved form) counts those restarts and
+  the visible characters left without a glyph's box: both zero on all 143 saved forms of the
+  33 `post_*` fixtures and on every generated page, and failed on by p263, p344 to p347 and
+  p356 to p363 (67539f1 counted restarts only, and its checks passed a page never walked;
+  `post_spacing` p4 and p8 restarted, for letters off the page). Each character then has its glyph's box
   and identity: a page glyph by operator and element (the same as a page read from the file
   gives once its glyphs are placed), a recognized word by its values, a typed character by
   its object, text revision and offset (`typedCharId`, render.js). An invisible kept word a
@@ -227,7 +234,9 @@ Previous in list order.
    is read by order (above). p358 case 1; p356/p357, invariant a: 160 generated pages
    (short repeated words, lines, columns, tables), every hit's rectangle within half a point
    and in order before recognition, after it, after Undo and Redo of the erases it was read
-   with, the selected hit the same word, the walk never restarted (2166 checks a file).
+   with, the selected hit the same word, the walk clean. Undo and Redo run on every page. At `79da5f2` seed
+   35601 differs in 924 of its comparisons: 918 in the box's height only (it left out the
+   descent), 6 in place, which is the bug.
 2. Two typed boxes on one baseline (pdf.js merges them) took the label's position and lost
    the selection on a move: the same. p358 case 2; p359/p360, invariant b: 80 generated
    layouts of two to five boxes (one baseline touching, 0.01 pt, small and large gaps;
@@ -244,3 +253,10 @@ was removed with no other hit left came back to the first hit, not to its word, 
 Out of this round's list and left as they were: a column's last line ending in `follow-`
 read on into the next column's first (reading order between columns); a soft hyphen inside
 a line is invisible (p174's rule; the review asks for an optional hyphen there).
+
+Read with these checks: a hit recognition adds (a word of the scan line, a table rule read
+as `I`) may come between the printed ones, so the order is checked as a subsequence; the
+sessions re-select their word by Find's own identity after each save-and-reopen trip, after
+the geometric check of the step; once its word is gone in a session, any hit or none passes.
+Each session file makes every kind of step (it fails otherwise: before that check, "delete
+after" had never been made).

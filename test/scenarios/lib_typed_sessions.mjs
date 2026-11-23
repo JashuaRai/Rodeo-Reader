@@ -13,6 +13,7 @@
 // The seed of a failing session is printed; LP_SEED=<seed> runs that session alone.
 
 const WORD = 'filed';
+const KINDS = ['insert before', 'insert after', 'insert inside', 'delete before', 'delete after', 'delete inside', 'delete the hit', 'restyle', 'move', 'resize', 'delete the box'];
 const FILL = ['the', 'box', 'note', 'and', 'tag', 'is', 'on', 'record', 'today'];
 const rng = (seed) => () => {
   seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
@@ -27,6 +28,7 @@ import { layout, build } from './lib_typed_layouts.mjs';
 export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, layoutMode = false }) {
   const fails = [];
   let checks = 0, skipped = 0, n = 0;
+  const kinds = {}; // step -> [made, skipped]
   const only = process.env.LP_SEED ? [+process.env.LP_SEED] : seeds;
   for (const seed of only) {
     const R = rng(seed), pick = (a) => a[Math.floor(R() * a.length)], int = (a, b) => a + Math.floor(R() * (b - a + 1));
@@ -109,7 +111,9 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
       const holders = [];
       for (const id of ids) if (occOf(await whole(id)).length) holders.push(id);
       const sid = pick(holders);
-      const sel = { id: sid, off: pick(occOf(await whole(sid))), gone: false };
+      const first = KINDS[only.indexOf(seed) % KINDS.length], occs = occOf(await whole(sid));
+      // (an occurrence with text before and after it where the first step is there)
+      const sel = { id: sid, off: first === 'delete after' ? occs[0] : first === 'delete before' ? occs.at(-1) : pick(occs), gone: false };
       const settle = async () => {
         await t.eval(() => window.__ls.run('search.find'));
         await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 45000, polling: 40 });
@@ -176,8 +180,8 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
           if (!on && process.env.LP_DEBUG) console.log('DEBUG', JSON.stringify(await ed(async () => { const a = window.__ls, I = await import('./js/features/search-index.js'), e = a.search.entry(0), c = a.search.state().cur; return { objs: a.doc.pages[0].objects.map((o) => [o.id, Math.round(o.x), Math.round(o.y)]), cur: c && I.hitKey(e, c.s, c.s + 5), keys: a.search.list().map(([, st]) => I.glyphKey(e, st)) }; })));
         } else if (!c.none && c.k < 0) bad(`${what}: the selection is on no hit of the list`, JSON.stringify(c));
         // (a recognized page's saved form: read in order, never started again)
-        const rs = await ed(() => window.__ls.search.entry(0)?.raw?.resync || 0);
-        if (rs) bad(`${what}: the walk over the saved form started again ${rs} times`, '');
+        const wk = ocr ? await ed(() => window.__ls.search.walk(0)) : null;
+        if (ocr && (!wk || wk.resync || wk.lost)) bad(`${what}: the saved form's walk: ${JSON.stringify(wk)}`, '');
         // the hits per page against the normal Save reopened
         const out = `${OUT}${tag}_${++n}.pdf`;
         await t.save(out);
@@ -212,12 +216,13 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
       const steps = int(1, 4);
       const hist = [];
       for (let s = 0; s < steps; s++) {
-        const on = R() < 0.6 ? sel.id : pick(ids.filter((x) => x !== sel.id));
+        const on = s === 0 || R() < 0.6 ? sel.id : pick(ids.filter((x) => x !== sel.id));
         const mine = on === sel.id && !sel.gone;
         const T = await whole(on);
         if (T == null) { skipped++; continue; }
         const o = mine ? sel.off : pick(occOf(T)) ?? 0, L = WORD.length;
-        const kind = pick(['insert before', 'insert after', 'insert inside', 'delete before', 'delete after', 'delete inside', 'delete the hit', 'restyle', 'move', 'resize', 'delete the box']);
+        // (the first step of each session is the next kind in turn: a file makes every kind)
+        const kind = s === 0 ? KINDS[only.indexOf(seed) % KINDS.length] : pick(KINDS);
         const before = { ...sel }, h0 = await ed(() => window.__ls.history.undoStack.length);
         let ok = true;
         if (kind.startsWith('insert')) {
@@ -230,7 +235,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
           if (ok && mine) { if (at <= sel.off) sel.off += ins.length; else if (at < sel.off + L) sel.gone = true; }
         } else if (kind.startsWith('delete') && kind !== 'delete the box') {
           const [a, b] = kind === 'delete before' ? [Math.max(0, o - int(2, 4)), Math.max(0, o - 1)] : kind === 'delete after' ? [o + L + 1, Math.min(T.length - 1, o + L + int(2, 4))] : kind === 'delete inside' ? [o + 1, o + 3] : [o, o + L];
-          if (b <= a) { skipped++; continue; }
+          if (b <= a) { skipped++; (kinds[kind] ||= [0, 0])[1]++; continue; }
           await edit(on);
           ok = await select(a, b, T.slice(a, b));
           if (ok) await t.key('Backspace');
@@ -252,6 +257,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
         // (a step that made no edit, a drag that missed its handle: nothing to check or undo,
         // and an Undo would take back the step before it)
         if (ok && (await ed(() => window.__ls.history.undoStack.length)) === h0) ok = false;
+        (kinds[kind] ||= [0, 0])[ok ? 0 : 1]++;
         if (!ok) { skipped++; Object.assign(sel, before); continue; }
         const what = `step ${s + 1} ${kind} (${on === sel.id ? 'its box' : 'the other box'})`;
         await verify(what);
@@ -272,6 +278,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
       await t.close();
     }
   }
-  console.log(`${only.length} sessions, ${checks} states checked, ${skipped} steps skipped`);
+  if (only.length >= KINDS.length) for (const k of KINDS) if (!kinds[k]?.[0]) fails.push(`no session made the step "${k}" (${JSON.stringify(kinds[k] || null)})`);
+  console.log(`${only.length} sessions, ${checks} states checked, ${skipped} steps skipped; steps made/skipped: ${JSON.stringify(kinds)}`);
   return fails;
 }

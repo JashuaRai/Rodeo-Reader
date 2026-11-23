@@ -194,3 +194,33 @@ c.setFont('Arial', 16)
 for i, s in enumerate(['The inspector completed the routine inspec­', 'tion at the office before noon on Friday.']):
     c.drawString(60, 650 - (80 + i * 24), s)
 c.save()
+
+# post_dropped.pdf: glyphs a reader of the content sees and pdf.js's text may leave out, over
+# a scan line (a recognized page): a heading drawn twice in one place, and twice a little
+# apart (a fake bold); lines that run off the right, left, top and bottom of the page, each
+# before text that begins with the letters that went; a zero-width joiner and spaces.
+c = Canvas(str(root / 'post_dropped.pdf'), pagesize=(W, H))
+for turn in (0, 90):
+    c.setPageRotation(turn)
+    c.drawImage(scan([(60, 540, 'Confirm the shipping schedule')]), 0, 0, W, H)
+    for dx in (0, 0):
+        show(c, 60 + dx, 80, 'INVOICE TOTAL', 'Arial', 18)
+    for dx in (0, 0.35):
+        show(c, 60 + dx, 120, 'AMOUNT DUE', 'Arial', 18)
+    c.saveState()  # (character spacing is graphics state)
+    t = c.beginText(380, H - 160)
+    t.setFont('Arial', 18)
+    t.setCharSpace(40)
+    t.textOut('INVOICE')  # (its last letters off the right edge)
+    c.drawText(t)
+    c.restoreState()
+    show(c, 60, 200, 'CE is next', 'Arial', 16)
+    show(c, -30, 240, 'EXCEEDS the left', 'Arial', 16)
+    show(c, 60, 280, 'EX is next', 'Arial', 16)
+    show(c, 60, -6, 'ABOVE the top', 'Arial', 16)
+    show(c, 60, 320, 'ABOVE is next', 'Arial', 16)
+    show(c, 60, H + 8, 'BELOW the page', 'Arial', 16)
+    show(c, 60, 360, 'BELOW is next', 'Arial', 16)
+    show(c, 60, 400, 'zero\u200djoiner   wide', 'Arial', 16)
+    c.showPage()
+c.save()

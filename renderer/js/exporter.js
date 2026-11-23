@@ -2197,7 +2197,7 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
 // of a typed word (half each, or what one can't give the other does; the
 // page's own words don't move); a gap they can't widen enough is left as it
 // is.
-// (log: the glyphs written, in order, for Find: { t, ids } per word, { t: ' ' } per space)
+// (log: the glyphs written, in order, for Find: { t, ids, word } per word, { t: ' ' } per space)
 function textLayerOps(words, font, fontName, own = [], log = null) {
   const len = (v) => Math.hypot(v[0], v[1]) || 1;
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -2283,7 +2283,7 @@ function textLayerOps(words, font, fontName, own = [], log = null) {
     if (text.trim()) {
       const put1 = put(text, w, w.s, w.e);
       ops += put1;
-      if (put1) log?.push({ t: text, ids: text === w.text ? w.ids : null });
+      if (put1) log?.push({ t: text, ids: text === w.text ? w.ids : null, word: true });
     }
   }
   return ops;

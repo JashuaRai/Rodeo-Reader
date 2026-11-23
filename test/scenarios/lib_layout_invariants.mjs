@@ -1,19 +1,20 @@
 // Invariant a (post/kept-layer review r8): recognition does not move a printed word's
 // highlight. For p356 and p357; not a scenario itself. Each seed makes a file of generated
 // pages (test/gen/make_post_layouts.py: short repeated words, the same word several times
-// on a line, a column, a table, over a scan line). Find each query (whole words) and take
+// on a line, a column, a table, over a scan line). Find each query (inside words too) and take
 // every hit's rectangle on every page; select one hit of `is`. An erase in a blank corner (bottom right)
-// of the first pages, then Recognize Text on all; Undo the erases (those pages lose their
+// of every page, then Recognize Text on all; Undo the erases (those pages lose their
 // result: it was read with the erase), Redo them. After each: every printed word's hit has
 // the same rectangle within half a point, in the same order (a hit recognition adds, a
 // word read where nothing is printed, may come between: counted), and the selected hit is
-// the same word; the walk never starts again (raw.resync). Prints the seed of a failing file; LP_SEED=<seed> runs that one.
+// the same word; the walk of every page's saved form
+// never starts again and leaves no visible character without its glyph (search.walk). Prints the seed of a failing file; LP_SEED=<seed> runs that one.
 import { execFileSync } from 'node:child_process';
 
 const Q = ['is', 'a', 'I', 'of', '12', '3', 'bill', 'item', 'paid'];
 const PY = new URL('../.venv/bin/python', import.meta.url).pathname, GEN = new URL('../gen/make_post_layouts.py', import.meta.url).pathname;
 
-export async function layoutInvariant({ launch, OUT }, { seeds, pages, erased = 4 }) {
+export async function layoutInvariant({ launch, OUT }, { seeds, pages, erased = pages }) {
   const fails = [];
   let checks = 0;
   for (const seed of process.env.LP_SEED ? [+process.env.LP_SEED] : seeds) {
@@ -23,7 +24,7 @@ export async function layoutInvariant({ launch, OUT }, { seeds, pages, erased = 
     const t = await launch(file, { timeout: 120000 });
     try {
       await t.eval(() => window.__ls.run('search.find'));
-      await t.eval(() => window.__ls.search.setOptions({ wholeWord: true }));
+      await t.eval(() => window.__ls.search.setOptions({ wholeWord: false })); // (hits inside words too)
       const find = async (q) => {
         await t.win.fill('#find-q', q);
         await t.win.waitForFunction((q) => { const s = window.__ls.search.state(); return s.query === q && s.done && s.last.done; }, q, { timeout: 120000, polling: 50 });
@@ -91,9 +92,9 @@ export async function layoutInvariant({ launch, OUT }, { seeds, pages, erased = 
         if (want && !(s && s.page === want.page && close(s.r, want.r))) bad(`${what}: the selected hit went from ${JSON.stringify({ page: want.page, r: want.r.map(Math.round) })} to ${JSON.stringify(s && { page: s.page, r: s.r.map(Math.round) })}`);
         compare(what, before, await snap());
       }
-      const stats = await t.eval(() => window.__ls.doc.pages.map((_, i) => window.__ls.search.entry(i)?.raw?.resync || 0));
-      const resync = stats.reduce((a, b) => a + b, 0);
-      if (resync) bad(`the walk started again ${resync} times (${JSON.stringify(stats)})`);
+      const walks = await t.eval(() => window.__ls.doc.pages.map((_, i) => window.__ls.search.walk(i)));
+      if (walks.some((w) => !w)) bad(`${walks.filter((w) => !w).length} recognized pages without a saved form to check`);
+      walks.forEach((w, i) => { if (w && (w.resync || w.lost)) bad(`p${i + 1}'s saved form: ${JSON.stringify(w)}`); });
       console.log(`seed ${seed}: ${pages} pages, ${all.length} hits of "is", ${added} hits recognition added (over three states)`);
     } catch (e) {
       bad(String(e?.message || e).split('\n')[0]); console.log(e?.stack);

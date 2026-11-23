@@ -28,12 +28,12 @@ export async function typedEquality({ launch }, seeds0) {
   const remove = (ids) => t.eval(async (ids) => { const a = window.__ls, page = a.doc.pages[0]; await a.features.mutate(() => { a.features.history().push(); page.objects = page.objects.filter((o) => !ids.includes(o.id)); a.features.refresh?.(page); }); }, ids);
   const hits = async (queries) => {
     await t.eval(() => window.__ls.run('search.find'));
-    await t.eval(() => window.__ls.search.setOptions({ wholeWord: true }));
+    await t.eval(() => window.__ls.search.setOptions({ wholeWord: false })); // (hits inside words too; the boxes' area only: the scan's own words are above it)
     const out = {};
     for (const q of queries) {
       await t.win.fill('#find-q', q);
       await t.win.waitForFunction((q) => { const s = window.__ls.search.state(); return s.query === q && s.done && s.last.done; }, q, { timeout: 45000, polling: 40 });
-      out[q] = await t.eval(async () => (await window.__ls.search.geometry(0)).map((g) => { const xs = g.quads.flatMap((q) => [q[0], q[2], q[4], q[6]]), ys = g.quads.flatMap((q) => [q[1], q[3], q[5], q[7]]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }));
+      out[q] = await t.eval(async () => (await window.__ls.search.geometry(0)).map((g) => { const xs = g.quads.flatMap((q) => [q[0], q[2], q[4], q[6]]), ys = g.quads.flatMap((q) => [q[1], q[3], q[5], q[7]]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }).filter((r) => r[1] > 285));
     }
     return out;
   };
@@ -48,8 +48,8 @@ export async function typedEquality({ launch }, seeds0) {
         await t.idle(200);
         got.push(await hits(spec.queries));
         if (tab === 0) {
-          const r = await t.eval(() => window.__ls.search.entry(0)?.raw?.resync || 0);
-          if (r) fails.push(`seed ${seed} (${spec.mode}): the walk started again ${r} times`);
+          const w = await t.eval(() => window.__ls.search.walk(0));
+          if (!w || w.resync || w.lost) fails.push(`seed ${seed} (${spec.mode}): the saved form's walk: ${JSON.stringify(w)}`);
         }
         await remove(ids);
       }

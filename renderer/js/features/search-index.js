@@ -11,7 +11,7 @@ import { layoutText, textWidth, typedCharId } from '../render.js';
 export { typedCharId };
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines, findOwn, settleFindLines, current as currentOcr } from '../ocrpage.js';
+import { findLines, findOwn, settleFindLines, leftOut, glyphWidth, current as currentOcr } from '../ocrpage.js';
 import { exportPdf, hiddenGlyphs, glyphBoxes } from '../exporter.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
@@ -49,7 +49,7 @@ export async function savedText(doc, page) {
     // base viewport, whatever rotation the app added; an image or blank page by its scale)
     const k = page.ptPerUnit || 1;
     const M = page.source.type === 'pdf' ? baseViewport(page.pdfPage).transform : [1 / k, 0, 0, -1 / k, 0, page.height];
-    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, own, typed, seq, log });
+    return Object.assign(await textOf(await pdf.getPage(1), M), { saved: true, forR: R, forLayers: layers, forObjects: objects, lines, own, typed, seq, log, leftOut: leftOut(page) });
   } finally {
     pdf.loadingTask?.destroy?.();
   }
@@ -680,10 +680,11 @@ const made = new WeakMap(); // page -> the edit page whose text-op data Find had
 // glyph, and with it its box and its source: a page glyph by operator and element, a
 // recognized word, a typed character (typedCharId). Position only checks the walk: an
 // item whose first glyph lies off its start, or text that stops agreeing, starts it again
-// at the next glyph that spells the item and lies on it (counted: raw.resync).
-// What pdf.js leaves out, and the walk steps past: whitespace glyphs (a space it makes up,
-// or none), format characters (all but the soft hyphen, vendored), and a glyph drawn again
-// where the one before it was (a stroked "bold" overprint: compareWithLastPosition).
+// at the next glyph that spells the item and lies on it. Counted, with every visible
+// character left without a glyph's box: raw.walk { resync, lost } (geomStats too).
+// What pdf.js leaves out (p363 holds it to this): whitespace glyphs (a space it makes up, or
+// none) and format characters (all but the soft hyphen, vendored), which the walk steps past,
+// and glyphs off the page (leftOut), which are no part of the sequence.
 // { items: [Int32Array char -> quad], quads, ids: [[id]] }.
 const NFKC = (t) => t.normalize('NFKC');
 const boxQuad = (b) => [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h];
@@ -694,17 +695,19 @@ export async function ownSequence(page, stripped) {
   if (page.source.type !== 'pdf' || stripped) return [];
   const boxes = await textOpBoxes(page);
   const gone = page.layers.length ? await hiddenGlyphs(page, boxes) : new Map();
-  const out = [];
+  const out = [], off = leftOut(page);
   for (const b of boxes) {
     const h = gone.get(b);
     if (b.annot || h === true) continue; // (an annotation's text isn't the page's: pdf.js leaves it out)
     const uni = b.uni || b.allUni;
     if (!b.parts || !b.glyph || !uni || !b.geo) { out.push({ t: null }); continue; }
     // (its full box, descent to ascent: as a page read from the file draws it, placeGlyphs)
+    const starts = glyphBoxes(b); // (the same glyphs from their baselines: where pdf.js has them start)
     glyphBoxes(b, 'full').forEach((g, j) => {
       if (h?.keep && !h.keep[j]) return;
       const [gs, ge, gt, gu] = g.quad;
-      out.push({ t: uni[g.el] ?? '', q: [...gu, ...gt, ...ge, ...gs], pt: gs, id: 'g' + b.op + '.' + g.el });
+      if (off(starts[j].quad[0], glyphWidth(b, g.el))) return;
+      out.push({ t: uni[g.el] ?? '', q: [...gu, ...gt, ...ge, ...gs], pt: starts[j].quad[0], id: 'g' + b.op + '.' + g.el });
     });
   }
   return out;
@@ -738,12 +741,22 @@ function savedPositions(raw) {
       const q = quads.push(boxQuad(g.box)) - 1;
       seq.push({ t: g.t, q, pt: g.pt, id: (k) => g.id + ':' + k });
     } else if (g.ids) {
-      // (a typed glyph, or a word of the text layer: its characters each on their own box)
-      const u = g.ids.map((x) => typed.get(x));
-      if (u.every(Boolean) && g.t.length === g.ids.length) {
+      // (a typed glyph, or the text layer's word, a glyph a character: each on its own box;
+      // one off the page is no part of the text, one within a point of its edge may not be)
+      const put = (t, ids, w) => {
+        const u = ids.map((x) => typed.get(x));
+        if (!u.every(Boolean)) return void seq.push({ t, q: -1, id: () => undefined });
+        const wide = w ?? Math.hypot(u.at(-1).q[2] - u[0].q[0], u.at(-1).q[3] - u[0].q[1]);
+        if (raw.leftOut?.(u[0].pt, wide, 1)) return;
         const qs = u.map((x) => quads.push(x.q) - 1);
-        seq.push({ t: g.t, q: qs[0], qs, pt: u[0].pt, id: (k) => g.ids[k] });
-      } else seq.push({ t: g.t, q: -1, id: () => undefined });
+        seq.push({ t, q: qs[0], qs, pt: u[0].pt, id: (k) => ids[k], edge: !!raw.leftOut?.(u[0].pt, wide, -1) });
+      };
+      if (!g.word) put(g.t, g.ids);
+      else for (let c = 0; c < g.t.length; ) {
+        const n = String.fromCodePoint(g.t.codePointAt(c)).length;
+        put(g.t.slice(c, c + n), g.ids.slice(c, c + n), 1);
+        c += n;
+      }
     } else seq.push({ t: g.t, q: -1, id: () => undefined }); // (a space between words)
   }
   const blank = (g) => g.t != null && !g.t.trim();
@@ -754,15 +767,13 @@ function savedPositions(raw) {
     const n = NFKC(g.t);
     return n !== g.t && s.startsWith(n, c) ? n.length : 0;
   };
-  // glyphs pdf.js may leave out: format characters, a glyph drawn again on the one before it
+  // glyphs the text may be without: format characters, a typed one at the page's edge, an
+  // operator whose glyphs can't be read
   const droppable = (k) => {
     const g = seq[k];
-    if (!g || g.t == null) return true;
-    if (!g.t || /^\p{Cf}+$/u.test(g.t)) return true;
-    const p = seq[k - 1];
-    return !!(p && p.t === g.t && p.pt && g.pt && Math.hypot(p.pt[0] - g.pt[0], p.pt[1] - g.pt[1]) < 0.5);
+    return !g || !g.t || g.edge || /^\p{Cf}+$/u.test(g.t);
   };
-  let j = 0, resync = 0;
+  let j = 0, resync = 0, lost = 0;
   for (let i = 0; i < raw.n; i++) {
     const s = raw.str[i], map = (items[i] = new Int32Array(s.length).fill(-1)), id = (ids[i] = new Array(s.length));
     if (!s.trim()) continue;
@@ -800,7 +811,7 @@ function savedPositions(raw) {
           k = x;
           break;
         }
-        if (k < 0) { c++; continue; } // (this character is placed by its share)
+        if (k < 0) { lost++; c++; continue; } // (this character is placed by its share)
         resync++;
         j = k;
         n = spell(seq[j], s, c);
@@ -810,13 +821,15 @@ function savedPositions(raw) {
         map[c + k] = g.qs ? g.qs[Math.min(k, g.qs.length - 1)] : g.q;
         id[c + k] = g.id(k);
       }
-      if (g.q < 0) for (let k = 0; k < n; k++) map[c + k] = -1;
+      if (g.q < 0) (lost += n), map.fill(-1, c, c + n);
       c += n;
       j++;
       first = false;
     }
   }
-  raw.resync = resync;
+  raw.walk = { resync, lost };
+  geomStats.resync += resync;
+  geomStats.lost += lost;
   rawPositions.set(raw, (v = { items, quads, ids }));
   return v;
 }
@@ -990,7 +1003,8 @@ function align(raw, i, gu, gq, gb, k) {
       c += ch.length;
       continue;
     }
-    while (k < gu.length && blank(gu[k])) k++; // a space glyph that isn't in the text
+    // (a space glyph that isn't in the text, or a format character, which pdf.js leaves out)
+    while (k < gu.length && (blank(gu[k]) || (/^\p{Cf}+$/u.test(gu[k]) && !s.startsWith(gu[k], c)))) k++;
     if (k >= gu.length || !gu[k]) return null;
     // (one glyph's text, or several that pdf.js composes into the text's characters: a
     // letter and its combining marks, e and ◌́ read as é; the first glyph places them)
@@ -1007,8 +1021,9 @@ function align(raw, i, gu, gq, gb, k) {
 }
 
 // ---------- geometry of a match ----------
-// (how often a match had to be placed without its glyphs: test hook, search.geomStats)
-export const geomStats = { share: 0, whole: 0 };
+// (test hook, search.geomStats: how often a match had to be placed without its glyphs, and
+// how often a saved form's walk started again or left a visible character without one)
+export const geomStats = { share: 0, whole: 0, resync: 0, lost: 0 };
 // Quads (page units) for normalized characters [s, e) of an entry, and
 // whether they are exact. PDF text uses the page's placed glyphs (`pos`, from
 // pagePositions; one quad per run of glyphs of one operator); a part of an
