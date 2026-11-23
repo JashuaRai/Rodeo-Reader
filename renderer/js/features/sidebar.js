@@ -45,7 +45,7 @@ const setShown = (on) => ((shown = !!on), apply());
 // the sidebar, or the user scrolled the sidebar and has not come back to the document (a
 // wheel, press or key there) at least 2 s after that scroll.
 let over = false, userAt = 0, docAt = 0, ownTop = null;
-const HOLD = 2000;
+const HOLD = 2000, RAPID = 250;
 const held = () => over || (userAt > 0 && (performance.now() - userAt < HOLD || docAt < userAt + HOLD));
 function follow(force = false) {
   if (!app.doc || !app.current || !shown || (!force && held())) return;
@@ -210,7 +210,17 @@ registerFeature({
     vp.addEventListener('wheel', docBack, { passive: true });
     vp.addEventListener('pointerdown', docBack, true);
     window.addEventListener('keydown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
-    c.on('page-current', () => follow());
+    // a run of fast page changes (a flick, jumps in quick succession) is followed once it pauses:
+    // following every page of it would render the thumbnails around each one (scans decoded for
+    // pages only passed through; p111's memory budget)
+    let lastPc = 0, trail = 0;
+    c.on('page-current', () => {
+      const now = performance.now(), rapid = now - lastPc < RAPID;
+      lastPc = now;
+      clearTimeout(trail);
+      if (rapid) trail = setTimeout(() => follow(), RAPID);
+      else follow();
+    });
     c.on('sidebar-layout', () => requestAnimationFrame(() => follow(true))); // (columns or width changed: keep the current one in view)
     c.on('sidebar-tab', (id) => {
       if (id === 'thumbs') requestAnimationFrame(() => follow(true));
