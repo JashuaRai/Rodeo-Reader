@@ -45,21 +45,25 @@ const stage = () => all.forEach((d) => d.stage());
 // or drag was cancelled) the keyboard is the list's: every key down is consumed here, before any
 // other listener (this one is on the window, in the capture phase, from the module's start), the
 // first one cancels, and commands only cancel (app.pageHold, app.js runCommand). A key that went
-// down meanwhile stays consumed, its repeats and its release, until it is up. A modifier alone
-// cancels nothing; a key that was down before keeps its release.
+// down meanwhile stays consumed, its repeats and its release, until it is up; a key that was down
+// before keeps its release. The modifiers (Shift, Control, Option, Command) are never touched: they
+// cancel nothing, and whoever reads them at once (a block drag) must hear both ends; a shortcut with
+// them stays blocked: its other key is consumed, and runCommand refuses.
 let held = null; // the pointer's id
 const eaten = new Map(); // e.code -> 'all', or 'repeats' for a key that was down before
 const MODIFIER = /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/;
 window.addEventListener('keydown', (e) => {
+  if (MODIFIER.test(e.key)) return;
   if (held == null) {
     if (!e.repeat) eaten.delete(e.code); // (a fresh press; macOS sends no keyup for a key under ⌘)
-    if (!eaten.has(e.code)) return all.forEach((d) => d.fileIn && !MODIFIER.test(e.key) && d.stage()); // (a Finder drag over the list: refused)
+    if (!eaten.has(e.code)) return all.forEach((d) => d.fileIn && d.stage()); // (a Finder drag over the list: refused)
   } else if (!eaten.has(e.code)) eaten.set(e.code, e.repeat ? 'repeats' : 'all');
-  if (held != null && !MODIFIER.test(e.key)) stage();
+  if (held != null) stage();
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);
 window.addEventListener('keyup', (e) => {
+  if (MODIFIER.test(e.key)) return;
   const how = eaten.get(e.code);
   eaten.delete(e.code);
   if (how !== 'all') return;
