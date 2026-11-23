@@ -4798,17 +4798,19 @@ const commands = {
   exportImage: exportPageImage,
   exportFlat,
   undo: async () => {
+    const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
-    return mutate(() => app.history?.undo() && afterHistory());
+    return mutate(() => app.history?.undo() && afterHistory(sel));
   },
   redo: async () => {
+    const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending;
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
-    return mutate(() => app.history?.redo() && afterHistory());
+    return mutate(() => app.history?.redo() && afterHistory(sel));
   },
   delete: async () => {
     // (with a text tool a pixel selection is never erased: choosing one ends it, and one made
@@ -4998,6 +5000,7 @@ function restoreDragStart(s) {
       refreshAll();
       h.onChange?.();
     }
+    if (app.sel && app.sel !== s.sel && app.doc.pages.includes(app.sel.page)) return; // (a selection drawn since the drag ended stays)
     clearSelection();
     if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask);
     const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
@@ -5048,8 +5051,9 @@ function external(fn) {
   externalChain = run.catch(() => {});
   return run;
 }
-function afterHistory() {
-  clearSelection();
+// (`sel`: the selection there when it was asked for; one drawn since, while it waited, stays)
+function afterHistory(sel) {
+  if (app.sel === sel || !app.doc.pages.includes(app.sel?.page)) clearSelection();
   if (app.selObj && !getObj()) app.selObj = null;
   // undo/redo can take the current page away (an inserted page): the anchor rule picks
   // its replacement from what is visible, announced once (refreshAll)
