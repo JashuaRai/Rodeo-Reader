@@ -31,12 +31,28 @@ export function filesToGap(ops, doc, ref, paths = null) {
 }
 
 // ---------- the drag ----------
+// Undo and Redo (keys, the native menu) while a page drag is live only end it, in the sidebar as
+// in the grid: the commands are wrapped once, for every PageDrag.
+const live = new Set();
+let wrapped = false;
+export function guardHistory(ctx) {
+  if (wrapped) return;
+  wrapped = true;
+  const t = ctx._tables.commands;
+  for (const name of ['undo', 'redo']) {
+    const orig = t[name];
+    t[name] = (arg) => (live.size ? [...live].forEach((d) => d.end()) : orig(arg));
+  }
+}
 export class PageDrag {
   // o: { scroller, layer, gapAt, markerAt, pagesFor(page) -> pages, label(pages, page),
   //      drop(pages, gap), files(paths, gap), active() (files are taken now), onChange() (a
-  //      drag started or ended), host (the preload bridge), markerClass }
+  //      drag started or ended), host (the preload bridge), markerClass, ctx }
+  // A drop counts only while the pointer is over the list itself (the scroller's box): anywhere
+  // else the marker goes and a release there ends the drag with nothing moved.
   constructor(o) {
     this.o = o;
+    guardHistory(o.ctx);
     this.press = null;
     this.drag = null;
     this.marker = document.createElement('div');
@@ -93,7 +109,7 @@ export class PageDrag {
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
     this.end();
-    if (d.gap != null) this.o.drop(d.pages, d.gap);
+    if (d.gap != null && this.over(e.clientX, e.clientY)) this.o.drop(d.pages, d.gap);
     return true;
   }
   start(e) {
@@ -102,6 +118,7 @@ export class PageDrag {
     const pages = o.pagesFor(page);
     if (!pages.length) return;
     const d = (this.drag = { pages, gap: null, pointerId: e.pointerId, client: { clientX: e.clientX, clientY: e.clientY } });
+    live.add(this);
     try { o.scroller.setPointerCapture(e.pointerId); } catch {}
     d.badge = document.createElement('div');
     d.badge.className = 'pd-badge';
@@ -110,7 +127,8 @@ export class PageDrag {
     // near the top or bottom edge the list scrolls (faster nearer the edge)
     d.timer = setInterval(() => {
       if (this.drag !== d) return;
-      const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, edge = 48;
+      const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, x = d.client.clientX, edge = 48;
+      if (x < r.left || x >= r.right) return; // (beside the list: no scrolling, no drop)
       const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
       if (v) (o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v))), this.track();
     }, 30);
@@ -118,9 +136,13 @@ export class PageDrag {
     o.onChange?.();
     this.track();
   }
+  over(x, y) {
+    const r = this.o.scroller.getBoundingClientRect();
+    return x >= r.left && x < r.left + this.o.scroller.clientLeft + this.o.scroller.clientWidth && y >= r.top && y < r.bottom;
+  }
   track() {
     const d = this.drag;
-    d.gap = this.o.gapAt(d.client.clientX, d.client.clientY);
+    d.gap = this.over(d.client.clientX, d.client.clientY) ? this.o.gapAt(d.client.clientX, d.client.clientY) : null;
     this.show(d.gap, d.client.clientX, d.client.clientY);
     d.badge.style.left = d.client.clientX + 12 + 'px';
     d.badge.style.top = d.client.clientY + 12 + 'px';
@@ -138,6 +160,7 @@ export class PageDrag {
     this.marker.hidden = true;
     if (!d) return;
     this.drag = null;
+    live.delete(this);
     clearInterval(d.timer);
     d.badge.remove();
     window.removeEventListener('keydown', this.onKey, true);

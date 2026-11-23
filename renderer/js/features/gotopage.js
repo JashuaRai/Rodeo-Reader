@@ -68,10 +68,10 @@ export const stepPage = (d) => step(d);
 // step or jump landing, not a text edit finishing in the background (app.js keepControl
 // asks keepState() for a snapshot that puts DRAFT back with the value and selection).
 // (`opts`, for a box that is not the page view's, the Organize strip: `num()` the number it
-// shows, `go(i)` its jump, `home` where Enter and Escape leave the focus)
+// shows, `go(i)` its jump, `step(d)` its ↑/↓, `home` where Enter and Escape leave the focus)
 class PageField {
   constructor(input, count, wrap, fmt, opts = {}) {
-    Object.assign(this, { input, count, wrap, fmt, state: 'showing', num: opts.num || pageNo, go: opts.go || ((i) => request('jump', i)), home: opts.home || (() => document.getElementById('viewport')) });
+    Object.assign(this, { input, count, wrap, fmt, state: 'showing', num: opts.num || pageNo, go: opts.go || ((i) => request('jump', i)), stepBy: opts.step || step, home: opts.home || (() => document.getElementById('viewport')) });
     input._keepState = () => this.keepState();
     input.addEventListener('input', (e) => e.isTrusted && (this.state = 'draft'));
     input.addEventListener('keydown', (e) => this.key(e));
@@ -125,7 +125,7 @@ class PageField {
       // (a step from the field discards a draft and steps, a page up the document for ↑)
       e.preventDefault();
       this.state = 'showing';
-      step(e.key === 'ArrowUp' ? -1 : 1);
+      this.stepBy(e.key === 'ArrowUp' ? -1 : 1);
       this.show();
       b.select();
     }

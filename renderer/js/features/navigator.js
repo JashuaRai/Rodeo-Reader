@@ -1,15 +1,16 @@
 // Getting around a long document (docs/briefs/W5-J-nav.md): the sideways lock (View ▸ Lock
 // Sideways Scrolling, ⌥⌘L, a padlock in the title bar and on the navigator), Fit Width in the
-// title bar, and the page navigator at the right edge of the document view (Acrobat's: ▲, the
-// page box, the page count, ▼, zoom in, zoom out, Fit Width, the lock). Its page box is a
-// third PageField (gotopage.js).
+// title bar, and the page navigator (Acrobat's: ▲, the page box, the page count, ▼, zoom in,
+// zoom out, Fit Width, the lock) at the lower end of its own rail at the right edge of the
+// document area: the view ends where the rail begins, so no page is ever under it. Its page box
+// is a third PageField (gotopage.js).
 import { registerFeature } from '../features.js';
 import { pageField, stepPage } from './gotopage.js';
 
 const KEY = 'lockSideways';
 let locked = true;
 try { locked = localStorage.getItem(KEY) !== '0'; } catch {}
-let ctx, app, vp, nav, navRect = null, near = false;
+let ctx, app, vp, nav, rail;
 
 const svg = (body, w = 16) => `<svg viewBox="0 0 16 16" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const ICON = {
@@ -25,8 +26,11 @@ const ICON = {
 const LOCK_TITLE = 'Lock sideways scrolling (⌥⌘L)';
 
 // ---------- the lock ----------
+// (one setting for the app: a change in any window applies in every window, through the shared
+// storage's event, and each sends the same menu check)
 function setLock(on, remember = true) {
   locked = !!on;
+  acc = 0;
   app.lockX = locked; // (app.js: page jumps keep the sideways position, a zoom centres a page that fits)
   if (remember) try { localStorage.setItem(KEY, locked ? '1' : '0'); } catch {}
   for (const b of document.querySelectorAll('.lock-btn')) {
@@ -47,14 +51,33 @@ const lockButton = (cls) => {
 // taken and only its vertical part scrolls. All of them, not only those with a sideways part:
 // Chromium lets a page cancel only the first wheel event of a gesture, so a gesture that
 // starts straight and drifts could not be held later. No sideways range: nothing is taken.
+// Pinch zoom (Ctrl) and ⌘-wheel are app.js's; momentum arrives as more wheel events; Shift+wheel
+// (sideways scrolling) is ignored. Deltas the view can't take yet (a fraction of a pixel) add up.
+let acc = 0;
+const pxOf = (e, d) => (e.deltaMode === 1 ? d * 40 : e.deltaMode === 2 ? d * vp.clientHeight : d);
+function scrollBy(dy, dx = 0) {
+  if (dx) vp.scrollLeft += dx;
+  if (!dy) return;
+  if (Math.sign(dy) !== Math.sign(acc)) acc = 0;
+  acc += dy;
+  const before = vp.scrollTop, max = vp.scrollHeight - vp.clientHeight;
+  vp.scrollTop = Math.max(0, Math.min(max, before + acc));
+  acc -= vp.scrollTop - before;
+  if ((acc < 0 && vp.scrollTop <= 0) || (acc > 0 && vp.scrollTop >= max - 0.5)) acc = 0; // (at an end)
+}
 function onWheel(e) {
   if (!locked || e.ctrlKey || e.metaKey || !app.doc || vp.scrollWidth <= vp.clientWidth) return;
   e.preventDefault();
-  let dy = e.deltaY;
-  if (!dy) return; // (sideways only)
-  if (e.deltaMode === 1) dy *= 40;
-  else if (e.deltaMode === 2) dy *= vp.clientHeight;
-  vp.scrollTop += dy;
+  scrollBy(e.shiftKey && !e.deltaX ? 0 : pxOf(e, e.deltaY));
+}
+// a wheel over the rail scrolls the document (locked or not, the same way)
+function onRailWheel(e) {
+  if (!app.doc || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  const wide = vp.scrollWidth > vp.clientWidth;
+  let dy = pxOf(e, e.deltaY), dx = pxOf(e, e.deltaX);
+  if (e.shiftKey && !dx) (dx = dy), (dy = 0); // (Shift+wheel: sideways)
+  scrollBy(dy, locked && wide ? 0 : dx);
 }
 // ← and → don't scroll the page sideways while locked (fields, the text editor and an object
 // nudge keep their keys: a nudge has prevented the default already)
@@ -77,9 +100,12 @@ function build() {
   fit.innerHTML = ICON.fitWidth;
   zoom?.append(fit, lockButton('tb'));
 
+  rail = document.createElement('div');
+  rail.id = 'page-rail';
   nav = document.createElement('div');
   nav.id = 'page-nav';
   nav.hidden = true;
+  rail.appendChild(nav);
   const btn = (html, title, cmd, step) => {
     const b = document.createElement('button');
     b.className = 'nav-btn' + (step ? ' pg-step' : '');
@@ -100,24 +126,9 @@ function build() {
   sep.className = 'nav-sep';
   nav.append(btn(ICON.up, 'Previous page', null, -1), input, count, btn(ICON.down, 'Next page', null, 1), sep,
     btn(ICON.plus, 'Zoom in (⌘+)', 'zoomIn'), btn(ICON.minus, 'Zoom out (⌘−)', 'zoomOut'), btn(ICON.fitWidth, 'Fit width (⌘2)', 'zoomFitWidth'), lockButton('nav-btn'));
-  document.body.appendChild(nav);
+  vp.after(rail); // (in #main, right after the view: shown with a document, app.js has-doc)
   pageField(input, count, nav, (n) => String(n));
   count.title = 'pages in this file';
-}
-// over the right edge of the document view, low, inside its client area (never over the
-// scrollbars or the right-hand panel)
-function place() {
-  const r = vp.getBoundingClientRect();
-  nav.style.right = Math.round(innerWidth - (r.left + vp.clientLeft + vp.clientWidth) + 10) + 'px';
-  nav.style.bottom = Math.round(innerHeight - (r.top + vp.clientTop + vp.clientHeight) + 16) + 'px';
-  navRect = null;
-}
-// faint until the pointer comes within 60 px (one rectangle test per move)
-function onPointer(e) {
-  if (nav.hidden) return;
-  navRect ||= nav.getBoundingClientRect();
-  const r = navRect, d = Math.max(r.left - e.clientX, e.clientX - r.right, r.top - e.clientY, e.clientY - r.bottom, 0);
-  if ((d < 60) !== near) nav.classList.toggle('near', (near = d < 60));
 }
 
 registerFeature({
@@ -133,15 +144,12 @@ registerFeature({
     build();
     setLock(locked, false);
     vp.addEventListener('wheel', onWheel, { passive: false });
+    rail.addEventListener('wheel', onRailWheel, { passive: false });
     window.addEventListener('keydown', onKey);
-    window.addEventListener('pointermove', onPointer, { passive: true });
-    new ResizeObserver(place).observe(vp);
-    window.addEventListener('resize', place);
-    c.on('sidebar-layout', place); // (the sidebar moved or hid: the view moved without resizing, maybe)
-    // hidden while the Organize grid covers the page view
+    window.addEventListener('storage', (e) => e.key === KEY && setLock(e.newValue !== '0', false));
+    // hidden while the Organize grid covers the page view (its room kept: no layout change)
     const cover = app.coverPages;
-    app.coverPages = (on) => (nav.classList.toggle('covered', !!on), cover(on));
-    place();
-    window.__lsNav = { setLock, locked: () => locked, el: () => nav }; // tests
+    app.coverPages = (on) => (rail.classList.toggle('covered', !!on), cover(on));
+    window.__lsNav = { setLock, locked: () => locked, el: () => nav, rail: () => rail }; // tests
   },
 });

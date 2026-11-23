@@ -353,8 +353,11 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   the viewport's centre if A spans it, else the middle of A's visible part (kept as a
   fraction of the viewport's width, so a resize keeps it in view). With the sideways lock on
   (`app.lockX`, navigator.js), and for Fit Width, a zoom then centres the page holding the anchor
-  when it fits across (`relayout`'s `after` step, before the current page is worked out), and
-  a jump keeps `scrollLeft` when the page would fill a third of the view's width or more. After it, that point of
+  when it fits across (`relayout`'s `after` step, before the current page is worked out). Locked,
+  one rule places a page that becomes current, by scrolling (`lockAcross`, when the page a third
+  of the way down changes) or by a jump (`scrollToPage`): `scrollLeft` stays if the page shows
+  across a third of the view (all of it if narrower), else moves only as far as that takes
+  (`acrossLeft`). After it, that point of
   A goes back where it was, clamped to the scroll range; a deleted A gives way to the
   nearest page left after its old place (else before), its top at the same height. Only
   then is the current page worked out from what is visible (both axes): the old one if

@@ -173,10 +173,12 @@ export default async ({ launch }) => {
   // the grid's own drag (the shared page drag) on 1,300 pages: a 300-page selection, then files dropped
   await o(() => window.__o.setSel(Array.from({ length: 300 }, (_, k) => 600 + k)));
   const t1 = Date.now();
-  await dragTo(t, 650, 1200);
+  await o(() => { const s = window.__o.scroller(), G = window.__o.geo(); s.scrollTop = 16 + Math.floor(600 / G.cols) * G.rowH - s.clientHeight / 2; window.__o.sync(); });
+  await t.idle(100);
+  await dragTo(t, 603, 596); // (a gap in view: a drop counts only over the grid)
   timing.drag300 = Date.now() - t1;
   const moved = await o(() => { const p = window.__ls.doc.pages, s = window.__o.sel(); return { n: s.length, first: s[0], last: s.at(-1) }; });
-  assert(moved.n === 300 && moved.first === 900 && moved.last === 1199, 'the grid drag moved 300 pages before page 1201: ' + JSON.stringify(moved));
+  assert(moved.n === 300 && moved.first === 596 && moved.last === 895, 'the grid drag moved 300 pages before page 597: ' + JSON.stringify(moved));
   await undo();
   assert((await o(() => window.__o.sel())).length === 300, 'one Undo');
   await o(() => window.__o.cellPoint(10)); // (scrolled there)

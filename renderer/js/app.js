@@ -1425,13 +1425,12 @@ function scrollToPage(p, smooth = false, at = null) {
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
     } else {
       // across: a page that fits and is cut is centred; a wider one that leaves part of the
-      // view empty shows its nearer edge (sideways lock on: a wider page that would fill a
-      // third of the view's width or more keeps where it is; mixed page widths can land on less)
+      // view empty shows its nearer edge (sideways lock on: the lock's one rule, acrossLeft)
       const x0 = viewport.scrollLeft + (b.left - vr.left);
-      const keep = app.lockX && Math.min(b.right, vr.right) - Math.max(b.left, vr.left) >= vr.width / 3;
-      if (b.width <= vr.width) {
+      if (app.lockX) left = acrossLeft(b, vr);
+      else if (b.width <= vr.width) {
         if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
-      } else if (!keep && (b.left > vr.left || b.right < vr.right)) {
+      } else if (b.left > vr.left || b.right < vr.right) {
         left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
       }
     }
@@ -1456,6 +1455,30 @@ function scrollToPage(p, smooth = false, at = null) {
     const want = aim();
     if (Math.abs(viewport.scrollTop - want.top) > 1) viewport.scrollTo({ top: want.top, left: want.left, behavior: 'instant' });
   }));
+}
+// The sideways lock's one rule (navigator.js), for a page that becomes current by scrolling or
+// by a jump: the sideways position stays when the page shows across at least a third of the
+// view's width (all of it, if it is narrower than that); otherwise the view moves sideways by
+// the least amount that shows that much of it from its nearer edge. `b` is the page's box (client
+// coordinates) at the current scrollLeft; returns the scrollLeft to use.
+function acrossLeft(b, vr) {
+  const need = Math.min(b.width, vr.width / 3);
+  const shown = Math.min(b.right, vr.right) - Math.max(b.left, vr.left);
+  if (shown >= need - 0.5) return viewport.scrollLeft;
+  const d = b.left > vr.left ? b.left - (vr.right - need) : b.right - (vr.left + need);
+  return clamp(viewport.scrollLeft + d, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+}
+// Locked, scrolling: when the page a third of the way down changes, the rule above (its box from
+// the layout model). A layout change's own scroll only notes the page.
+let lockedPage = null;
+function lockAcross(own) {
+  if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
+  const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
+  if (!p || p === lockedPage) return;
+  lockedPage = p;
+  if (own) return;
+  const left = acrossLeft(modelRect(app.views.get(p)), vr);
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) viewport.scrollLeft = left;
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
 const userScrolls = () => ((jumpPage = null), ++scrollGen);
@@ -1516,6 +1539,7 @@ viewport.addEventListener('scroll', () => {
   refreshPins();
   const own = settledAt && viewport.scrollTop === settledAt.t && viewport.scrollLeft === settledAt.l;
   settledAt = null;
+  lockAcross(own);
   updateCurrentPage(false, own);
   noteAnchor();
 });
@@ -1693,6 +1717,7 @@ function showTab(t) {
     activeTab = t || null;
     for (const k of TAB_STATE) app[k] = t ? t[k] : null;
     $('#empty').hidden = !!t?.doc;
+    mainEl.classList.toggle('has-doc', !!t?.doc); // (the navigator's rail takes its room before the views are laid out)
     if (!t?.doc) {
       // no file, or an empty "new tab": the start screen (open or drop a file)
       app.views = new Map();

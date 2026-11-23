@@ -23,22 +23,36 @@ const ICON = {
 };
 
 // ---------- side and shown ----------
-function apply(remember = true) {
+// Two settings for the app, each written only by its own command: the side and whether it shows.
+// A window that changes one tells the others through the shared storage's event (as the width,
+// app.js). `temp`: shown for Find's results while the user's setting is hidden (not remembered).
+let temp = false;
+const visible = () => shown || temp;
+function apply() {
   app.relayoutSide(() => {
     mainEl.classList.toggle('side-right', side === 'right');
-    mainEl.classList.toggle('side-hidden', !shown);
+    mainEl.classList.toggle('side-hidden', !visible());
   });
-  if (remember) try { localStorage.setItem('sideSide', side); localStorage.setItem('sideHidden', shown ? '0' : '1'); } catch {}
-  ctx.setMenuChecked('sidebar.toggle', shown);
+  ctx.setMenuChecked('sidebar.toggle', visible());
   ctx.setMenuChecked('sidebar.left', side === 'left');
   ctx.setMenuChecked('sidebar.right', side === 'right');
   const hb = head.querySelector('.side-hide');
   hb.innerHTML = side === 'right' ? ICON.hideR : ICON.hideL;
-  for (const b of document.querySelectorAll('.side-toggle')) b.classList.toggle('on', shown);
-  if (shown) requestAnimationFrame(() => follow(true));
+  for (const b of document.querySelectorAll('.side-toggle')) b.classList.toggle('on', visible());
+  if (visible()) requestAnimationFrame(() => follow(true));
 }
-const setSide = (s) => ((side = s), apply());
-const setShown = (on) => ((shown = !!on), apply());
+const store = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+function setSide(s) {
+  side = s;
+  store('sideSide', side);
+  apply();
+}
+function setShown(on) {
+  shown = !!on;
+  temp = false;
+  store('sideHidden', shown ? '0' : '1');
+  apply();
+}
 
 // ---------- following the document ----------
 // The current thumbnail is scrolled into view on page-current, unless the pointer is over
@@ -48,7 +62,7 @@ let over = false, userAt = 0, docAt = 0, ownTop = null;
 const HOLD = 2000, RAPID = 250;
 const held = () => over || (userAt > 0 && (performance.now() - userAt < HOLD || docAt < userAt + HOLD));
 function follow(force = false) {
-  if (!app.doc || !app.current || !shown || (!force && held())) return;
+  if (!app.doc || !app.current || !visible() || (!force && held())) return;
   ownTop = app.revealThumb(app.current);
 }
 function onThumbScroll() {
@@ -94,7 +108,7 @@ function markerAt(g) {
 }
 function makeDrag() {
   dnd = new PageDrag({
-    scroller: thumbs, layer: thumbs, host: ctx.host, gapAt, markerAt,
+    scroller: thumbs, layer: thumbs, host: ctx.host, ctx, gapAt, markerAt,
     pagesFor: (p) => {
       const sel = app.selectedPages();
       if (sel.includes(p)) return sel;
@@ -116,7 +130,7 @@ function makeDrag() {
         if (added?.length && app.doc === doc) app.setPageSelection(added);
       })();
     },
-    active: () => !!app.doc && shown && !thumbs.hidden,
+    active: () => !!app.doc && visible() && !thumbs.hidden,
     onChange: () => thumbs.classList.toggle('dragging', dnd.dragging),
   });
   thumbs.addEventListener('pointerdown', (e) => app.doc && dnd.down(e, e.target.closest?.('.thumb')?._thumb?.page || null));
@@ -191,7 +205,7 @@ registerFeature({
     { menu: 'View', submenu: 'Page Sidebar', label: 'Right', cmd: 'sidebar.right', checked: side === 'right' },
   ],
   commands: {
-    'sidebar.toggle': () => setShown(!shown),
+    'sidebar.toggle': () => setShown(!visible()),
     'sidebar.left': () => setSide('left'),
     'sidebar.right': () => setSide('right'),
   },
@@ -204,12 +218,19 @@ registerFeature({
     thumbs = document.getElementById('thumbs');
     build();
     makeDrag();
-    apply(false);
+    apply();
     thumbs.addEventListener('scroll', onThumbScroll, { passive: true });
     const vp = document.getElementById('viewport');
     vp.addEventListener('wheel', docBack, { passive: true });
-    vp.addEventListener('pointerdown', docBack, true);
+    // (any press or key outside the sidebar, the navigator's and the title bar's included, is
+    // the user back at the document)
+    window.addEventListener('pointerdown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
     window.addEventListener('keydown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'sideSide') (side = e.newValue === 'right' ? 'right' : 'left'), apply();
+      else if (e.key === 'sideHidden') (shown = e.newValue !== '1'), (temp = false), apply();
+      else if (e.key === 'sideWidth' && +e.newValue) app.setSideWidth(+e.newValue);
+    });
     // a run of fast page changes (a flick, jumps in quick succession) is followed once it pauses:
     // following every page of it would render the thumbnails around each one (scans decoded for
     // pages only passed through; p111's memory budget)
@@ -223,14 +244,18 @@ registerFeature({
     });
     c.on('sidebar-layout', () => requestAnimationFrame(() => follow(true))); // (columns or width changed: keep the current one in view)
     c.on('sidebar-tab', (id) => {
-      if (id === 'thumbs') requestAnimationFrame(() => follow(true));
-      else if (!shown) (shown = true), apply(false); // (Find's results need the sidebar; the user's setting stays)
+      if (id === 'thumbs') {
+        if (temp) (temp = false), apply(); // (back to the pages: the user's "hidden" again)
+        else requestAnimationFrame(() => follow(true));
+      }
+      else if (!visible()) (temp = true), apply(); // (Find's results need the sidebar; the user's setting stays)
     });
     for (const ev of ['pages-changed', 'tab-switch', 'doc-close']) c.on(ev, () => dnd.end());
+    c.on('pages-changed', () => requestAnimationFrame(() => follow())); // (the current page may have moved)
     c.on('tab-switch', () => {
       userAt = 0;
       requestAnimationFrame(() => follow(true));
     });
-    window.__lsSidebar = { side: () => side, shown: () => shown, held, gapAt, markerAt, dnd: () => dnd, state: () => ({ over, userAt, docAt, ownTop }) }; // tests
+    window.__lsSidebar = { side: () => side, shown: () => shown, visible, held, gapAt, markerAt, dnd: () => dnd, state: () => ({ over, userAt, docAt, ownTop }) }; // tests
   },
 });

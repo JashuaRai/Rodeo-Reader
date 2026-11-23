@@ -1,9 +1,9 @@
-// The right-edge navigator: ▲ [n] N ▼, zoom in, zoom out, Fit Width, the lock, floating at
-// the right edge of the document view, low. Its page box is a third PageField: every case the
-// title-bar and status-bar boxes are tested for (p293), on it. It is placed in the view's
-// client area (not over the scrollbar or the right-hand panel), faint until the pointer is
-// near, takes no clicks beside it, follows a fast scroll through 1,300 pages at once, and is
-// hidden with no document and while the Organize grid is open.
+// The right-edge navigator: ▲ [n] N ▼, zoom in, zoom out, Fit Width, the lock, at the lower end
+// of its own rail at the right edge of the document area (the view ends where it begins: no page
+// under it at any zoom, a wheel over it scrolls the document, off the panel). Its page box is a
+// third PageField: every case the title-bar and status-bar boxes are tested for (p293), on it.
+// It follows a fast scroll through 1,300 pages at once, is hidden while the Organize grid is
+// open, and gone with no document.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -13,7 +13,7 @@ const state = (t) => t.eval(() => {
   const a = window.__ls, nb = document.getElementById('nav-page-box'), tb = document.getElementById('tb-page-box'), nav = document.getElementById('page-nav');
   return {
     cur: a.doc ? a.doc.pages.indexOf(a.current) + 1 : 0, nb: nb.value, tb: tb.value, count: document.getElementById('nav-page-count').textContent,
-    shown: !nav.hidden && getComputedStyle(nav).display !== 'none',
+    shown: nav.getClientRects().length > 0 && getComputedStyle(nav).visibility !== 'hidden',
     focus: document.activeElement?.id || document.activeElement?.tagName, toast: document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent,
   };
 });
@@ -32,42 +32,43 @@ export default async ({ launch }) => {
   await t.idle();
   let s = await state(t);
   assert(s.shown && s.nb === '1' && s.count === '1300', 'shown: page 1, 1300: ' + JSON.stringify(s));
-  // where it is: in the view's client area at the right edge, low; narrow
+  // its own rail at the right edge of the document area: the view ends where the rail begins
+  // (no page is ever under it), full height, the controls at its lower end, off the panel
   const geo = await t.eval(() => {
-    const v = document.getElementById('viewport'), r = v.getBoundingClientRect(), n = document.getElementById('page-nav').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
-    return { vRight: r.left + v.clientLeft + v.clientWidth, vBottom: r.top + v.clientTop + v.clientHeight, vTop: r.top, n: { l: n.left, r: n.right, t: n.top, b: n.bottom, w: n.width }, panelLeft: p.left };
+    const v = document.getElementById('viewport'), r = v.getBoundingClientRect(), rail = document.getElementById('page-rail').getBoundingClientRect(), n = document.getElementById('page-nav').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
+    return { vRight: r.right, vTop: r.top, vBottom: r.bottom, rail: { l: rail.left, r: rail.right, t: rail.top, b: rail.bottom, w: rail.width }, n: { t: n.top, b: n.bottom }, panelLeft: p.left, next: document.getElementById('viewport').nextElementSibling.id };
   });
-  assert(geo.n.r <= geo.vRight - 4 && geo.n.r >= geo.vRight - 20 && geo.n.b <= geo.vBottom - 8 && geo.n.b >= geo.vBottom - 30 && geo.n.t > geo.vTop + 100, 'at the right edge of the view, low: ' + JSON.stringify(geo));
-  assert(geo.n.w <= 48 && geo.n.r <= geo.panelLeft, 'narrow, off the right-hand panel: ' + JSON.stringify(geo));
+  assert(geo.next === 'page-rail' && Math.abs(geo.rail.l - geo.vRight) <= 0.5 && geo.rail.w >= 44 && geo.rail.w <= 48 && geo.rail.r <= geo.panelLeft + 0.5, 'the rail right after the view, 44-48 px, off the panel: ' + JSON.stringify(geo));
+  assert(Math.abs(geo.rail.t - geo.vTop) <= 1 && Math.abs(geo.rail.b - geo.vBottom) <= 1 && geo.n.b <= geo.rail.b - 6 && geo.n.b >= geo.rail.b - 30 && geo.n.t > geo.rail.t + 200, 'full height, the controls at the lower end: ' + JSON.stringify(geo));
   const parts = await t.eval(() => [...document.getElementById('page-nav').children].map((e) => e.dataset.cmd || e.dataset.step || e.id || e.className));
   assert(parts.join() === '-1,nav-page-box,nav-page-count,1,nav-sep,zoomIn,zoomOut,zoomFitWidth,view.lockSideways', 'its parts in order: ' + parts);
-  // faint until the pointer is near
-  const r0 = await navRect(t);
-  await t.win.mouse.move(r0.left - 300, r0.top);
-  await t.idle(50);
-  const op1 = await t.eval(() => getComputedStyle(document.getElementById('page-nav')).opacity);
-  await t.win.mouse.move(r0.left - 30, r0.top + 10);
-  await t.idle(250);
-  const op2 = await t.eval(() => getComputedStyle(document.getElementById('page-nav')).opacity);
-  assert(+op1 < 0.7 && +op2 === 1, 'faint far away, opaque near: ' + [op1, op2]);
-  // no clicks beside it: zoomed in, the page is under its left edge; a press 2 px beside it is the page's
-  await t.eval(() => window.__ls.setZoom(1.6));
-  await t.idle(300);
-  const beside = await t.eval(() => {
-    const n = document.getElementById('page-nav').getBoundingClientRect(), y = n.top + n.height / 2;
-    const at = (x) => document.elementFromPoint(x, y);
-    return { left: !!at(n.left - 2).closest('#viewport') && !at(n.left - 2).closest('#page-nav'), above: !!document.elementFromPoint(n.left + 10, n.top - 3).closest('#viewport'), page: !!at(n.left - 2).closest('.page') };
-  });
-  assert(beside.left && beside.above && beside.page, 'a point beside it belongs to the page under it: ' + JSON.stringify(beside));
+  // zoomed in: still nothing of a page under the rail, and a wheel over the rail scrolls the document
+  for (const z of [2, 2.5]) {
+    await t.eval((z) => window.__ls.setZoom(z), z);
+    await t.idle(300);
+    const r = await t.eval(() => {
+      const rail = document.getElementById('page-rail').getBoundingClientRect(), pts = [];
+      for (let y = rail.top + 5; y < rail.bottom; y += 37) for (const x of [rail.left + 1, rail.left + 23, rail.right - 2]) pts.push(document.elementFromPoint(x, y)?.closest('#page-rail') ? 1 : 0);
+      return { all: pts.every(Boolean), x: rail.left + 23, y: rail.top + 80 };
+    });
+    assert(r.all, `${z * 100}%: every point of the rail is the rail's, none a page's`);
+    const top0 = await t.eval(() => document.getElementById('viewport').scrollTop);
+    await t.win.mouse.move(r.x, r.y);
+    await t.win.mouse.wheel(0, 300);
+    await t.idle(150);
+    const top1 = await t.eval(() => document.getElementById('viewport').scrollTop);
+    assert(Math.abs(top1 - top0 - 300) <= 1, `${z * 100}%: a wheel over the rail scrolls the document 300 px: ` + [top0, top1]);
+  }
+  // a lasso started 4 px left of the rail (and of the view's scrollbar) draws on the page
   await t.tool('lasso');
-  const before = await t.eval(() => !!window.__ls.sel);
-  await t.win.mouse.move(r0.left - 6, r0.top + 20);
+  const rl = await t.eval(() => { const v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return { x: r.left + v.clientLeft + v.clientWidth - 4, y: r.top + 300 }; });
+  await t.win.mouse.move(rl.x, rl.y);
   await t.win.mouse.down();
-  await t.win.mouse.move(r0.left - 40, r0.top + 60, { steps: 3 });
-  await t.win.mouse.move(r0.left - 70, r0.top + 20, { steps: 3 });
+  await t.win.mouse.move(rl.x - 40, rl.y + 40, { steps: 3 });
+  await t.win.mouse.move(rl.x - 70, rl.y, { steps: 3 });
   await t.win.mouse.up();
   await t.idle();
-  assert(!before && (await t.eval(() => !!window.__ls.sel)), 'a lasso started 6 px beside it draws on the page');
+  assert(await t.eval(() => !!window.__ls.sel), 'a lasso 4 px left of the view\'s right edge draws on the page');
   await t.eval(() => window.__ls.run('deselect'));
   await t.tool('move');
   await t.eval(() => window.__ls.run('zoomFit'));
@@ -161,7 +162,7 @@ export default async ({ launch }) => {
   // the Organize grid: the navigator is hidden while it is open
   await t.eval(() => window.__lsOrganize.open());
   await t.idle(300);
-  assert(!(await state(t)).shown, 'hidden while the grid is open');
+  assert(await t.eval(() => getComputedStyle(document.getElementById('page-rail')).visibility === 'hidden'), 'hidden while the grid is open');
   await t.eval(() => window.__lsOrganize.close());
   await t.idle(300);
   assert((await state(t)).shown, 'back when it closes');
@@ -222,7 +223,13 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.features.runCommand('closeTab'));
   await t.idle(300);
   s = await state(t);
-  assert(!s.shown, 'no document: hidden: ' + JSON.stringify(s));
+  assert(!s.shown && (await t.eval(() => getComputedStyle(document.getElementById('page-rail')).display)) === 'none', 'no document: the rail is gone: ' + JSON.stringify(s));
+  // a file opened into the empty window is laid out with the rail already there: fitted, centred
+  await t.eval((f) => window.__ls.openPath(f), new URL('../fixtures/clean_mixed.pdf', import.meta.url).pathname);
+  await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 2, null, { timeout: 20000 });
+  await t.idle(400);
+  const fit = await t.eval(() => { const a = window.__ls, b = a.pageRectModel(0), v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return { l: b.left - r.left, r: r.left + v.clientWidth - b.right }; });
+  assert(Math.abs(fit.l - fit.r) <= 1 && fit.l >= 0, 'opened after the rail came: the page centred in the view: ' + JSON.stringify(fit));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));

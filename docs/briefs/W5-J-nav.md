@@ -45,6 +45,12 @@ Not touched: the Text tool, `editboxes.js`, `textmodel.js`, object drags, the to
 
 ## 2. The navigator
 
+(Review r1 change: the navigator has its own rail, 46 px, right after the view in `#main`, full
+height, the controls at its lower end; the view ends where it begins, so no page is ever under
+it, and a wheel over it scrolls the document. It shows with a document (`#main.has-doc`, set by
+`showTab` before the views are laid out) and is invisible, its room kept, under the Organize
+grid. The floating, fading control described below was replaced.)
+
 A slim vertical control at the right edge of the document view, low: ▲, the page box, "of N",
 ▼, then zoom in, zoom out, Fit Width, the lock. The page box is a third `PageField` from
 gotopage.js (same states, same queue, same rules). It is `position: fixed` over the

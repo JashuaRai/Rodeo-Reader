@@ -79,9 +79,18 @@ function close(target = null, scroll = true) {
   if (scroll && target && app.doc === d && d.pages.includes(target)) origScroll(target, false);
 }
 const toggle = () => (doc ? close() : open());
+// the strip's page box: page i (1-based) scrolled to in the grid and selected
+function gridGo(i) {
+  if (!doc || !doc.pages[i - 1]) return;
+  const p = doc.pages[i - 1];
+  setSel([p], p, p);
+  revealIndex(i - 1);
+  windowCells();
+}
 
 // ---------- geometry ----------
 function layout() {
+  hideHover(); // (placed for the old geometry)
   const n = doc.pages.length, W = Math.max(200, scroller.clientWidth - 2 * PAD);
   const cellW = Math.floor(W / across), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
   geo = { cols: across, cellW, boxW, boxH, rowH: boxH + LABEL + 2 * GAP, x0: PAD + Math.floor((W - cellW * across) / 2), n };
@@ -439,14 +448,22 @@ function moreMenu(p, at) {
 // the controls on the thumbnail under a resting pointer
 function hoverCell(e) {
   if (!doc || !geo || !hover) return;
+  if (e.target.closest?.('.org-hover')) return; // (on its own controls: never retargeted)
   const { x, y } = gridPoint(e), p = pageAt(x, y);
   if (!p) return hideHover();
   if (hover._page === p && !hover.hidden) return;
   const i = doc.pages.indexOf(p);
   hover._page = p;
   hover.hidden = false;
-  hover.style.left = colLeft(i % geo.cols) + geo.cellW - GAP - 4 + 'px';
-  hover.style.top = rowTop(i) + GAP + 4 + 'px';
+  // inside the thumbnail's own box at every size: a row of four when it fits, else two by two
+  // with buttons as large as the box allows
+  const room = geo.boxW - 6, row = room >= 4 * 24 + 12;
+  const b = row ? 24 : Math.max(12, Math.min(24, Math.floor((Math.min(room, geo.boxH - 6) - 6) / 2)));
+  hover.classList.toggle('grid2', !row);
+  hover.style.setProperty('--hb', b + 'px');
+  const w = row ? 4 * b + 12 : 2 * b + 6;
+  hover.style.left = colLeft(i % geo.cols) + GAP + geo.boxW - w - 3 + 'px';
+  hover.style.top = rowTop(i) + GAP + 3 + 'px';
 }
 function hideHover() {
   if (!hover) return;
@@ -482,7 +499,7 @@ function onUp(e) {
 // the shared page drag (pagedrag.js) on the grid's geometry
 function makeDrag() {
   dnd = new PageDrag({
-    scroller, layer: grid, markerClass: 'org-marker', host: ctx.host,
+    scroller, layer: grid, markerClass: 'org-marker', host: ctx.host, ctx,
     gapAt: (cx, cy) => {
       const { x, y } = gridPoint({ clientX: cx, clientY: cy });
       return gapAt(x, y);
@@ -625,6 +642,7 @@ function build() {
   scroller.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && endDrag());
   scroller.addEventListener('pointerleave', () => !dnd.dragging && ((plus.hidden = true), hideHover()));
   scroller.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.org-hover, .org-plus')) return; // (a double-click on a control is no page open)
     const { x, y } = gridPoint(e), p = pageAt(x, y);
     if (p) close(p);
   });
@@ -673,13 +691,9 @@ registerFeature({
     build();
     field.f = pageField(field.input, field.of, field.go, (n) => `of ${n}`, {
       num: () => (doc && inDoc(focus) ? doc.pages.indexOf(focus) + 1 : app.doc ? app.doc.pages.indexOf(app.current) + 1 : 0),
-      go: (i) => {
-        if (!doc || !doc.pages[i - 1]) return;
-        const p = doc.pages[i - 1];
-        setSel([p], p, p);
-        revealIndex(i - 1);
-        windowCells();
-      },
+      go: (i) => gridGo(i),
+      // (↑/↓ in it: the previous or next page in the grid, which stays open)
+      step: (d) => doc && gridGo(Math.max(1, Math.min(doc.pages.length, field.f.num() + d))),
       home: () => scroller,
     });
     // a feature (Find's hits, Header & Footer's preview) or Go to Page going to a page
@@ -705,11 +719,7 @@ registerFeature({
     over('blankPage', () => need().length && act.blank(act.afterSel()));
     over('addPages', () => need().length && act.files(act.afterSel()));
     over('extractPages', () => act.extract());
-    // Undo / Redo (keys or the native menu) during a move drag only end it
-    for (const name of ['undo', 'redo']) {
-      const orig = t[name];
-      t[name] = (arg) => (dnd.dragging ? endDrag() : orig(arg));
-    }
+    // (Undo / Redo during a move drag only end it: pagedrag.js guardHistory, the sidebar's too)
     c.on('pages-changed', (d) => {
       if (d !== doc) return;
       // the page order changed: an open gap or page menu, the "+" and a move drag were for the old one
