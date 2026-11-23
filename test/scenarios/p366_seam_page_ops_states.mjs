@@ -4,7 +4,7 @@
 // hits (k-ocr). For each: no error; a block selection never outlives the command (any command
 // clears it); an open editor's text is committed before the page operation and Find finds it;
 // during a block drag every command is refused and the drag goes on (Escape then cancels it);
-// during a page drag a rotate applies and a delete ends the drag with nothing moved; with Find
+// during a page drag any command ends the drag and still runs, the release moves nothing; with Find
 // open the hit count follows each operation and its Undo, and equals a fresh count.
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
@@ -114,30 +114,30 @@ export default async ({ launch }) => {
     check(!(await t.eval(() => !!window.__ls.drag)) && (await t.eval(() => window.__ls.doc.pages[0].objects.length)) === objs0, 'Escape cancelled the block drag, nothing moved');
   }
 
-  // 4. a page drag in progress: a rotate applies, a delete ends the drag with nothing moved
-  {
-    const th = (i) => t.eval((i) => { const r = window.__ls.thumbEl(i).querySelector('canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top + 6 }; }, i);
-    let a = await th(1);
+  // 4. a page drag in progress: any command ends it (w5-j r5) and still runs, the release over
+  // the list then moves nothing
+  for (const cmd of ['rotatePage', 'deletePage', 'search.find']) {
+    const tag = `page drag, ${cmd}`;
+    await t.eval(() => document.getElementById('viewport').focus());
+    const a = await t.eval(() => { const r = window.__ls.thumbEl(1).querySelector('canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await t.win.mouse.move(a.x, a.y);
     await t.win.mouse.down();
     await t.win.mouse.move(a.x + 4, a.y - 12, { steps: 3 });
-    check(await t.eval(() => window.__lsSidebar.dnd().dragging), 'a page drag is live');
+    check(await t.eval(() => window.__lsSidebar.dnd().dragging), `${tag}: a page drag is live`);
     await page0();
-    await t.eval(() => window.__ls.run('rotatePage'));
+    await t.eval((c) => window.__ls.run(c), cmd);
     await t.idle(300);
-    check((await doc()).rot.startsWith('90'), 'page drag: the rotate applies: ' + (await doc()).rot);
-    await t.eval(() => window.__ls.run('deletePage'));
-    await t.idle(300);
-    check(!(await t.eval(() => window.__lsSidebar.dnd().dragging)), 'page drag: the delete ends the drag');
-    const b = await th(0);
-    await t.win.mouse.move(b.x, b.top, { steps: 4 });
+    check(!(await t.eval(() => window.__lsSidebar.dnd().dragging)), `${tag}: the command ends the drag`);
+    const b = await t.eval(() => { const r = document.getElementById('thumbs').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 20 }; });
+    await t.win.mouse.move(b.x, b.y, { steps: 4 });
     await t.win.mouse.up();
     await t.idle(300);
-    const d = await doc();
-    check(d.n === d1.n - 1, 'page drag: the release after the delete moves nothing: ' + JSON.stringify(d));
-    await undo();
-    await undo();
-    check(JSON.stringify(await doc()) === JSON.stringify(d1), 'page drag: two Undos put it back');
+    const d = await doc(), open = await t.eval(() => window.__ls.search.state().open);
+    const ran = cmd === 'rotatePage' ? d.rot.startsWith('90') && d.ids === d1.ids : cmd === 'deletePage' ? d.n === d1.n - 1 && d1.ids.endsWith(d.ids) : d.ids === d1.ids && open;
+    check(ran, `${tag}: the command ran, the release moved nothing: ${JSON.stringify(d)}`);
+    if (cmd === 'search.find') await t.eval(() => window.__ls.run('search.close'));
+    else await undo();
+    check(JSON.stringify(await doc()) === JSON.stringify(d1), `${tag}: back as it was`);
   }
 
   // 5. Find open with hits: the count follows each operation and its Undo
