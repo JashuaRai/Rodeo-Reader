@@ -34,7 +34,7 @@ export default async ({ launch }) => {
     await t.idle(250);
     const pickFour = async () => { await t.eval((where) => { const a = window.__ls; if (where === 'grid') window.__o.setSel([3]); else { a.setPageSelection([a.doc.pages[3]]); a.goToPage(1); document.getElementById('thumbs').scrollTop = 0; } }, where); await t.idle(150); };
     // a held press: no key does anything, the first one cancels it, the release selects and jumps nowhere
-    for (const key of ['Backspace', 'h', 'Escape', 'Meta+a']) {
+    for (const key of ['Backspace', 'Delete', 'h', 'Escape', 'Meta+a', 'Meta+z', 'Meta+f']) {
       await pickFour();
       const s0 = await state(), p = await at(where, 1);
       await m.move(p.x, p.y);
@@ -151,6 +151,48 @@ export default async ({ launch }) => {
     check((await ids()) !== ids0 && (await t.eval((id) => window.__ls.selectedPages().map((x) => String(x.id)).join() === id, ids0.split(',')[1])), `${where}: a drop of an unselected page moves and selects it: ` + (await sel()));
     await restore();
   }
+
+  // the modifiers go through untouched (the integrator's p369): a thumbnail held, Shift or Control
+  // pressed, the thumbnail let go, a placed object dragged, the modifier let go without a move, the
+  // release: whoever listens hears both ends, the second while the drag is live, and the object
+  // lands at the pointer.
+  await t.eval(() => { const a = window.__ls; a.setTool('move'); a.setZoom(1); a.goToPage(1); a.setPageSelection([]); document.getElementById('thumbs').scrollTop = 0; const c = document.createElement('canvas'); c.width = c.height = 60; c.getContext('2d').fillRect(0, 0, 60, 60); a.features.addImageObject(c, 60, 60, { page: a.doc.pages[0], x: 120, y: 200 }); });
+  await t.idle(400);
+  for (const mod of ['Shift', 'Control']) {
+    await t.eval((mod) => {
+      const a = window.__ls;
+      window.__mods = [];
+      window.__off?.();
+      const f = (e) => e.key === mod && window.__mods.push([e.type, !!a.drag, window.__lsSidebar.dnd().press != null]);
+      for (const ty of ['keydown', 'keyup']) window.addEventListener(ty, f); // (bubbling: after every capture listener)
+      window.__off = () => { for (const ty of ['keydown', 'keyup']) window.removeEventListener(ty, f); };
+    }, mod);
+    const obj = () => t.eval(() => { const o = window.__ls.doc.pages[0].objects[0]; return { x: o.x, y: o.y, w: o.w, h: o.h, n: window.__ls.doc.pages[0].objects.length }; });
+    const o0 = await obj(), th = await at('sidebar', 0);
+    await m.move(th.x, th.y);
+    await m.down();
+    await k.down(mod);
+    await m.up();
+    await t.idle(150);
+    if (mod === 'Control') await k.up(mod); // (a press with Control down is a context click on macOS: the object is pressed first, then Control again)
+    const c0 = await t.pt(0, o0.x + o0.w / 2, o0.y + o0.h / 2);
+    await m.move(c0.x, c0.y);
+    await m.down();
+    if (mod === 'Control') await k.down(mod);
+    await m.move(c0.x + 30, c0.y + 20, { steps: 3 });
+    await m.move(c0.x + 80, c0.y + 45, { steps: 3 });
+    await t.idle(60);
+    await k.up(mod);
+    await t.idle(60);
+    await m.up();
+    await t.idle(250);
+    const o1 = await obj(), mods = await t.eval(() => window.__mods);
+    const want = mod === 'Shift' ? [['keydown', false, true], ['keyup', true, false]] : [['keydown', false, true], ['keyup', false, false], ['keydown', true, false], ['keyup', true, false]];
+    check(JSON.stringify(mods) === JSON.stringify(want), `${mod} pressed while a page is held reaches the others, and its release too (mid-drag): ` + JSON.stringify(mods));
+    check(Math.abs(o1.x - o0.x - 80) <= 1.5 && Math.abs(o1.y - o0.y - 45) <= 1.5 && o1.n === o0.n, `${mod}: the dragged object lands at the pointer: ` + JSON.stringify({ o0, o1 }));
+  }
+  await t.eval(() => window.__off());
+  await restore();
 
   // a Finder drag over the list: a key, or the window's blur, refuses it until it leaves and comes back
   await openGrid(t);
