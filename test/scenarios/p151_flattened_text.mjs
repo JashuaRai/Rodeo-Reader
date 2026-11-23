@@ -29,7 +29,7 @@ export default async ({ launch, OUT }) => {
   });
   // typed text on blank paper, then images over it: all of one word, and
   // the first word of another line
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await t.click(0, 100, Y(60));
   await t.type('COVEREDTYPED');
   await t.key('Escape');

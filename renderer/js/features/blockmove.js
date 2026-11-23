@@ -21,6 +21,7 @@ let sel = null; // { page, v, box, id } (an object) or { page, v, box, ids, scan
 let own = false; // one of this file's drags is live
 let layer = null; // the selection's outline and handles
 let committing = false; // a move or nudge is being applied (its own events don't clear; keys wait)
+let interrupted = false; // something that clears the selection happened while it was applied: nothing is selected after
 const nudge = { dx: 0, dy: 0 }; // arrows pressed meanwhile, applied once it is in
 
 const same = (a, b) => !!a && !!b && a.page === b.page && (a.id ? a.id === b.id : !b.id && String(a.ids) === String(b.ids));
@@ -90,6 +91,12 @@ function clear() {
   sel = null;
   paintSel();
 }
+// whatever clears the selection (a press elsewhere, focus, tool, tab, an edit): also while a
+// move is being applied, so the moved block isn't selected afterwards, and pending nudges go
+function drop() {
+  if (committing) (interrupted = true), (nudge.dx = nudge.dy = 0);
+  clear();
+}
 // visibly selected: its outline is on screen
 const shown = () => !!sel && !!layer?.isConnected && sel.v.visible;
 
@@ -101,6 +108,7 @@ const shown = () => !!sel && !!layer?.isConnected && sel.v.visible;
 function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   const { page } = blk;
   committing = true;
+  interrupted = false;
   clear(); // (no outline at the old place while it is applied; the moved block is selected after)
   return ops.mutate(async () => {
     if (!app.doc?.pages.includes(page)) return;
@@ -122,7 +130,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         app.history.push();
         let built;
         try {
-          built = await ops.busy('Moving the text…', () => buildTextEdit(page, L));
+          built = await ops.busy('Moving the text…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, L))); // (tests: a slow match)
         } catch (err) {
           app.history.revertLast(); // (nothing changed: the checkpoint goes too)
           throw err;
@@ -151,7 +159,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     // (selected again once the edit's own events are out)
     committing = false;
     const v = at && app.views.get(at.page), o = at && at.page.objects.find((x) => x.id === at.id);
-    if (v?.visible && o && app.isTextTool?.() && !app.drag && document.activeElement === viewport) select({ page: at.page, v, box: objectBounds(o), id: at.id });
+    if (!interrupted && v?.visible && o && app.isTextTool?.() && !app.drag && document.activeElement === viewport) select({ page: at.page, v, box: objectBounds(o), id: at.id });
     else clear();
     const { dx: nx, dy: ny } = nudge;
     nudge.dx = nudge.dy = 0;
@@ -249,12 +257,17 @@ function press(e, hit) {
     paintSel();
     ops.startWrapDrag(e, hit, side, target, (page, r) => setTimeout(() => {
       const v = app.views.get(page);
-      if (v?.visible && app.isTextTool?.() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
+      if (!interrupted && v?.visible && app.isTextTool?.() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
     }, 0));
     // (a pure drag here, nothing changes until release: its commit goes through the edit queue,
-    // owned by its page, as the Move tool's handle commit does)
+    // owned by its page, as the Move tool's handle commit does; selected again after it, as a move)
     const d = app.drag, up = d?.up;
-    if (up) d.up = (...a) => ops.mutate(() => up(...a), ops.here(target.page));
+    if (up) d.up = (...a) => {
+      committing = true;
+      interrupted = false;
+      clear();
+      return ops.mutate(() => up(...a), ops.here(target.page)).finally(() => setTimeout(() => (committing = false), 0));
+    };
     return true;
   }
   startMove(e, hit, blk);
@@ -302,10 +315,11 @@ function onKey(e) {
 // A press anywhere that is not this block's outline or handle clears the selection.
 function anyPress(e) {
   viewport.classList.remove('over-block');
+  if (committing) drop(); // (a press while a move is applied: nothing is selected after it)
   if (!sel || e.target?.dataset?.bm) return;
   const hit = viewport.contains(e.target) && ops.pagePoint(e);
   if (hit && same(outlineAt(hit.v, hit.u), sel)) return;
-  clear();
+  drop();
 }
 
 registerFeature({
@@ -321,13 +335,13 @@ registerFeature({
     window.addEventListener('pointerdown', anyPress, true);
     window.addEventListener('keydown', onKey, true);
     // focus anywhere but the page area: no selection (its keys would go elsewhere)
-    viewport.addEventListener('focusout', () => clear());
-    window.addEventListener('focusin', (e) => e.target !== viewport && clear(), true);
-    for (const ev of ['tool', 'tab-switch', 'pages-changed', 'doc-close']) c.on(ev, () => (clear(), (nudge.dx = nudge.dy = 0), viewport.classList.remove('over-block')));
+    viewport.addEventListener('focusout', () => drop());
+    window.addEventListener('focusin', (e) => e.target !== viewport && drop(), true);
+    for (const ev of ['tool', 'tab-switch', 'pages-changed', 'doc-close']) c.on(ev, () => (drop(), (nudge.dx = nudge.dy = 0), viewport.classList.remove('over-block')));
     // (any checkpoint and any edit of its page, but this file's own move)
     c.on('history', () => !committing && clear());
     c.on('page-edited', (page) => !committing && sel?.page === page && clear());
-    c.on('drag', (d) => (d ? !own && clear() : ((own = false), paintSel()))); // (own drag over: its selection back, unless it went)
+    c.on('drag', (d) => (d ? !own && drop() : ((own = false), paintSel()))); // (own drag over: its selection back, unless it went)
     c.on('view-hidden', (page) => sel?.page === page && clear());
     c.on('zoom', () => sel && paintSel());
     // tests

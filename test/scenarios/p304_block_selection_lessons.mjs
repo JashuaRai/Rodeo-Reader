@@ -141,6 +141,31 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('prevTab'));
   await t.idle();
   await noKeysLeft('a tab switch', s0);
+  // 16. a press elsewhere while a nudge is still being applied: nothing is selected after it,
+  //     and further keys change nothing
+  s0 = await selectIt('press during a move');
+  await t.eval(() => (window.__ls.textMatchDelay = 700));
+  await t.win.keyboard.press('ArrowRight');
+  await t.win.waitForTimeout(100);
+  await t.click(P, 20, 20);
+  await t.eval(() => (window.__ls.textMatchDelay = 0));
+  await t.idle(300);
+  const sMoved = await pageState(t, P);
+  assert(sMoved.objs.length === s0.objs.length + 1, 'the nudge itself went through');
+  await noKeysLeft('a press while a nudge is applied', sMoved);
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
+  // 17. the same with focus leaving for a control
+  s0 = await selectIt('focus during a move');
+  await t.eval(() => (window.__ls.textMatchDelay = 700));
+  await t.win.keyboard.press('ArrowRight');
+  await t.win.waitForTimeout(100);
+  await t.eval(() => document.querySelector('#tools .tool[data-tool="text"]').focus());
+  await t.eval(() => (window.__ls.textMatchDelay = 0));
+  await t.idle(300);
+  await noKeysLeft('focus leaving while a nudge is applied', await pageState(t, P));
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle();
   // positive controls: Delete and Backspace remove a visibly selected block (one Undo step each)
   for (const k of ['Delete', 'Backspace']) {
     s0 = await selectIt(k);

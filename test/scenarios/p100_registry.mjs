@@ -396,7 +396,7 @@ export default async ({ launch, OUT }) => {
   };
   const textOfLast = () => t.eval((i) => window.__ls.doc.pages[i].objects.at(-1).lines[0].runs.map((r) => r.text).join(''), blank);
 
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await opCheck('new text', async () => {
     await t.click(blank, 120, 120);
     await t.type('Hello');
@@ -580,7 +580,7 @@ export default async ({ launch, OUT }) => {
   }, [blank, setup]);
   for (const setup of ['plain', 'guard', 'busy']) assert(await within(setup), 'no page-edited within a macrotask: ' + setup);
   await t.idle();
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await t.eval(() => window.__pe.splice(0));
   await t.click(blank, 230, 220);
   same(await t.eval((i) => [!!document.querySelector('.text-editor'), window.__pe.some(([id]) => id === window.__ls.doc.pages[i].id)], blank), [true, true], 'page-edited while the editor is open');
@@ -930,7 +930,7 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   // clicks are handled as they happen, even with an edit running: double-click opens the
   // text editor once and it stays open
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await t.click(dp, 230, 450);
   await t.type('Dbl');
   await t.eval(() => window.__ls.features.commitText());
@@ -1946,11 +1946,11 @@ export default async ({ launch, OUT }) => {
   same(await t.eval(() => [window.__space, window.__esc]), [1, 1], 'Space and Esc bare keys');
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[2], false));
   await t.idle();
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: boxes on blank paper come from Add Text)
   await t.click(2, 200, 200);
   assert(await t.eval(() => !!document.activeElement?.closest('.text-editor')), 'editor not focused for the typing check');
   for (const k of ['4', 'v', 'l', 't']) await t.key(k);
-  same(await t.eval(() => [window.__four, window.__ls.tool]), [1, 'text'], 'bare keys while typing');
+  same(await t.eval(() => [window.__four, window.__ls.tool]), [1, 'addtext'], 'bare keys while typing');
   assert((await t.editorText()).join('').includes('4vlt'), 'keys not typed: ' + (await t.editorText()).join('|'));
   await t.eval(() => window.__ls.features.commitText());
   await t.idle();
