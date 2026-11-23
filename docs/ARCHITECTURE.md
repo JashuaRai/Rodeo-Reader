@@ -708,6 +708,13 @@ What happens when a second thing comes along (each row has a check in
 - Choosing a text tool ends a pixel selection (as it drops an object selection), and with a
   text tool `delete` never erases one (one made meanwhile, by Select All, stays). In the
   release (e7df612) Backspace erased the selection with any tool (r2).
+- Selecting in the open editor (`texteditor.js` `selectDrag`): the browser's own, until a
+  held press first leaves the text; from then on the selection is made from `pointAt` (the
+  nearest line, between the two drawn glyphs nearest the pointer; above the box the text's
+  start, below it its end), because the page around the editor is `user-select: none` and the
+  browser updates no selection there. A press on the open box's outline (at most 3 CSS px
+  around it, where a click would only open that text again) is a press in its text; the
+  width handles (2 to 9 px out, middle of the sides) are not part of it.
 - `features/guides.js`: the moving box's lines (`edgeLines().place(view, rect, hit)`): four 1 px
   lines at its left, right, top and bottom edges as the last frame placed it, across the whole
   view, in one fixed layer (`.guides-layer`), moved by transforms at whole device pixels, from the
