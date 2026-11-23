@@ -80,6 +80,25 @@ export async function openDoc(t, path) {
   await t.win.evaluate((p) => window.__ls.openPath(p), path);
   await t.win.waitForFunction((n) => window.__ls.doc?.path === n && window.__ls.views.get(window.__ls.current)?.paintedAt, path, { timeout: 120000, polling: 100 });
 }
+// The app at rest: nothing queued, the caches that go at rest gone (the shown pages' decoded
+// pictures, 10 s), and a forced collection of the page and of its workers.
+export async function atRest(t, ms = 12000) {
+  await t.win.waitForTimeout(ms);
+  for (let i = 0; i < 300 && !(await t.win.evaluate(() => window.__ls.quiet?.() ?? true)); i++) await sleep(100);
+  if (!t._gc) {
+    const cdp = (t._gc = await t.win.context().newCDPSession(t.win));
+    t._workers = new Set();
+    cdp.on('Target.attachedToTarget', (e) => t._workers.add(e.sessionId));
+    cdp.on('Target.detachedFromTarget', (e) => t._workers.delete(e.sessionId));
+    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+    await sleep(300);
+  }
+  for (let k = 0; k < 2; k++) {
+    await t._gc.send('HeapProfiler.collectGarbage');
+    for (const s of t._workers) await t._gc.send('Target.sendMessageToTarget', { sessionId: s, message: JSON.stringify({ id: 1, method: 'HeapProfiler.collectGarbage' }) }).catch(() => {});
+    await sleep(1000);
+  }
+}
 // the window as macOS has it in the background: hidden, background throttling on
 export const setHidden = (t, on) => t.app.evaluate(({ BrowserWindow }, on) => {
   const w = BrowserWindow.getAllWindows()[0];
