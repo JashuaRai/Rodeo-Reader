@@ -204,8 +204,10 @@ export async function editCosts(t, pageIdx, reps = 9) {
   res.lasso = lasso;
 
   // object move: a placed image dragged 30 units right / left; its x must change
+  // (exactly: snapping to guides off for this timing probe; p306 times the guides, w5-i)
   await win.evaluate(async (i) => {
     const a = window.__ls, page = a.doc.pages[i], c = document.createElement('canvas');
+    window.__lsGuides?.set(false);
     a.setTool('move');
     c.width = c.height = 200;
     c.getContext('2d').fillRect(0, 0, 200, 200);
