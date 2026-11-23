@@ -63,15 +63,16 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     Object.assign(pic.canvas.style, { position: 'absolute', width: W + 'px', height: H + 'px', left: (s.right - s.left - W) / 2 + 'px', top: (s.bottom - s.top - H) / 2 + 'px', transform: rot ? `rotate(${rot}deg)` : '' });
     L.screen = { left: s.left, top: s.top, width: s.right - s.left, height: s.bottom - s.top };
   };
-  md.frame = (x, y, ctrl = false) => {
-    if (done) return md.last;
-    pt = { x, y, ctrl };
+  const vp = document.getElementById('viewport');
+  const stateNow = () => `${vp.scrollLeft},${vp.scrollTop},${app.zoom}`;
+  // (live: guides and the preview; after the end only the place, unsnapped: nothing was shown there)
+  const compute = (x, y, ctrl, live) => {
     const hit = app.pageUnder(x, y);
     let L;
     if (hit) {
       const P = hit.page, k = page.ptPerUnit / P.ptPerUnit;
       const rect = { x: hit.u.x - fx * box.w * k, y: hit.u.y - fy * box.h * k, w: box.w * k, h: box.h * k };
-      const gg = guidesFor(P, hit.v);
+      const gg = live ? guidesFor(P, hit.v) : null;
       if (gg) {
         const s = gg.move(rect, 0, 0, { ctrlKey: ctrl }, base == null ? null : rect.y + (base - box.y) * k);
         rect.x += s.dx;
@@ -80,17 +81,31 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
       L = { page: P, view: hit.v, rect, k };
     } else {
       // (in the gutter or outside the view: no guides, no snap; the thing stays with its own page)
-      guidesFor(null);
+      if (live) guidesFor(null);
       const u = view.toUnits(x, y);
       L = { page: null, view, rect: { x: u.x - fx * box.w, y: u.y - fy * box.h, w: box.w, h: box.h }, k: 1 };
     }
-    md.last = L;
-    place();
     return L;
+  };
+  md.frame = (x, y, ctrl = false) => {
+    if (done) return md.last;
+    pt = { x, y, ctrl, at: stateNow() };
+    md.last = compute(x, y, ctrl, true);
+    place();
+    return md.last;
   };
   // (whatever moves the pages under a still pointer runs the frame again)
   const again = () => pt && md.frame(pt.x, pt.y, pt.ctrl);
-  const vp = document.getElementById('viewport');
+  // The release: the last frame, unless something changed since that no event has reported yet
+  // (a jump and a release in the same task, the pointer or Control at the release): then the
+  // frame for the release point, as the next event would have shown it.
+  md.settle = (x, y, ctrl = false) => {
+    if (!pt || pt.x !== x || pt.y !== y || !!pt.ctrl !== !!ctrl || pt.at !== stateNow()) {
+      if (!done) md.frame(x, y, ctrl);
+      else md.last = compute(x, y, ctrl, false);
+    }
+    return md.last;
+  };
   const onScroll = () => again();
   const onResize = () => (fitLayer(), again());
   fitLayer();

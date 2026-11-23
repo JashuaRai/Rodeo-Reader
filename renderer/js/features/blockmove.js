@@ -254,8 +254,8 @@ function startMove(e, hit, blk) {
       moved = true;
       (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
     },
-    up: () => {
-      const L = md?.last;
+    up: (ev) => {
+      const L = md?.settle(ev.clientX, ev.clientY, ev.ctrlKey);
       md?.end();
       own = false;
       if (!moved || !L) return select(blk);

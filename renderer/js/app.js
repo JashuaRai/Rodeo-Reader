@@ -59,9 +59,12 @@ app.toClient = (pageIndex, x, y) => {
 const editor = new TextEditor(app);
 // While a drag is live, the boxes it reads on every pointer move (the viewport's, the pages')
 // are read once and kept until a scroll, zoom, resize, relayout or tab switch (w5-i r1).
-let dragRects = null;
+let dragRects = null, dragRectsAt = '';
 const dragRect = (key, read) => {
   if (!dragRects) return read();
+  // (a scroll or zoom no event has reported yet, a jump in the same task: read again)
+  const vp = document.getElementById('viewport'), at = vp ? `${vp.scrollLeft},${vp.scrollTop},${app.zoom}` : '';
+  if (at !== dragRectsAt) (dragRects = new Map()), (dragRectsAt = at);
   let r = dragRects.get(key);
   if (!r) dragRects.set(key, (r = read()));
   return r;
@@ -2369,12 +2372,12 @@ function startObjectDrag(e, hit, o, pushHistory) {
     },
     up: (ev, h) => {
       const v = view();
+      // what the last frame showed is what lands (nothing is worked out again at release, unless
+      // something changed since that no event reported: a jump in the same task)
+      const L = moved && carry.tab === activeTab ? (md ||= startMd()).settle(ev.clientX, ev.clientY, ev.ctrlKey) : null;
       md?.end();
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
-      // what the last frame showed is what lands (nothing is worked out again at release)
-      const L = md?.last || (md = startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
-      md.end();
       // released where no page is while its own page is off screen (it jumped away):
       // cancelled, an ⌥-copy too (released outside the window by its page: a move as usual)
       if (!L.page && !onScreen(v)) return void cancelDrag(true, drag);
@@ -2842,7 +2845,7 @@ function startSelectionMove(e, hit, copy) {
     },
     up: async (ev, h) => {
       // what the last frame showed is what lands (r3)
-      const L = carry.tab === activeTab ? md?.last || (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      const L = carry.tab === activeTab && lifting ? (md ||= startMd()).settle(ev.clientX, ev.clientY, ev.ctrlKey) : null;
       md?.end();
       if (!lifting) return;
       const o = await lifting;
