@@ -65,7 +65,7 @@ export default async ({ launch, OUT }) => {
   }, [top, label, which]);
   // (w4-h: with a document open it puts the focus in the title-bar page box, selected)
   await clickMenu('View', 'Go to Page…');
-  await t.win.waitForFunction(() => document.activeElement?.id === 'tb-page-box', null, { timeout: 5000 });
+  await t.win.waitForFunction(() => document.activeElement?.id === 'nav-page-box', null, { timeout: 5000 });
   await t.win.keyboard.type('3');
   await t.win.keyboard.press('Enter');
   await t.idle();
@@ -1065,6 +1065,7 @@ export default async ({ launch, OUT }) => {
   await t.idle();
   for (const how of ['selection replaced', 'space', 'missed release']) {
     await t.eval(() => window.__ls.selectObject(null));
+    await t.eval(() => window.__ls.run('deselect')); // (the next marquee starts exactly on the old one's corner: in it or not by a rounding)
     await t.tool('marquee');
     await t.drag(dp, [[100, 300], [180, 380]]);
     const before = await st(dp);

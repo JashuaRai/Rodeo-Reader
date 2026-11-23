@@ -5,6 +5,7 @@ import './dragmove.js';
 import './editboxes.js';
 import './gotopage.js';
 import './guides.js';
+import './inspector.js';
 import './navigator.js';
 import './ocr.js';
 import './organize.js';

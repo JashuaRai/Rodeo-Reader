@@ -4,6 +4,7 @@
 // text tool reads them (textmodel.js ocrLines), search listens to `ocr-page`, and
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
+import { ICONS } from '../icons.js';
 import { drawLayers } from '../render.js';
 import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
@@ -430,7 +431,7 @@ function showStatus(ctx) {
     statusEl.id = 'ocr-status';
     statusEl.innerHTML = '<span class="ocr-text"></span><button class="ocr-stop" title="Stop recognizing text">Stop</button>';
     statusEl.querySelector('button').onclick = () => cancel(ctx);
-    document.getElementById('status-page').before(statusEl);
+    document.getElementById('status-pos').before(statusEl);
   }
   const j = job;
   statusEl.hidden = !j || j.doc !== ctx.app.doc;
@@ -502,11 +503,11 @@ registerFeature({
   },
   init(ctx) {
     const tb = document.createElement('button');
-    tb.className = 'tb text';
+    tb.className = 'tb text icon';
     tb.dataset.cmd = 'ocr.recognize';
     tb.title = 'Recognize text on scans (⌥⌘R): makes them searchable and editable';
-    tb.textContent = 'OCR';
-    document.querySelector('[data-cmd=open]')?.before(tb);
+    tb.innerHTML = ICONS.ocr + '<span>OCR</span>';
+    document.getElementById('tb-doc').append(tb);
     ctx.on('tab-switch', () => showStatus(ctx));
     // a close stops the run on its document as it starts: results stop arriving, so a Save
     // at its prompt saves what's in and the close goes through (cancelling the prompt

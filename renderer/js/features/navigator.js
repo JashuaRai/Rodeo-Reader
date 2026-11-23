@@ -1,28 +1,17 @@
-// Getting around a long document (docs/briefs/W5-J-nav.md): the sideways lock (View ▸ Lock
-// Sideways Scrolling, ⌥⌘L, a padlock in the title bar and on the navigator), Fit Width in the
-// title bar, and the page navigator (Acrobat's: ▲, the page box, the page count, ▼, zoom in,
-// zoom out, Fit Width, the lock) at the lower end of its own rail at the right edge of the
-// document area: the view ends where the rail begins, so no page is ever under it. Its page box
-// is a third PageField (gotopage.js).
+// Getting around a long document (docs/briefs/W5-J-nav.md): the rail, the outermost column at the
+// right edge and the one place for the page box (a PageField, gotopage.js), the steps, zoom, Fit
+// Width and the sideways lock (View ▸ Lock Sideways Scrolling, ⌥⌘L). The view and the inspector
+// end where it begins, so no page is ever under it and the page box never moves. The switches of
+// the inspector and the shortcut sheet are at its top (inspector.js).
 import { registerFeature } from '../features.js';
 import { pageField, stepPage } from './gotopage.js';
+import { ICONS } from '../icons.js';
 
 const KEY = 'lockSideways';
 let locked = true;
 try { locked = localStorage.getItem(KEY) !== '0'; } catch {}
 let ctx, app, vp, nav, rail;
 
-const svg = (body, w = 16) => `<svg viewBox="0 0 16 16" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
-const ICON = {
-  // closed padlock (on) / open padlock (off)
-  lockOn: svg('<rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
-  lockOff: svg('<rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7"/>'),
-  fitWidth: svg('<path d="M1.5 3v10M14.5 3v10M4 8h8M6 6 4 8l2 2M10 6l2 2-2 2"/>'),
-  up: svg('<path d="M4 10l4-4 4 4"/>', 14),
-  down: svg('<path d="M4 6l4 4 4-4"/>', 14),
-  plus: svg('<path d="M8 3.5v9M3.5 8h9"/>', 14),
-  minus: svg('<path d="M3.5 8h9"/>', 14),
-};
 const LOCK_TITLE = 'Lock sideways scrolling (⌥⌘L)';
 
 // ---------- the lock ----------
@@ -36,7 +25,7 @@ function setLock(on, remember = true) {
   for (const b of document.querySelectorAll('.lock-btn')) {
     b.classList.toggle('on', locked);
     b.setAttribute('aria-pressed', String(locked));
-    b.innerHTML = locked ? ICON.lockOn : ICON.lockOff;
+    b.innerHTML = locked ? ICONS.lockOn : ICONS.lockOff;
   }
   ctx.setMenuChecked('view.lockSideways', locked);
 }
@@ -45,6 +34,7 @@ const lockButton = (cls) => {
   b.className = cls + ' lock-btn';
   b.dataset.cmd = 'view.lockSideways';
   b.title = LOCK_TITLE;
+  b.setAttribute('aria-label', 'Lock sideways scrolling');
   return b;
 };
 // Locked, with pages wider than the view: every wheel and two-finger scroll without ⌘/Ctrl is
@@ -95,27 +85,20 @@ function onKey(e) {
 
 // ---------- the navigator ----------
 function build() {
-  // title bar: Fit Width and the lock, in the zoom group
-  const zoom = document.querySelector('#titlebar .tb-group.zoom');
-  const fit = document.createElement('button');
-  fit.className = 'tb';
-  fit.id = 'fit-width-btn';
-  fit.dataset.cmd = 'zoomFitWidth';
-  fit.title = 'Fit width (⌘2)';
-  fit.innerHTML = ICON.fitWidth;
-  zoom?.append(fit, lockButton('tb'));
-
-  rail = document.createElement('div');
+  rail = document.createElement('aside');
   rail.id = 'page-rail';
+  const top = document.createElement('div');
+  top.className = 'rail-top';
   nav = document.createElement('div');
   nav.id = 'page-nav';
   nav.hidden = true;
-  rail.appendChild(nav);
+  rail.append(top, nav);
   const btn = (html, title, cmd, step) => {
     const b = document.createElement('button');
     b.className = 'nav-btn' + (step ? ' pg-step' : '');
     b.innerHTML = html;
     b.title = title;
+    b.setAttribute('aria-label', title.replace(/ \(.*/, ''));
     if (cmd) b.dataset.cmd = cmd;
     if (step) {
       b.dataset.step = String(step);
@@ -123,17 +106,29 @@ function build() {
     }
     return b;
   };
+  const group = (...els) => {
+    const g = document.createElement('div');
+    g.className = 'nav-group';
+    g.append(...els);
+    return g;
+  };
   const input = document.createElement('input');
-  Object.assign(input, { id: 'nav-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off', title: 'Page number: type a page and press Enter' });
+  Object.assign(input, { id: 'nav-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off', title: 'Page number: type a page and press Enter (⌥⌘G)' });
   const count = document.createElement('span');
   count.id = 'nav-page-count';
-  const sep = document.createElement('div');
-  sep.className = 'nav-sep';
-  nav.append(btn(ICON.up, 'Previous page', null, -1), input, count, btn(ICON.down, 'Next page', null, 1), sep,
-    btn(ICON.plus, 'Zoom in (⌘+)', 'zoomIn'), btn(ICON.minus, 'Zoom out (⌘−)', 'zoomOut'), btn(ICON.fitWidth, 'Fit width (⌘2)', 'zoomFitWidth'), lockButton('nav-btn'));
-  vp.after(rail); // (in #main, right after the view: shown with a document, app.js has-doc)
-  pageField(input, count, nav, (n) => String(n));
-  count.title = 'pages in this file';
+  const zoom = btn('100%', 'Fit page (⌘0)', 'zoomFit'); // (app.js writes the percentage)
+  zoom.id = 'zoom-label';
+  zoom.classList.add('small');
+  const fit = btn(ICONS.fitWidth, 'Fit width (⌘2)', 'zoomFitWidth');
+  fit.id = 'fit-width-btn';
+  nav.append(
+    group(btn(ICONS.up, 'Previous page', null, -1), input, count, btn(ICONS.down, 'Next page', null, 1)),
+    group(btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut')),
+    group(fit, lockButton('nav-btn')));
+  top.append(btn(ICONS.sidebar, 'Inspector (⌥⌘I)', 'view.inspector'), btn(ICONS.help, 'Keyboard shortcuts (⌘/)', 'help.shortcuts'));
+  top.firstChild.classList.add('inspector-btn');
+  document.getElementById('main').append(rail); // (the last of #main: shown with a document, app.js has-doc)
+  pageField(input, count, nav, (n) => `of ${n}`);
 }
 
 registerFeature({

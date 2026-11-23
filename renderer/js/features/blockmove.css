@@ -1,7 +1,7 @@
 /* a selected text block (blockmove.js): a stronger outline, side handles on a text object */
 .page .bm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
-.bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid #2f6fe0; pointer-events: none; }
-.bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: #fff; border: 1.5px solid #2f6fe0; border-radius: 2px; pointer-events: auto; cursor: ew-resize; }
+.bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid var(--ink); pointer-events: none; }
+.bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: var(--paper); border: 1.5px solid var(--ink); border-radius: var(--s1); pointer-events: auto; cursor: ew-resize; }
 .bm-sel > .bm-h.w { left: -6px; }
 .bm-sel > .bm-h.e { right: -6px; }
 #viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }

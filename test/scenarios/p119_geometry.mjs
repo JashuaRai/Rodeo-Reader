@@ -110,11 +110,11 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.goToPage(9));
   await t.idle(300);
   await t.eval(() => { window.__pc = []; window.__off = window.__ls.features.on('page-current', (p) => window.__pc.push(window.__ls.doc.pages.indexOf(p) + 1)); });
-  await t.win.click('#page-box');
+  await t.win.click('#nav-page-box');
   await t.win.keyboard.type('16');
   await t.win.keyboard.press('Enter');
   await t.win.waitForTimeout(800);
-  const jump = await t.eval(() => ({ pc: window.__pc, cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, box: document.getElementById('page-box').value }));
+  const jump = await t.eval(() => ({ pc: window.__pc, cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1, box: document.getElementById('nav-page-box').value }));
   assert(jump.pc.join() === '16' && jump.cur === 16 && jump.box === '16', 'go to page 16 in the mixed file: ' + JSON.stringify(jump));
   await t.close();
 

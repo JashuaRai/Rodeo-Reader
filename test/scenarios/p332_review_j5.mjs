@@ -216,7 +216,7 @@ export default async ({ launch }) => {
   await t.idle(200);
 
   // ---------- older: the keyboard goes to the page view after a jump from a click outside it ----------
-  for (const kind of ['sidebar', 'organize', 'rail button', 'toolbar button']) {
+  for (const kind of ['sidebar', 'organize', 'rail button']) {
     await t.eval(() => { const a = window.__ls; a.setZoom(2); a.goToPage(1); document.getElementById('viewport').focus(); document.getElementById('thumbs').scrollTop = 0; });
     await t.idle(150);
     if (kind === 'organize') {
@@ -227,7 +227,7 @@ export default async ({ launch }) => {
     } else if (kind === 'sidebar') {
       const c = await t.eval(() => { const r = window.__ls.thumbEl(1).querySelector('canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await m.click(c.x, c.y);
-    } else await w.click(kind === 'rail button' ? '#page-nav .pg-step[data-step="1"]' : '#tb-pages .pg-step[data-step="1"]');
+    } else await w.click('#page-nav .pg-step[data-step="1"]');
     await t.idle(250);
     const b = await t.eval(() => ({ st: document.getElementById('viewport').scrollTop, focus: document.activeElement.id || document.activeElement.tagName, cur: window.__ls.doc.pages.indexOf(window.__ls.current) + 1 }));
     await w.keyboard.press('ArrowDown');
@@ -236,10 +236,10 @@ export default async ({ launch }) => {
     check(b.cur > 1 && b.focus === 'viewport' && st > b.st, `older: ArrowDown right after a jump by the ${kind}: the page view scrolls: ` + JSON.stringify({ b, st }));
   }
   // a text field the user is typing in keeps the keyboard (a jump by code meanwhile; Find's bar)
-  await w.click('#tb-page-box');
+  await w.click('#nav-page-box');
   await w.keyboard.type('7');
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[4], false));
-  check((await t.eval(() => document.activeElement.id)) === 'tb-page-box', 'older: a jump meanwhile leaves a page box being typed in its focus');
+  check((await t.eval(() => document.activeElement.id)) === 'nav-page-box', 'older: a jump meanwhile leaves a page box being typed in its focus');
   await w.keyboard.press('Escape');
   const e1 = t.errors();
   await t.close();

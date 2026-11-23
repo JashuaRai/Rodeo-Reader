@@ -159,7 +159,9 @@ function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
     const thumbs = sidebarBox().querySelector('#thumbs');
     const strip = document.createElement('div');
     strip.id = 'side-strip';
-    thumbs.before(strip);
+    const head = document.getElementById('side-head');
+    if (head) head.prepend(strip);
+    else thumbs.before(strip);
     sideTabs.push({ id: 'thumbs', title: 'Pages', icon: null, el: document.getElementById('thumbs'), render: null });
     tabButton(sideTabs[0]);
   }
@@ -179,9 +181,12 @@ function tabButton(t) {
   b.className = 'side-tab' + (t.id === activeSide ? ' active' : '');
   b.dataset.side = t.id;
   b.title = t.title || t.id;
+  // its title, or its icon where the sidebar is too narrow for two titles (features.css)
   if (t.icon && ICONS[t.icon]) b.innerHTML = ICONS[t.icon];
   else if (t.icon?.startsWith('<svg')) b.innerHTML = t.icon;
-  else b.textContent = t.title || t.id;
+  const name = document.createElement('span');
+  name.textContent = t.title || t.id;
+  b.append(name);
   b.onclick = () => showSidebarTab(t.id);
   document.getElementById('side-strip').appendChild(b);
 }
@@ -323,7 +328,7 @@ function modal({ title = '', body = '', buttons = [{ label: 'Cancel', value: nul
     let close;
     for (const btn of buttons) {
       const b = document.createElement('button');
-      b.className = 'btn' + (btn.primary ? ' primary' : '');
+      b.className = 'btn' + (btn.primary ? ' primary' : '') + (btn.left ? ' left' : '');
       b.textContent = btn.label;
       b.onclick = () => close(btn.value);
       actions.appendChild(b);

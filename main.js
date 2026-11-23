@@ -123,8 +123,8 @@ function createWindow(paths = []) {
     minWidth: 900,
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 14, y: 14 },
-    backgroundColor: '#1d1e21',
+    trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: '#2b2b2e', // (tokens.css --chrome)
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -306,7 +306,7 @@ function buildMenu(list = featureMenu) {
         item('Actual Size', 'CmdOrCtrl+1', 'zoom100'),
         { type: 'separator' },
         { role: 'togglefullscreen' },
-        { role: 'toggleDevTools' },
+        { role: 'toggleDevTools', accelerator: 'CmdOrCtrl+Alt+Shift+I' }, // (⌥⌘I is the inspector's)
       ],
     },
     {

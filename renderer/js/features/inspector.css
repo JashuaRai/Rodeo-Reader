@@ -1,0 +1,7 @@
+/* the shortcut sheet (inspector.js; the inspector itself: styles.css) */
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+.keys h4 { margin: 0 0 var(--s2); font-size: var(--fs-2); line-height: var(--lh-2); font-weight: 600; }
+.keys .kr + h4 { margin-top: var(--s4); }
+.kr { display: flex; justify-content: space-between; align-items: center; gap: var(--s4); min-height: 26px; color: var(--text-2); }
+.kr span:last-child { display: flex; gap: var(--s1); flex: none; }
+.modal-actions .btn.left { margin-right: auto; }

@@ -1,13 +1,13 @@
-// The page fields while navigation waits for a text edit (review r16 of b271084), on all three
-// fields (title bar, status bar, navigator): (1) the step buttons are enabled by the page the
+// The page field while navigation waits for a text edit (review r16 of b271084), on the rail's
+// field, the only one: (1) the step buttons are enabled by the page the
 // queue will arrive at, so on page 1 a jump to 10 then Previous lands on 9, Next then Previous
 // lands back on 1, and on the last page a jump to 10 then Next lands on 11; (2) a reorder that
 // keeps the page count keeps a focused field's draft (its value and selection).
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const FIELDS = ['tb-page-box', 'page-box', 'nav-page-box'];
-const STEP = { 'tb-page-box': '#tb-pages', 'page-box': '#tb-pages', 'nav-page-box': '#page-nav' };
+const FIELDS = ['nav-page-box'];
+const STEP = { 'nav-page-box': '#page-nav' };
 
 export default async ({ launch }) => {
   const file = await makeBig(TMP + 'vec42.pdf', 42, { scanEvery: 0 });

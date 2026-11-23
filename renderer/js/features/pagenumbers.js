@@ -3,6 +3,8 @@
 // (pn-stamp.js); finding numbers is pn-find.js, erasing them pn-erase.js.
 // This file is the two dialogs and their page overlays.
 import { registerFeature } from '../features.js';
+import { ICONS } from '../icons.js';
+import { PAPER } from '../papercolors.js';
 import { FONT_CHOICES } from '../fonts.js';
 import { drawObject } from '../render.js';
 import { uid } from '../model.js';
@@ -61,38 +63,27 @@ async function applySet(ctx, doc, s, set, annots) {
 }
 
 // ---------- the Header & Footer dialog ----------
+const fl = (label, control, cls = '') => `<label class="fl ${cls}"><span>${label}</span>${control}</label>`;
+const numIn = (k, attrs) => `<input data-k="${k}" type="number" ${attrs}>`;
+const textIn = (k, max) => `<input data-k="${k}" type="text" maxlength="${max}">`;
 const FORM = `
-  <div class="pn-row" data-setrow hidden><label>Set <select data-k="set"></select></label></div>
-  <div class="pn-grid">${SLOTS.map((k) => `<label>${SLOT_NAMES[k]}<input data-k="slot.${k}" type="text" maxlength="${LIMITS.text}"></label>`).join('')}</div>
-  <div class="pn-row pn-tokens">Insert:
+  <div class="pn-grid" data-setrow hidden>${fl('Set', '<select data-k="set"></select>')}</div>
+  <div class="pn-grid">${SLOTS.map((k) => fl(SLOT_NAMES[k], textIn('slot.' + k, LIMITS.text))).join('')}</div>
+  <div class="pn-row pn-tokens"><span>Insert</span>
     <button class="btn" data-tok="{page}">Page number</button><button class="btn" data-tok="{total}">Total</button>
     <button class="btn" data-tok="{date}">Date</button><button class="btn" data-tok="{file}">File name</button>
+  </div><hr>
+  <div class="pn-grid four">${fl('Start at', numIn('start', `min="0" max="${LIMITS.start}" step="1"`))}${fl('Digits', numIn('pad', `min="0" max="${LIMITS.pad}" step="1"`))}${fl('Prefix', textIn('prefix', LIMITS.affix))}${fl('Suffix', textIn('suffix', LIMITS.affix))}</div>
+  <div class="pn-row pn-line">
+    <label><input type="radio" name="pn-count" data-k="countFrom" value="range">Count from the first page of the range</label>
+    <label><input type="radio" name="pn-count" data-k="countFrom" value="page">Use the page's own number</label>
   </div>
-  <div class="pn-row">
-    <label>Start at <input data-k="start" type="number" min="0" max="${LIMITS.start}" step="1"></label>
-    <label>Digits <input data-k="pad" type="number" min="0" max="${LIMITS.pad}" step="1"></label>
-    <label>Prefix <input data-k="prefix" type="text" maxlength="${LIMITS.affix}"></label>
-    <label>Suffix <input data-k="suffix" type="text" maxlength="${LIMITS.affix}"></label>
-  </div>
-  <div class="pn-row">
-    <label><input type="radio" name="pn-count" data-k="countFrom" value="range"> Count from the first page of the range</label>
-    <label><input type="radio" name="pn-count" data-k="countFrom" value="page"> Use the page's own number</label>
-  </div>
-  <div class="pn-row"><label>Total <input data-k="total" type="number" min="1" step="1" placeholder="auto"></label><span class="pn-note" data-totalnote></span></div>
-  <div class="pn-row">
-    <label>Pages <input data-k="from" type="number" min="1" step="1"></label>
-    <label>to <input data-k="to" type="number" min="1" step="1"></label>
-    <select data-k="parity"><option value="all">All pages</option><option value="odd">Odd pages</option><option value="even">Even pages</option></select>
-    <label><input type="checkbox" data-k="skipFirst"> Skip first page</label>
-  </div>
-  <div class="pn-row">
-    <select data-k="font"></select>
-    <label>Size <input data-k="size" type="number" min="${LIMITS.size[0]}" max="${LIMITS.size[1]}" step="0.5"></label>
-    <label>Color <input data-k="color" type="color"></label>
-  </div>
-  <div class="pn-row">Margins (in)${['top', 'bottom', 'left', 'right'].map((k) => `<label>${k[0].toUpperCase() + k.slice(1)} <input data-k="m.${k}" type="number" min="0" max="${LIMITS.margin}" step="0.05"></label>`).join('')}</div>
-  <div class="pn-row pn-step">Preview
-    <button class="btn" data-step="-1">‹</button><input data-k="pv" type="number" min="1" step="1"><span data-of></span><button class="btn" data-step="1">›</button>
+  <div class="pn-grid four">${fl('Total', numIn('total', 'min="1" step="1" placeholder="auto"'))}<span class="pn-note pn-end pn-wide" data-totalnote></span></div><hr>
+  <div class="pn-grid four">${fl('Pages', numIn('from', 'min="1" step="1"'))}${fl('To', numIn('to', 'min="1" step="1"'))}${fl('Which', '<select data-k="parity"><option value="all">All pages</option><option value="odd">Odd pages</option><option value="even">Even pages</option></select>')}<label class="pn-end"><input type="checkbox" data-k="skipFirst">Skip first page</label></div>
+  <div class="pn-grid four">${fl('Font', '<select data-k="font"></select>', 'two')}${fl('Size', numIn('size', `min="${LIMITS.size[0]}" max="${LIMITS.size[1]}" step="0.5"`))}${fl('Color', '<input data-k="color" type="color">')}</div>
+  <div class="pn-grid four">${['top', 'bottom', 'left', 'right'].map((k, i) => fl(i ? k[0].toUpperCase() + k.slice(1) : 'Top margin', `<span class="field">${numIn('m.' + k, `class="plain" min="0" max="${LIMITS.margin}" step="0.05"`)}<span class="unit">in</span></span>`)).join('')}</div>
+  <div class="pn-row pn-step"><span class="pn-note">Preview</span>
+    <button class="ib" data-step="-1" title="Previous page" aria-label="Previous page">${ICONS.left}</button><input data-k="pv" type="number" class="plain" min="1" step="1"><span class="pn-note" data-of></span><button class="ib" data-step="1" title="Next page" aria-label="Next page">${ICONS.right}</button>
     <span class="pn-note" data-note></span>
   </div>
   <div class="pn-errors" data-errors></div>`;
@@ -141,7 +132,7 @@ function readForm(box) {
 function outline(g, o, unit) {
   g.save();
   g.setLineDash([4 * unit, 3 * unit]);
-  g.strokeStyle = 'rgba(47,111,224,.9)';
+  g.strokeStyle = PAPER.stamp;
   g.lineWidth = unit;
   if (o.rot) {
     const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
@@ -230,7 +221,7 @@ async function hfDialog(ctx, chosen) {
     // a stamp that won't be placed (it would cover a link or form field): a red outline only
     for (const o of blockedObjs) {
       g.save();
-      g.strokeStyle = 'rgba(220,40,40,.95)';
+      g.strokeStyle = PAPER.blocked;
       g.lineWidth = 1.5 * unit;
       g.strokeRect(o.x, o.y, o.w, o.h);
       g.restore();
@@ -454,7 +445,7 @@ async function removeDialog(ctx) {
     const next = dir > 0 ? pages.find((p) => p > cur) : pages.reverse().find((p) => p < cur);
     if (next != null) ctx.scrollToPage(doc.pages[next], false);
   };
-  const prev = el('button', { className: 'btn', textContent: '‹ Found', onclick: step(-1) }), nextB = el('button', { className: 'btn', textContent: 'Found ›', onclick: step(1) });
+  const prev = el('button', { className: 'btn', innerHTML: ICONS.left + 'Found', title: 'The page with a number before this one', onclick: step(-1) }), nextB = el('button', { className: 'btn', innerHTML: 'Found' + ICONS.right, title: 'The next page with a number', onclick: step(1) });
   prev.dataset.step = '-1';
   nextB.dataset.step = '1';
   range.append(el('label', {}, 'Pages ', fromIn), el('label', {}, 'to ', toIn), prev, nextB);
@@ -481,8 +472,8 @@ async function removeDialog(ctx) {
       const on = selected(c);
       if (on && c.plan?.kind === 'raster') g.drawImage(c.plan.preview, c.plan.u.x, c.plan.u.y, c.plan.u.w, c.plan.u.h); // the exact fill
       const boxes = c.plan?.kind === 'vector' ? c.glyphs.map((gl) => gl.core) : [{ x0: c.x, y0: c.y, x1: c.x + c.w, y1: c.y + c.h }];
-      g.fillStyle = on ? 'rgba(255,196,0,.35)' : 'rgba(120,120,120,.12)';
-      g.strokeStyle = on ? 'rgba(230,120,0,.95)' : 'rgba(120,120,120,.8)';
+      g.fillStyle = on ? PAPER.erase : PAPER.keep;
+      g.strokeStyle = on ? PAPER.eraseLine : PAPER.keepLine;
       g.lineWidth = 1.5 * unit;
       if (!on) g.setLineDash([3 * unit, 2 * unit]);
       for (const b of boxes) g.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);

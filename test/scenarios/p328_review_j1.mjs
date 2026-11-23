@@ -197,7 +197,7 @@ export default async ({ launch }) => {
   await w2.waitForFunction(() => !!window.__ls?.features, null, { timeout: 15000 });
   await w2.evaluate(() => window.__ls.run('view.lockSideways'));
   await sleep(400);
-  let s9 = await t.eval(() => ({ lock: window.__ls.lockX, btn: document.querySelector('#titlebar .lock-btn').classList.contains('on') }));
+  let s9 = await t.eval(() => ({ lock: window.__ls.lockX, btn: document.querySelector('#page-nav .lock-btn').classList.contains('on') }));
   const menu9 = await t.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((m) => m.label === 'View').submenu.items.find((i) => i.label === 'Lock Sideways Scrolling').checked);
   check(s9.lock === false && !s9.btn && menu9 === false, '9: the lock turned off in the second window: off in the first, the menu unchecked: ' + JSON.stringify([s9, menu9]));
   await w2.evaluate(() => { window.__ls.run('view.lockSideways'); window.__ls.run('sidebar.right'); window.__ls.setSideWidth(260, true); });

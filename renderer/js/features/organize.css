@@ -1,41 +1,42 @@
 /* Organize Pages: the grid over the page view (below the title bar; under dialogs, Find, toasts) */
-#organize { position: fixed; top: 44px; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; }
+#organize { position: fixed; top: var(--h-bar); left: 0; right: 0; bottom: 0; z-index: 20; background: var(--canvas); display: flex; flex-direction: column; }
 #organize[hidden] { display: none; }
-.org-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.org-bar .btn { padding: 5px 9px; font-size: 12px; }
-.org-count { color: var(--muted); font-size: 12px; margin-left: 8px; font-variant-numeric: tabular-nums; flex: 1; min-width: 120px; }
-.org-size { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.org-size input { width: 110px; }
+.org-bar { flex: none; min-height: var(--h-bar); padding: var(--s2) var(--s4); display: flex; align-items: center; gap: var(--s1); background: var(--chrome); border-bottom: 1px solid var(--line); }
+.org-bar .tb.text { padding: 0 var(--inset) 0 var(--s3); }
+.org-bar .tb.primary { padding: 0 var(--inset-2); margin-left: var(--s4); }
+.org-count { flex: 1; min-width: 0; text-align: right; color: var(--text-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org-size { display: flex; align-items: center; gap: var(--s3); color: var(--text-2); }
+.org-size input { width: 112px; }
+.org-size svg:first-child { width: 14px; height: 14px; }
 .org-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; scrollbar-gutter: stable; } /* (a scrollbar that comes and goes would change the width the grid is laid out for, back and forth) */
 .org-grid { position: relative; }
-.org-cell { position: absolute; box-sizing: border-box; padding: 10px; text-align: center; color: var(--muted); font-size: 11px; }
-.org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; border-radius: 6px; }
-.org-box canvas { display: block; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); outline: 2px solid transparent; outline-offset: 2px; max-width: 100%; max-height: 100%; }
+.org-cell { position: absolute; box-sizing: border-box; padding: 10px; text-align: center; color: var(--text-2); font-size: var(--fs-2); border-radius: var(--r-t); }
+.org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; }
+.org-box canvas { display: block; background: var(--paper); box-shadow: var(--sh-thumb); max-width: 100%; max-height: 100%; }
 .org-cell span { display: block; height: 20px; line-height: 20px; font-variant-numeric: tabular-nums; }
-.org-cell.selected .org-box { background: rgba(47,111,224,.28); }
-.org-cell.selected span { color: var(--text, #ddd); }
-.org-cell.current canvas { outline-color: var(--accent); }
-.org-cell.focus .org-box { box-shadow: inset 0 0 0 1px var(--accent); }
+/* a plate round the whole cell: it shows however the page fills its box */
+.org-cell.selected { background: var(--accent-soft); }
+.org-cell.selected span { color: var(--text); }
+.org-cell.current canvas { box-shadow: 0 0 0 2px var(--accent-ink); }
+.org-cell.current span { color: var(--text); font-weight: 600; }
+.org-cell.focus { box-shadow: inset 0 0 0 1px var(--line-2); }
 .org-cell.moving { opacity: .45; }
 #organize.dragging .org-scroll { cursor: grabbing; }
-.org-hover { position: absolute; z-index: 3; display: flex; gap: 2px; padding: 1px; height: 20px; box-sizing: border-box; background: rgba(28,29,33,.95); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+.org-hover { position: absolute; z-index: 3; display: flex; gap: 2px; padding: 1px; height: 20px; box-sizing: border-box; background: var(--pop); border-radius: var(--r-c); box-shadow: var(--sh-pop); }
 .org-hover[hidden] { display: none; }
 .org-hover svg { width: 12px; height: 12px; }
-.org-hover button { width: 18px; height: 16px; border: 0; border-radius: 4px; background: transparent; color: var(--text); padding: 0; display: flex; align-items: center; justify-content: center; }
-.org-hover button:hover { background: var(--accent-2); color: #fff; }
-.org-hover button[data-act="del"]:hover { background: #b3261e; }
-.org-go { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-#org-page-box { height: 22px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; color: var(--text); font: inherit; text-align: center; padding: 0 3px; min-width: 3ch; box-sizing: content-box; }
-#org-page-box:focus { outline: none; border-color: var(--accent); }
-.org-plus { position: absolute; z-index: 3; width: 16px; height: 22px; border-radius: 8px; border: 0; background: var(--accent-2); color: #fff; font-size: 16px; line-height: 20px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.org-hover button { width: 18px; height: 16px; border-radius: var(--r-s); color: var(--text); display: grid; place-items: center; }
+.org-hover button:hover { background: var(--fill-hover); }
+.org-hover button:active { background: var(--fill-on); }
+.org-hover button[data-act="del"]:hover { color: var(--danger-ink); }
+.org-go { display: flex; align-items: center; gap: var(--gap-icon); color: var(--text-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#org-page-box { width: 56px; text-align: center; font-size: var(--fs-3); }
+.org-plus { position: absolute; z-index: 3; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; box-shadow: var(--sh-pop); }
+.org-plus svg { width: 12px; height: 12px; }
+.org-plus:hover { background: var(--accent-hover); }
+.org-plus:active { background: var(--accent-press); }
 .org-plus[hidden] { display: none; }
 /* the page drag's marker and badge (pagedrag.js; the sidebar's too) */
-.pd-marker { position: absolute; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 2; }
+.pd-marker { position: absolute; border-radius: 1px; background: var(--accent-ink); pointer-events: none; z-index: 2; }
 .pd-marker[hidden] { display: none; }
-.pd-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent-2); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 10px; }
-.org-menu { position: fixed; z-index: 70; background: #2c2d32; border: 1px solid #3a3c42; border-radius: 8px; padding: 4px; min-width: 170px; }
-.org-menu div { padding: 6px 10px; border-radius: 5px; }
-.org-menu div:hover { background: #2f6fe0; }
-/* the title-bar button: the grid icon and the word */
-#organize-btn.org-tb { gap: 6px; padding: 0 10px 0 8px; }
-#organize-btn.org-tb svg { width: 16px; height: 16px; }
+.pd-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent); color: var(--on-accent); font-size: var(--fs-2); line-height: var(--lh-3); padding: 2px var(--s3); border-radius: var(--r-c); }

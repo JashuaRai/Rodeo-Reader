@@ -1,16 +1,15 @@
-/* the page sidebar (sidebar.js): its head, its side, hidden, its edge grip, columns */
-#side-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-#side-head .side-move { width: 14px; height: 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); cursor: grab; flex: none; }
+/* the page sidebar (sidebar.js): its head, its side, hidden, its edge, columns */
+#side-head { flex: none; height: 40px; display: flex; align-items: center; gap: var(--s1); padding: 0 var(--gap-icon) 0 var(--s4); }
+#side-head:has(#side-strip) { padding-left: var(--gap-icon); gap: var(--s2); }
+/* the title is the grip: dragged past the middle of the window it docks the sidebar there */
+#side-head .side-move { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; cursor: grab; }
+#side-head:has(#side-strip) .side-move { flex: 1 0 8px; }
 #side-head .side-move:active { cursor: grabbing; }
-#side-head .side-title { flex: 1; min-width: 0; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
-#side-head .side-org { flex: 1 0 100%; min-width: 0; height: 24px; display: flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 11px; padding: 0 6px; white-space: nowrap; overflow: hidden; }
-#side-head .side-org span { overflow: hidden; text-overflow: ellipsis; }
-#side-head .side-org:hover { border-color: var(--accent); }
-#side-head .side-hide { flex: none; width: 22px; height: 22px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; padding: 0; }
-#side-head .side-hide:hover { background: var(--panel-2); color: var(--text); }
-.side-dock-hint { position: fixed; z-index: 30; width: 132px; background: rgba(47,111,224,.18); border: 2px dashed var(--accent); border-radius: 6px; pointer-events: none; }
+#side-head .side-title { font-size: var(--fs-2); line-height: var(--lh-2); font-weight: 600; }
+#side-head:has(#side-strip) .side-title { display: none; }
+#side-head .side-move svg { display: none; width: 16px; height: 16px; color: var(--text-3); }
+.side-dock-hint { position: fixed; z-index: 30; width: 132px; background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent-ink); pointer-events: none; }
 .side-dock-hint[hidden] { display: none; }
-#side-toggle-btn.on { color: var(--accent); }
 
 /* docked right: the sidebar after the document view, its grip on its left edge */
 #main.side-right > #viewport { order: 1; }
@@ -19,16 +18,18 @@
 #main.side-right > #panel { order: 4; }
 /* hidden: the document view takes the room */
 #main.side-hidden > #sidebar, #main.side-hidden > #side-grip { display: none !important; }
+/* no document: nothing to show in it */
+#main:not(.has-doc) > #sidebar, #main:not(.has-doc) > #side-grip { display: none; }
 
-/* the edge grip: a visible handle in its own 6 px of the layout, between the sidebar and the
-   page view (or the navigator's rail): nothing of a thumbnail, the view or the rail lies under it */
-#side-grip { width: 6px; margin: 0; background: var(--panel); }
-#main.side-right > #side-grip { margin: 0; }
-#side-grip::after { content: ''; position: absolute; left: 1.5px; top: 50%; width: 3px; height: 36px; margin-top: -18px; border-radius: 2px; background: #4a4d55; }
-#side-grip:hover::after { background: var(--accent); }
+/* the edge: in its own 6 px of the layout, between the sidebar and the page view, so nothing of a
+   thumbnail or the view lies under it; a line on hover */
+#side-grip { flex: none; position: relative; z-index: 5; width: 6px; margin: 0; background: var(--canvas); cursor: col-resize; }
+#side-grip::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 2px; }
+#main.side-right > #side-grip::after { left: auto; right: 0; }
+#side-grip:hover::after, #side-grip:active::after { background: var(--accent-ink); }
 
-/* 2 or 4 columns (app.js colsFor): whole rows of a group of 8 */
-#main[data-thumb-cols="2"] .thumb-chunk, #main[data-thumb-cols="4"] .thumb-chunk { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; }
-#main[data-thumb-cols="2"] .thumb, #main[data-thumb-cols="4"] .thumb { margin: 0 6px 12px; }
+/* 2 or 4 columns (app.js colsFor): whole rows of a group of 8; a cell is 108 px (THUMB_CELL) */
+#main:is([data-thumb-cols="2"], [data-thumb-cols="4"]) .thumb-chunk { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; }
+#main:is([data-thumb-cols="2"], [data-thumb-cols="4"]) .thumb { width: 104px; margin: 0 2px 2px; padding: 6px 4px 4px; }
 #thumbs { position: relative; } /* (the drop marker, pagedrag.js) */
 #thumbs.dragging { cursor: grabbing; }

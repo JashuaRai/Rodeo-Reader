@@ -4,6 +4,8 @@
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
+import { ICONS } from '../icons.js';
+import { PAPER } from '../papercolors.js';
 import { settleFindLines, current as currentOcr } from '../ocrpage.js';
 import { geomStats, hitBox, positionsOf, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
@@ -748,15 +750,15 @@ function paint(g, page, view) {
   const m = S.res.get(page);
   if (!m || !e) return;
   const c = pathsFor(page, e, m);
-  g.fillStyle = 'rgba(255, 200, 0, 0.36)';
+  g.fillStyle = PAPER.found;
   g.fill(c.path);
   const j = S.cur?.page === page ? indexOfStart(m, S.cur.s) : -1;
   if (j >= 0) {
     g.beginPath();
     for (const q of c.list[j / 2]) poly(g, q);
-    g.fillStyle = 'rgba(255, 120, 0, 0.55)';
+    g.fillStyle = PAPER.foundCur;
     g.fill();
-    g.strokeStyle = 'rgba(226, 84, 0, 0.95)';
+    g.strokeStyle = PAPER.foundCurLine;
     g.lineWidth = (1.5 * page.width) / view.overlay.width;
     g.stroke();
   }
@@ -769,15 +771,15 @@ function buildBar() {
   bar.hidden = true;
   bar.innerHTML = `
     <div class="find-row">
-      <input id="find-q" type="text" placeholder="Find in document" spellcheck="false" autocomplete="off">
-      <span id="find-status" hidden></span>
-      <span id="find-count"></span>
-      <button class="fb" data-f="prev" title="Previous (⇧⌘G)">‹</button>
-      <button class="fb" data-f="next" title="Next (⌘G)">›</button>
+      <div class="find-field">${ICONS.search}<input id="find-q" type="text" placeholder="Find in document" spellcheck="false" autocomplete="off"><span id="find-status" hidden></span><span id="find-count"></span></div>
+      <button class="fb" data-f="prev" title="Previous (⇧⌘G)" aria-label="Previous">${ICONS.up}</button>
+      <button class="fb" data-f="next" title="Next (⌘G)" aria-label="Next">${ICONS.down}</button>
+      <i class="find-sep"></i>
       <button class="fb opt" data-f="case" title="Match case">Aa</button>
       <button class="fb opt" data-f="word" title="Whole words"><u>ab</u></button>
-      <button class="fb" data-f="list" title="Results list">☰</button>
-      <button class="fb" data-f="close" title="Close (Esc)">✕</button>
+      <button class="fb" data-f="list" title="Results list" aria-label="Results list">${ICONS.list}</button>
+      <i class="find-sep"></i>
+      <button class="fb" data-f="close" title="Close (Esc)" aria-label="Close">${ICONS.x}</button>
     </div>
 `;
   (document.getElementById('main') || document.body).appendChild(bar);
@@ -812,9 +814,10 @@ function buildBar() {
     }
   });
 }
+// (16 px in from the view's right edge, whatever lies beside the view)
 function place() {
-  const panel = document.getElementById('panel');
-  S.ui.bar.style.right = (panel && !panel.hidden ? panel.offsetWidth : 0) + 24 + 'px';
+  if (!S.ui.bar) return;
+  S.ui.bar.style.right = document.getElementById('main').getBoundingClientRect().right - document.getElementById('viewport').getBoundingClientRect().right + 16 + 'px';
 }
 let removePainter = null;
 function openBar() {
@@ -831,6 +834,7 @@ function openBar() {
   // only while the bar is open: with any painter registered, every visible page keeps an overlay canvas
   removePainter ||= ctx.addOverlayPainter(paint);
   S.ui.bar.hidden = false;
+  document.getElementById('find-btn').classList.add('on');
   const input = S.ui.input;
   input.focus({ preventScroll: true });
   input.select();
@@ -848,6 +852,7 @@ function closeBar() {
   inputTimer = 0;
   S.pick = false;
   S.ui.bar.hidden = true;
+  document.getElementById('find-btn').classList.remove('on');
   removePainter?.(); // redraws the overlays without the highlights
   removePainter = null;
   // nothing is highlighted now: placed glyphs (and the PDF data behind them) go
@@ -864,12 +869,11 @@ function closeBar() {
 // ---------- results list (sidebar tab) ----------
 // Rows are counted per page (one heading + one row per match), so nothing is
 // built per match: the visible rows are found by bisecting page offsets.
-const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>';
 let tabAdded = false;
 function ensureTab() {
   if (tabAdded) return;
   tabAdded = true;
-  const pane = ctx.addSidebarTab({ id: 'search', title: 'Search results', icon: SEARCH_ICON, minWidth: 280, render: () => renderList() });
+  const pane = ctx.addSidebarTab({ id: 'search', title: 'Results', icon: 'search', minWidth: 280, render: () => renderList() });
   pane.innerHTML = '<div class="sr-head"></div><div class="sr-space"></div>';
   S.ui.list = pane;
   pane.addEventListener('scroll', () => drawRows());
@@ -960,6 +964,17 @@ registerFeature({
   },
   init(c) {
     ctx = c;
+    // the title-bar button: on while the bar is open, and closes it then
+    const b = document.createElement('button');
+    b.className = 'tb';
+    b.id = 'find-btn';
+    b.title = 'Find (⌘F)';
+    b.setAttribute('aria-label', 'Find');
+    b.innerHTML = ICONS.search;
+    b.onclick = () => ctx.runCommand(S.open ? 'search.close' : 'search.find');
+    document.getElementById('tb-doc').append(b);
+    ctx.on('sidebar-layout', place);
+    window.addEventListener('resize', place);
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     ctx.on('page-edited', (page, doc) => indexes.get(doc) && scheduleSweep(doc));
     // a page coming into view gets its highlights (the current match included)
