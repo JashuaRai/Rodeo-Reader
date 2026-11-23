@@ -83,7 +83,10 @@ const hoverAt = (t, x, y) => t.eval(([x, y]) => {
 }, [x, y]);
 
 export default async ({ launch }) => {
-  const only = process.env.P299_ONLY, on = (k) => !only || only === String(k);
+  // (the long sections run from their own files, p299_editboxes_*.mjs, each under the
+  // runner's 10-minute limit; P299_ONLY names sections to run, comma-separated)
+  const only = process.env.P299_ONLY, LONG = ['10', '18', '22'];
+  const on = (k) => (only ? only.split(',').includes(String(k)) : !LONG.includes(String(k)));
   const t = await launch(await makeNested(TMP + 'eb_nested.pdf'));
   await t.tool('text');
   const boxes = (await showPage(t, 0)).filter((b) => b.ids);
@@ -994,7 +997,8 @@ export default async ({ launch }) => {
       'a menu-bar command': { act: async () => { await w.app.evaluate(({ Menu, BrowserWindow }) => { const m = Menu.getApplicationMenu().items.find((x) => x.label === 'View'); m.submenu.items.find((i) => i.label.startsWith('Zoom In')).click(undefined, BrowserWindow.getAllWindows()[0]); }); await w.win.waitForTimeout(200); await w.win.keyboard.press('Space'); await w.win.keyboard.type('X'); }, ok: (b, a) => a.zoom > b.zoom || 'no zoom' },
     };
     // (the stage the click waits in: its page text still loading, or its font being matched)
-    for (const stage of ['loading', 'matching']) for (const where of ['in view', 'scrolled away', 'tab switched']) {
+    const stages = process.env.P299_STAGE ? [process.env.P299_STAGE] : ['loading', 'matching'];
+    for (const stage of stages) for (const where of ['in view', 'scrolled away', 'tab switched']) {
       for (const [name, c] of Object.entries(controls)) {
         for (const keys of ['ZQ', '']) {
           if (name === 'a gutter press' && where !== 'in view') continue; // (the gutter beside page 1)
