@@ -2,7 +2,8 @@
 // its own (subset TrueType programs, as every record of a merged packet brings): paragraph pages
 // (two faces), and every third one a flow sheet, a table of numbers and check marks in eight
 // faces, some cells marked with a drawn tick (no text), under a logo (a picture), so the page has
-// ink that is no text and an image. All visible text, nothing scanned.
+// ink that is no text and an image. Long packets also contain three runs of scan pages.
+import { makeScans } from './make_scans.mjs';
 import { execFileSync } from 'node:child_process';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { deflateSync } from 'node:zlib';
@@ -23,6 +24,14 @@ print(json.dumps([round(f['hmtx'][c.get(i, '.notdef')][0] * 1000 / u) for i in r
     return { ttf: readFileSync(sub), w };
   });
   const doc = await PDFDocument.create(), cx = doc.context;
+  const scans = new Map();
+  if (pages >= 1200) {
+    const source = await PDFDocument.load(readFileSync(await makeScans(out + '.scans.pdf', 36)));
+    const copies = await doc.copyPages(source, source.getPageIndices());
+    for (const [run, start] of [136, 511, 1014].entries()) {
+      for (let i = 0; i < 12; i++) scans.set(start + i, copies[12 * run + i]);
+    }
+  }
   let seed = 11;
   const rnd = (n) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) % n;
   const font = (page, k, i) => {
@@ -35,6 +44,7 @@ print(json.dumps([round(f['hmtx'][c.get(i, '.notdef')][0] * 1000 / u) for i in r
   };
   const text = (f, size, x, y, s) => `BT ${f} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${s}) Tj ET\n`;
   for (let i = 0; i < pages; i++) {
+    if (scans.has(i)) { doc.addPage(scans.get(i)); continue; }
     const page = doc.addPage([612, 792]);
     let ops = '';
     if (i % 3 === 1) {
