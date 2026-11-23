@@ -6,7 +6,7 @@
 // page box scrolls the grid to a page and selects it; its page count.
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
-import { labeled, install, open } from './lib_organize.mjs';
+import { labeled, install, open, dragTo, dropFiles } from './lib_organize.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
 export default async ({ launch }) => {
@@ -170,8 +170,23 @@ export default async ({ launch }) => {
   await t.win.keyboard.press('Enter');
   await t.idle(100);
   assert((await o(() => document.getElementById('toast').textContent)) === 'No page 99999. This file has 1300 pages.', 'a bad number: the toast');
+  // the grid's own drag (the shared page drag) on 1,300 pages: a 300-page selection, then files dropped
+  await o(() => window.__o.setSel(Array.from({ length: 300 }, (_, k) => 600 + k)));
+  const t1 = Date.now();
+  await dragTo(t, 650, 1200);
+  timing.drag300 = Date.now() - t1;
+  const moved = await o(() => { const p = window.__ls.doc.pages, s = window.__o.sel(); return { n: s.length, first: s[0], last: s.at(-1) }; });
+  assert(moved.n === 300 && moved.first === 900 && moved.last === 1199, 'the grid drag moved 300 pages before page 1201: ' + JSON.stringify(moved));
+  await undo();
+  assert((await o(() => window.__o.sel())).length === 300, 'one Undo');
+  await o(() => window.__o.cellPoint(10)); // (scrolled there)
+  await t.idle(100);
+  await dropFiles(t, [fa], await o(() => window.__o.gapPoint(10)));
+  await t.win.waitForFunction(() => window.__ls.doc.pages.length === 1302, null, { timeout: 15000 });
+  assert((await o(() => window.__o.sel())).join() === '10,11', 'files dropped on the grid at gap 10, selected');
+  await undo();
   console.log('1300-page organize hover ms', JSON.stringify(timing));
-  assert(timing.rotate300 < 1500 && timing.delete1 < 1500 && timing.rotate1 < 1500, 'each action at once: ' + JSON.stringify(timing));
+  assert(timing.rotate300 < 1500 && timing.delete1 < 1500 && timing.rotate1 < 1500 && timing.drag300 < 3000, 'each action at once: ' + JSON.stringify(timing));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
