@@ -9,6 +9,7 @@
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
 import { labeled } from './lib_organize.mjs';
+import { settled } from './lib_find.mjs';
 import { TMP } from '../tmp.mjs';
 
 export default async ({ launch }) => {
@@ -150,8 +151,7 @@ export default async ({ launch }) => {
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', q);
     const total = async () => {
-      await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 30000, polling: 50 });
-      await t.idle(200);
+      await settled(t);
       return t.eval(() => window.__ls.search.state().total);
     };
     const fresh = async () => {

@@ -11,6 +11,7 @@
 import { assert, grabPoint, dragBy } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
 import { compareSaved, recognize } from './lib_session_saved.mjs';
+import { settled } from './lib_find.mjs';
 
 // the hits of q on page i: the centres of their first quads (page units)
 const hitsAt = async (t, i, q) => {
@@ -18,6 +19,7 @@ const hitsAt = async (t, i, q) => {
   const nq = await t.eval(async (q) => (await import('./js/features/search-index.js')).normalizeQuery(q).text, q);
   await t.win.fill('#find-q', q);
   await t.win.waitForFunction((q) => { const s = window.__ls.search.state(); return s.query === q && s.done && s.last.done; }, nq, { timeout: 30000, polling: 40 });
+  await settled(t);
   const out = await t.eval((i) => window.__ls.search.quads(i).map((qs) => qs[0] && { x: (qs[0][0] + qs[0][4]) / 2, y: (qs[0][1] + qs[0][5]) / 2 }), i);
   await t.eval(() => window.__ls.run('search.close'));
   return out;

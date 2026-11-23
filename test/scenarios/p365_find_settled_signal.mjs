@@ -20,7 +20,7 @@ export default async ({ launch }) => {
     const t = await launch('test/fixtures/post_fresh_clean.pdf'), where = ocr ? 'recognized' : 'plain';
     if (ocr) await t.eval(async () => { const j = window.__lsOcr.start([window.__ls.doc.pages[0]]); await j.promise; });
     const ids = [];
-    for (const y of [420, 480]) { await t.tool('text'); await t.click(0, 120, y); await t.win.keyboard.insertText('a fee'); await t.key('Escape'); ids.push(await t.eval(() => window.__ls.doc.pages[0].objects.at(-1).id)); }
+    for (const y of [420, 480]) { await t.tool('addtext'); await t.click(0, 120, y); await t.win.keyboard.insertText('a fee'); await t.key('Escape'); ids.push(await t.eval(() => window.__ls.doc.pages[0].objects.at(-1).id)); }
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', 'fee');
     await wait(t, () => window.__ls.search.state().query === 'fee');

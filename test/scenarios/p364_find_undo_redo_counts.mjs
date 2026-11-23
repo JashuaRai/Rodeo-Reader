@@ -33,7 +33,7 @@ export default async ({ launch }) => {
     if (!ok) bad(what, { want, ...r });
     if (errs.length) (bad(`${what}: logged`, errs.slice(0, 2)), t.logs.splice(0));
   };
-  const add = async (t, y) => { await t.tool('text'); await t.click(0, 120, y); await t.win.keyboard.insertText('a fee'); await t.key('Escape'); await t.idle(150); };
+  const add = async (t, y) => { await t.tool('addtext'); await t.click(0, 120, y); await t.win.keyboard.insertText('a fee'); await t.key('Escape'); await t.idle(150); };
   const find = async (t) => { await t.eval(() => window.__ls.run('search.find')); await t.win.fill('#find-q', 'fee'); await wait(t, () => { const s = window.__ls.search.state(); return s.query === 'fee' && s.done && s.last.done; }); await t.eval(() => window.__ls.search.showList()); };
   const PAGES = [['plain scan', 'post_fresh_clean', false], ['recognized scan', 'post_fresh_clean', true], ['vector page', 'post_vector_page', false]];
   const open = async (file, ocr) => {
