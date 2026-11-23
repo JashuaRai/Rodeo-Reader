@@ -5,7 +5,7 @@
 // docs/briefs/W3-G-organize-combine.md.
 import { registerFeature, dialogOpen } from '../features.js';
 import { renderComposite } from '../render.js';
-import { PageDrag, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
+import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
 
 const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 10, LABEL = 20;
@@ -84,6 +84,7 @@ function close(target = null, scroll = true) {
   dropCells();
   app.coverPages(false); // the views in the render window come back (view-visible)
   if (scroll && target && app.doc === d && d.pages.includes(target)) origScroll(target, false);
+  app.focusView(); // (the keyboard goes back to the page view)
 }
 const toggle = () => (doc ? close() : open());
 // the strip's page box: page i (1-based) scrolled to in the grid and selected
@@ -429,7 +430,10 @@ function buildHover() {
       const p = hover._page, d = doc, armed = hover._armed;
       hover._armed = null;
       // (only for a press that began on this control while it showed for this page)
-      if (armed === p && d && app.doc === d && inDoc(p)) fn(p, e);
+      if (armed === p && d && app.doc === d && inDoc(p)) {
+        ctlActs++;
+        Promise.resolve(fn(p, e)).finally(() => setTimeout(() => ctlActs--, 0)); // (its own page change keeps lastCtl)
+      }
     };
     hover.appendChild(x);
   };
@@ -440,12 +444,13 @@ function buildHover() {
   hover.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     lastTap = null; // (a press on a control is no half of an "open this page")
-    hover._armed = !hover.hidden && e.button === 0 && e.target.closest('button') ? hover._page : null;
+    hover._armed = !hover.hidden && e.button === 0 && !contextClick(e) && e.target.closest('button') ? hover._page : null;
     // (the second press of a double-click whose first press was on a control for another page,
-    // which the first press removed or moved, Delete: no press at all)
+    // which the first press removed or moved, Delete: no press at all, and no start of a new one;
+    // Undo, Redo and any page change the control itself didn't make end it: forgetCtl)
     const t = performance.now(), prev = lastCtl;
-    lastCtl = { page: hover._page, t, x: e.clientX, y: e.clientY };
     if (prev && t - prev.t < 500 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 4 && prev.page !== hover._page) hover._armed = null;
+    else lastCtl = hover._armed ? { page: hover._page, t, x: e.clientX, y: e.clientY } : null;
   });
   grid.appendChild(hover);
 }
@@ -498,6 +503,8 @@ function hideHover() {
 // control that vanished after the first click would hand to the picture behind it.
 let lastTap = null; // { page, t, x, y } of the last plain click on a picture
 let lastCtl = null; // { page, t, x, y } of the last press on a hover control
+let ctlActs = 0; // hover controls' actions running
+const forgetCtl = () => ctlActs || (lastCtl = null);
 // after an "open this page", the rest of that click sequence (a third press at the same spot within
 // 500 ms) lands on the page view or the sidebar now under it: it is swallowed there
 let tail = null;
@@ -518,13 +525,13 @@ function pictureAt(x, y) {
   return dy >= GAP && dy <= GAP + geo.boxH ? p : null;
 }
 function onDown(e) {
-  if (e.button !== 0 || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return void (lastTap = null); // (a control, the scrollbar)
+  if (e.button !== 0 || contextClick(e) || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return void (lastTap = null); // (a control, the scrollbar)
   closeMenu();
   const { x, y } = gridPoint(e), p = pageAt(x, y), pic = pictureAt(x, y), t = performance.now();
   const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey; // (a modified press is the selection's alone)
   const second = plain && !!pic && lastTap?.page === pic && t - lastTap.t < 500 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 4;
   lastTap = null;
-  press = { p, pic, second, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
+  press = { p, pic, second, t, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
   dnd.down(e, p);
   scroller.setPointerCapture?.(e.pointerId);
 }
@@ -539,10 +546,10 @@ function onMove(e) {
 function onUp(e) {
   if (dnd.up(e)) return (lastTap = null), undefined;
   if (!press || e.pointerId !== press.pointerId) return;
-  const p = press.p, ev = press.e, { pic, second } = press;
+  const p = press.p, ev = press.e, { pic, second, t } = press;
   press = null;
   if (second && inDoc(pic)) return swallowTail(ev), close(pic); // (the second press of an "open this page")
-  if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) lastTap = { page: pic, t: performance.now(), x: ev.clientX, y: ev.clientY };
+  if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) lastTap = { page: pic, t, x: ev.clientX, y: ev.clientY }; // (t: its pointerdown; the 500 ms run from press to press)
   if (p && inDoc(p)) clickPage(ev, p);
   else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
 }
@@ -564,6 +571,7 @@ function makeDrag() {
     drop: (pages, g) => ctx.guard(() => act.move(pages, g))(),
     files: (paths, g) => ctx.guard(() => act.files(gapRef(g), paths))(),
     active: () => !!doc,
+    onStage: () => ((press = null), (lastTap = null)),
     onChange: () => {
       press = null;
       plus.hidden = true;
@@ -601,7 +609,7 @@ function onKey(e) {
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
   if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
-  if (dnd.dragging) return stop(), mod && k.toLowerCase() === 'z' && endDrag(); // (⌘Z only ends the drag, as for the page view's drags)
+  if (dnd.dragging) return; // (pagedrag.js has the keys during a drag)
   if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
@@ -765,9 +773,14 @@ registerFeature({
     over('blankPage', () => need().length && act.blank(act.afterSel()));
     over('addPages', () => need().length && act.files(act.afterSel()));
     over('extractPages', () => act.extract());
-    // (Undo / Redo during a move drag only end it: pagedrag.js guardHistory, the sidebar's too)
+    // (Undo / Redo during a move drag only end it: pagedrag.js, the sidebar's too)
+    for (const name of ['undo', 'redo']) {
+      const orig = t[name];
+      t[name] = (arg) => ((lastCtl = null), orig(arg));
+    }
     c.on('pages-changed', (d) => {
       if (d !== doc) return;
+      forgetCtl();
       // the page order changed: an open gap or page menu, the "+" and a move drag were for the old one
       closeMenu();
       plus.hidden = true;

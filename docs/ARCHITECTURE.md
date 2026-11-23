@@ -227,6 +227,7 @@ await ctx.mutate(() => {
 | `sidebar-tab` | id | a sidebar tab was shown |
 | `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag` (block moves included), and Add Text drawing out a new box (`{ page, textBox: true }`) |
 | `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
+| `stage` | command name, or `'dialog'` | a command is about to run or a dialog to open: a page drag in the sidebar or the Organize grid is cancelled (pagedrag.js, which also cancels it for another button, a context click, a key and the window's blur, and refuses a Finder drop until it leaves the list and comes back) |
 | `sidebar-layout` | none | the page sidebar's width, side or shown state changed (after its `relayout`); the view may have moved without resizing |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
