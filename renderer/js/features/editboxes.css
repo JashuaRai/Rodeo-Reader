@@ -3,4 +3,4 @@
 .page .eb-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
 .eb-layer > div { position: absolute; box-sizing: border-box; pointer-events: none; }
 .eb-layer > .eb-text { border: 1px solid var(--ink-rest); box-shadow: 0 0 0 1px var(--ink-light); }
-.eb-layer > .eb-object { border: 1px solid var(--object-rest); box-shadow: 0 0 0 1px var(--ink-light); }
+.eb-layer > .eb-object { border: 1px solid var(--ink-rest); box-shadow: 0 0 0 1px var(--ink-light); }

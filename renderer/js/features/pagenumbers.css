@@ -19,7 +19,8 @@
 .pn-dialog .pn-tokens .btn { font-size: var(--fs-2); padding: 0 var(--inset); }
 .pn-dialog .pn-note { color: var(--text-2); font-size: var(--fs-2); line-height: var(--lh-2); }
 .pn-dialog .pn-series { display: flex; flex-direction: column; margin: var(--s3) 0 var(--s4); }
-.pn-dialog .pn-count { margin: 0 0 var(--s3); }
+.pn-dialog .pn-count { margin: 0; flex: 1 1 100%; }
+.pn-dialog .pn-row > .bar { flex: 1; }
 .pn-dialog .pn-serie { border-top: 1px solid var(--line); padding: var(--s3) 0; }
 .pn-dialog .pn-serie > label, .pn-dialog .pn-items > label { display: flex; align-items: center; gap: var(--s3); min-height: 24px; }
 .pn-dialog .pn-serie > .pn-note { margin-left: var(--s7); }

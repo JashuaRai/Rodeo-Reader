@@ -22,6 +22,7 @@ registerFeature({
     b.className = 'tb';
     b.id = 'theme-btn';
     b.dataset.cmd = 'view.light';
+    b.dataset.keep = '';
     document.getElementById('tb-doc').append(b);
     window.addEventListener('appearance', () => shown(ctx, b));
     shown(ctx, b);

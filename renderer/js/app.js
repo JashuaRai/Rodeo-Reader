@@ -15,7 +15,7 @@ import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
 import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
-import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu, menuKeys } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
 import { moveDrag } from './features/dragmove.js';
@@ -84,6 +84,7 @@ const showBusy = () => {
   const top = busyShown[busyShown.length - 1];
   if (top) $('#busy-text').textContent = top.text;
   $('#busy-bar').hidden = true; // (whoever knows the total shows it: pagenumbers.js)
+  if (top) midView();
   $('#busy').hidden = !top;
 };
 async function busy(text, fn) {
@@ -99,10 +100,13 @@ async function busy(text, fn) {
     showBusy();
   }
 }
+// messages and progress stand in the middle of the page view (of the window, with no page in it)
+const midView = () => { const r = viewport.getBoundingClientRect(); document.body.style.setProperty('--view-mid', app.doc && r.width && !document.querySelector('#organize:not([hidden])') ? r.left + r.width / 2 + 'px' : '50%'); };
 let toastTimer;
 function toast(msg, ms = 2600) {
   const t = $('#toast');
   t.textContent = msg;
+  midView();
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
@@ -1337,7 +1341,9 @@ function pageMenu(e, page) {
     if (/^(Insert blank|Move up|Delete)/.test(label)) m.appendChild(el('hr'));
     const b = el('div');
     b.textContent = label;
+    if ((label === 'Move up' && page === app.doc.pages[0]) || (label === 'Move down' && page === app.doc.pages.at(-1))) b.classList.add('off');
     b.onclick = () => {
+      if (b.classList.contains('off')) return;
       closeMenu();
       guard(fn)();
     };
@@ -1345,6 +1351,7 @@ function pageMenu(e, page) {
   }
   document.body.appendChild(m);
   clampMenu(m);
+  menuKeys(m, closeMenu);
   setTimeout(() => window.addEventListener('pointerdown', closeMenu, { once: true }), 0);
 }
 function closeMenu(e) {
@@ -2063,6 +2070,7 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
   $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
+  for (const b of document.querySelectorAll('[data-cmd=save], #tb-edit .tb, #tb-doc .tb:not([data-keep])')) b.disabled = !app.doc;
   $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
   $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
@@ -2279,6 +2287,7 @@ function setTool(t) {
   renderPanel();
 }
 app.setTool = setTool;
+app.hint = (text) => ($('#status-hint').textContent = text ?? HINTS[app.tool] ?? ''); // (a field's own keys while it has the focus; none: the tool's)
 
 // ---------- pointer handling ----------
 viewport.addEventListener('pointerdown', guard(onPointerDown));
@@ -3717,7 +3726,7 @@ function sealPendingText(dialog = false) {
 document.addEventListener('focusin', (e) => outsideControl(e.target) && sealPendingText(!!e.target.closest('.modal-bg')));
 // (a press seals unless it lands on a page's own surface, where it is a new Text click:
 // the gutter, the gaps between pages and the scrollbar seal too)
-window.addEventListener('pointerdown', (e) => pendingText.size && !(viewport.contains(e.target) && e.target.closest?.('.page')) && sealPendingText(!!e.target.closest?.('.modal-bg')), true);
+window.addEventListener('pointerdown', (e) => pendingText.size && !e.target.closest?.('[data-keep]') && !(viewport.contains(e.target) && e.target.closest?.('.page')) && sealPendingText(!!e.target.closest?.('.modal-bg')), true);
 function startTypeAhead(buf = []) {
   if (!typeAhead) {
     const ta = document.createElement('textarea');
@@ -5046,8 +5055,10 @@ async function waitIdleForClose(ask) {
 }
 // commands that run with no file open (features add theirs with `noDoc`)
 const noDocCommands = new Set(['open', 'tutorial', 'save-and-close']);
+// the switches of the interface itself (their buttons: data-keep): nothing the user is doing ends
+const KEEP = new Set(['view.light', 'view.inspector']);
 let lastCmd = { cmd: '', at: 0 };
-function runCommand(cmd, arg) {
+function runCommand(cmd, arg, bar = false) {
   // a close or quit is waiting for pending edits (main.js): finish them, then report back
   if (cmd.startsWith('wait-idle:')) return void waitIdleForClose(+cmd.split(':')[1]);
   if (cmd.startsWith('wait-cancel:')) {
@@ -5072,10 +5083,11 @@ function runCommand(cmd, arg) {
     if (cmd !== 'save-and-close') return;
     cancelDrag(true);
   }
-  app.blockClear?.(); // (a command from the menu, a button or a shortcut: no text block stays selected, w5-i r1)
+  if (!KEEP.has(cmd)) app.blockClear?.(); // (a command from the menu, a button or a shortcut: no text block stays selected, w5-i r1)
   // typing in a field outside the page (a find bar, a panel field, a feature's editable):
   // undo/redo are the field's, never the document's
-  if ((cmd === 'undo' || cmd === 'redo') && editableField(document.activeElement)) {
+  // (`bar`: the title bar's own buttons, the document's; they leave the focus in the field)
+  if ((cmd === 'undo' || cmd === 'redo') && !bar && editableField(document.activeElement)) {
     document.execCommand(cmd);
     return;
   }
@@ -5093,14 +5105,23 @@ function runCommand(cmd, arg) {
   if (fn) guard(fn)(arg);
 }
 app.run = runCommand;
-host.onMenu((cmd) => (sealPendingText(), runCommand(cmd))); // (a menu command leaves the page: sealPendingText)
+host.onMenu((cmd) => (KEEP.has(cmd) || sealPendingText(), runCommand(cmd))); // (a menu command leaves the page: sealPendingText)
 app.openExternal = (p) => external(() => openPath(p)); // (a file opened from outside the page: Finder, the start screen)
 host.onOpenPath((p) => guard(() => app.openExternal(p))());
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
-  if (b && !b.closest('#panel')) runCommand(b.dataset.cmd);
+  if (b && !b.closest('#panel')) runCommand(b.dataset.cmd, undefined, !!b.closest('#titlebar'));
   const t = e.target.closest('[data-tool]');
   if (t) setTool(t.dataset.tool);
+});
+
+// A press on the title bar, the rail, Find's bar or the inspector's head (its fields apart; a disabled
+// button lets the press through to its bar, styles.css) leaves the focus
+// where it is (the editor, Find, a page box: typing goes on); by the keyboard they take it as ever.
+// From a field of the inspector it moves, so a value typed there is taken (but for the switches).
+document.addEventListener('mousedown', (e) => {
+  const bar = e.target.closest?.('#titlebar, #page-rail, #find-bar, .in-head');
+  if (bar && !e.target.closest('input, [contenteditable]') && (e.target.closest('[data-keep]') || !document.activeElement?.closest('#panel'))) e.preventDefault();
 });
 
 // ---------- keyboard ----------

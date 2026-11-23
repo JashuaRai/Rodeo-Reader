@@ -123,9 +123,11 @@ function build() {
   fit.id = 'fit-width-btn';
   nav.append(
     group(input, count, btn(ICONS.up, 'Previous page', null, -1), btn(ICONS.down, 'Next page', null, 1)),
-    group(fit, btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut'), lockButton('nav-btn')));
+    group(fit, btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut')),
+    group(lockButton('nav-btn')));
   top.append(btn(ICONS.sidebar, 'Inspector (⌥⌘I)', 'view.inspector'), btn(ICONS.help, 'Keyboard shortcuts (⌘/)', 'help.shortcuts'));
   top.firstChild.classList.add('inspector-btn');
+  top.firstChild.dataset.keep = '';
   document.getElementById('main').append(rail); // (the last of #main: shown with a document, app.js has-doc)
   // (Acrobat's: the total is a plain number; the box says the whole of it to a pointer or a reader)
   pageField(input, count, nav, (n) => String(n), { name: (i, n) => `Page ${i} of ${n}` });

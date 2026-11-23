@@ -162,7 +162,7 @@ function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
     const head = document.getElementById('side-head');
     if (head) head.prepend(strip);
     else thumbs.before(strip);
-    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: null, el: document.getElementById('thumbs'), render: null });
+    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: 'pages', el: document.getElementById('thumbs'), render: null });
     tabButton(sideTabs[0]);
   }
   if (sideTabs.some((t) => t.id === id)) throw new Error(`sidebar tab ${id} already exists`);
@@ -209,6 +209,25 @@ export function clampMenu(m) {
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(4, Math.min(r.left, innerWidth - r.width - 4)) + 'px';
   m.style.top = Math.max(4, Math.min(r.top, innerHeight - r.height - 4)) + 'px';
+}
+
+// A context menu's keys while it is open: ↑ ↓ choose a row, Return or Space takes it, Escape closes
+// (the focus stays where it is: nothing selected on the page ends for a menu)
+export function menuKeys(m, close) {
+  const rows = () => [...m.children].filter((x) => x.tagName === 'DIV' && !x.classList.contains('off'));
+  const key = (e) => {
+    if (!m.isConnected) return window.removeEventListener('keydown', key, true);
+    const all = rows(), i = all.findIndex((x) => x.classList.contains('hover'));
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const n = i < 0 ? (e.key === 'ArrowDown' ? 0 : all.length - 1) : (i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length;
+      all.forEach((x, k) => x.classList.toggle('hover', k === n));
+    } else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) all[i].click();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  window.addEventListener('keydown', key, true);
 }
 
 // ---------- dialogs ----------

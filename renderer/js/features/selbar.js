@@ -4,7 +4,7 @@
 // selection by itself; which side it is on is worked out when the selection, the zoom or the layout
 // changes and when a scroll has ended. 12 px off the selection: never over its grab area (8 px
 // round it). Hidden while anything is dragged.
-import { registerFeature, clampMenu } from '../features.js';
+import { registerFeature, clampMenu, menuKeys } from '../features.js';
 import { ICONS } from '../icons.js';
 
 const TOOLS = ['lasso', 'marquee', 'wand'], OFF = 12, H = 40, EDGE = 8;
@@ -39,6 +39,7 @@ function menu(r) {
   }
   document.body.append(m);
   clampMenu(m);
+  menuKeys(m, closeMenu);
   setTimeout(() => window.addEventListener('pointerdown', outside, true));
 }
 const outside = (e) => !e.target.closest?.('.sel-menu') && closeMenu();

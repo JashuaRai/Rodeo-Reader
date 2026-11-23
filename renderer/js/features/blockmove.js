@@ -358,6 +358,7 @@ function onKey(e) {
 
 // A press anywhere that is not this block's outline or handle clears the selection.
 function anyPress(e) {
+  if (e.target?.closest?.('[data-keep]')) return; // (the appearance's or the inspector's switch: nothing ends)
   viewport.classList.remove('over-block');
   if (committing) drop(); // (a press while a move is applied: nothing is selected after it)
   if (!sel || e.target?.dataset?.bm) return;

@@ -17,21 +17,21 @@
 .org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; }
 .org-box canvas { display: block; background: var(--paper); box-shadow: var(--sh-thumb); max-width: 100%; max-height: 100%; }
 .org-cell span { display: block; height: 40px; line-height: 40px; font-variant-numeric: tabular-nums; }
-.org-cell.hovered span { visibility: hidden; }
+.org-grid.tight .org-cell span { line-height: 18px; }
 .org-cell:hover { background-color: var(--fill); }
 /* a plate round the whole cell: it shows however the page fills its box */
 .org-cell.selected, .org-cell.selected:hover { background-color: var(--accent-soft); }
 .org-cell.selected span { color: var(--text); }
 .org-cell.current canvas { box-shadow: 0 0 0 2px var(--accent-ink); }
 .org-cell.current span { color: var(--text); font-weight: 600; }
-.org-cell.focus { box-shadow: inset 0 0 0 1px var(--line-2); }
+.org-cell.focus { box-shadow: inset 0 0 0 2px var(--accent-ink); }
 .org-cell.moving { opacity: .45; }
 #organize.dragging .org-scroll { cursor: grabbing; }
-.org-hover { position: absolute; z-index: 3; display: flex; align-items: center; height: var(--b, 32px); color: var(--text-2); font-size: var(--fs-2); }
+.org-hover { position: absolute; z-index: 3; display: flex; align-items: center; height: var(--b, 32px); pointer-events: none; }
 .org-hover[hidden] { display: none; }
-.org-hover .n { width: 32px; text-align: center; font-variant-numeric: tabular-nums; color: var(--text); }
-.org-hover.small .n { display: none; }
-.org-hover .ib { width: var(--b, 32px); height: var(--b, 32px); color: var(--text); }
+.org-hover .mid { width: 36px; }
+.org-hover.small .mid { display: none; }
+.org-hover .ib { width: var(--b, 32px); height: var(--b, 32px); color: var(--text); pointer-events: auto; }
 .org-hover .ib[data-act="del"]:hover { color: var(--danger-ink); }
 .org-go { display: flex; align-items: center; gap: var(--gap-icon); color: var(--text-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #org-page-box { width: 56px; text-align: center; font-size: var(--fs-3); }
