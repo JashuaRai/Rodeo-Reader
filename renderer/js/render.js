@@ -818,6 +818,26 @@ export function layoutText(o) {
   return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? -strutExt[0] };
 }
 
+// A typed character is its object, the object's text revision (its whole text) and its
+// place in that text (its lines' runs, a line break between lines, none at a wrap): what
+// it is whatever its runs, styles, wrapping or place on the page (review r7). The same on
+// a page indexed from its objects and in a recognized page's saved form.
+const typedTexts = new WeakMap(); // o.lines -> { rev, starts: per line, its runs' offsets }
+function typedText(o) {
+  let t = typedTexts.get(o.lines);
+  if (t) return t;
+  let text = '';
+  const starts = o.lines.map((ln) => {
+    const at = ln.runs.map((r) => ((text += r.text || ''), text.length - (r.text || '').length));
+    if (!ln.soft) text += '\n';
+    return at;
+  });
+  let h = 0x811c9dc5; // (FNV-1a)
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  typedTexts.set(o.lines, (t = { rev: (h >>> 0).toString(36), starts }));
+  return t;
+}
+export const typedCharId = (o, li, ri, c) => { const t = typedText(o); return 'o' + o.id + '@' + t.rev + ':' + (t.starts[li][ri] + c); };
 // Keep x/y/w/h on text objects in sync with their layout (for hit tests & handles).
 export function withBox(o) {
   if (o.kind !== 'text') return o;

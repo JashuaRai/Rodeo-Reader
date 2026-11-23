@@ -523,7 +523,10 @@ function reconcileCur(e, m, had) {
 let lastMove = null;
 function moveBack(p, e, m) {
   const L = lastMove, c = S.cur;
-  if (!L?.to || L.page !== p || !c || c.lost || c.page !== L.to.page || c.s !== L.to.s) return false;
+  // (where the selection went is still where it is; or, there being no other hit, it went
+  // nowhere and none has been chosen since: review r8)
+  const still = L?.to ? c && !c.lost && c.page === L.to.page && c.s === L.to.s : !c || c.lost;
+  if (!L || L.page !== p || !still) return false;
   if (e.objects !== L.state[0] || e.layers !== L.state[1] || e.ocr !== L.state[2]) return false;
   for (let j = 0; j < m.length; j += 2) {
     if (hitKey(e, m[j], m[j + 1]) !== L.key) continue;

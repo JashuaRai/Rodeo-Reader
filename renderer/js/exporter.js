@@ -9,7 +9,7 @@ import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, area
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
-import { paintBounds } from './render.js';
+import { paintBounds, typedCharId } from './render.js';
 import { textWriter } from './textpdf.js';
 import { cssFont } from './fonts.js';
 import { loadShared } from './pdfsource.js';
@@ -2147,9 +2147,9 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
   lay.lines.forEach((ln, li) => {
     let between = '', left = null; // (the text since the last word, and that word)
     const unit = []; // (the line's words: placed as one)
-    const word = (text, x0, x1, size) => {
+    const word = (text, x0, x1, size, ids) => {
       const y = ln.baseline, [ox, oy] = U(x0, y), [ax, ay] = U(x0 + 1, y), [bx, by] = U(x0, y - 1);
-      words.push((left = { text, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, unit, ws: !!left && /^\s+$/.test(between) }));
+      words.push((left = { text, ids, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, unit, ws: !!left && /^\s+$/.test(between) }));
       unit.push(left);
       between = '';
     };
@@ -2158,8 +2158,9 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
       if (!r.text.trim()) return void (between += r.text);
       const k = keep?.get(`${li}|${ri}`);
       const X = ln.x + r.x, sp = r.style.spacing || 0;
+      const ids = (i, j) => Array.from({ length: j - i }, (_, c) => typedCharId(o, li, ri, i + c)); // (for Find, the glyphs log)
       if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
-        if (!k || k.every(Boolean)) word(r.text, X, X + r.w - sp, r.style.size);
+        if (!k || k.every(Boolean)) word(r.text, X, X + r.w - sp, r.style.size, ids(0, r.text.length));
         else between += 'x'; // (not carried: no space across it)
         return;
       }
@@ -2171,7 +2172,7 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
         }
         let j = i;
         while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
-        word(r.text.slice(i, j), X + at(i), X + at(j) - sp, r.style.size);
+        word(r.text.slice(i, j), X + at(i), X + at(j) - sp, r.style.size, ids(i, j));
         i = j;
       }
     });
@@ -2196,7 +2197,8 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
 // of a typed word (half each, or what one can't give the other does; the
 // page's own words don't move); a gap they can't widen enough is left as it
 // is.
-function textLayerOps(words, font, fontName, own = []) {
+// (log: the glyphs written, in order, for Find: { t, ids } per word, { t: ' ' } per space)
+function textLayerOps(words, font, fontName, own = [], log = null) {
   const len = (v) => Math.hypot(v[0], v[1]) || 1;
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
   for (const w of [...own, ...words]) {
@@ -2272,10 +2274,17 @@ function textLayerOps(words, font, fontName, own = []) {
   };
   let ops = '';
   for (const w of seq) {
-    if (w.prev) ops += put(' ', w, w.prev.e, w.s);
+    if (w.prev) {
+      const sp = put(' ', w, w.prev.e, w.s);
+      if (sp) (ops += sp), log?.push({ t: ' ' });
+    }
     // (glyphs in the order the page shows them: right-to-left runs reversed)
     const text = w.src ? w.text : visualOrder(w.text.replace(/[\t\n\f\r]/g, ' '));
-    if (text.trim()) ops += put(text, w, w.s, w.e);
+    if (text.trim()) {
+      const put1 = put(text, w, w.s, w.e);
+      ops += put1;
+      if (put1) log?.push({ t: text, ids: text === w.text ? w.ids : null });
+    }
   }
   return ops;
 }
@@ -3268,7 +3277,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
   // and a ring would only redraw its neighbours as pictures)
   const scan = overlays.some((ov) => ov.layer) && mayHaveRaster(out, pg);
   for (const ov of overlays) {
-    if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; continue; }
+    if (ov.real && ![...ov.real.entries].some((e) => failed?.has(e))) { draw += ov.real.ops; st.glyphs?.push(...ov.real.glyphs); continue; }
     const { canvas, rect: r, clip } = ov.real ? objectRaster(ov.obj, page) : ov.layer && scan ? await ringed(page, ov.layer) : ov;
     if (ov.obj?.kind === 'text') pictured.push(ov.obj);
     const name = String(pg.node.newXObject('LsImg', await embedOverlay(out, canvas)));
@@ -3288,7 +3297,7 @@ async function drawOverlays(out, st, { pg, page, toPdf, rot0, overlays }, failed
     // (in q/Q: its 3 Tr and Tz are text state, which outlives ET)
     const words = [];
     for (const o of pictured) textLayer(page, o, toPdf, null, words);
-    draw += 'q\n' + textLayerOps(words, font, name) + 'Q\n';
+    draw += 'q\n' + textLayerOps(words, font, name, [], st.glyphs) + 'Q\n';
   }
   addContent(out, pg, draw);
 }
@@ -3321,10 +3330,13 @@ for (const W of [PDFWriter, PDFStreamWriter]) {
     return w;
   };
 }
-async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null, warnings = [] } = {}) {
+// glyphs (Find's in-memory save of one page): every glyph written after the page's own
+// content, in the order written, { t: its text, ids: each character's typed source } or
+// { t, id } (a recognized word's, the OCR layer); glyphs.stripped: the old layer was taken out
+async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null, warnings = [], glyphs = null } = {}) {
   const out = await PDFDocument.create();
   if (onProgress) ticks.set(out.context, onProgress);
-  const st = { out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
+  const st = { glyphs, out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
   st.breathe = async () => {
     onProgress?.();
@@ -3489,7 +3501,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       // (balanced only when a hook writes to it: its output then starts from
       // the page's own starting state)
       const before = contentRefs(pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText, sourceRefs }), onProgress?.();
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText, sourceRefs, glyphs: st.glyphs }), onProgress?.();
       const after = contentRefs(pg);
       // (a hook that replaced the page's own streams has its own reasons: left as it made it)
       if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) {

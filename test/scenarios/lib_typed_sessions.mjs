@@ -21,7 +21,10 @@ const rng = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) {
+import { layout, build } from './lib_typed_layouts.mjs';
+
+// layoutMode: the boxes are a generated layout (p361, p362), not two typed boxes
+export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, layoutMode = false }) {
   const fails = [];
   let checks = 0, skipped = 0, n = 0;
   const only = process.env.LP_SEED ? [+process.env.LP_SEED] : seeds;
@@ -73,23 +76,40 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
         await commit();
         return true;
       };
-      // two boxes, the same text; style runs on the word in both
       const ids = [];
-      for (const [x, y] of [[110, 430], [110, 520]]) {
+      if (layoutMode) {
+        // (a generated layout, lib_typed_layouts.mjs: two to five boxes on a baseline, stacked,
+        // overlapping, wrapped or turned, style runs anywhere, the word in each)
         await t.tool('text');
-        await t.click(0, x, y);
-        await t.type(text);
+        await t.click(0, 400, 560);
+        await t.win.keyboard.insertText('x');
         await commit();
-        ids.push(await ed(() => window.__ls.doc.pages[0].objects.at(-1).id));
-      }
-      for (const id of ids) for (let i = int(1, 3); i > 0; i--) {
-        const o = pick(occ), kind = pick(['start', 'end', 'inside', 'across']);
-        const [a, b] = kind === 'start' ? [o, o + int(1, 3)] : kind === 'end' ? [o + int(2, 4), o + WORD.length] : kind === 'inside' ? [o + 1, o + 4] : [o - 2, o + int(2, 4)];
-        await style(id, Math.max(0, a), b);
+        const st = await ed(() => window.__ls.doc.pages[0].objects.at(-1).lines[0].runs[0].style);
+        await t.eval(() => window.__ls.commands.undo());
+        await t.idle(150);
+        ids.push(...(await build(t, layout(seed, WORD), st)));
+      } else {
+        // two boxes, the same text; style runs on the word in both
+        for (const [x, y] of [[110, 430], [110, 520]]) {
+          await t.tool('text');
+          await t.click(0, x, y);
+          await t.type(text);
+          await commit();
+          ids.push(await ed(() => window.__ls.doc.pages[0].objects.at(-1).id));
+        }
+        for (const id of ids) for (let i = int(1, 3); i > 0; i--) {
+          const o = pick(occ), kind = pick(['start', 'end', 'inside', 'across']);
+          const [a, b] = kind === 'start' ? [o, o + int(1, 3)] : kind === 'end' ? [o + int(2, 4), o + WORD.length] : kind === 'inside' ? [o + 1, o + 4] : [o - 2, o + int(2, 4)];
+          await style(id, Math.max(0, a), b);
+        }
       }
       await t.idle(200);
-      // the selected word: box, offset
-      const sel = { id: pick(ids), off: pick(occ), gone: false };
+      // the selected word: a box that has it, an occurrence
+      const occOf = (T) => [...(T || '').matchAll(new RegExp(`\\b${WORD}\\b`, 'g'))].map((m) => m.index);
+      const holders = [];
+      for (const id of ids) if (occOf(await whole(id)).length) holders.push(id);
+      const sid = pick(holders);
+      const sel = { id: sid, off: pick(occOf(await whole(sid))), gone: false };
       const settle = async () => {
         await t.eval(() => window.__ls.run('search.find'));
         await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 45000, polling: 40 });
@@ -112,7 +132,10 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
             for (let c = 0; c < r.text.length; c++, at++) {
               if (at < off || at >= off + len) continue;
               const x0 = L.x + lr.x + textWidth(r.text.slice(0, c), lr.style), x1 = L.x + lr.x + textWidth(r.text.slice(0, c + 1), lr.style), fm = fontMetrics(lr.style), base = L.baseline - (lr.style.rise || 0);
-              const b = [x0, base - fm.ascent, x1, base + fm.descent];
+              // (a turned box: its corners turned about the box's centre, as drawObject turns it)
+              const a = ((o.rot || 0) * Math.PI) / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+              const pts = [[x0, base - fm.ascent], [x1, base - fm.ascent], [x1, base + fm.descent], [x0, base + fm.descent]].map(([x, y]) => [cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a)]);
+              const b = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
               box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b;
             }
           });
@@ -128,11 +151,15 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
         return { k, list: list.length, b: qs.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : null };
       });
       // select the tracked word: step until the selection is on it
+      // (by what the hit is, its box and offset, not where: overlapping boxes put words of two
+      // boxes in one place)
+      const mine = () => ed(async ([id, off]) => {
+        const a = window.__ls, I = await import('./js/features/search-index.js'), c = a.search.state().cur;
+        const k = c && I.glyphKey(a.search.entry(c.page), c.s);
+        return !!k && k.startsWith('o' + id + '@') && k.endsWith(':' + off);
+      }, [sel.id, sel.off]);
       const reselect = async () => {
-        const w = await drawn(sel.id, sel.off, WORD.length);
-        for (let i = 0; w && i < 20; i++) {
-          const c = await current();
-          if (c.b && c.b[0] < (w[0] + w[2]) / 2 && c.b[2] > (w[0] + w[2]) / 2 && c.b[1] < (w[1] + w[3]) / 2 && c.b[3] > (w[1] + w[3]) / 2) break;
+        for (let i = 0; i < 30 && !(await mine()); i++) {
           await t.eval(() => window.__ls.search.step(1));
           await t.idle(80);
         }
@@ -146,7 +173,11 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
           const cx = c.b && (c.b[0] + c.b[2]) / 2, cy = c.b && (c.b[1] + c.b[3]) / 2, m = Math.max(2, 0.3 * (w[3] - w[1]));
           const on = c.b && cx >= w[0] - 1 && cx <= w[2] + 1 && cy >= w[1] - 1 && cy <= w[3] + 1 && c.b[2] - c.b[0] <= w[2] - w[0] + m && c.b[3] - c.b[1] <= w[3] - w[1] + m;
           if (!on) bad(`${what}: not on its word`, JSON.stringify({ text, sel, word: w?.map(Math.round), got: c.b?.map(Math.round) }));
+          if (!on && process.env.LP_DEBUG) console.log('DEBUG', JSON.stringify(await ed(async () => { const a = window.__ls, I = await import('./js/features/search-index.js'), e = a.search.entry(0), c = a.search.state().cur; return { objs: a.doc.pages[0].objects.map((o) => [o.id, Math.round(o.x), Math.round(o.y)]), cur: c && I.hitKey(e, c.s, c.s + 5), keys: a.search.list().map(([, st]) => I.glyphKey(e, st)) }; })));
         } else if (!c.none && c.k < 0) bad(`${what}: the selection is on no hit of the list`, JSON.stringify(c));
+        // (a recognized page's saved form: read in order, never started again)
+        const rs = await ed(() => window.__ls.search.entry(0)?.raw?.resync || 0);
+        if (rs) bad(`${what}: the walk over the saved form started again ${rs} times`, '');
         // the hits per page against the normal Save reopened
         const out = `${OUT}${tag}_${++n}.pdf`;
         await t.save(out);
@@ -181,13 +212,13 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
       const steps = int(1, 4);
       const hist = [];
       for (let s = 0; s < steps; s++) {
-        const on = R() < 0.6 ? sel.id : ids.find((x) => x !== sel.id);
+        const on = R() < 0.6 ? sel.id : pick(ids.filter((x) => x !== sel.id));
         const mine = on === sel.id && !sel.gone;
         const T = await whole(on);
         if (T == null) { skipped++; continue; }
-        const o = mine ? sel.off : pick(occ.filter((x) => x < T.length)) ?? 0, L = WORD.length;
+        const o = mine ? sel.off : pick(occOf(T)) ?? 0, L = WORD.length;
         const kind = pick(['insert before', 'insert after', 'insert inside', 'delete before', 'delete after', 'delete inside', 'delete the hit', 'restyle', 'move', 'resize', 'delete the box']);
-        const before = { ...sel };
+        const before = { ...sel }, h0 = await ed(() => window.__ls.history.undoStack.length);
         let ok = true;
         if (kind.startsWith('insert')) {
           const at = kind === 'insert before' ? Math.max(0, o - int(0, 2)) : kind === 'insert after' ? Math.min(T.length - 1, o + L + int(0, 2)) : o + int(1, L - 1);
@@ -218,6 +249,9 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
           await t.idle(200);
           if (mine) sel.gone = true;
         }
+        // (a step that made no edit, a drag that missed its handle: nothing to check or undo,
+        // and an Undo would take back the step before it)
+        if (ok && (await ed(() => window.__ls.history.undoStack.length)) === h0) ok = false;
         if (!ok) { skipped++; Object.assign(sel, before); continue; }
         const what = `step ${s + 1} ${kind} (${on === sel.id ? 'its box' : 'the other box'})`;
         await verify(what);
@@ -231,7 +265,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
         await verify(what + ', redone');
         hist.push(what);
       }
-      console.log(`seed ${seed}: "${text}", ${hist.join('; ') || 'no step'}`);
+      console.log(`seed ${seed}: ${layoutMode ? 'layout ' + layout(seed, WORD).mode : '"' + text + '"'}, ${hist.join('; ') || 'no step'}`);
     } catch (e) {
       bad('session', String(e?.message || e).split('\n')[0]);
     } finally {

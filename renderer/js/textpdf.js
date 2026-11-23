@@ -34,7 +34,7 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth } from './render.js';
+import { layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
 import { appFamilies, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
@@ -527,16 +527,19 @@ export function textWriter(out, tick = null) {
     }
     const lay = layoutText(o);
     const lines = [];
-    for (const ln of lay.lines) {
+    for (const [li, ln] of lay.lines.entries()) {
       const runs = [];
-      for (const r of ln.runs) {
+      for (const [ri, r] of ln.runs.entries()) {
         if (!r.text || (!r.text.trim() && !r.style.underline)) continue;
         const glyphs = await shapedRun(r, tick);
         if (!glyphs) return null;
-        runs.push({ r, glyphs });
+        runs.push({ r, glyphs, li, ri });
       }
       lines.push({ ln, runs });
     }
+    // (each glyph written, in order, with the typed character its cluster starts at: what Find
+    // reads the saved form by, exporter.js glyphs)
+    const log = [];
     // the object's frame: page units, rotated about its center, y up
     const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
     const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
@@ -550,7 +553,7 @@ export function textWriter(out, tick = null) {
     }
     const used = new Set();
     for (const { ln, runs } of lines) {
-      for (const { r, glyphs } of runs) {
+      for (const { r, glyphs, li, ri } of runs) {
         const st = r.style, size = st.size;
         const col = rgb(st.color).map(num).join(' ');
         const x0 = ln.x + r.x, base = ln.baseline - (st.rise || 0); // (a raised or lowered run: drawObject)
@@ -572,6 +575,7 @@ export function textWriter(out, tick = null) {
           body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + pc.glyphs[0].x)} ${num(pc.y - base)} Tm [`;
           pc.glyphs.forEach((g, k) => {
             body += `<${hex4(codeFor(e, g.gid, g.text, g.adv))}>`;
+            log.push({ t: g.text, ids: Array.from({ length: g.text.length }, (_, c) => typedCharId(o, li, ri, g.cl + c)) });
             const nx = pc.glyphs[k + 1];
             if (nx) {
               const tj = (-(nx.x - g.x - g.adv * size) / size) * 1000;
@@ -587,7 +591,7 @@ export function textWriter(out, tick = null) {
         }
       }
     }
-    return { ops: ops + 'Q\n', entries: used };
+    return { ops: ops + 'Q\n', entries: used, glyphs: log };
   }
 
   // Embed every font used, as subsets of the glyphs the pages show, each

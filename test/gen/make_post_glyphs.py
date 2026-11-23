@@ -177,3 +177,20 @@ c = Canvas(str(root / 'post_vector_page.pdf'), pagesize=(W, H))
 show(c, 60, 80, 'Shipping manifest', 'Georgia', 16)
 show(c, 60, 110, 'Review pending items', 'Georgia', 16)
 c.save()
+
+# Review r8's fixtures. post_billing.pdf: "is" twice in one printed line over a scan (a
+# recognized page). post_shy_paragraph.pdf: a vector paragraph whose first line ends in a
+# soft hyphen (the editor joins its two lines into one paragraph).
+im = Image.new('L', (1224, 1300), 255)
+ImageDraw.Draw(im).text((120, 210), 'ARCHIVE RECORDS', font=ImageFont.truetype(ARIAL, 42), fill=0)
+ImageDraw.Draw(im).text((120, 300), 'FOUND ON MONDAY', font=ImageFont.truetype(ARIAL, 42), fill=0)
+c = Canvas(str(root / 'post_billing.pdf'), pagesize=(612, 650))
+c.drawImage(ImageReader(im), 0, 0, 612, 650)
+c.setFont('Helvetica', 18)
+c.drawString(80, 130, 'Billing: if the bill is due, is it paid? PAYMENT DUE')
+c.save()
+c = Canvas(str(root / 'post_shy_paragraph.pdf'), pagesize=(612, 650))
+c.setFont('Arial', 16)
+for i, s in enumerate(['The inspector completed the routine inspec­', 'tion at the office before noon on Friday.']):
+    c.drawString(60, 650 - (80 + i * 24), s)
+c.save()

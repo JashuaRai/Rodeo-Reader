@@ -6,6 +6,7 @@
 // it shares no code with the fast one.
 const NL = ''; // a line wrap (private use: not in the fuzz alphabet)
 const H = '\u0001'; // a line-end hyphen: optional when matching
+const SH = '\uE001'; // a soft hyphen kept at a wrap (private use: not in the fuzz alphabet)
 const QUOTE = { '‘': "'", '’': "'", '‚': "'", '‛': "'", '′': "'", 'ʼ': "'", '“': '"', '”': '"', '„': '"', '‟': '"', '″': '"', '‐': '-', '‑': '-' };
 const isFormat = (c) => /\p{Cf}/u.test(c);
 const isGone = (c) => /[\p{Cc}\p{Cf}]/u.test(c) && !(/\s/u.test(c) && !isFormat(c));
@@ -24,15 +25,16 @@ function decompose(c) {
 
 export function normalizeBlock(lines) {
   let s = lines.map((l) => l.join('')).join(NL);
-  // soft hyphens: a hyphen when nothing visible but more soft hyphens stands before the wrap, else nothing
+  // soft hyphens: a hyphen when nothing visible but more soft hyphens and spaces stands before
+  // the wrap (the spaces go: an editor's wrap space), else nothing
   let t = '';
   const cps = [...s];
   for (let i = 0; i < cps.length; i++) {
     const c = cps[i];
     if (c === '­') {
       let j = i + 1;
-      while (j < cps.length && cps[j] !== NL && isGone(cps[j]) && cps[j] !== '­') j++;
-      if (cps[j] === NL) t += '­';
+      while (j < cps.length && cps[j] !== NL && (isGone(cps[j]) || isSpace(cps[j])) && cps[j] !== '­') j++;
+      if (cps[j] === NL) (t += SH), (i = j - 1);
       continue;
     }
     if (c === NL) t += NL;
@@ -40,12 +42,13 @@ export function normalizeBlock(lines) {
     else if (isGone(c)) continue;
     else t += decompose(c);
   }
-  // a soft hyphen kept above is a plain hyphen at the wrap
-  t = t.replaceAll('­', '-');
-  // whitespace before a wrap after a hyphen: the hyphen isn't at the line end
-  // line-end hyphens: before a letter (after any spaces and wraps) the hyphen is optional
-  t = t.replace(new RegExp(`-${NL}[ ${NL}]*(?=\\p{L})`, 'gu'), H);
-  t = t.replace(new RegExp(`-${NL}[ ${NL}]*`, 'gu'), '- ');
+  // line-end hyphens, spaces before the wrap aside: a soft one, or a hyphen after a letter, mark
+  // or digit (a dash standing alone is a word); before a letter (after any spaces and wraps)
+  // optional, before a digit kept (10-12), else a hyphen and a space
+  const end = `(?:${SH}|(?<=[\\p{L}\\p{M}\\p{N}])-) *${NL}[ ${NL}]*`;
+  t = t.replace(new RegExp(end + '(?=\\p{L})', 'gu'), H);
+  t = t.replace(new RegExp(end + '(?=\\p{N})', 'gu'), '-');
+  t = t.replace(new RegExp(end, 'gu'), '- ');
   t = t.replaceAll(NL, ' ').replace(/ +/g, ' ').trim();
   return t;
 }
