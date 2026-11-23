@@ -5241,6 +5241,11 @@ window.addEventListener('keyup', (e) => {
     viewport.classList.remove('panning');
   }
 });
+// (Space let go in another window never reaches this one; a pan under way keeps its cursor)
+window.addEventListener('blur', () => {
+  app.spaceDown = false;
+  if (!app.drag?.pan) viewport.classList.remove('panning');
+});
 
 // ---------- drag & drop files ----------
 viewport.addEventListener('dragover', (e) => {
