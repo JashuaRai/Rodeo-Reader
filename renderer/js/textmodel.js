@@ -2102,7 +2102,10 @@ export function paragraphize(obj) {
     if (soft[i]) {
       out.soft = true;
       const runs = [...ln.runs], r = runs.at(-1);
-      if (!/[-\s]$/.test(lineText(ln))) runs[runs.length - 1] = { ...r, text: r.text + ' ' };
+      // (a soft hyphen at the wrap stays, with no space after it: the word is one, the editor
+      // breaks it there with a hyphen as the page did, and when the paragraph re-wraps it is
+      // whole wherever it goes, no hyphen left inside a line)
+      if (!/[-\s\u00ad]$/.test(lineText(ln))) runs[runs.length - 1] = { ...r, text: r.text + ' ' };
       out.runs = runs;
     }
     delete out.jw;

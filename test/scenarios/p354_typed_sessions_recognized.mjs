@@ -3,7 +3,7 @@
 import { typedSessions } from './lib_typed_sessions.mjs';
 
 export default async (env) => {
-  const fails = await typedSessions(env, { file: 'post_fresh_clean.pdf', ocr: true, seeds: [35401, 35402, 35403, 35404, 35405, 35406], tag: 'p354' });
+  const fails = await typedSessions(env, { file: 'post_fresh_clean.pdf', ocr: true, seeds: Array.from({ length: 12 }, (_, i) => 35401 + i), tag: 'p354' });
   if (fails.length) throw new Error(fails.join('\n'));
   console.log('p354 ok');
 };

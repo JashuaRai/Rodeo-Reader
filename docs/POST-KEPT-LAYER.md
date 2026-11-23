@@ -37,27 +37,48 @@ Pages without recognized text keep the object path.
   exporter placed it: a PDF page by its source's base viewport (whatever rotation the
   app added), an image or blank page by `ptPerUnit`; item advances by the same scale
   (p340; they stayed in points, so image highlights were off their words).
-- **Highlights and identity** (`savedPositions`, worked out once per saved form). Each
-  word of an item is matched, in order along the line and as NFKC (a ligature glyph is two
-  letters in pdf.js's text), to a word of its source, each source word once: a recognized
-  word Save wrote (where `placeWords` put it), on its box; a word of the page's own text
-  (`findOwn`, from `ownWords`/`glyphBoxes`, which now carry each word's glyphs), on its
-  glyphs, or, an invisible one a recognized word pairs with (`pageText`'s `pairedAt`), on
-  the recognized word's box, where the print is; a typed word, on its characters. A source
-  word may be spelled by several tokens across items (small caps in two sizes, a
-  letter-spaced heading read letter by letter). Each matched character takes its source's
-  identity (`glyphKey`): a recognized word by its values, a glyph of the page by operator
-  and element (the same on a page read from the file once its glyphs are placed, so a
-  printed word stays itself when recognition begins or ends), a typed character by object
-  id, the object's text revision and its offset in the whole text (`typedCharId`: no line,
-  no run; the same on a page indexed from its objects). Typed text in a saved form is not
-  matched by words: an item that is typed text is found by where it starts (the typed
-  character on its baseline nearest the item's start) and read character by character
-  along that layout line, so style runs and wrapping take no part. An edit elsewhere,
-  one that splits the line's item or moves a box, leaves those alone, so the selection
-  stays on its hit (p349). What no source word matches is placed by its share of its item,
-  never the whole item; right-to-left and vertical text stay whole (`geomStats` counts
-  both; zero on the glyph fixtures, p344).
+- **Highlights and identity** (`savedPositions`, worked out once per saved form; review r8).
+  Nothing is looked up by spelling or by nearness. pdf.js reads the saved form's content
+  in order, and its glyphs are known in that order: the page's own (`ownSequence`:
+  `textOpBoxes` in content order, `glyphBoxes(b, 'full')`, less what the exporter took out:
+  `hiddenGlyphs`, and all of an old layer when the OCR hook stripped it), then what the
+  exporter wrote after them, as it wrote it (`exportPdf({ glyphs })`: the typed-text writer
+  logs each glyph with its characters' `typedCharId`s, the text layer each word, the OCR
+  layer each recognized word, its box and baseline start; in memory only). One walk pairs
+  pdf.js's characters, one after another, with those glyphs, comparing each glyph's text as
+  is or NFKC'd (a ligature is two letters in pdf.js's text), past the spaces pdf.js makes up
+  and the glyphs it leaves out. What it leaves out, from its source and held to its output
+  by p363: whitespace glyphs, format characters (but the vendored soft hyphen), and glyphs
+  off the page (`ocrpage.js leftOut`, its own test in PDF space; `ownWords` uses it too). A
+  glyph drawn twice in one place is kept twice (67539f1's comment and this file said
+  otherwise; that was never checked, and wrong). Position only checks the walk: an item
+  whose first glyph lies off its start, or text that stops agreeing, starts it again at the
+  next glyph that spells the item and lies on it. `raw.walk { resync, lost }` (`geomStats`,
+  `search.walk(i)`, which is null for a page without a saved form) counts those restarts and
+  the visible characters left without a glyph's box: both zero on all 143 saved forms of the
+  33 `post_*` fixtures and on every generated page, and failed on by p263, p344 to p347 and
+  p356 to p363 (67539f1 counted restarts only, and its checks passed a page never walked;
+  `post_spacing` p4 and p8 restarted, for letters off the page). Each character then has its glyph's box
+  and identity: a page glyph by operator and element (the same as a page read from the file
+  gives once its glyphs are placed), a recognized word by its values, a typed character by
+  its object, text revision and offset (`typedCharId`, render.js). An invisible kept word a
+  recognized word pairs with is drawn on that word's box. Merged items, repeated words,
+  style runs and boxes on one baseline need no rule of their own.
+- **Reading order** (`readingOrders`): items are grouped by direction within a degree of a
+  group's first (rounding the angle put 4.998 and 5.003 degrees in two groups), and pdf.js's
+  line-end flag between two items is no word break when the second goes on exactly where the
+  first ended (a styled word's pieces on a turned line).
+- **Hyphens at a line end** (`search-text.js` Builder): a soft hyphen, or a hyphen after a
+  letter or digit, with spaces before the wrap aside (an editor's wrap space), is optional
+  before a letter and kept before a digit (10-12); a dash standing alone is a word. A soft
+  hyphen inside a line stays invisible (p174).
+- **Editing a paragraph with a soft hyphen at a wrap** (`textmodel.js paragraphize`): the
+  soft hyphen stays and no space is added after it, so the word is one; the editor breaks it
+  there with a hyphen as the page did, and anywhere else it is whole. Save writes the soft
+  hyphen, which draws nothing: where the paragraph still breaks there, the screen and the
+  file show `inspec` / `tion` with no hyphen (the release showed and saved two words,
+  `inspec tion`; 79da5f2 kept the soft hyphen with a space after it, two words in the
+  editor and a soft hyphen in the middle of a line after a re-wrap).
 - **Export Flattened** is held to the session too, in p263. The one page marked
   `flatOpen` is where its rules differ by design: a letter-spaced painted label is
   carried whole.
@@ -206,3 +227,36 @@ it; one to four steps (insert or delete before, after, inside; delete the hit; r
 move; resize; delete the box), each undone and redone; after each, the selection on its
 word (or, once gone, any hit or none), the hits equal to the reopened normal Save, Next and
 Previous in list order.
+
+## Round 9 (2026-11-23, review r8 of `79da5f2`: FAIL, three majors)
+
+1. Repeated printed words moved after recognition (`is` twice on a line): the saved form
+   is read by order (above). p358 case 1; p356/p357, invariant a: 160 generated pages
+   (short repeated words, lines, columns, tables), every hit's rectangle within half a point
+   and in order before recognition, after it, after Undo and Redo of the erases it was read
+   with, the selected hit the same word, the walk clean. Undo and Redo run on every page. At `79da5f2` seed
+   35601 differs in 924 of its comparisons: 918 in the box's height only (it left out the
+   descent), 6 in place, which is the bug.
+2. Two typed boxes on one baseline (pdf.js merges them) took the label's position and lost
+   the selection on a move: the same. p358 case 2; p359/p360, invariant b: 80 generated
+   layouts of two to five boxes (one baseline touching, 0.01 pt, small and large gaps;
+   stacked; overlapping; wrapped; turned; same or continuing texts; style runs anywhere),
+   every hit's rectangle on the recognized page equal to the vector page's; p361/p362 the
+   r7 edit sessions on such layouts.
+3. An edit before a soft hyphen at a wrap lost `inspection`: the builder keeps a soft
+   hyphen through the spaces before a wrap, and the editor keeps the word one. p358 case 3.
+
+Found on the way and fixed: a word's pieces in sizes put their highlight's box short
+(boxes merged across different heights), the direction-grouping edge and the turned-line
+word breaks above, list order on a saved form from its glyphs, and a selection whose box
+was removed with no other hit left came back to the first hit, not to its word, on Redo.
+Out of this round's list and left as they were: a column's last line ending in `follow-`
+read on into the next column's first (reading order between columns); a soft hyphen inside
+a line is invisible (p174's rule; the review asks for an optional hyphen there).
+
+Read with these checks: a hit recognition adds (a word of the scan line, a table rule read
+as `I`) may come between the printed ones, so the order is checked as a subsequence; the
+sessions re-select their word by Find's own identity after each save-and-reopen trip, after
+the geometric check of the step; once its word is gone in a session, any hit or none passes.
+Each session file makes every kind of step (it fails otherwise: before that check, "delete
+after" had never been made).

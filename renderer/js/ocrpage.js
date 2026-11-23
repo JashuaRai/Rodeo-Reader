@@ -473,8 +473,24 @@ export const norm = (t) => t.normalize('NFC').normalize('NFD').replace(/\p{M}/gu
 // The page's own words as a normal Save keeps them: [{ text, quad (4 points, page
 // units), c (centre), h, inv (render mode 3 or 7) }], split at spaces and where a glyph
 // is gone (the exporter's glyph rule for pixel edits, hiddenGlyphs).
+// Glyphs pdf.js leaves out of a page's text: those off the page, by its own test
+// (evaluator's compareWithLastPosition, the one case it drops there: a glyph drawn twice in
+// one place is kept twice), in PDF space: (pt: where the glyph starts, page units; w: its
+// width before any scaling; slack: how far past the edge) -> is it out
+export function leftOut(page) {
+  const k = page.ptPerUnit || 1;
+  const pdf = page.source.type === 'pdf', vp = pdf ? baseViewport(page.pdfPage) : null;
+  const [x0, y0, x1, y1] = pdf ? page.pdfPage.view : [0, 0, page.width * k, page.height * k];
+  return (pt, w = 0, slack = 0) => {
+    const [x, y] = pdf ? vp.convertToPdfPoint(pt[0], pt[1]) : [pt[0] * k, (page.height - pt[1]) * k];
+    return x + w < x0 - slack || x > x1 + slack || y < y0 - slack || y > y1 + slack;
+  };
+}
+// (glyph k of text operator b: its width as that test takes it)
+export const glyphWidth = (b, k) => ((b.gl?.widths?.[k] ?? 0) / 1000) * Math.abs(b.geo.fs);
 export async function ownWords(page) {
   if (page.source.type !== 'pdf') return [];
+  const out = leftOut(page);
   const boxes = await textOpBoxes(page);
   const gone = page.layers.length ? await hiddenGlyphs(page, boxes) : new Map();
   // the surviving glyphs in content order, across text operators, made into words by
@@ -489,8 +505,7 @@ export async function ownWords(page) {
       continue;
     }
     const inv = [3, 7].includes(b.tr);
-    // (a glyph whose start is off the page is no text of it: pdf.js leaves it out)
-    const off = (g) => { const [x, y] = g.quad[0]; return x < 0 || y < 0 || x > page.width || y > page.height; };
+    const off = (g) => out(g.quad[0], glyphWidth(b, g.el)); // (no text of the page: pdf.js leaves it out)
     glyphBoxes(b).forEach((g, j) => glyphs.push((h && h.keep && !h.keep[j]) || off(g) ? { brk: true } : { ch: b.uni[g.el] ?? '', quad: g.quad, em: g.em, inv, op: b.op, el: g.el }));
   }
   // (op0, op: its first and last glyph's text operator; glyphs: each glyph's text, quad and

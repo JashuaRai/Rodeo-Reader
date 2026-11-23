@@ -110,7 +110,8 @@ export function placeWords(lines, encode, others = []) {
 }
 
 // Content-stream operators for `ocr` on `page`, with font resource `font`.
-export function ocrOps(ocr, toPdf, fontName, font, others = []) {
+// (log: the glyphs written, in order, for Find: each word { t, id, box } and the space after it)
+export function ocrOps(ocr, toPdf, fontName, font, others = [], log = null) {
   let ops = '';
   for (const { H, placed } of placeWords(ocr.lines, (t) => font.encode(t), others)) {
     // (a word's text matrix, its origin moved `by` along it)
@@ -122,11 +123,12 @@ export function ocrOps(ocr, toPdf, fontName, font, others = []) {
     placed.forEach((p) => (p.tm = tmOf(p, p.by)));
     placed.forEach((p, i) => {
       ops += `${num((100 * (p.end - p.start)) / (p.n * H))} Tz ${p.tm} Tm ${p.hex} Tj`;
+      log?.push({ t: p.w.text, id: 'w' + [p.w.text, p.w.x, p.w.y, p.w.w, p.w.h].join(','), box: p.w, pt: [p.px + p.dx * p.by, p.py + p.dy * p.by] }); // (pt: where its baseline starts, page units)
       const next = placed[i + 1];
       // (a space character, all but zero wide where the word ends: readers that go by
       // characters see the space, and the gap to the next word stays, which is how Poppler
       // finds word breaks; Poppler skips space characters)
-      if (next) ops += ' 1 Tz <0020> Tj';
+      if (next) (ops += ' 1 Tz <0020> Tj'), log?.push({ t: ' ' });
       ops += '\n';
     });
   }
@@ -219,11 +221,13 @@ function strip(out, pg, drop, only = null) {
 // Write `lines` (OCR lines, page units) on output page `pg` (registerPageExportHook:
 // `toPdf` maps page units to that page's PDF space). `strip`: Redo, the page's own
 // (invisible) text-shows and the `Do` of the forms in `drop` go first.
-export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [], sourceRefs = null, others = [] }) {
-  if (redo) strip(out, pg, drop, sourceRefs);
+// (glyphs: Find's log of what a saved form holds, exporter.js: the words written, and
+// whether the old layer was taken out)
+export function writeOcrLayer({ out, pg, fontCache, toPdf, lines, strip: redo = false, drop = [], sourceRefs = null, others = [], glyphs = null }) {
+  if (redo) strip(out, pg, drop, sourceRefs), glyphs && (glyphs.stripped = true);
   if (!lines.some((l) => l.words.length)) return;
   const font = glyphlessFont(out, fontCache);
   const name = String(pg.node.newFontDictionary('LsOcr', font.ref));
-  const ops = ocrOps({ lines }, toPdf, name, font, others);
+  const ops = ocrOps({ lines }, toPdf, name, font, others, glyphs);
   if (ops) pg.node.addContentStream(out.context.register(out.context.flateStream(ops)));
 }
