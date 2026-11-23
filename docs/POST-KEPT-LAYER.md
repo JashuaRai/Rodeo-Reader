@@ -263,8 +263,8 @@ after" had never been made).
 
 After `b4e4989`: p360 failed on one layout (a box turned under 3 degrees listed two hits in
 another order than the vector page): a typed character in a saved form is listed by its
-object's own line. Swept past the committed seeds: 380 typed layouts (two differences,
-this one and one whose box ran off the page, since kept on it), 200 generated pages, 342
-session states. Not run on this commit: three rounds and the four shards (left to the
+object's own line. Swept past the committed seeds: 380 typed layouts (one
+difference: a box the generator ran off the page, since kept on it), 200 generated pages,
+342 session states. Not run on this commit: three rounds and the four shards (left to the
 integrator).
 
