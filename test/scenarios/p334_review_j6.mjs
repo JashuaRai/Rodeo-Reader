@@ -66,6 +66,7 @@ export default async ({ launch }) => {
     await restore();
     // Find invoked over a held press: the release makes no click, the command only cancelled
     await pickFour();
+    const c0 = (await state()).cur; // (in the grid: where the Undo above left it)
     p = await at(where, 1);
     await m.move(p.x, p.y);
     await m.down();
@@ -74,7 +75,7 @@ export default async ({ launch }) => {
     await m.up();
     await t.idle(250);
     let s = await state();
-    check(s.cur === 1 && (await sel()) === '4' && !s.find, `${where}: Find invoked over a held press: no click at the release: ` + JSON.stringify({ s, sel: await sel() }));
+    check(s.cur === c0 && c0 !== 2 && (await sel()) === '4' && !s.find, `${where}: Find invoked over a held press: no click at the release: ` + JSON.stringify({ s, sel: await sel() }));
     await t.eval(() => window.__ls.run('search.close'));
     // Backspace held through a drag: the first keydown cancels, its repeats do nothing, also once
     // the pointer is up, until the key is up; the next press of it is an ordinary one

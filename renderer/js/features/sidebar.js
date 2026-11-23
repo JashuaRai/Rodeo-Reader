@@ -256,6 +256,13 @@ registerFeature({
     });
     for (const ev of ['pages-changed', 'tab-switch', 'doc-close']) c.on(ev, () => dnd.end());
     c.on('pages-changed', () => requestAnimationFrame(() => follow())); // (the current page may have moved)
+    // an undo or redo of a page operation: its first page shows here too, marked for a moment
+    c.on('history-step', (s) => {
+      if (!s.whole || s.doc !== app.doc || !visible()) return;
+      if (!s.still) ownTop = app.revealThumb(s.page);
+      const pages = new Set(s.pages);
+      for (const e of thumbs.querySelectorAll('.thumb')) if (pages.has(e._thumb?.page)) app.markChanged(e);
+    });
     c.on('tab-switch', () => {
       userAt = 0;
       requestAnimationFrame(() => follow(true));

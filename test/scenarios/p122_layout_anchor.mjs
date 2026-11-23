@@ -105,21 +105,23 @@ export default async ({ launch }) => {
   await go(t, 60);
   await measured(t, 'rotate all after a jump to 60', () => t.eval(() => { const a = window.__ls; a.setPageSelection(a.doc.pages.slice()); return a.run('rotatePage'); }), { want: 60 });
   await measured(t, 'undo of the rotation', () => t.eval(() => window.__ls.run('undo')), { want: 60 });
+  // (an Undo or Redo of a page operation goes to the first page it changed, p335: page 1 here; pages
+  // it took away: the page now in their place, 21 and 67)
   // move 1-20 to the end after a jump to 60, and its undo
   await go(t, 60);
   await measured(t, 'move 1-20 to the end', () => t.eval(() => { const a = window.__ls; return a.movePagesTo(a.doc.pages.slice(0, 20), null); }), { want: 60 });
-  await measured(t, 'undo of the move', () => t.eval(() => window.__ls.run('undo')), { want: 60 });
+  await measured(t, 'undo of the move', () => t.eval(() => window.__ls.run('undo')), { want: 1, anchor: false });
   // delete 1-20 after a jump to 80, undo, redo, undo
   await go(t, 80);
   await measured(t, 'delete 1-20 after a jump to 80', () => t.eval(() => { const a = window.__ls; a.setPageSelection(a.doc.pages.slice(0, 20)); return a.run('deletePage'); }), { want: 80 });
-  await measured(t, 'undo of the delete', () => t.eval(() => window.__ls.run('undo')), { want: 80 });
-  await measured(t, 'redo of the delete', () => t.eval(() => window.__ls.run('redo')), { want: 80 });
+  await measured(t, 'undo of the delete', () => t.eval(() => window.__ls.run('undo')), { want: 1, anchor: false });
+  await measured(t, 'redo of the delete', () => t.eval(() => window.__ls.run('redo')), { want: 21 });
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(400);
   // an insert elsewhere doesn't move the view: page 40 shown, a blank page after 66
   await go(t, 40);
   await measured(t, 'insert blank after an off-screen page 66', () => t.eval(() => { const a = window.__ls; a.setPageSelection([a.doc.pages[65]]); return a.run('blankPage'); }), { want: 40 });
-  await measured(t, 'undo of the blank page', () => t.eval(() => window.__ls.run('undo')), { want: 40 });
+  await measured(t, 'undo of the blank page', () => t.eval(() => window.__ls.run('undo')), { want: 67, anchor: false });
   // keyboard / menu zoom at 18%: page 40's anchor stays put, three times
   await zoom(t, 0.18);
   await go(t, 40);
