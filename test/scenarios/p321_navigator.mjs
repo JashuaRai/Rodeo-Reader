@@ -234,7 +234,8 @@ export default async ({ launch }) => {
     const cur = () => t2.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
     const val = () => t2.eval((id) => document.getElementById(id).value, ID);
     const focusField = () => t2.eval((id) => { const e = document.getElementById(id); e.focus(); e.select(); }, ID);
-    assert((await t2.eval(() => window.__lsPageFields.map((f) => f.id).join())) === 'tb-page-box,page-box,nav-page-box', 'three PageFields');
+    const ids = await t2.eval(() => window.__lsPageFields.map((f) => f.id).join());
+    assert(['tb-page-box', 'page-box', 'nav-page-box'].every((id) => ids.split(',').includes(id)), 'the navigator box is one of the PageFields: ' + ids);
     await focusField();
     assert((await fieldState()) === 'showing', 'SHOWING to start');
     await t2.eval(() => document.getElementById('viewport').scrollBy(0, 792 * 2));

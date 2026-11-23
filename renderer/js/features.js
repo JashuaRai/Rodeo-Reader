@@ -142,8 +142,8 @@ export function startFeatures(c) {
 // #thumbs is the default tab. The strip appears once a second tab is added.
 const sideTabs = [];
 let activeSide = 'thumbs';
-// #sidebar wraps #thumbs (made once, by the first tab or the sidebar feature's head); its strip
-// shows once a second tab is added
+// #sidebar wraps #thumbs (made once, by the first tab or the sidebar feature's head); the strip
+// comes with the second tab
 export function sidebarBox() {
   let bar = document.getElementById('sidebar');
   if (bar) return bar;
@@ -151,16 +151,15 @@ export function sidebarBox() {
   bar = document.createElement('div');
   bar.id = 'sidebar';
   thumbs.replaceWith(bar);
-  const strip = document.createElement('div');
-  strip.id = 'side-strip';
-  strip.hidden = true;
-  bar.append(strip, thumbs);
+  bar.append(thumbs);
   return bar;
 }
 function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
   if (!sideTabs.length) {
-    sidebarBox();
-    document.getElementById('side-strip').hidden = false;
+    const thumbs = sidebarBox().querySelector('#thumbs');
+    const strip = document.createElement('div');
+    strip.id = 'side-strip';
+    thumbs.before(strip);
     sideTabs.push({ id: 'thumbs', title: 'Pages', icon: null, el: document.getElementById('thumbs'), render: null });
     tabButton(sideTabs[0]);
   }

@@ -68,7 +68,9 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   (`ctx.runCommand('page.goto', 2)` goes to page 2 without asking).
 - `noDoc: ['name']`. Commands that run with no document open. Every other
   command is dropped when no file is open.
-- `menu: [{ menu, label, accelerator, cmd, separatorBefore, checked }]`. With a boolean `checked` the
+- `menu: [{ menu, label, accelerator, cmd, separatorBefore, checked, submenu }]`. `submenu` (a name)
+  puts the item in a submenu of that name inside `menu`, made where its first item goes (View ▸
+  Page Sidebar ▸ Left). With a boolean `checked` the
   item is a checkbox; `ctx.setMenuChecked(cmd, on)` changes its mark (main rebuilds the menu). `menu` is a top-level
   label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name,
   `Lasso Pro`). An unknown label makes a new top-level menu placed before `Window`.
@@ -225,6 +227,7 @@ await ctx.mutate(() => {
 | `sidebar-tab` | id | a sidebar tab was shown |
 | `drag` | the drag, or null | a drag started or ended (cancels too): every assignment of `app.drag`, and the Text tool drawing out a new box (`{ page, textBox: true }`) |
 | `tool` | name | the tool changed (`setTool`: keys, buttons, menus, `ctx.setTool`); once per real change |
+| `sidebar-layout` | none | the page sidebar's width, side or shown state changed (after its `relayout`); the view may have moved without resizing |
 
 Listener errors are caught and logged with `console.error`, so one feature can't
 break another. Check `t.errors()` in your scenario to catch them.
@@ -348,7 +351,10 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   pointer, since the page gaps don't scale). Its reference point is the pointer, else the
   viewport's top edge if A's top is above it, else A's top edge; across, the pointer, else
   the viewport's centre if A spans it, else the middle of A's visible part (kept as a
-  fraction of the viewport's width, so a resize keeps it in view). After it, that point of
+  fraction of the viewport's width, so a resize keeps it in view). With the sideways lock on
+  (`app.lockX`, navigator.js), and for Fit Width, a zoom then centres the page holding the anchor
+  when it fits across (`relayout`'s `after` step, before the current page is worked out), and
+  a jump keeps `scrollLeft` when the page would fill a third of the view's width or more. After it, that point of
   A goes back where it was, clamped to the scroll range; a deleted A gives way to the
   nearest page left after its old place (else before), its top at the same height. Only
   then is the current page worked out from what is visible (both axes): the old one if
@@ -399,8 +405,22 @@ whether anyone holds it.
   Without one, the button shows `title`.
 - `render(el)` is called each time the tab is shown. `ctx.showSidebarTab(id)` shows
   one from code (for example, search shows its results tab on ⌘F).
-- The user sets the sidebar width by dragging its right edge (132 px by default,
-  remembered; double-click the edge for the default). A tab that needs more room
+- `#sidebar` wraps `#thumbs` from startup (`sidebarBox()`, features.js); the strip comes with
+  the second tab. features/sidebar.js puts a head at its top (a grip to dock it on the other
+  side, Organize pages, hide), docks it left or right (`#main.side-right`, CSS `order`), hides it
+  (`#main.side-hidden`), all through `app.relayoutSide(fn)` (the anchor rule), and keeps the
+  current page's thumbnail in view (`app.revealThumb`), unless the pointer is over it or the
+  user scrolled it and has not come back to the document 2 s later.
+- The user sets the sidebar width by dragging its edge facing the document (132 px by default,
+  remembered; double-click the edge for the default). From 232 px the thumbnails come in 2
+  columns, from 456 px in 4 (counts that divide the groups of 8). `app.thumbLayout()` is their
+  layout model (row tops and heights, the row of each page); the groups are flex items, so the
+  model is exact.
+- Dragging thumbnails (one, or the selection it belongs to) and Finder files dropped between
+  them go through features/pagedrag.js (`PageDrag`, `gapRef`, `moveToGap`, `filesToGap`), the
+  one page drag the Organize grid uses too: pure until release, one `movePagesTo` or one
+  `addPagesFromFile` with `paths`. `pageOps.replacePages(pages, paths?)` inserts a file's pages
+  after the last of `pages` and removes them in one Undo step. A tab that needs more room
   passes `minWidth` (px): while it is shown the sidebar is at least that wide
   (`--side-min` on `#main`), and back at the user's width when another tab shows.
 - The thumbnails tab is also the page organizer: click selects, Shift-click a range,
