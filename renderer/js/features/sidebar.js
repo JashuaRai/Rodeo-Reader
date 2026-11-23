@@ -193,7 +193,9 @@ function build() {
   b.id = 'side-toggle-btn';
   b.title = 'Show or hide the page sidebar (⌥⌘S)';
   b.innerHTML = ICON.panel;
-  b.onclick = () => ctx.runCommand('sidebar.toggle');
+  // (it acts on what this window shows: a sidebar on screen, also one only Find's results showed,
+  // is hidden, as the head's button does; the View menu's item is the shared setting)
+  b.onclick = () => ctx.runCommand(visible() ? 'sidebar.hide' : 'sidebar.toggle');
   const org = document.getElementById('organize-btn');
   if (org) org.before(b);
   else document.querySelector('#titlebar .tb-group')?.prepend(b);

@@ -6,7 +6,7 @@
 .org-count { color: var(--muted); font-size: 12px; margin-left: 8px; font-variant-numeric: tabular-nums; flex: 1; min-width: 120px; }
 .org-size { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .org-size input { width: 110px; }
-.org-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; }
+.org-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; scrollbar-gutter: stable; } /* (a scrollbar that comes and goes would change the width the grid is laid out for, back and forth) */
 .org-grid { position: relative; }
 .org-cell { position: absolute; box-sizing: border-box; padding: 10px; text-align: center; color: var(--muted); font-size: 11px; }
 .org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; border-radius: 6px; }
@@ -27,7 +27,7 @@
 .org-go { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 #org-page-box { height: 22px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; color: var(--text); font: inherit; text-align: center; padding: 0 3px; min-width: 3ch; box-sizing: content-box; }
 #org-page-box:focus { outline: none; border-color: var(--accent); }
-.org-plus { position: absolute; z-index: 3; width: 22px; height: 22px; border-radius: 11px; border: 0; background: var(--accent-2); color: #fff; font-size: 16px; line-height: 20px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.org-plus { position: absolute; z-index: 3; width: 16px; height: 22px; border-radius: 8px; border: 0; background: var(--accent-2); color: #fff; font-size: 16px; line-height: 20px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
 .org-plus[hidden] { display: none; }
 /* the page drag's marker and badge (pagedrag.js; the sidebar's too) */
 .pd-marker { position: absolute; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 2; }

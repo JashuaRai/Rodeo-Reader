@@ -357,9 +357,13 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   one rule places a page that becomes current, by scrolling (`lockAcross`, when the page a third
   of the way down changes) or by a jump (`scrollToPage`): `scrollLeft` stays if the page shows
   across a third of the view (all of it if narrower), else moves only as far as that takes
-  (`acrossLeft`). The scroll handler applies it only to the user's own scrolling (`userInput`
-  within the last second: a wheel over the view or the rail through `app.userWheel`, a press
-  or drag on the view, ↑/↓, touch); a jump's own scroll is never corrected afterwards. A
+  (`acrossLeft`). Code that scrolls the view itself (a jump, Find's reveal, the lock's own
+  correction; a layout change through `settledAt`) records where it left it (`markProg`); a
+  scroll event at exactly that position is the program's, every other one is the user's
+  (wheel, momentum, scrollbar thumb or track, keys, touch, a drag's edge scrolling). On the
+  user's scrolls a jump's page stops being held, and, locked, the page at the anchor height
+  (vertical position alone) is current and gets the rule when it changes (`lockAcross`); a jump
+  sets that page to its target. A
   document shown for the first time places its first page across (`placeAcross`) once the
   rail and the sidebar have their sizes. After it, that point of
   A goes back where it was, clamped to the scroll range; a deleted A gives way to the

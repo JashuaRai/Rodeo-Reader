@@ -65,6 +65,12 @@ same test for the marker, the release and the edge scrolling. Organize's hover c
 the strip under the picture and don't show in cells too narrow for them; a control acts only on
 a press that began on it. Closing Organize without a choice leaves the page view where it was.)
 
+(Review r3: program scrolls record their position; every other scroll is the user's. A drop
+commits the gap its marker shows, the marker following the list's own scrolling. "Open this
+page" is two presses on the same page's picture, tracked by the grid, not the browser's
+dblclick. The grip has its own 6 px; the sidebar's minimum fits a thumbnail beside its
+scrollbar.)
+
 ## 3. The page sidebar
 
 - A head at its top: a grip to drag it to the other side, "Organize pages", hide.

@@ -95,7 +95,7 @@ export default async ({ launch }) => {
   await menuClick(t, 'Right');
   await t.idle(300);
   let lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(), pn = document.getElementById('panel').getBoundingClientRect(), gr = document.getElementById('side-grip').getBoundingClientRect(); return { s: [s.left, s.right], v: [v.left, v.right], panel: pn.left, grip: gr.left }; });
-  assert(lay.s[0] >= lay.v[1] - 1 && lay.s[1] <= lay.panel + 1 && lay.grip >= lay.s[0] - 0.5 && lay.grip <= lay.s[0] + 1 && lay.grip >= lay.v[1] - 1, 'docked right: document, then the sidebar with its grip on its own left edge, panel: ' + JSON.stringify(lay));
+  assert(lay.s[0] >= lay.v[1] - 1 && lay.s[1] <= lay.panel + 1 && Math.abs(lay.grip + 6 - lay.s[0]) <= 0.5 && lay.grip >= lay.v[1] - 0.5, 'docked right: document (and the rail), the grip in its own 6 px, the sidebar, the panel: ' + JSON.stringify(lay));
   same(p1, (p1 = await place(t)), 'moved right');
   ms = await menuState(t);
   assert(ms[1][1] === false && ms[2][1] === true, 'the menu marks Right: ' + JSON.stringify(ms));

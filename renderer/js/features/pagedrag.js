@@ -65,23 +65,44 @@ export class PageDrag {
     this.onKey = (e) => {
       if (this.drag && e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), this.end());
     };
+    // One gap for the marker and the drop: aim() works it out from the pointer's last screen
+    // point (a page drag's or a Finder file drag's) on every pointer move, every dragover and
+    // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel);
+    // the release commits the gap the marker shows (`shown`), nothing is worked out again then.
+    this.point = null; // { x, y } of the pointer, while a page or file drag is over the list
+    this.shown = null; // the gap the marker shows (null: none)
+    o.scroller.addEventListener('scroll', () => this.point && this.aim(), { passive: true });
     // Finder files: the marker at the gap, then one insert there
-    const files = (e) => e.dataTransfer?.types.includes('Files') && o.active() && this.over(e.clientX, e.clientY);
+    const files = (e) => e.dataTransfer?.types.includes('Files') && o.active();
     o.scroller.addEventListener('dragover', (e) => {
-      if (!files(e)) return void (this.drag || (this.marker.hidden = true));
+      if (this.drag || !files(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      this.show(o.gapAt(e.clientX, e.clientY), e.clientX, e.clientY);
+      this.point = { x: e.clientX, y: e.clientY };
+      this.aim();
     });
-    o.scroller.addEventListener('dragleave', (e) => !this.drag && !o.scroller.contains(e.relatedTarget) && (this.marker.hidden = true));
+    o.scroller.addEventListener('dragleave', (e) => !this.drag && !o.scroller.contains(e.relatedTarget) && this.clear());
     o.scroller.addEventListener('drop', (e) => {
-      if (!files(e) || !e.dataTransfer.files.length) return;
+      if (this.drag || !files(e) || !e.dataTransfer.files.length) return;
       e.preventDefault();
       e.stopPropagation();
-      this.marker.hidden = true;
+      const gap = this.shown;
+      this.clear();
       const paths = [...e.dataTransfer.files].map((f) => o.host.pathForFile(f)).filter(Boolean);
-      if (paths.length) o.files(paths, o.gapAt(e.clientX, e.clientY));
+      if (paths.length && gap != null) o.files(paths, gap);
     });
+  }
+  // the gap under the pointer's last point, if the list itself is there; the marker shows it
+  aim() {
+    const p = this.point;
+    const gap = p && this.over(p.x, p.y) ? this.o.gapAt(p.x, p.y) : null;
+    this.show(gap, p?.x, p?.y);
+    if (this.drag) this.drag.gap = gap;
+    return gap;
+  }
+  clear() {
+    this.point = this.shown = null;
+    this.marker.hidden = true;
   }
   get dragging() { return !!this.drag; }
   get pages() { return this.drag?.pages || null; }
@@ -111,8 +132,9 @@ export class PageDrag {
     this.press = null;
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
+    const gap = this.shown; // (the gap the marker shows)
     this.end();
-    if (d.gap != null && this.over(e.clientX, e.clientY)) this.o.drop(d.pages, d.gap);
+    if (gap != null) this.o.drop(d.pages, gap);
     return true;
   }
   start(e) {
@@ -133,7 +155,7 @@ export class PageDrag {
       const r = o.scroller.getBoundingClientRect(), y = d.client.clientY, x = d.client.clientX, edge = 48;
       if (!this.over(x, y)) return; // (off the list: no scrolling, no drop)
       const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
-      if (v) (o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v))), this.track();
+      if (v) o.scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v)); // (its scroll event aims again)
     }, 30);
     window.addEventListener('keydown', this.onKey, true);
     o.onChange?.();
@@ -145,8 +167,8 @@ export class PageDrag {
   }
   track() {
     const d = this.drag;
-    d.gap = this.over(d.client.clientX, d.client.clientY) ? this.o.gapAt(d.client.clientX, d.client.clientY) : null;
-    this.show(d.gap, d.client.clientX, d.client.clientY);
+    this.point = { x: d.client.clientX, y: d.client.clientY };
+    this.aim();
     d.badge.style.left = d.client.clientX + 12 + 'px';
     d.badge.style.top = d.client.clientY + 12 + 'px';
   }
@@ -154,13 +176,14 @@ export class PageDrag {
     const b = gap == null ? null : this.o.markerAt(gap, x, y);
     if (b && this.marker.parentNode !== this.o.layer) this.o.layer.appendChild(this.marker); // (the sidebar's list is replaced on a tab switch)
     this.marker.hidden = !b;
+    this.shown = b ? gap : null;
     if (b) this.marker.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
   }
   // Escape, a lost pointer, the page order changing, the owner closing: nothing was changed
   end() {
     this.press = null;
     const d = this.drag;
-    this.marker.hidden = true;
+    this.clear();
     if (!d) return;
     this.drag = null;
     live.delete(this);

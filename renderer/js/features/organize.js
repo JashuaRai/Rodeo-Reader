@@ -437,6 +437,7 @@ function buildHover() {
   b('more', 'More', (p, e) => moreMenu(p, e.currentTarget));
   hover.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
+    lastTap = null; // (a press on a control is no half of an "open this page")
     hover._armed = !hover.hidden && e.button === 0 && e.target.closest('button') ? hover._page : null;
   });
   grid.appendChild(hover);
@@ -484,11 +485,24 @@ function hideHover() {
 }
 
 // ---------- pointer: click, double-click, move drag (pure until release), the "+" ----------
+// "Open this page" is two presses on the picture of the same page (the same page, whatever slid
+// under the pointer), the second within 500 ms and 4 px of the first (about the system's own), neither on a control, and
+// the first a plain click (no drag). Tracked here, not with the browser's dblclick, which a
+// control that vanished after the first click would hand to the picture behind it.
+let lastTap = null; // { page, t, x, y } of the last plain click on a picture
+function pictureAt(x, y) {
+  const p = pageAt(x, y);
+  if (!p) return null;
+  const dy = y - PAD - Math.floor((y - PAD) / geo.rowH) * geo.rowH;
+  return dy >= GAP && dy <= GAP + geo.boxH ? p : null;
+}
 function onDown(e) {
-  if (e.button !== 0 || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return; // (not the scrollbar)
+  if (e.button !== 0 || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return void (lastTap = null); // (a control, the scrollbar)
   closeMenu();
-  const { x, y } = gridPoint(e), p = pageAt(x, y);
-  press = { p, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
+  const { x, y } = gridPoint(e), p = pageAt(x, y), pic = pictureAt(x, y), t = performance.now();
+  const second = !!pic && lastTap?.page === pic && t - lastTap.t < 500 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 4;
+  lastTap = null;
+  press = { p, pic, second, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
   dnd.down(e, p);
   scroller.setPointerCapture?.(e.pointerId);
 }
@@ -501,10 +515,12 @@ function onMove(e) {
   if (!e.buttons) (hoverPlus(e), hoverCell(e));
 }
 function onUp(e) {
-  if (dnd.up(e)) return;
+  if (dnd.up(e)) return (lastTap = null), undefined;
   if (!press || e.pointerId !== press.pointerId) return;
-  const p = press.p, ev = press.e;
+  const p = press.p, ev = press.e, { pic, second } = press;
   press = null;
+  if (second && inDoc(pic)) return close(pic); // (the second press of an "open this page")
+  if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey) lastTap = { page: pic, t: performance.now(), x: ev.clientX, y: ev.clientY };
   if (p && inDoc(p)) clickPage(ev, p);
   else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
 }
@@ -551,7 +567,7 @@ function hoverPlus(e) {
   const pos = gapPos(g, col >= geo.cols);
   plus.dataset.gap = String(g);
   plus.hidden = false;
-  plus.style.left = pos.x - 11 + 'px';
+  plus.style.left = pos.x - 8 + 'px'; // (16 px wide: inside the 20 px gap between two pictures)
   plus.style.top = pos.y + GAP + geo.boxH / 2 - 11 + 'px';
 }
 
@@ -653,11 +669,7 @@ function build() {
   scroller.addEventListener('pointercancel', () => endDrag());
   scroller.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && endDrag());
   scroller.addEventListener('pointerleave', () => !dnd.dragging && ((plus.hidden = true), hideHover()));
-  scroller.addEventListener('dblclick', (e) => {
-    if (e.target.closest('.org-hover, .org-plus')) return; // (a double-click on a control is no page open)
-    const { x, y } = gridPoint(e), p = pageAt(x, y);
-    if (p) close(p);
-  });
+  // (no dblclick listener: "open this page" is tracked by presses, onDown / onUp)
   scroller.addEventListener('contextmenu', (e) => {
     const { x, y } = gridPoint(e), p = pageAt(x, y);
     if (p) pageMenu(e, p);
@@ -765,7 +777,7 @@ registerFeature({
       painted: () => [...cells.values()].filter((x) => x.sig).map((x) => x.i),
       gapRef: (g) => gapRef(g), refs: () => ({ sel: sel.size, anchor: !!anchor, focus: !!focus, returnTo: !!returnTo, doc: !!doc }),
       quiet: () => !renders && !nextCell(), sync: () => windowCells(), scroller: () => scroller, gapPos, setAcross,
-      hover: () => (hover.hidden ? -1 : doc.pages.indexOf(hover._page)), hoverEl: () => hover,
+      hover: () => (hover.hidden ? -1 : doc.pages.indexOf(hover._page)), hoverEl: () => hover, dnd: () => dnd,
       // client points: the middle of page i's thumbnail (scrolled into view), the middle of gap g
       cellPoint: (i) => {
         revealIndex(i);

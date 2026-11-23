@@ -20,11 +20,11 @@
 /* hidden: the document view takes the room */
 #main.side-hidden > #sidebar, #main.side-hidden > #side-grip { display: none !important; }
 
-/* the edge grip: a visible handle; its hit area lies on the sidebar's side of the edge only, so
-   the page view and the navigator's rail next to it keep every pixel (and their wheel) */
-#side-grip { width: 6px; margin: 0 0 0 -6px; }
-#main.side-right > #side-grip { margin: 0 -6px 0 0; }
-#side-grip::after { content: ''; position: absolute; left: 2px; top: 50%; width: 3px; height: 36px; margin-top: -18px; border-radius: 2px; background: #4a4d55; }
+/* the edge grip: a visible handle in its own 6 px of the layout, between the sidebar and the
+   page view (or the navigator's rail): nothing of a thumbnail, the view or the rail lies under it */
+#side-grip { width: 6px; margin: 0; background: var(--panel); }
+#main.side-right > #side-grip { margin: 0; }
+#side-grip::after { content: ''; position: absolute; left: 1.5px; top: 50%; width: 3px; height: 36px; margin-top: -18px; border-radius: 2px; background: #4a4d55; }
 #side-grip:hover::after { background: var(--accent); }
 
 /* 2 or 4 columns (app.js colsFor): whole rows of a group of 8 */
