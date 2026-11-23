@@ -69,6 +69,10 @@
 // Review round 14 (22's font-matching stage and gutter press fail on 2868a63): the same
 //     while the click's font is being matched, and a press in the gutter seals too.
 // 23. Space on a toolbar button that has the focus (Tab) presses it; nothing pans.
+// Review round 15 (24 fails on a9c27eb), a Text click waiting on its font match:
+// 24. a page field draft equal to the current page survives the click's commit and a scroll
+//     (1, commit, scroll, 2, Enter: page 12); an arrow step pressed then typing (ArrowDown,
+//     3, the step lands, 2, Enter: page 32); Next pressed twice: two pages.
 import { assert, near, boxesOf, showPage, clickOpens, makeNested } from './lib_editboxes.mjs';
 import { makeBig } from '../gen/make_big.mjs';
 import { TMP } from '../tmp.mjs';
@@ -1081,5 +1085,61 @@ export default async ({ launch }) => {
     const e23 = w.errors();
     await w.close();
     assert(!e23.length, 'console errors: ' + e23.join('\n'));
+  }
+  if (on(24)) {
+    const w = await launch(await makeBig(TMP + 'big40v.pdf', 40, { scanEvery: 0 }));
+    await w.tool('text');
+    await showPage(w, 0);
+    const L = (await w.eval(() => window.__lsEditBoxes.lines(0))).filter((l) => l.w > 300).sort((a, b) => a.y - b.y)[2];
+    const cur = () => w.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
+    const problems = [];
+    const pending = async () => {
+      await w.eval(() => { window.__ls.goToPage(1); document.getElementById('viewport').focus(); });
+      await w.idle(300);
+      await w.eval(() => (window.__ls.textMatchDelay = 1500));
+      const c0 = await w.pt(0, L.x + L.w * 0.3, L.y + L.h / 2);
+      await w.win.mouse.click(c0.x, c0.y);
+      await w.win.keyboard.type('ZQ');
+      await w.win.waitForTimeout(300);
+    };
+    const settle = async () => { await w.eval(() => (window.__ls.textMatchDelay = 0)); await w.win.waitForTimeout(1900); await w.idle(300); };
+    const undoEdit = async () => { await w.eval(() => { document.activeElement?.blur?.(); document.getElementById('viewport').focus(); window.__ls.run('undo'); }); await w.idle(300); };
+    for (const id of ['tb-page-box', 'page-box']) {
+      const fc = await w.eval((id) => { const r = document.getElementById(id).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, id);
+      // a draft equal to the current page
+      await pending();
+      await w.win.mouse.click(fc.x, fc.y);
+      await w.win.keyboard.type('1');
+      await w.win.waitForTimeout(1700); // (the commit)
+      await w.eval(() => document.getElementById('viewport').scrollBy(0, 900));
+      await w.idle(300);
+      await w.win.keyboard.type('2');
+      await w.win.keyboard.press('Enter');
+      await settle();
+      if ((await cur()) !== 12) problems.push(`${id}: draft "1" equal to the page, commit, scroll, "2", Enter: page ${await cur()}, not 12`);
+      await undoEdit();
+      // an arrow step, then typing while the step waits for the edit
+      await pending();
+      await w.win.mouse.click(fc.x, fc.y);
+      await w.win.keyboard.press('ArrowDown');
+      await w.win.keyboard.type('3');
+      await w.win.waitForTimeout(1700);
+      await w.win.keyboard.type('2');
+      await w.win.keyboard.press('Enter');
+      await settle();
+      if ((await cur()) !== 32) problems.push(`${id}: ArrowDown, "3", the step lands, "2", Enter: page ${await cur()}, not 32`);
+      await undoEdit();
+    }
+    // Next twice while the edit waits: two pages
+    await pending();
+    const nx = await w.eval(() => { const r = document.querySelector('#tb-pages .pg-step[data-step="1"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await w.win.mouse.click(nx.x, nx.y);
+    await w.win.mouse.click(nx.x, nx.y);
+    await settle();
+    if ((await cur()) !== 3) problems.push(`Next twice during the edit: page ${await cur()}, not 3`);
+    assert(!problems.length, 'the page fields while a text edit finishes: ' + problems.join('; '));
+    const e24 = w.errors();
+    await w.close();
+    assert(!e24.length, 'console errors: ' + e24.join('\n'));
   }
 };

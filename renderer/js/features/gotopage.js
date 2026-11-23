@@ -1,89 +1,145 @@
 // Page navigation: Go to Page… (⌥⌘G, View menu; the sample feature docs/ARCHITECTURE.md
 // walks through) and the page box, in the title bar (◀ [212] of 455 ▶, where Acrobat has
-// it) and in the status bar ("Page [212] / 455"). One implementation for both boxes:
-// they follow page-current and jump through app.goToPage, which Organize wraps (a jump
-// closes the grid). A text edit is settled before the jump.
+// it) and in the status bar ("Page [212] / 455"). One implementation for both boxes
+// (PageField): they follow page-current, and steps and jumps go through one queue (request)
+// to app.goToPage, which Organize wraps (a jump closes the grid), each after any text edit
+// has settled.
 import { registerFeature } from '../features.js';
 
 let ctx, app;
-const boxes = []; // { input, count, wrap, fmt, draft } (draft: the user typed in it since it last showed the page)
+const fields = []; // PageField, one per page box
 
 const pageNo = () => (app.doc ? app.doc.pages.indexOf(app.current) + 1 : 0);
-// fresh: the document behind the boxes changed (tab switch, close, pages added or removed):
-// a typed draft is dropped. Otherwise a box follows the page unless the user is typing in it.
-function show(fresh = false) {
-  const n = app.doc?.pages.length || 0, i = pageNo();
-  for (const b of boxes) {
-    if (fresh) b.draft = false;
-    b.wrap.hidden = !n;
-    if (!n) continue;
-    if (!b.draft && b.input.value !== String(i)) {
-      const all = document.activeElement === b.input && b.input.selectionStart === 0 && b.input.selectionEnd === b.input.value.length;
-      b.input.value = String(i);
-      if (all) b.input.select(); // (focused, nothing typed: still all selected, so typing replaces it)
-    }
-    b.input.style.width = String(n).length + 1 + 'ch';
-    b.count.textContent = b.fmt(n);
-  }
-  for (const btn of document.querySelectorAll('#tb-pages .pg-step')) btn.disabled = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
+const pageCount = () => app.doc?.pages.length || 0;
+// (a decimal whole number only: "0x10", "21.6" or "1e1" is no page)
+const pageOf = (value) => {
+  const text = String(value).trim(), i = /^\d+$/.test(text) ? Number(text) : NaN;
+  return Number.isInteger(i) && i >= 1 && i <= pageCount() ? i : null;
+};
+const noPage = (value) => ctx.toast(`No page ${value}. This file has ${pageCount()} pages.`);
+
+// Steps and jumps are requests in a queue of their own: each waits for any open or loading
+// text edit to settle, then applies in order, a step against the page the request before it
+// left. So two Next presses during a pending edit go two pages, and a step landing never
+// races typing in a field (fields only change in SHOWING, PageField).
+let navQueue = Promise.resolve();
+function request(kind, n) {
+  const run = navQueue.then(async () => {
+    if (!app.doc) return;
+    await ctx.pageOps.settleText();
+    if (!app.doc) return;
+    const to = kind === 'step' ? Math.min(pageCount(), Math.max(1, pageNo() + n)) : n;
+    if (to >= 1 && to <= pageCount()) app.goToPage(to);
+  });
+  navQueue = run.catch(() => {});
+  return run;
 }
 // Jump to page `value` (a number or the typed text). False (and the toast) for no such page.
 async function jump(value, settle = true) {
   if (!app.doc) return false;
-  // (a decimal whole number only: "0x10", "21.6" or "1e1" is no page)
-  const n = app.doc.pages.length, text = String(value).trim(), i = /^\d+$/.test(text) ? Number(text) : NaN;
-  if (!Number.isInteger(i) || i < 1 || i > n) {
-    ctx.toast(`No page ${value}. This file has ${n} pages.`);
-    return false;
-  }
-  // (the page boxes: an open or loading text edit is settled first, as Organize does;
-  // page.goto with a number jumps as the navigation keys do, the edit left as it is)
-  if (settle) await ctx.pageOps.settleText();
-  return app.goToPage(i);
+  const i = pageOf(value);
+  if (!i) return noPage(value), false;
+  // (page.goto with a number jumps as the navigation keys do, the edit left as it is)
+  if (!settle) return app.goToPage(i);
+  await request('jump', i);
+  return true;
 }
-const step = (d) => app.doc && jump(Math.min(app.doc.pages.length, Math.max(1, pageNo() + d)));
+const step = (d) => app.doc && request('step', d);
 
-function bind(input, count, wrap, fmt) {
-  const b = { input, count, wrap, fmt };
-  boxes.push(b);
-  input.addEventListener('input', () => (b.draft = true));
-  const back = (focusPage) => {
-    b.draft = false;
-    input.value = String(pageNo() || '');
-    if (focusPage) document.getElementById('viewport').focus({ preventScroll: true });
-    else input.blur();
-  };
-  input.addEventListener('keydown', async (e) => {
+// A page box: SHOWING (it mirrors the current page) or DRAFT (the user typed in it since it
+// last showed a page). DRAFT starts only on the user's own input (a key, a paste, a delete in
+// the field: a trusted input event), never by comparing values and never from a value put
+// back by code. It ends only by Enter (the jump is queued, then SHOWING), Escape, the user
+// moving the focus away, a tab switch, the document closing or the page count changing.
+// In DRAFT nothing written by code touches the value or selection: not page-current, not a
+// step or jump landing, not a text edit finishing in the background (app.js keepControl
+// asks keepState() for a snapshot that puts DRAFT back with the value and selection).
+class PageField {
+  constructor(input, count, wrap, fmt) {
+    Object.assign(this, { input, count, wrap, fmt, state: 'showing' });
+    input._keepState = () => this.keepState();
+    input.addEventListener('input', (e) => e.isTrusted && (this.state = 'draft'));
+    input.addEventListener('keydown', (e) => this.key(e));
+    // every click selects the number, so typing replaces it (also a second click on the
+    // focused field: the press would place a caret in the draft)
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      input.focus();
+      input.select();
+    });
+    input.addEventListener('mouseup', (e) => e.preventDefault());
+    // (the user moving the focus away ends a draft; a background commit's editor taking the
+    // focus puts it back afterwards through keepState)
+    input.addEventListener('blur', () => this.toShowing());
+  }
+  toShowing() {
+    this.state = 'showing';
+    this.show();
+  }
+  // SHOWING: the current page (focused and all selected: still all selected)
+  show() {
+    const n = pageCount(), i = pageNo(), b = this.input;
+    this.wrap.hidden = !n;
+    if (!n) return;
+    b.style.width = String(n).length + 1 + 'ch';
+    this.count.textContent = this.fmt(n);
+    if (this.state !== 'showing' || b.value === String(i)) return;
+    const all = document.activeElement === b && b.selectionStart === 0 && b.selectionEnd === b.value.length;
+    b.value = String(i);
+    if (all) b.select();
+  }
+  key(e) {
+    const b = this.input;
     if (e.isComposing) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      const v = input.value;
-      back(true);
-      await jump(v);
-      show();
+      const v = b.value, i = pageOf(v);
+      this.state = 'showing';
+      document.getElementById('viewport').focus({ preventScroll: true });
+      if (i) request('jump', i);
+      else noPage(v);
+      this.show();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      back(true);
+      this.state = 'showing';
+      document.getElementById('viewport').focus({ preventScroll: true });
+      this.show();
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      // (a step from the field discards a draft and steps, a page up the document for ↑)
       e.preventDefault();
-      b.draft = false;
-      await step(e.key === 'ArrowUp' ? -1 : 1);
-      input.value = String(pageNo());
-      input.select();
+      this.state = 'showing';
+      step(e.key === 'ArrowUp' ? -1 : 1);
+      this.show();
+      b.select();
     }
-  });
-  // every click selects the number, so typing replaces it (also a second click on the
-  // focused field: the press would place a caret in the draft)
-  input.addEventListener('focus', () => input.select());
-  input.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    input.focus();
-    input.select();
-  });
-  input.addEventListener('mouseup', (e) => e.preventDefault());
-  input.addEventListener('blur', () => ((b.draft = false), show()));
-  return b;
+  }
+  // the field as it is now, and a function that puts it back exactly (focus, state, value,
+  // selection and its direction)
+  keepState() {
+    const b = this.input, state = this.state, value = b.value;
+    let s0 = null, s1 = null, dir = 'none';
+    try { (s0 = b.selectionStart), (s1 = b.selectionEnd), (dir = b.selectionDirection || 'none'); } catch {}
+    return () => {
+      if (!b.isConnected) return;
+      b.focus({ preventScroll: true });
+      this.state = state;
+      b.value = value;
+      try { if (s0 != null) b.setSelectionRange(s0, s1, dir); } catch {}
+    };
+  }
+}
+const show = () => fields.forEach((f) => f.show());
+const reset = () => fields.forEach((f) => f.toShowing());
+function showSteps() {
+  const n = pageCount(), i = pageNo();
+  for (const btn of document.querySelectorAll('#tb-pages .pg-step')) btn.disabled = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
+}
+function bind(input, count, wrap, fmt) {
+  const f = new PageField(input, count, wrap, fmt);
+  fields.push(f);
+  return f;
 }
 
 function buildToolbar() {
@@ -129,9 +185,11 @@ registerFeature({
     app = c.app;
     buildToolbar();
     bind(document.getElementById('page-box'), document.getElementById('page-count'), document.getElementById('status-page'), (n) => `/ ${n}`);
-    c.on('page-current', () => show());
-    for (const ev of ['pages-changed', 'tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => show(true));
-    show();
+    c.on('page-current', () => (show(), showSteps()));
+    for (const ev of ['pages-changed', 'tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => (reset(), showSteps()));
+    reset();
+    showSteps();
     app.pageBoxJump = jump; // tests
+    window.__lsPageFields = fields.map((f) => ({ id: f.input.id, state: () => f.state })); // tests
   },
 });

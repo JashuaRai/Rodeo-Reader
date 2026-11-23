@@ -3317,6 +3317,9 @@ let typeAhead = null;
 // back exactly: the focus, the value (announced by an input event, so a field's draft
 // follows) and the selection. For a commit made in the background (sealPendingText).
 function keepControl(el = document.activeElement) {
+  // (a control with its own state, a page field's DRAFT: it snapshots and puts back itself)
+  const own = el._keepState?.();
+  if (own) return { el, restore: own };
   const value = 'value' in el ? el.value : null;
   let s0 = null, s1 = null, dir = 'none';
   try { (s0 = el.selectionStart), (s1 = el.selectionEnd), (dir = el.selectionDirection || 'none'); } catch {}

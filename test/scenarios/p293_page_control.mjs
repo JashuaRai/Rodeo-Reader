@@ -202,4 +202,85 @@ export default async ({ launch }) => {
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
+
+  // the field's two states (PageField), every transition, on both fields
+  {
+    const t2 = await launch(file);
+    const fieldState = (id) => t2.eval((id) => window.__lsPageFields.find((f) => f.id === id).state(), id);
+    const cur = () => t2.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
+    const val = (id) => t2.eval((id) => document.getElementById(id).value, id);
+    const focusField = (id) => t2.eval((id) => { const e = document.getElementById(id); e.focus(); e.select(); }, id);
+    for (const id of ['tb-page-box', 'page-box']) {
+      await t2.eval(() => window.__ls.goToPage(1));
+      await t2.idle(200);
+      // SHOWING follows the page
+      await focusField(id);
+      assert((await fieldState(id)) === 'showing', `${id}: SHOWING to start`);
+      await t2.eval(() => document.getElementById('viewport').scrollBy(0, 792 * 2));
+      await t2.idle(300);
+      assert((await val(id)) === String(await cur()), `${id}: SHOWING, focused: follows the scroll`);
+      // the user's input: DRAFT, and the page no longer writes it, even when it shows the same number
+      await focusField(id);
+      await t2.win.keyboard.type(String(await cur()));
+      assert((await fieldState(id)) === 'draft', `${id}: typing: DRAFT`);
+      const typed = await val(id);
+      await t2.eval(() => document.getElementById('viewport').scrollBy(0, 792 * 2));
+      await t2.idle(300);
+      assert((await val(id)) === typed && (await fieldState(id)) === 'draft', `${id}: DRAFT equal to the page it showed: kept while the page changes`);
+      // Enter: the jump, then SHOWING
+      await t2.win.keyboard.press('Enter');
+      await t2.idle(300);
+      assert((await cur()) === Number(typed) && (await fieldState(id)) === 'showing', `${id}: Enter: the jump, SHOWING`);
+      // Escape: SHOWING, the current page back
+      await focusField(id);
+      await t2.win.keyboard.type('77');
+      await t2.win.keyboard.press('Escape');
+      await t2.idle(100);
+      assert((await fieldState(id)) === 'showing' && (await val(id)) === String(await cur()), `${id}: Escape: SHOWING`);
+      // the user moving the focus away: SHOWING
+      await focusField(id);
+      await t2.win.keyboard.type('88');
+      await t2.eval(() => document.getElementById('viewport').focus());
+      await t2.idle(100);
+      assert((await fieldState(id)) === 'showing' && (await val(id)) === String(await cur()), `${id}: focus moved away: SHOWING`);
+      // a value put back by code (an untrusted input event) is no DRAFT
+      await focusField(id);
+      await t2.eval((id) => { const e = document.getElementById(id); e.value = '99'; e.dispatchEvent(new Event('input', { bubbles: true })); }, id);
+      assert((await fieldState(id)) === 'showing', `${id}: a programmatic input event: still SHOWING`);
+      // an arrow in DRAFT discards the draft and steps
+      await focusField(id);
+      const p0 = await cur();
+      await t2.win.keyboard.type('5');
+      await t2.win.keyboard.press('ArrowDown');
+      await t2.idle(300);
+      assert((await cur()) === p0 + 1 && (await fieldState(id)) === 'showing', `${id}: ArrowDown in DRAFT: the draft dropped, one page down`);
+      // steps queue: two in a row go two pages; a step then a jump apply in order
+      await t2.win.keyboard.press('ArrowDown');
+      await t2.win.keyboard.press('ArrowDown');
+      await t2.idle(300);
+      assert((await cur()) === p0 + 3, `${id}: two steps: two pages`);
+      await t2.win.keyboard.press('ArrowDown');
+      await t2.win.keyboard.type('20');
+      await t2.win.keyboard.press('Enter');
+      await t2.idle(300);
+      assert((await cur()) === 20, `${id}: a step then a jump: the jump last`);
+      // the page count changing: SHOWING
+      await focusField(id);
+      await t2.win.keyboard.type('4');
+      await t2.eval(() => window.__ls.run('blankPage'));
+      await t2.idle(300);
+      assert((await fieldState(id)) === 'showing', `${id}: the page count changed: SHOWING`);
+      await t2.eval(() => window.__ls.run('undo'));
+      await t2.idle(200);
+    }
+    // two Next presses: two pages
+    await t2.eval(() => window.__ls.goToPage(1));
+    await t2.idle(200);
+    await t2.eval(() => { const b = document.querySelector('#tb-pages .pg-step[data-step="1"]'); b.click(); b.click(); });
+    await t2.idle(300);
+    assert((await cur()) === 3, 'Next twice: page 3');
+    const e2 = t2.errors();
+    await t2.close();
+    assert(!e2.length, 'console errors: ' + e2.join('\n'));
+  }
 };
