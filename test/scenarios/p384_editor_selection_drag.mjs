@@ -64,6 +64,7 @@ export default async ({ launch, OUT }) => {
     await t.eval(() => window.__ls.editor.isOpen && window.__ls.commitText());
     await zoomTo(t, 1.89);
     await openAt(t, blocks[name]);
+    await t.eval(() => { const v = document.getElementById('viewport'), e = document.querySelector('.text-editor').getBoundingClientRect(), q = v.getBoundingClientRect(); v.scrollLeft += (e.left + e.right) / 2 - (q.left + q.right) / 2; }); // (the drag below stays in the view: it doesn't scroll)
     const L = await layout(t), l = L.lines[0];
     const clip = { x: Math.floor(l.x0) - 8, y: Math.floor(l.g[0].t), width: Math.ceil(l.x1 - l.x0) + 16, height: Math.floor(l.g[0].b - l.g[0].t) };
     await collapse(t);
