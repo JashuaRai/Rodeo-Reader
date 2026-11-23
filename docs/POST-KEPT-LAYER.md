@@ -157,7 +157,13 @@ Found while hardening, also fixed:
 Found on the way and fixed: a decomposed accent with an advance of its own split its word
 in `glyphWords` (`ré` + `sumé`, in the session and in Export Flattened's carried text;
 pdf.js reads one word), and a word ended before such a mark; on a vector page pdf.js leaves
-the marks' advances out of the item's width, so the item's glyphs weren't placed.
+the marks' advances out of the item's width, so the item's glyphs weren't placed; a kept
+word in two fonts (two pdf.js items) paired with a recognized word was looked for at the
+recognized word's box, so its second item fell back to a whole item (`post_pieces` p6).
+
+The matrix (`lib_session_saved.mjs`) now fails any hit placed without its glyphs, on every
+kind, unless the kind says `noFallback: false` (none does): zero across p263 and p344 to
+p347. p263, p340 to p349, three rounds in a row: 33 of 33.
 
 Still open (README Known limits, unchanged): a stale word in a kept layer that Redo could
 not replace can block a phrase printed in its place (`post_matrix_kept`); a kept layer
