@@ -92,10 +92,10 @@ async function setup(launch, boxes, q, n, file = 'test/fixtures/search_text.pdf'
     await t.tool('move');
     await settle();
   };
-  // a new box typed with the Text tool at (x, y) on page pi
+  // a new box typed with the Add Text tool at (x, y) on page pi (w5-i)
   const type = async (pi, x, y, text) => {
     await scroll(pi);
-    await t.tool('text');
+    await t.tool('addtext');
     await t.click(pi, x, y);
     await t.type(text);
     await t.key('Escape');

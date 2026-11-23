@@ -8,7 +8,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const phrase = 'AVAVAVAVAVAVAVAVAVAV marker';
 export default async ({ launch, OUT }) => {
   let t = await launch('test/fixtures/rev_mixed.pdf');
-  await t.tool('text');
+  await t.tool('addtext'); // (w5-i: a new box comes from Add Text)
   await t.click(0, 38, 350);
   await t.type(phrase);
   await t.key('Escape');

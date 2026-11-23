@@ -1,8 +1,9 @@
 // W5-I Part 3: the guides stay cheap on a busy form page. A synthetic form with 416 separate
 // fields (26 x 16 labels, the boxes Show Editable Boxes draws); one block is dragged across the
 // page in many small moves with snapping on. Budgets: the candidates collected once at drag
-// start under 15 ms; per move, mean under 0.3 ms and worst under 3 ms (the nearest search
-// only: a binary search per feature, the guide lines redrawn only when they change).
+// start under 15 ms; per move, mean under 0.3 ms and worst under 3 ms over a real drag, and
+// under 0.1 ms timed in a loop (a binary search per feature, the lines redrawn only when they
+// change).
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
@@ -44,6 +45,19 @@ export default async ({ launch }) => {
   assert(s.collect < 15, `collected at drag start under 15 ms: ${s.collect}`);
   assert(mean < 0.3 && s.max < 3, `per move: mean under 0.3 ms, worst under 3 ms: ${mean} / ${s.max}`);
   assert(await t.eval(() => document.querySelectorAll('.guides-layer').length) === 0, 'nothing left after the cancel');
+  // (the renderer's clock is coarse, about 0.1 ms: the same snap timed 5000 times in a row,
+  // the dragged box swept over the page, guide lines drawn as they change)
+  const loop = await t.eval(async (b) => {
+    const { startGuides } = await import('./js/features/guides.js');
+    const a = window.__ls, page = a.doc.pages[0], g = startGuides(page, a.views.get(page), b);
+    const N = 5000, t0 = performance.now();
+    for (let k = 0; k < N; k++) g.move(b, (k % 500) * 0.9 - 200, Math.sin(k / 37) * 300, {});
+    const ms = (performance.now() - t0) / N;
+    g.end();
+    return ms;
+  }, b);
+  console.log(`per move, 5000 in a row: ${(loop * 1000).toFixed(1)} µs`);
+  assert(loop < 0.1, `per move (loop): under 0.1 ms: ${loop}`);
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
