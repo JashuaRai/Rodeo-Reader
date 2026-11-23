@@ -436,6 +436,9 @@ whether anyone holds it.
 - JPEGs are decoded by the browser's libjpeg through `createImageBitmap` in pdf.js's worker (also
   scripts/vendor.mjs). Each patch there is checked on its own: vendoring a pdf.js it doesn't apply
   to fails.
+- pdf.js's workers decode into software bitmaps; `lsToGpu` (pdfengine.js, called by a patch of
+  pdf.mjs) has one worker, upload-worker.js, make GPU bitmaps of them, which is what pages are
+  drawn from. Never stop that worker: the bitmaps it made go blank with it.
 - Nothing of ours runs at rest: no interval, no animation frame. p400 counts the callbacks and the
   CPU-seconds; p401 to p403 hold the memory, p404 that nothing is lost by it.
 

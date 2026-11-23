@@ -3,6 +3,38 @@ import * as pdfjsLib from '../vendor/pdf.mjs';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
+// ---------- decoded pictures ----------
+// pdf.js's workers decode into software bitmaps (scripts/vendor.mjs); one worker for the app
+// makes GPU bitmaps of them, so drawing one scales it on the GPU: a software picture is scaled on
+// the main thread, 15 ms a page at 300 dpi and more above. One, so there is one set of transfer
+// buffers (~100 MB), not one per open document. It is never stopped: the bitmaps it made go blank
+// with it. Small pictures stay as they are (the browser keeps canvases of that size in software
+// anyway), and so does a picture it can't take.
+const GPU_FROM = 128 * 129;
+let uploader = null, uploadId = 0, noUploader = false;
+const uploads = new Map(); // id -> resolve
+globalThis.lsToGpu = (bitmap) => {
+  if (noUploader || bitmap.width * bitmap.height < GPU_FROM) return Promise.resolve(bitmap);
+  if (!uploader) {
+    uploader = new Worker(new URL('./upload-worker.js', import.meta.url));
+    uploader.onmessage = ({ data }) => {
+      uploads.get(data.id)?.(data.bitmap);
+      uploads.delete(data.id);
+    };
+    // (it crashed or could not load: what it had is lost, as a picture that fails to decode; the
+    // rest are drawn as they come)
+    uploader.onerror = () => {
+      noUploader = true;
+      for (const r of uploads.values()) r(null);
+      uploads.clear();
+    };
+  }
+  return new Promise((r) => {
+    uploads.set(++uploadId, r);
+    uploader.postMessage({ id: uploadId, bitmap }, [bitmap]);
+  });
+};
+
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 

@@ -74,6 +74,13 @@ export default async ({ launch, OUT }) => {
   };
   await onlyHeld(false); // (in front: the current page keeps its own)
   assert((await held()) === 1, 'the current page was let go in front: ' + JSON.stringify(await t.eval(() => ({ focus: document.hasFocus(), hidden: document.hidden, cur: window.__ls.doc.pages.indexOf(window.__ls.current) }))));
+  // (drawn again from that picture)
+  await t.eval((z) => window.__ls.setZoom(z * 1.2), z);
+  await painted(4);
+  await t.eval((z) => window.__ls.setZoom(z), z);
+  await painted(4);
+  assert((await look(4)) === a0, 'the picture from a held decode differs');
+  await onlyHeld(false);
   await t.eval(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); });
   await onlyHeld(true);
   await t.eval(() => { delete document.hasFocus; });

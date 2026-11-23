@@ -5364,14 +5364,7 @@ class JpegStream extends DecodeStream {
       if (reducePower) {
         return null;
       }
-      const soft = await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
-      const { width: w, height: h } = soft, read = new OffscreenCanvas(w, h), rctx = read.getContext("2d", { willReadFrequently: true });
-      rctx.drawImage(soft, 0, 0);
-      soft.close();
-      const canvas = new OffscreenCanvas(w, h);
-      canvas.getContext("2d").putImageData(rctx.getImageData(0, 0, w, h), 0, 0);
-      read.width = read.height = 0;
-      return canvas.transferToImageBitmap();
+      return await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
     } catch (reason) {
       warn(`getTransferableImage - failed: "${reason}".`);
       return null;
@@ -33303,7 +33296,7 @@ class PDFImage {
         });
       }
       const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext("2d");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       const imgData = ctx.createImageData(width, height);
       convertBlackAndWhiteToRGBA({
         src: imgArray,
@@ -33649,7 +33642,7 @@ class PDFImage {
     let canvas, ctx, canvasImgData, data;
     if (isOffscreenCanvasSupported && !mustBeResized) {
       canvas = new OffscreenCanvas(drawWidth, drawHeight);
-      ctx = canvas.getContext("2d");
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
       canvasImgData = ctx.createImageData(drawWidth, drawHeight);
       data = canvasImgData.data;
     }
@@ -33789,7 +33782,7 @@ class PDFImage {
   }
   createBitmap(kind, width, height, src) {
     const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     let imgData;
     if (kind === ImageKind.RGBA_32BPP) {
       imgData = new ImageData(src, width, height);

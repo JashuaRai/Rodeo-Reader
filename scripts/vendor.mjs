@@ -4,7 +4,42 @@ const nm = new URL('../node_modules/', import.meta.url).pathname;
 const out = new URL('../renderer/vendor/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
-copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
+// pdf.js's page side: a decoded picture goes through lsToGpu (pdfengine.js) before the page gets it
+{
+  let src = readFileSync(nm + 'pdfjs-dist/build/pdf.mjs', 'utf8');
+  const patch = (was, now) => {
+    if (src.split(was).length !== 2) throw new Error('pdf.mjs changed: update the patch of ' + JSON.stringify(was) + ' in scripts/vendor.mjs');
+    src = src.replace(was, () => now);
+  };
+  patch('        case "Image":\n        case "Pattern":\n          pageProxy.objs.resolve(id, imageData);', `        case "Image":
+          if (globalThis.lsToGpu && imageData?.bitmap) {
+            globalThis.lsToGpu(imageData.bitmap).then(bitmap => {
+              imageData.bitmap = bitmap;
+              if (this.destroyed || pageProxy._intentStates.size === 0 || pageProxy.objs.has(id)) {
+                bitmap?.close();
+              } else {
+                pageProxy.objs.resolve(id, bitmap ? imageData : null);
+              }
+            });
+            break;
+          }
+        case "Pattern":
+          pageProxy.objs.resolve(id, imageData);`);
+  patch('        case "Image":\n          this.commonObjs.resolve(id, exportedData);', `        case "Image":
+          if (globalThis.lsToGpu && exportedData?.bitmap) {
+            globalThis.lsToGpu(exportedData.bitmap).then(bitmap => {
+              exportedData.bitmap = bitmap;
+              if (this.destroyed || this.commonObjs.has(id)) {
+                bitmap?.close();
+              } else {
+                this.commonObjs.resolve(id, bitmap ? exportedData : null);
+              }
+            });
+            break;
+          }
+          this.commonObjs.resolve(id, exportedData);`);
+  writeFileSync(out + 'pdf.mjs', src);
+}
 // pdf.js's worker, keeping a soft hyphen in text content (it drops every format character):
 // Find reads one at a line end as a hyphen there, so a word broken by one is found whole
 {
@@ -22,9 +57,6 @@ copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
   // that keeps ~0.6 GB of native memory per pass over a scan packet. What it can't take (a colour
   // transform libjpeg wouldn't apply, a missing height, a broken file, a picture too big for one
   // canvas) still goes to pdf.js's decoder. Screen and edits get the same pixels (p118).
-  // The bitmap handed over is a GPU one, as pdf.js's own are (putImageData, as it does: drawImage
-  // leaves a copy in the GPU's image cache): drawing a software one scales the whole picture on
-  // the main thread, 15 ms a page at 300 dpi and more above.
   patch('    if (!(await JpegStream.canUseImageDecoder)) {\n      return null;\n    }\n    const jpegOptions', '    const jpegOptions');
   const from = '      const init = {\n        data,\n        type: "image/jpeg",\n        preferAnimation: false\n      };', to = '      return (await decoder.decode()).image;\n';
   const a = src.indexOf(from), b = src.indexOf(to, a);
@@ -32,15 +64,15 @@ copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
   src = src.slice(0, a) + `      if (reducePower) {
         return null;
       }
-      const soft = await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
-      const { width: w, height: h } = soft, read = new OffscreenCanvas(w, h), rctx = read.getContext("2d", { willReadFrequently: true });
-      rctx.drawImage(soft, 0, 0);
-      soft.close();
-      const canvas = new OffscreenCanvas(w, h);
-      canvas.getContext("2d").putImageData(rctx.getImageData(0, 0, w, h), 0, 0);
-      read.width = read.height = 0;
-      return canvas.transferToImageBitmap();
+      return await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
 ` + src.slice(b + to.length);
+  // Every other decoded picture stays a software bitmap in the worker too (perf): lsToGpu uploads
+  // them all, in one worker for the app. Uploading in each document's worker left each of them
+  // ~100 MB of transfer buffers, for as long as the document was open.
+  const SOFT = 'getContext("2d", { willReadFrequently: true })';
+  for (const was of ['  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.', '      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.'])
+    patch(was + 'getContext("2d");', was + SOFT + ';');
+  patch('      const ctx = canvas.getContext("2d");\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({', `      const ctx = canvas.${SOFT};\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({`);
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
   // page's own paint has already decoded it once.
