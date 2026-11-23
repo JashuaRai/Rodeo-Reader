@@ -55,12 +55,14 @@ export default async ({ launch }) => {
   await t.win.mouse.move(src.x + 10, src.y + 10, { steps: 3 });
   at = await t.eval(() => { const s = window.__o.scroller(), r = s.getBoundingClientRect(); return { x: r.left + 8, y: r.top + s.clientTop + s.clientHeight - 4 }; });
   await t.win.mouse.move(at.x, at.y, { steps: 4 });
-  // released at once, before the edge scrolling moves anything: no marker on screen, no move
-  const pd = await t.eval(() => ({ shown: window.__o.dnd().shown, on: window.__o.dnd().markerOnScreen?.() }));
+  // released there: a move happens only to a gap whose marker was on screen at the release (the
+  // edge scrolling may have brought the row in by then); read at the release itself
+  await t.eval(() => window.addEventListener('pointerup', () => { const d = window.__o.dnd(); window.__atUp = { shown: d.shown, on: !!d.markerOnScreen?.(), moved: window.__ls.doc.pages[24]?.id }; }, { capture: true, once: true }));
   await t.win.mouse.up();
   await t.idle(300);
+  const pd = await t.eval(() => window.__atUp);
   const ids1 = await t.eval(() => window.__ls.doc.pages.map((p) => p.id).join());
-  check(ids1 === ids0 || (pd.shown != null && pd.on), '1: a page released where its marker would be below the list: nothing moved: ' + JSON.stringify(pd));
+  check(ids1 === ids0 || (pd.shown != null && pd.on), '1: a page released where its marker would be below the list: moved only to a marker on screen: ' + JSON.stringify(pd));
   if (ids1 !== ids0) await t.eval(() => window.__ls.run('undo'));
 
   // 2. modified second presses are the selection's
