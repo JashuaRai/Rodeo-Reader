@@ -5,7 +5,7 @@ import {
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
-import { renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
+import { copiesOf, renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
@@ -400,8 +400,10 @@ async function showingChars(page, o) {
         g.font = cssFont(r.style, r.style.size);
         g.fillStyle = '#000';
         g.textBaseline = 'alphabetic';
-        g.fillText(ch, x, ln.baseline);
-        if (r.style.stroke > 0) (g.lineWidth = r.style.stroke), (g.strokeStyle = '#000'), g.strokeText(ch, x, ln.baseline);
+        for (const [dx, dy] of copiesOf(r.style)) {
+          g.fillText(ch, x + dx, ln.baseline + dy);
+          if (r.style.stroke > 0) (g.lineWidth = r.style.stroke), (g.strokeStyle = '#000'), g.strokeText(ch, x + dx, ln.baseline + dy);
+        }
       });
       const M = [], strong = [];
       for (let p = 0; p < W * H; p++) if (alpha[p * 4 + 3] > 64) M.push(p), strong.push(alpha[p * 4 + 3] > 128);

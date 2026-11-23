@@ -769,6 +769,8 @@ export function runWidth(r) {
   return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
 }
 
+// Where a run's text is drawn: in its place, and for a double strike (style.strike) its copies' offsets
+export const copiesOf = (style) => [[0, 0], ...(style.strike || [])];
 export function primaryStyle(o) {
   for (const ln of o.lines) for (const r of ln.runs) if (r.text) return r.style;
   return o.style;
@@ -888,13 +890,14 @@ export function drawObject(ctx, o, scale, raw = false) {
         ctx.fillStyle = r.style.color || '#000';
         ctx.textBaseline = 'alphabetic';
         const base = ln.baseline - (r.style.rise || 0);
-        ctx.fillText(r.text, ln.x + r.x, base);
-        if (r.style.stroke > 0) {
+        for (const [dx, dy] of copiesOf(r.style)) {
+          ctx.fillText(r.text, ln.x + r.x + dx, base + dy);
+          if (!(r.style.stroke > 0)) continue;
           ctx.lineWidth = r.style.stroke;
           ctx.strokeStyle = r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
-          ctx.strokeText(r.text, ln.x + r.x, base);
+          ctx.strokeText(r.text, ln.x + r.x + dx, base + dy);
         }
         if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
       }

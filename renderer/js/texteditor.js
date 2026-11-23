@@ -19,7 +19,9 @@ function styleCss(st) {
     `letter-spacing:${st.spacing || 0}px`,
     `word-spacing:${st.wordSpacing || 0}px`,
     st.underline ? 'text-decoration:underline' : '',
-    st.stroke > 0 ? `-webkit-text-stroke:${st.stroke}px currentColor` : '',
+    // (always said: both are inherited, and the box's own style is its first run's)
+    `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px currentColor`,
+    `text-shadow:${st.strike?.length ? st.strike.map(([x, y]) => `${x}px ${y}px 0 currentColor`).join(',') : 'none'}`,
     st.rise ? `vertical-align:${st.rise}px` : '',
   ].filter(Boolean).join(';');
 }
@@ -37,6 +39,7 @@ function readStyle(el) {
     wordSpacing: n(cs.wordSpacing),
     underline: cs.textDecorationLine.includes('underline'),
     ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? { stroke: parseFloat(cs.webkitTextStrokeWidth) } : {}),
+    ...(cs.textShadow !== 'none' ? { strike: [...cs.textShadow.matchAll(/(-?[\d.e-]+)px (-?[\d.e-]+)px 0px/g)].map((m) => [+m[1], +m[2]]) } : {}),
     ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
 }
@@ -254,7 +257,9 @@ const lineRect = (ln) => {
 export function fillEditor(el, obj) {
   const prim = obj.style || primaryStyle(obj); // the paragraph's default, as layoutText's strut
   const just = obj.align === 'justify', left = just || obj.align === 'left';
-  el.style.cssText += ';' + styleCss(prim);
+  // (an underline, an outline and a double strike reach every run inside: the box's own only where all its runs have it)
+  const runs = obj.lines.flatMap((l) => l.runs).filter((r) => r.text), all = (k) => runs.every((r) => String(r.style[k] || 0) === String(prim[k] || 0));
+  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') ? {} : { underline: false }), ...(all('stroke') ? {} : { stroke: 0 }), ...(all('strike') ? {} : { strike: null }) });
   el.style.lineHeight = obj.lineHeight + 'px';
   el.style.textAlign = obj.align;
   el.style.textAlignLast = just ? 'left' : '';
@@ -714,7 +719,7 @@ export class TextEditor {
         requestAnimationFrame(() => {
           a.panelQueued = false;
           if (this.active !== a || document.activeElement !== a.el) return;
-          const key = JSON.stringify(this.currentStyle()) + ['bold', 'italic', 'underline'].map((c) => document.queryCommandState(c)).join();
+          const key = JSON.stringify([this.currentStyle(), this.styleStates()]);
           if (key !== a.panelKey) (a.panelKey = key), this.app.renderPanel();
         });
       }
@@ -884,6 +889,17 @@ export class TextEditor {
       }
     }
     return runs.some((r) => r.style) ? runs : null;
+  }
+
+  // Bold, italic, underline as they are: of the selection (true, false, or 'mixed' where it spans
+  // both), with no selection of what is typed next (the browser's typing style).
+  styleStates() {
+    const st = (this.selectionRuns() || []).filter((r) => r.style && r.text.trim()).map((r) => r.style), one = {};
+    for (const [k, is] of [['bold', (s) => s.weight >= 600], ['italic', (s) => s.italic], ['underline', (s) => s.underline]]) {
+      const n = st.filter(is).length;
+      one[k] = n && n < st.length ? 'mixed' : k !== 'underline' && st.length ? !!n : document.queryCommandState(k);
+    }
+    return one;
   }
 
   insertRuns(runs) {

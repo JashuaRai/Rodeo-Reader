@@ -12,6 +12,14 @@ copy('pdfjs-dist/build/pdf.mjs', 'pdf.mjs');
   const was = '        if (category.isInvisibleFormatMark) {\n          continue;\n        }';
   if (!src.includes(was)) throw new Error('pdf.worker.mjs changed: update the soft hyphen patch in scripts/vendor.mjs');
   src = src.replace(was, '        if (category.isInvisibleFormatMark && glyph.unicode !== "\\u00ad") {\n          continue;\n        }');
+  // Text content starts a new item at every font, also between two fonts of one name (a bold and a
+  // regular program both named ArialMT): pdf.js joined them, and the second took the first's face
+  // when the line was edited (p396)
+  {
+    const was2 = 'currentTextState.font.name !== textState.font.name || ';
+    if (src.split(was2).length !== 2) throw new Error('pdf.worker.mjs changed: update the same-name font patch in scripts/vendor.mjs');
+    src = src.replace(was2, () => 'currentTextState.font.name !== textState.font.name || currentTextState.loadedName !== textState.loadedName || ');
+  }
   writeFileSync(out + 'pdf.worker.mjs', src);
 }
 copy('pdfjs-dist/cmaps', 'cmaps');

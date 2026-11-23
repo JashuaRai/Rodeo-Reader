@@ -263,6 +263,7 @@ input[type=color]:disabled { opacity: .4; }
 .seg .btn.on, .seg .btn.on:hover { background: var(--thumb-on); color: var(--text); box-shadow: var(--sh-seg); }
 .seg.toggles .btn:active { background: var(--fill-on); }
 .seg.toggles .btn.on, .seg.toggles .btn.on:hover { background: var(--fill-on); color: var(--accent-ink); box-shadow: none; }
+.seg.toggles .btn.mixed { color: var(--accent-ink); } /* (on for part of the selection: the on glyph, no plate) */
 .seg .btn:disabled { color: var(--text-3); background: none; opacity: 1; }
 .seg .btn:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
 

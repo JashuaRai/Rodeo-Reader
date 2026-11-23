@@ -5599,7 +5599,7 @@ function signPanel() {
 }
 
 // the text controls: `t`/`al`/`ind` give each its attribute (none in the idle form, nothing open)
-const segBtn = (icon, title, attr, on, off) => `<button class="btn ${on ? 'on' : ''}" ${attr} title="${title}" aria-label="${title.replace(/ \(.*/, '')}" ${off ? 'disabled' : ''}>${ICONS[icon]}</button>`;
+const segBtn = (icon, title, attr, on, off) => `<button class="btn ${on === 'mixed' ? 'mixed' : on ? 'on' : ''}" ${on === 'mixed' ? 'aria-pressed="mixed"' : ''} ${attr} title="${title}" aria-label="${title.replace(/ \(.*/, '')}" ${off ? 'disabled' : ''}>${ICONS[icon]}</button>`;
 function textForm({ options, size, color, bold, italic, underline, align, lh, spacing, soft, unit, off = false }) {
   const t = (k) => (off ? 'disabled' : `data-t="${k}"`), step = (k, v) => `<span class="field"><input type="number" min="1" step="0.5" value="${v}" ${t(k)}><span class="unit">${unit}</span></span>`;
   return inSec(`<div class="row full"><select ${t('family')} aria-label="Font">${options}</select></div>`
@@ -5628,7 +5628,7 @@ function textPanel() {
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
   // with the caret in the text, what the next character gets (the browser's typing style)
-  const on = (cmd, fallback) => (document.activeElement === a.el ? document.queryCommandState(cmd) : fallback);
+  const states = document.activeElement === a.el ? editor.styleStates() : null, on = (cmd, fallback) => (states ? states[cmd] : fallback);
   const unit = a.page.source.type === 'image' ? 'px' : 'pt';
   panel.innerHTML = inHead('Text')
     + textForm({

@@ -84,6 +84,33 @@ async function vectorLines(page) {
   return (await Promise.all([...byAngle].map(([angle, list]) => linesFrom(page, list, angle)))).flat();
 }
 
+// Text drawn over itself at a small offset (a double strike, fake bold) is one text: its copies come
+// as items that overlap, the copy whole or going on into the text after it ("Effective Date:" and
+// "Effective Date: 07/02/2026", a little right of it). What a copy repeats is left out.
+async function joinStrikes(page, band) {
+  for (let i = 0; i < band.items.length; i++) {
+    const a = band.items[i];
+    if (!a.str.trim()) continue;
+    for (let k = i + 1; k < band.items.length; k++) {
+      const b = band.items[k], end = a.x + a.w, tol = STRIKE * a.size;
+      if (b.x > end - 0.1 * a.size) break;
+      if (!b.str.trim() || b.font !== a.font || Math.abs(b.size - a.size) > 0.01 * a.size || Math.abs(b.base - (b.rise || 0) - a.base + (a.rise || 0)) > tol) continue;
+      const st = { ...(await pdfFontStyle(page, a.font)), size: a.size }, wa = a.w / (measure(a.str, st) || 1);
+      const bs = b.str.replace(/\s+$/, '');
+      // (b where a's own characters stand: at index n, measured as a's are)
+      let n = -1;
+      for (let p = a.str.indexOf(bs[0]); p >= 0 && n < 0; p = a.str.indexOf(bs[0], p + 1)) {
+        const len = Math.min(a.str.trimEnd().length - p, bs.length);
+        if (len > 0 && a.str.slice(p, p + len) === bs.slice(0, len) && Math.abs(a.x + measure(a.str.slice(0, p), st) * wa - b.x) <= tol) n = p;
+      }
+      if (n < 0) continue;
+      const rest = b.str.slice(a.str.trimEnd().length - n);
+      if (rest.trim()) (a.str = a.str.trimEnd() + rest), (a.w = b.x + b.w - a.x);
+      band.items.splice(k--, 1);
+    }
+  }
+}
+
 async function linesFrom(page, items, angle) {
   // 1) baseline bands
   items.sort((a, b) => a.base - b.base);
@@ -152,6 +179,7 @@ async function linesFrom(page, items, angle) {
   }
   for (let i = bands.length - 1; i >= 0; i--) if (!bands[i].items.length) bands.splice(i, 1);
   for (const band of bands) band.items.sort((a, b) => a.x - b.x);
+  for (const band of bands) await joinStrikes(page, band);
   const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
   const lines = [];
@@ -1291,28 +1319,32 @@ function markOwner(lines, p0, p1, size) {
       && Math.min(a.x, b.x) >= r.x0 - 0.3 && Math.max(a.x, b.x) <= r.x1 + 0.3);
   }) || null;
 }
+// Where an op's glyphs are along its baseline, page points: from its first glyph's start to its
+// last glyph's own end (spacing, spaces and character spacing at either side left out), and
+// where its pen starts; null when they aren't known.
+function opSpan(b) {
+  const g = b.geo;
+  if (!g || !b.gl?.widths) return null;
+  const at = (u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]];
+  let first = null, last = null, pen = 0;
+  b.gl.parts.forEach((part, k) => {
+    const u0 = g.x + (pen / 1000) * g.fs * g.th, wd = b.gl.widths[k];
+    pen -= part;
+    if (!wd) return;
+    if (first === null) first = u0;
+    last = u0 + (wd / 1000) * g.fs * g.th;
+  });
+  return first === null ? null : { first: at(first), last: at(last), pen: at(g.x), size: Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]) };
+}
+// -> Map: the ops of `lines`, each to its line
 function opsForLines(ops, lines, allLines) {
   const mine = new Set(lines);
-  const skip = new Set();
+  const skip = new Map();
   for (const b of ops) {
-    // (the op's baseline from its first pen position to its last)
-    // (from its first glyph's start to its last glyph's own end: spacing,
-    // spaces and character spacing at either side left out)
-    const g = b.geo, atg = g && ((u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]]);
-    let first = null, last = null;
-    if (g && b.gl?.widths) {
-      let pen = 0;
-      b.gl.parts.forEach((part, k) => {
-        const u0 = g.x + (pen / 1000) * g.fs * g.th, wd = b.gl.widths[k];
-        pen -= part;
-        if (!wd) return;
-        if (first === null) first = u0;
-        last = u0 + (wd / 1000) * g.fs * g.th;
-      });
-    }
-    const owner = first !== null ? markOwner(allLines.filter((l) => l.source === 'vector'), atg(first), atg(last), Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3])) : null;
+    const sp = opSpan(b);
+    const owner = sp && markOwner(allLines.filter((l) => l.source === 'vector'), sp.first, sp.last, sp.size);
     if (owner) {
-      if (mine.has(owner)) skip.add(b.op);
+      if (mine.has(owner)) skip.set(b.op, owner);
       continue;
     }
     let best = null, bd = Infinity, bov = -Infinity;
@@ -1327,58 +1359,63 @@ function opsForLines(ops, lines, allLines) {
       const ov = Math.min(x1, ln.x + ln.w) - Math.max(x0, ln.x);
       if (d < bd - 0.01 || (d < bd + 0.01 && ov > bov)) { bd = d; bov = ov; best = ln; }
     }
-    if (best && mine.has(best) && bd < best.size) skip.add(b.op);
+    if (best && mine.has(best) && bd < best.size) skip.set(b.op, best);
   }
   return skip;
 }
 
 const colorDist = (a, b) => [1, 3, 5].reduce((s, i) => s + Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)), 0);
 
-// The text each show-text op of the edit copy draws (op index -> string).
-async function opGlyphs(page) {
-  if (page._lsOpGlyphs) return page._lsOpGlyphs;
-  const { p2, release } = await acquireEdit(page);
-  let list = null;
-  try {
-    await renderRegion(p2, { scale: 1, rect: { x: 0, y: 0, w: 1, h: 1 }, filter: (i, l) => ((list = l), false) });
-  } finally {
-    release();
+// A line's text ops in its own frame, left to right: { b, x0, x1 (its glyphs), pen, base, text,
+// stroke, strike }. A copy drawn over another (a double strike: the same text in the same face, at
+// most an eighth of an em away) is no op of its own: its offset goes to the op under it (strike).
+function opsOfLine(ops, ln) {
+  const list = ops.map((b) => {
+    const sp = opSpan(b), f = sp ? [sp.first, sp.last, sp.pen].map((p) => deskew(p[0], p[1], ln.angle)) : null;
+    const c = f ? null : deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
+    return { b, x0: f ? f[0].x : ln.angle ? c.x : b.x0, x1: f ? f[1].x : ln.angle ? c.x : b.x1, pen: f ? f[2].x : null, base: f ? f[0].y : null, size: sp?.size, text: (b.allUni || []).map((u) => u || '').join(''), stroke: b.stroke || 0, strike: [] };
+  }).sort((p, q) => p.x0 - q.x0 || p.b.op - q.b.op);
+  const out = [];
+  for (const o of list) {
+    const under = o.base != null && o.text.trim() && o.b.tr !== 3 && out.find((u) => u.base != null && u.b.tr !== 3 && u.text.trim() === o.text.trim() && u.b.font === o.b.font && Math.abs(u.size - o.size) < 0.01 && Math.abs(o.x0 - u.x0) <= STRIKE * o.size && Math.abs(o.base - u.base) <= STRIKE * o.size);
+    if (!under) out.push(o);
+    else if (Math.hypot(o.x0 - under.x0, o.base - under.base) > 0.005 * o.size) under.strike.push([o.x0 - under.x0, o.base - under.base]);
   }
-  const m = new Map();
-  if (list) for (let i = 0; i < list.fnArray.length; i++) {
-    if (list.fnArray[i] === OPS.showText) m.set(i, (list.argsArray[i]?.[0] || []).map((g) => (g && typeof g === 'object' ? g.unicode || '' : '')).join(''));
-  }
-  return (page._lsOpGlyphs = m);
+  return out;
 }
+const STRIKE = 0.125; // em: how far a copy drawn over its text to make it bold may be
 
-// Where the paint changes along a line, even inside one pdf.js item ("BLACK
-// RED" in two colors): [{ at, x, color }], `at` a character index into the
-// line's text. Each op's color is sampled where its glyphs are, and the cut
-// goes after the glyphs the earlier ops drew, counted from the op list, so
-// letter and word spacing (Tc, Tw, TJ) can't move it. If the counts don't add
-// up (ligatures, odd ToUnicode), the nearest measured character position is
-// used, with the leftover width spread over the characters like Tc.
-// ponytail: rotated lines get one color per run; their op boxes are page-aligned
-async function paintCuts(page, ln, lineOps, colorOf, styles) {
-  if (ln.angle) return null;
+// Where the paint changes along a line, even inside one pdf.js item ("BLACK RED" in two colors, a
+// label made bold by its outline or by being drawn twice before its value in the same face):
+// [{ at, x, color, stroke, strike }], `at` a character index into the line's text, the first at 0
+// (color null: the runs' own). Each op's color is sampled where its glyphs are, and the cut goes
+// after the glyphs the earlier ops drew, counted from the op list, so letter and word spacing
+// (Tc, Tw, TJ) can't move it; the space an op starts with is its own. If the counts don't add up
+// (ligatures, odd ToUnicode), the nearest measured character position is used, with the leftover
+// width spread over the characters like Tc. null: no ops known.
+// ponytail: rotated lines get one color per run (their outlines and copies are cut as any line's)
+function paintCuts(ln, lineOps, colorOf, styles) {
+  const same = (p, q) => Math.abs(p.stroke - q.stroke) < 0.01 && p.strike.length === q.strike.length && p.strike.every((d, i) => Math.hypot(d[0] - q.strike[i][0], d[1] - q.strike[i][1]) < 0.02);
   const segs = [];
-  for (const b of lineOps) {
-    const color = colorOf(b.x0, b.x1);
-    if (color && (!segs.length || colorDist(color, segs[segs.length - 1].color) >= 60)) segs.push({ b, color });
+  let before = 0;
+  const shows = lineOps.filter((o) => o.text.trim());
+  const ownColor = (o) => (ln.angle ? null : colorOf(o.x0, o.x1));
+  for (const o of shows) {
+    const color = ownColor(o), last = segs.at(-1);
+    if (!last || (color && last.color && colorDist(color, last.color) >= 60) || !same(o, last)) segs.push({ o, color, stroke: o.stroke, strike: o.strike, before });
+    else last.color ||= color;
+    before += o.text.replace(/\s/g, '').length;
   }
-  if (segs.length < 2) return null;
+  if (!segs.length) return null;
   const chars = [...ln.text];
   const shown = [];
   chars.forEach((c, i) => /\S/.test(c) && shown.push(i));
-  const glyphs = await opGlyphs(page);
-  const before = new Map();
-  let n = 0;
-  for (const b of lineOps) {
-    before.set(b, n);
-    n += (glyphs.get(b.op) || '').replace(/\s/g, '').length;
-  }
   let at;
-  if (n === shown.length) at = (b) => shown[before.get(b)] ?? chars.length;
+  if (before === shown.length) at = (g) => {
+    let i = shown[g.before] ?? chars.length;
+    if (/^\s/.test(g.o.text)) while (i > 0 && /\s/.test(chars[i - 1])) i--;
+    return i;
+  };
   else {
     const xs = [];
     ln.runs.forEach((r, ri) => {
@@ -1386,9 +1423,13 @@ async function paintCuts(page, ln, lineOps, colorOf, styles) {
       const extra = (r.w - measure(r.text, st)) / Math.max(1, rc.length);
       rc.forEach((_, k) => xs.push(r.x + measure(rc.slice(0, k).join(''), st) + k * extra));
     });
-    at = (b) => xs.reduce((best, x, k) => (Math.abs(x - b.x0) < Math.abs(xs[best] - b.x0) ? k : best), 0);
+    at = (g) => xs.reduce((best, x, k) => (Math.abs(x - g.o.x0) < Math.abs(xs[best] - g.o.x0) ? k : best), 0);
   }
-  return segs.map((s, i) => ({ at: i ? at(s.b) : 0, x: s.b.x0, color: s.color }));
+  // (one look: the runs' own colors; else each stretch's)
+  return segs.map((g, i) => {
+    const k = i ? at(g) : 0;
+    return { at: k, x: i && /^\s/.test(g.o.text) && /\s/.test(chars[k] || '') ? g.o.pen : g.o.x0, color: segs.length > 1 ? g.color : null, stroke: g.stroke, strike: g.strike };
+  });
 }
 
 // justified: the lines (a Set) of justified paragraphs
@@ -1411,7 +1452,7 @@ async function vectorEdit(page, lines, allLines, justified) {
   U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
   U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
   const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
-  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: skipAll }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
+  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: new Set(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
   const patches = [];
   const outLines = [];
   for (const [li, ln] of lines.entries()) {
@@ -1450,32 +1491,29 @@ async function vectorEdit(page, lines, allLines, justified) {
       for (const [i, d] of px) if (d >= maxD * 0.8) { sr += pd[i]; sg += pd[i + 1]; sb += pd[i + 2]; n++; }
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
-    const lineOps = ln.angle ? [] : ops.filter((b) => skipAll.has(b.op) && Math.abs((b.y0 + b.y1) / 2 - (ln.top + ln.bottom) / 2) < ln.size).sort((a, b) => a.x0 - b.x0);
+    const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b.op) === ln), ln);
     const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font)));
-    const cuts = await paintCuts(page, ln, lineOps, colorOf, bases);
+    const cuts = paintCuts(ln, lineOps, colorOf, bases);
     const runs = [];
     let off = 0;
     for (const [ri, run] of ln.runs.entries()) {
-      const base = bases[ri];
+      // (the space before another face is the face's that drew it: the one before, when its string ends with it)
+      const base = run.gap && ri && lineOps.some((o) => /\s$/.test(o.text) && Math.abs(o.x1 - run.x) < 0.05 * run.size) ? bases[ri - 1] : bases[ri];
       const rc = [...run.text], end = off + rc.length;
       // the run, cut where the paint changes
       const inRun = cuts ? cuts.filter((c, i) => c.at > off && c.at < end && c.at > (cuts[i - 1]?.at ?? -1)) : [];
       const first = cuts ? [...cuts].reverse().find((c) => c.at <= off) : null;
-      const bounds = [{ at: off, x: run.x, color: first?.color ?? colorOf(run.x, run.x + run.w) }, ...inRun, { at: end, x: run.x + run.w }];
-      const pieces = bounds.slice(0, -1).map((c, i) => ({ text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), x: c.x, w: bounds[i + 1].x - c.x, color: c.color })).filter((pc) => pc.text);
+      const bounds = [{ ...first, at: off, x: run.x, color: first?.color ?? colorOf(run.x, run.x + run.w) }, ...inRun, { at: end, x: run.x + run.w }];
+      const pieces = bounds.slice(0, -1).map((c, i) => ({ ...c, text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), w: bounds[i + 1].x - c.x })).filter((pc) => pc.text);
       off = end;
       for (const pc of pieces) {
         const style = { ...base, size: run.size, color: pc.color || (run.gap && runs.at(-1)?.style.color) || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
-        // same glyph outline as the original (fill+stroke text looks heavier)
-        const runOps = ops.filter((b) => {
-          if (!skipAll.has(b.op)) return false;
-          const c = deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
-          const x0 = ln.angle ? c.x : b.x0, x1 = ln.angle ? c.x : b.x1;
-          return x1 > pc.x && x0 < pc.x + pc.w && Math.abs(c.y - (ln.top + ln.bottom) / 2) < ln.size;
-        });
-        const stroke = Math.max(0, ...runOps.map((b) => b.stroke || 0));
-        if (stroke > 0) style.stroke = stroke;
-        Object.assign(style, run.gap ? { spacing: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
+        // the same glyph outline as the original (fill and stroke text looks heavier), and its copies
+        if (pc.stroke > 0) style.stroke = pc.stroke;
+        if (pc.strike?.length) style.strike = pc.strike;
+        // (a gap is its space's word spacing, so what is typed after it isn't spread out; a justified
+        // line's word spacing is its stretch)
+        Object.assign(style, run.gap ? { [justified.has(ln) ? 'spacing' : 'wordSpacing']: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
         runs.push({ text: pc.text, style });
       }
     }
