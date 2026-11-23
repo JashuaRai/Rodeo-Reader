@@ -1502,12 +1502,21 @@ const markProg = () => (progAt = { t: viewport.scrollTop, l: viewport.scrollLeft
 // position alone); when it isn't the page the rule was last applied for, the rule for it (its box
 // from the layout model), remembered. A jump sets that page to its target (scrollToPage).
 let lockedPage = null;
+// While the user's hand holds the view (a Hand or Space pan, a drag of the horizontal scrollbar:
+// both axes are theirs) the rule waits and the remembered page follows silently, so nothing moves
+// under the hand nor snaps at its release; the next scroll compares against where it left off.
+let barHeld = false;
+viewport.addEventListener('pointerdown', (e) => {
+  if (e.button === 0 && e.target === viewport && e.offsetY >= viewport.clientTop + viewport.clientHeight) barHeld = true; // (on the horizontal scrollbar)
+}, true);
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => (barHeld = false), true);
 function lockAcross(program) {
   if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
   if (program) return;
   const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
   if (!p || p === lockedPage) return;
   lockedPage = p;
+  if (app.drag?.pan || barHeld) return;
   const left = acrossLeft(modelRect(app.views.get(p)), vr);
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
 }
@@ -2337,6 +2346,7 @@ function startPan(e) {
   const sx = e.clientX, sy = e.clientY, sl = viewport.scrollLeft, st = viewport.scrollTop;
   viewport.classList.add('panning');
   app.drag = {
+    pan: true, // (the lock's rule waits while the hand holds the view: lockAcross)
     move: (ev) => {
       viewport.scrollLeft = sl - (ev.clientX - sx);
       viewport.scrollTop = st - (ev.clientY - sy);
