@@ -2022,7 +2022,7 @@ async function textToolDown(e, hit, opts) {
 }
 function addPagesFromFile(after, opts) { return withTabLock(() => addPagesFromFileNow(after, opts)); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
-function copySelection(cut) { return withTabLock(() => copySelectionNow(cut)); }
+function copySelection(cut, sel = null) { return withTabLock(() => (!sel || app.sel === sel) && copySelectionNow(cut)); }
 function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
 function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
 const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
@@ -3013,8 +3013,7 @@ async function selectionPiece({ objects = true } = {}, sel = app.sel) {
 }
 
 // Turn the pixel selection into a floating object (cutting a hole unless copy).
-function liftSelection(copy) {
-  const sel = app.sel;
+function liftSelection(copy, sel = app.sel) {
   return mutate(() => liftSelectionNow(sel, copy), here(sel?.page));
 }
 const liftStates = new WeakMap(); // lifted piece -> history state right after its checkpoint
@@ -4795,17 +4794,7 @@ const commands = {
     deleteSelectedObject();
   },
   duplicate: async () => {
-    if (app.sel) {
-      const o = await liftSelection(true);
-      return mutate(() => {
-        const page = app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id));
-        if (!page) return;
-        const n = translateObj(o, 10 / app.zoom, 10 / app.zoom);
-        replaceObj(page, n);
-        refresh(page);
-        selectObject(page, n);
-      });
-    }
+    if (app.sel) return duplicateSelection(app.sel);
     const page = app.selObj?.page, id = app.selObj?.id;
     return mutate(() => {
       const o = page?.objects.find((x) => x.id === id);
@@ -4817,18 +4806,7 @@ const commands = {
       selectObject(page, n);
     }, here(page));
   },
-  selectAll: async () => {
-    if (!app.doc) return;
-    const page = app.current, tab = activeTab;
-    if (!page._infoDone) {
-      await rasterInfo(page);
-      // another tab, page or document by now: the key press is dropped
-      if (activeTab !== tab || app.current !== page || !app.doc?.pages.includes(page)) return;
-    }
-    const { W, H } = pageWork(page);
-    if (!['lasso', 'marquee', 'wand'].includes(app.tool)) setTool('marquee');
-    setSelection(page, maskFromRect(0, 0, W, H));
-  },
+  selectAll: () => app.doc && selectPage(app.current, true),
   deselect: () => {
     clearSelection();
     selectObject(null);
@@ -5310,7 +5288,49 @@ function bindPanel() {
     });
   }
 }
-app.panelCmd = panelCmd; // (selbar.js)
+// The whole of a page selected (`key`: the keyboard's, the current page: dropped if that changed
+// while the page was analyzed).
+async function selectPage(page, key = false) {
+  const tab = activeTab;
+  if (!page._infoDone) {
+    await rasterInfo(page);
+    // another tab, page or document by now: the key press is dropped
+    if (activeTab !== tab || (key && app.current !== page) || !app.doc?.pages.includes(page)) return;
+  }
+  const { W, H } = pageWork(page);
+  if (!['lasso', 'marquee', 'wand'].includes(app.tool)) setTool('marquee');
+  setSelection(page, maskFromRect(0, 0, W, H));
+}
+async function floatSelection(sel) {
+  const o = await liftSelection(false, sel);
+  const page = o && app.doc?.pages.find((p) => p.objects.some((x) => x.id === o.id));
+  if (page) selectObject(page, o); // (another tab in front by now: nothing to select here)
+}
+async function duplicateSelection(sel) {
+  const o = await liftSelection(true, sel);
+  return mutate(() => {
+    const page = app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id));
+    if (!page) return;
+    const n = translateObj(o, 10 / app.zoom, 10 / app.zoom);
+    replaceObj(page, n);
+    refresh(page);
+    selectObject(page, n);
+  });
+}
+// The selection bar's commands (selbar.js): on the selection it was shown for and on that
+// selection's page, whichever page is current; nothing once that selection is gone.
+const selActions = {
+  liftMove: floatSelection,
+  duplicate: duplicateSelection,
+  copy: (sel) => copySelection(false, sel),
+  cut: (sel) => copySelection(true, sel),
+  delete: (sel) => mutate(() => eraseSelection(sel), here(sel.page)),
+  selectAll: (sel) => selectPage(sel.page),
+};
+app.selCmd = (cmd, sel) => {
+  if (app.drag || waitingDrag || dialogOpen() || !sel || app.sel !== sel) return; // (as panelCmd)
+  guard(() => selActions[cmd](sel))();
+};
 function panelCmd(cmd, b) {
   if (app.drag || waitingDrag || dialogOpen()) return; // same guard as runCommand
   const fn = panelActions[cmd] || commands[cmd];
@@ -5341,10 +5361,7 @@ function wandPanel() {
 }
 const panelActions = {
   panelClose: () => app.inspector.close(),
-  liftMove: async () => {
-    const o = await liftSelection(false);
-    selectObject(app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id)), o);
-  },
+  liftMove: () => floatSelection(app.sel),
   copy: () => copySelection(false),
   cut: () => copySelection(true),
   newSig: () => newSignature(),

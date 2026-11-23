@@ -1,7 +1,7 @@
 // The commands of a lasso, marquee or wand selection, on a small bar under it (above it where the
 // view or the page ends): Float to move, Duplicate, Copy, Erase, and behind the dots Cut and Select
 // whole page. It lies in the page (placed in percent of it), so it scrolls and zooms with the
-// selection by itself; which side it is on is worked out when the selection, the zoom or the layout
+// selection by itself; every command in it is for that selection and its page, whatever page is current; which side it is on is worked out when the selection, the zoom or the layout
 // changes and when a scroll has ended. 12 px off the selection: never over its grab area (8 px
 // round it). Hidden while anything is dragged.
 import { registerFeature, clampMenu, menuKeys } from '../features.js';
@@ -22,11 +22,12 @@ function build() {
     e.stopPropagation();
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.pcmd) app.panelCmd(b.dataset.pcmd, b);
-    else menu(b.getBoundingClientRect());
+    if (b.dataset.pcmd) app.selCmd(b.dataset.pcmd, at?.sel);
+    else menu(b.getBoundingClientRect(), at?.sel);
   });
 }
-function menu(r) {
+// (its commands are for the selection it was opened on)
+function menu(r, sel) {
   closeMenu();
   const m = document.createElement('div');
   m.className = 'ctx-menu sel-menu';
@@ -34,7 +35,7 @@ function menu(r) {
   for (const [c, t] of [['cut', 'Cut'], ['selectAll', 'Select whole page']]) {
     const d = document.createElement('div');
     d.textContent = t;
-    d.onclick = () => (closeMenu(), app.panelCmd(c, null));
+    d.onclick = () => (closeMenu(), app.selCmd(c, sel));
     m.append(d);
   }
   document.body.append(m);
@@ -58,6 +59,7 @@ function update() {
   const sel = app.sel, v = sel && app.doc && !dragging && TOOLS.includes(app.tool) && app.views.get(sel.page);
   if (!v || !v.el.isConnected || !v.visible) return hide();
   if (!bar) build();
+  if (at?.sel !== sel) closeMenu();
   if (bar.parentNode !== v.el) v.el.append(bar);
   at = { sel, v };
   place();

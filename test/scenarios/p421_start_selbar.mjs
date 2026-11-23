@@ -100,6 +100,59 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(300);
 
+  // the bar's page not current: every command is for the bar's selection and its page
+  await t.tool('marquee');
+  const far = async () => {
+    await t.eval(() => { const l = window.__ls; l.run('deselect'); l.setZoom(0.75); l.goToPage(1); });
+    await t.idle(200);
+    await t.drag(0, [[90, 600], [200, 660]]);
+    await t.idle(200);
+    await t.eval(() => { const v = document.getElementById('viewport'); v.focus(); v.scrollTop += 475; });
+    await t.idle(500);
+    const st = await t.eval(() => ({ cur: window.__ls.doc.pages.indexOf(window.__ls.current), page: window.__ls.doc.pages.indexOf(window.__ls.sel.page), bar: !!document.querySelector('.sel-bar')?.checkVisibility() }));
+    assert(st.cur === 1 && st.page === 0 && st.bar, 'page 2 current, page 1\'s bar shown: ' + JSON.stringify(st));
+  };
+  const counts = () => t.eval(() => window.__ls.doc.pages.map((p) => [p.objects.length, p.layers.length].join('/')).join());
+  const more = async (label) => { await t.win.click('.sel-bar .more'); await t.win.click(`.sel-menu > div:text-is("${label}")`); await t.idle(700); };
+  await far();
+  await more('Select whole page');
+  let w = await t.eval(() => { const s = window.__ls.sel; return [window.__ls.doc.pages.indexOf(s.page), s.mask.w >= s.page.width * s.page.workScale - 2]; });
+  assert(w[0] === 0 && w[1], 'Select whole page: the bar\'s page: ' + w);
+  for (const [cmd, label] of [['liftMove'], ['duplicate'], ['delete'], ['copy'], ['cut', 'Cut']]) {
+    await far();
+    const c0 = await counts();
+    if (label) await more(label);
+    else (await t.win.click(`.sel-bar [data-pcmd=${cmd}]`), await t.idle(700));
+    const c1 = await counts(), [a1, a2] = c0.split(','), [b1, b2] = c1.split(',');
+    assert(a2 === b2 && (cmd === 'copy' ? a1 === b1 : a1 !== b1), `${cmd}: page 1 only: ${c0} -> ${c1}`);
+    if (['liftMove', 'duplicate'].includes(cmd)) assert((await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.selObj?.page))) === 0, `${cmd}: selected on page 1`);
+    if (['copy', 'cut'].includes(cmd)) assert((await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.clip?.page))) === 0, `${cmd}: the piece is page 1's`);
+    if (cmd !== 'copy') (await t.eval(() => window.__ls.run('undo')), await t.idle(400));
+    assert((await counts()) === c0, `${cmd}: undone`);
+  }
+  // two tabs, a selection in each: a menu left open in one goes with it, the bar is the front tab's
+  await far();
+  await t.win.click('.sel-bar .more');
+  await t.eval((f) => window.__ls.openPath(f), inv);
+  await t.win.waitForFunction(() => window.__ls.doc?.name === 'invoice.pdf', null, { timeout: 20000, polling: 50 });
+  await t.idle(600);
+  assert(!(await t.eval(() => document.querySelector('.sel-menu, .sel-bar'))), 'the other tab: no bar, no menu');
+  await t.tool('marquee');
+  await t.drag(0, [[90, 90], [220, 140]]);
+  await t.idle(300);
+  const A0 = await t.eval(() => window.__ls.tabs[0].doc.pages.map((p) => p.objects.length + '/' + p.layers.length).join());
+  await t.win.click('.sel-bar [data-pcmd=duplicate]');
+  await t.idle(700);
+  assert((await t.eval(() => window.__ls.doc.pages[0].objects.length)) === 1 && (await t.eval(() => window.__ls.tabs[0].doc.pages.map((p) => p.objects.length + '/' + p.layers.length).join())) === A0, 'Duplicate in the second tab: its own page, the first tab untouched');
+  await t.eval(() => window.__ls.showTab(0));
+  await t.idle(500);
+  assert((await t.eval(() => window.__ls.sel && window.__ls.doc.pages.indexOf(window.__ls.sel.page))) === 0 && (await t.eval(() => !!document.querySelector('.sel-bar'))), 'back in the first: its selection and its bar');
+  await t.win.click('.sel-bar [data-pcmd=delete]');
+  await t.idle(600);
+  assert((await t.eval(() => window.__ls.doc.pages[0].layers.length)) > 0 && (await t.eval(() => window.__ls.tabs[1].doc.pages[0].objects.length)) === 1, 'Erase there: its own page');
+  await t.eval(() => window.__ls.run('undo'));
+  await t.idle(300);
+
   // Organize Pages: a selected page's plate is round the paper, not behind it
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(800);
