@@ -1,12 +1,14 @@
 // W5-I Part 3: alignment guides with snapping, for every drag that moves or resizes something
 // on a page: a page block (Edit Text), a typed box (its outline), an object (Move tool), a
-// corner handle, a text box's side handle, a marquee selection. Within 5 screen px of another
-// thing's edge the dragged thing snaps and a green line shows; Control suspends both; arrows
+// corner handle, a text box's side handle, a marquee selection. The moving box's four edges are
+// drawn across the view all along (p317); within 5 screen px of another thing's edge it snaps and
+// the line of the snapped edge is stronger; Control suspends the snap; arrows
 // never snap; nothing is left on screen after a drag or a cancel; the menu setting turns it off.
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage, boxesOf } from './lib_editboxes.mjs';
 
 const objsOf = (t, i = 0) => t.eval((i) => window.__ls.doc.pages[i].objects.map((o) => ({ id: o.id, kind: o.kind, x: o.x, y: o.y, w: o.w, h: o.h, wrap: o.wrap || 0, ax: o.ax })), i);
+const isSnapped = (l) => l.vertical && l.snapped;
 const leftover = (t) => t.eval(() => document.querySelectorAll('.guides-layer, .guides-layer > div').length);
 
 // press at `from` (page units), move by d (page units) in steps, look at the guides, then
@@ -52,7 +54,7 @@ export default async ({ launch }) => {
   const want = [A.x - B.x + px(3), 37];
   let shown = await guidedDrag(t, 0, g1, want);
   let B2 = (await objsOf(t)).find((o) => o.id === B.id);
-  assert(shown.some((g) => g.kind === 'guide-v'), 'a vertical guide while B lines up with A: ' + JSON.stringify(shown));
+  assert(shown.some(isSnapped), 'a vertical guide while B lines up with A: ' + JSON.stringify(shown));
   assert(Math.abs(B2.x - A.x) < 0.01, `typed box: snapped onto A's left edge: ${B2.x} vs ${A.x}`);
   assert((await leftover(t)) === 0, 'nothing left after the drag');
   await t.eval(() => window.__ls.run('undo'));
@@ -61,7 +63,7 @@ export default async ({ launch }) => {
   await boxesOf(t, 0);
   shown = await guidedDrag(t, 0, g1, want, { ctrl: true });
   B2 = (await objsOf(t)).find((o) => o.id === B.id);
-  assert(!shown.length && Math.abs(B2.x - A.x - px(3)) < px(1), `Control: no guide, no snap: ${JSON.stringify(shown)} ${B2.x - A.x}`);
+  assert(shown.length === 4 && !shown.some((l) => l.snapped) && Math.abs(B2.x - A.x - px(3)) < px(1), `Control: no guide, no snap: ${JSON.stringify(shown)} ${B2.x - A.x}`);
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   // a cancelled drag (Escape) leaves nothing either, and the box where it was
@@ -78,7 +80,7 @@ export default async ({ launch }) => {
   const dPage = [other.x - pb.x + px(2), 30];
   shown = await guidedDrag(t, 0, gp, dPage);
   const snapX = (await objsOf(t)).find((o) => o.kind === 'text' && o.id !== A.id && o.id !== B.id).x;
-  assert(shown.some((g) => g.kind === 'guide-v'), 'page block: a vertical guide: ' + JSON.stringify(shown));
+  assert(shown.some(isSnapped), 'page block: a vertical guide: ' + JSON.stringify(shown));
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   await showPage(t, 0);
@@ -103,7 +105,7 @@ export default async ({ launch }) => {
   await t.tool('move');
   shown = await guidedDrag(t, 0, [B.x + B.w / 2, B.y + B.h / 2], [A.x - B.x + px(2), 0]); // (from the right: a page block's edge lies 4 px left of A's)
   B2 = (await objsOf(t)).find((o) => o.id === B.id);
-  assert(shown.some((g) => g.kind === 'guide-v') && Math.abs(B2.x - A.x) < 0.01, `Move tool: snapped: ${B2.x} vs ${A.x} ${JSON.stringify(shown)}`);
+  assert(shown.some(isSnapped) && Math.abs(B2.x - A.x) < 0.01, `Move tool: snapped: ${B2.x} vs ${A.x} ${JSON.stringify(shown)}`);
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
   // an image object, its se corner dragged near A's right edge
@@ -122,14 +124,11 @@ export default async ({ launch }) => {
   const right = A.x + A.w;
   shown = await guidedDrag(t, 0, null, [right - (im.x + im.w) - px(3), 0], { client: se });
   const im2 = (await objsOf(t)).find((o) => o.id === im.id);
-  // (aspect kept: the snap that moves the corner least sets the scale; every guide shown is
-  // one the final corner lands on, r1)
-  const W0 = await t.eval(() => window.__ls.doc.pages[0].width), H0 = await t.eval(() => window.__ls.doc.pages[0].height);
-  assert(shown.length > 0, 'corner handle: a guide showed');
-  for (const gl of shown) {
-    const at = parseFloat(gl.at) / 100;
-    assert(gl.kind === 'guide-v' ? Math.abs(at * W0 - (im2.x + im2.w)) < 0.05 : Math.abs(at * H0 - (im2.y + im2.h)) < 0.05, `corner handle: a guide the corner doesn't land on: ${JSON.stringify(gl)} vs ${im2.x + im2.w}, ${im2.y + im2.h}`);
-  }
+  // (aspect kept: the snap that moves the corner least sets the scale, r1)
+  // (the lines before the release: the four edges of the box as it landed; only the moved corner's snap)
+  const c0 = await t.eval(([x, y]) => window.__ls.toClient(0, x, y), [im2.x, im2.y]), c1 = await t.eval(([x, y]) => window.__ls.toClient(0, x, y), [im2.x + im2.w, im2.y + im2.h]);
+  for (const l of shown) assert(Math.abs(l.at - { l: c0.x, r: c1.x, t: c0.y, b: c1.y }[l.side]) <= 0.6, `corner handle: line ${l.side} at ${l.at}, the box ${JSON.stringify([c0, c1])}`);
+  assert(shown.length === 4 && shown.some((l) => l.snapped) && shown.every((l) => !l.snapped || ['r', 'b'].includes(l.side)), 'corner handle: the snapped edge: ' + JSON.stringify(shown));
   void right;
   assert((await leftover(t)) === 0, 'nothing left after the resize');
   // 5. a text box's side handle (Move tool): A's wrap edge dragged near B's right edge snaps onto it
@@ -138,7 +137,7 @@ export default async ({ launch }) => {
   const Bright = B.x + B.w;
   shown = await guidedDrag(t, 0, null, [Bright - (A.x + A.w) + px(1), 0], { client: eh });
   const Aw = (await objsOf(t)).find((o) => o.id === A.id);
-  assert(shown.some((g) => g.kind === 'guide-v') && Math.abs(Aw.ax + Aw.wrap - Bright) < 0.05, `side handle: the wrap edge snapped onto B's right edge: ${Aw.ax + Aw.wrap} vs ${Bright} ${JSON.stringify(shown)}`);
+  assert(shown.some(isSnapped) && Math.abs(Aw.ax + Aw.wrap - Bright) < 0.05, `side handle: the wrap edge snapped onto B's right edge: ${Aw.ax + Aw.wrap} vs ${Bright} ${JSON.stringify(shown)}`);
   assert((await leftover(t)) === 0, 'nothing left after the side handle');
   await t.eval(() => window.__ls.run('undo'));
   await t.idle();
@@ -148,7 +147,7 @@ export default async ({ launch }) => {
   const pieceX = async () => (await objsOf(t)).find((x) => x.kind === 'image' && x.id !== im.id)?.x;
   await t.drag(0, [[60, 400], [140, 440]]);
   shown = await guidedDrag(t, 0, [100, 420], [A.x - 60 - px(2), 120]);
-  assert(shown.some((g) => g.kind === 'guide-v'), 'marquee move: a vertical guide: ' + JSON.stringify(shown));
+  assert(shown.some(isSnapped), 'marquee move: a vertical guide: ' + JSON.stringify(shown));
   const snapped = await pieceX();
   assert((await leftover(t)) === 0, 'nothing left after the selection move');
   await t.eval(() => window.__ls.run('undo'));
@@ -156,7 +155,7 @@ export default async ({ launch }) => {
   await t.drag(0, [[60, 400], [140, 440]]);
   shown = await guidedDrag(t, 0, [100, 420], [A.x - 60 - px(2), 120], { ctrl: true });
   const free = await pieceX();
-  assert(!shown.length, 'marquee move with Control: no guide');
+  assert(shown.length === 4 && !shown.some((l) => l.snapped), 'marquee move with Control: no snap');
   // (the selection snapped to the nearest line within 5 px: A's edge 2 px away, or a closer one)
   assert(snapped != null && free != null && Math.abs(snapped - free) > 1e-3 && Math.abs(snapped - free) <= px(5) + 0.01, `marquee move: snapped by at most 5 px: ${snapped} vs ${free}`);
   await t.eval(() => window.__ls.run('undo'));

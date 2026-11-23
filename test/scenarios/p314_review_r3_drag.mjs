@@ -3,15 +3,16 @@
 // check doesn't depend on how the preview is built.
 // 4 a block dragged from page 8 onto page 9 (a page group boundary) shows its words all the way
 // 5 a square dropped on a page turned 90 degrees lands where its preview was
-// 6 a wheel scroll with the pointer still: page 1's guide goes when the pointer is over page 2,
+// 6 a wheel scroll with the pointer still: page 1's snap goes when the pointer is over page 2,
 //   and the drop lands where the preview was
-// 7 the pointer in the gutter between pages: no guide
+// 7 the pointer in the gutter between pages: no snap (the four lines follow the box)
 import { writeFileSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TMP } from '../tmp.mjs';
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
 import { blockLanded } from './lib_dragmatrix.mjs';
+import { checkEdges, snappedLines } from './lib_guides.mjs';
 
 const on = (n) => !process.env.D_ONLY || process.env.D_ONLY.split(',').includes(String(n));
 async function twoPages(file, lines) {
@@ -49,7 +50,7 @@ async function ink(t, r) {
     return { m, cx: cx / m, cy: cy / m };
   }, png.toString('base64'));
 }
-const guidesShown = (t) => t.eval(() => [...document.querySelectorAll('.guides-layer')].filter((l) => l.children.length).map((l) => window.__ls.doc.pages.indexOf(l.closest('.page')?._view?.page)));
+const guidesShown = async (t) => ((await snappedLines(t)).length ? [await t.eval(() => window.__lsDragMove.last().page)] : []); // (the page an edge is snapped on)
 const restOn = async (t, i, x, y) => {
   await t.move(i, x, y);
   await t.move(i, x + 1, y);
@@ -57,7 +58,11 @@ const restOn = async (t, i, x, y) => {
 };
 async function sameAfterRelease(t, what, clip, { place = true } = {}) {
   if (process.env.D_SHOTS) await t.win.screenshot({ path: `/tmp/lp-d-${what.split(' ')[0]}-before.png`, clip: { x: Math.round(clip.x), y: Math.round(clip.y), width: Math.round(clip.w), height: Math.round(clip.h) } });
+  // (the moving box's lines lie over its edges: not in this picture)
+  const lines = (v) => t.eval((v) => { const l = document.querySelector('.guides-layer'); if (l) l.style.visibility = v; }, v);
+  await lines('hidden');
   const before = await ink(t, clip);
+  await lines('');
   await t.win.mouse.up();
   await t.idle(300);
   await t.key('Escape'); // (no selection handles over it)
@@ -140,6 +145,7 @@ export default async ({ launch }) => {
     const over = await t.eval((p) => window.__ls.pageAtPoint(p.x, p.y), B);
     assert(over === 1, '6: setup: the pointer is over page 2 after the scroll: ' + over);
     const shown = await guidesShown(t);
+    await checkEdges(t, '6 over page 2', 0);
     assert(shown.every((p) => p === 1), '6: guides still on the page the pointer left: ' + JSON.stringify(shown));
     await sameAfterRelease(t, '6 scrolled onto page 2', { x: B.x - 30, y: B.y - 30, w: 60, h: 60 });
     await t.close();
@@ -163,6 +169,7 @@ export default async ({ launch }) => {
     await t.idle(200);
     assert((await t.eval((p) => window.__ls.pageAtPoint(p.x, p.y + 9), B)) === -1, '7: setup: the pointer over no page');
     const shown = await guidesShown(t);
+    await checkEdges(t, '7 in the gutter', 0);
     await t.win.mouse.up();
     await t.idle();
     assert(!shown.length, '7: a guide shown with the pointer in the gutter: ' + JSON.stringify(shown));

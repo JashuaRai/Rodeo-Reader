@@ -16,7 +16,7 @@ import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
 import './features/index.js';
-import { startGuides } from './features/guides.js';
+import { startGuides, edgeLines } from './features/guides.js';
 import { moveDrag } from './features/dragmove.js';
 
 const host = window.host;
@@ -2516,6 +2516,7 @@ app.pageUnder = (x, y) => {
   return v ? { v, page: v.page, u: v.toUnits(x, y) } : null;
 };
 app.unitsToClient = (v, x, y) => unitsToClient(v, x, y);
+app.pageOnScreen = (p) => !!app.views.get(p) && onScreen(app.views.get(p));
 function replaceObj(page, o) {
   page.objects = page.objects.map((x) => (x.id === o.id ? o : x));
 }
@@ -2569,13 +2570,13 @@ function startObjectDrag(e, hit, o, pushHistory) {
       const u = v.toUnits(ev.clientX, ev.clientY);
       if (!moved && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < 2) return;
       moved = true;
-      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
+      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
     },
     up: (ev, h) => {
       const v = view();
       // what the last frame showed is what lands (nothing is worked out again at release, unless
       // something changed since that no event reported: a jump in the same task)
-      const L = moved && carry.tab === activeTab ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      const L = moved && carry.tab === activeTab ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey) : null;
       md?.end();
       if (!moved) return;
       if (carry.tab !== activeTab) return dropFromOtherTab(carry, h, pushHistory);
@@ -2647,6 +2648,7 @@ function startHandleDrag(e, hit, handle) {
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
   const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null;
+  const lines = handle !== 'rot' ? edgeLines() : null; // (the box's edges across the view, a turned one's bounding box)
   app.drag = {
     page, // (pins its view, see isPinned)
     move: (ev) => {
@@ -2674,9 +2676,9 @@ function startHandleDrag(e, hit, handle) {
         if (g) {
           // guides (w5-i r1): the moving corner as the size rule leaves it is snapped, the size
           // rule applied again (aspect kept: the snap that moves the corner least sets the
-          // scale), and only the lines the final corner meets are shown
+          // scale), and only the edges of the final corner are shown as snapped
           const corner = (w, h) => ({ x: handle.includes('w') ? fx - w : fx + w, y: handle.includes('n') ? fy - h : fy + h });
-          const c = corner(w, h), s = g.edges([c.x], [c.y], ev, false);
+          const c = corner(w, h), s = g.edges([c.x], [c.y], ev);
           if (!keep) ({ w, h } = size(c.x + s.dx, c.y + s.dy));
           else {
             const k0 = w / o.w, diag = Math.hypot(o.w, o.h), ks = [];
@@ -2685,8 +2687,6 @@ function startHandleDrag(e, hit, handle) {
             const k = ks.filter((x) => x * Math.min(o.w, o.h) >= min && Math.abs(x - k0) * diag * app.zoom <= 7.5).sort((a, b) => Math.abs(a - k0) - Math.abs(b - k0))[0];
             if (k) (w = o.w * k), (h = o.h * k);
           }
-          const f = corner(w, h);
-          g.show([f.x], [f.y], ev);
         }
         // new box in the object's local frame, then rotate its center back so
         // the opposite corner stays put on the page
@@ -2695,6 +2695,8 @@ function startHandleDrag(e, hit, handle) {
         const dx = lx + w / 2 - cx, dy = ly + h / 2 - cy;
         const ncx = cx + dx * Math.cos(a) - dy * Math.sin(a), ncy = cy + dx * Math.sin(a) + dy * Math.cos(a);
         result = { ...o, x: ncx - w / 2, y: ncy - h / 2, w, h };
+        const b = objectBounds(result);
+        lines.place(v, b, g?.hits(b, ev, [handle.includes('w') ? 'l' : 'r', handle.includes('n') ? 't' : 'b']));
       }
       const z = app.zoom, r = result;
       const rec = v.objEls.get(o.id);
@@ -2708,8 +2710,10 @@ function startHandleDrag(e, hit, handle) {
       }
       if (v.selBox) Object.assign(v.selBox.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px', transform: r.rot ? `rotate(${r.rot}deg)` : '' });
     },
+    cancel: () => (g?.end(), lines?.end()),
     up: () => {
       g?.end();
+      lines?.end();
       const rec = v.objEls.get(o.id);
       if (rec) {
         rec.el.style.transform = '';
@@ -3056,12 +3060,12 @@ function startSelectionMove(e, hit, copy) {
           if (md && app.drag === drag) md.setPicture({ canvas: o.canvas, rect: { x: o.x, y: o.y, w: o.w, h: o.h } });
         }, () => {});
       }
-      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey);
+      (md ||= startMd()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
     },
     up: async (ev, h) => {
       // what the last frame showed is what lands (r3)
       const here = carry.tab === activeTab;
-      const L = here && lifting ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey) : null;
+      const L = here && lifting ? (md ||= startMd()).release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey) : null;
       md?.end();
       if (!lifting) return;
       const o = await lifting;
@@ -3532,6 +3536,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
   const page = target.page, o = getObj(target), v = app.views.get(page);
   if (!o || !v) return;
   const g = !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null; // (guides: the moving side snaps)
+  const lines = edgeLines();
   const W0 = o.wrap || layoutText(o).w;
   const L0 = o.align === 'right' ? o.ax - W0 : o.align === 'center' ? o.ax - W0 / 2 : o.ax, R0 = L0 + W0;
   const minW = 2 * (primaryStyle(o).size || 10);
@@ -3541,10 +3546,11 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
   const show = () => {
     frame = 0;
     let x = objLocal(o, v.toUnits(last.clientX, last.clientY)).x - grab;
-    if (g) x += g.edges([x], [], last, false).dx;
+    if (g) x += g.edges([x], [], last).dx;
     const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
-    g?.show([side === 'w' ? L : R], [], last); // (only what the edge, as it ends up, meets, r1)
     result = rewrapped(o, L, R, at0);
+    const b = objectBounds(result);
+    lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r'])); // (snapped: only the edge, as it ends up, r1)
     if (rec) rec.el.style.visibility = 'hidden';
     preview?.remove();
     const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
@@ -3556,6 +3562,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
   };
   const clear = () => {
     cancelAnimationFrame(frame);
+    lines.end();
     preview?.remove();
     if (rec) rec.el.style.visibility = '';
   };

@@ -10,6 +10,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TMP } from '../tmp.mjs';
 import { assert, grabPoint, dragBy, pageState, pixels, inkCount } from './lib_blocks.mjs';
 import { showPage, boxesOf } from './lib_editboxes.mjs';
+import { checkEdges } from './lib_guides.mjs';
 
 const on = (n) => !process.env.R2_ONLY || process.env.R2_ONLY.split(',').includes(String(n));
 const objs = (t, i = 0) => t.eval((i) => window.__ls.doc.pages[i].objects.map((o) => ({ id: o.id, kind: o.kind, x: o.x, y: o.y, w: o.w, h: o.h, text: o.lines?.map((l) => l.runs.map((r) => r.text).join('')).join('|') })), i);
@@ -111,19 +112,16 @@ export default async ({ launch }) => {
     await t.win.mouse.move((a.x + bpt.x) / 2, (a.y + bpt.y) / 2, { steps: 4 });
     await t.win.mouse.move(bpt.x, bpt.y, { steps: 4 });
     await t.win.waitForTimeout(250);
-    const shown = await t.eval(() => [...document.querySelectorAll('.guides-layer')].map((l) => {
-      const v = l.closest('.page')._view, p = v.page, i = window.__ls.doc.pages.indexOf(p);
-      return { page: i, v: [...l.querySelectorAll('.guide-v')].map((d) => (parseFloat(d.style.left) / 100) * p.width) };
-    }));
+    const s = await checkEdges(t, '4: over page 2', 0);
+    const shown = await t.eval(() => { const a = window.__ls, o = a.toClient(1, 0, 0); return window.__lsGuides.shown().filter((l) => l.snapped && l.vertical).map((l) => (l.at - o.x) / a.zoom); });
     await t.win.mouse.up();
     await t.idle();
     const landed = (await objs(t, 1)).find((o) => o.kind === 'image');
     console.log('4: guides while over page 2', JSON.stringify(shown), 'landed', JSON.stringify(landed));
     assert(landed && !(await objs(t, 0)).length, '4: moved onto page 2');
-    assert(!shown.some((s) => s.page === 0 && s.v.length), '4: page 1 still showed guides while the pointer was over page 2');
-    const xs = shown.filter((s) => s.page === 1).flatMap((s) => s.v);
-    assert(xs.length > 0, '4: page 2’s guides showed (its line at x 330)');
-    for (const x of xs) assert([landed.x, landed.x + landed.w / 2, landed.x + landed.w].some((v) => Math.abs(v - x) < 0.05), `4: a guide at ${x} the drop doesn't line up with: ${JSON.stringify(landed)}`);
+    assert(s.candPage === 1, '4: page 1\'s candidates while the pointer was over page 2');
+    assert(shown.length > 0, '4: snapped to page 2 (its line at x 330)');
+    for (const x of shown) assert([landed.x, landed.x + landed.w / 2, landed.x + landed.w].some((v) => Math.abs(v - x) < 1.05), `4: a snapped edge at ${x} the drop doesn't line up with: ${JSON.stringify(landed)}`);
     void sq;
     console.log('ok 4');
     await t.close();

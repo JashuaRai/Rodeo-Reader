@@ -131,3 +131,9 @@ check each, p305 guides on each drag kind, p306 guide cost, p307 the screenshots
   at the caret) as operations, and after every operation checks that the open editor's lines
   are where a commit then puts them, and that no wrapped line breaks before the next word
   needs it; the editor's own Undo and Redo are operations too.
+
+## After the user's live test
+
+- The guides are the moving box's own four edges, across the whole view, for the whole drag;
+  an edge that sits on something is drawn stronger (p317; p305, p306, p308, p310, p313, p314).
+- Shift keeps a move on one axis (p318).

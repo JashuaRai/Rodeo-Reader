@@ -1,10 +1,12 @@
-// Alignment guides (View ▸ Snap to Guides): while something is dragged on a page (an object,
-// a resize or wrap handle, a lasso or marquee selection, a text block), thin green lines show
-// where its edges, centres or first baseline line up with the page's other blocks, objects,
-// centre lines and content margins, and it snaps to them within 5 screen px. Control held
-// suspends both. The candidates are collected once at drag start, from what is already read
-// (Show Editable Boxes' boxes, else a read text model; no read is started), into two sorted
-// arrays; each move is a binary search per feature. See docs/briefs/W5-I-edit2.md.
+// Alignment guides (View ▸ Snap to Guides): while something is dragged (an object, a typed box,
+// a text block, a lasso or marquee piece, a resize or side handle) four thin green lines run
+// across the whole view along the moving box's left, right, top and bottom edges, from the first
+// frame to the end, on every page and between them; it snaps within 5 screen px to the page's
+// other blocks, objects, centre lines and content margins, and an edge that sits on one of
+// those is drawn stronger (so its line passes through what it is aligned with; a centre that sits
+// on one, when neither edge of that axis does, adds its centre line). Control held: no snap. The candidates are collected once at drag
+// start, from what is already read (no read is started), into two sorted arrays; each move is a
+// binary search per feature. See docs/briefs/W5-I-edit2.md.
 import { registerFeature } from '../features.js';
 import { objectBounds, layoutText } from '../render.js';
 import { freshModel, linesBox, isConsumed } from '../textmodel.js';
@@ -77,38 +79,81 @@ function collect(page, view, r0, skipIds) {
   return { xs: sortedUnique(xs), ys: sortedUnique(ys) };
 }
 
-function layerOf(v) {
-  let el = v.inner.querySelector(':scope > .guides-layer');
-  if (!el) el = v.inner.appendChild(Object.assign(document.createElement('div'), { className: 'guides-layer' }));
-  return el;
+// ---------- the moving box's lines ----------
+// one fixed layer over the pages, the view's size (its box read when a drag starts and when the
+// window resizes, never on a move)
+const SIDES = ['l', 'r', 't', 'b', 'cx', 'cy'];
+let layer = null, lineOf = {}, at = null, linesLive = null;
+function fitLayer() {
+  const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect();
+  at = { x: r.left + vp.clientLeft, y: r.top + vp.clientTop };
+  Object.assign(layer.style, { left: at.x + 'px', top: at.y + 'px', width: vp.clientWidth + 'px', height: vp.clientHeight + 'px' });
 }
 function clearAll() {
-  for (const el of document.querySelectorAll('.guides-layer')) el.remove();
+  layer?.remove();
+  layer = null;
+  lineOf = {};
+}
+// The lines of one drag: place(v, r, hit) puts them at the box r (page units of view v's page,
+// through its turn and zoom); hit: which of its features sit on a candidate ({ l, cx, r, t, cy, b }).
+export function edgeLines() {
+  let last = null;
+  const me = {
+    place(v, r, hit = null) {
+      if (linesLive !== me) return;
+      last = { v, r, hit };
+      if (!on) return clearAll();
+      if (!layer) {
+        layer = Object.assign(document.createElement('div'), { className: 'guides-layer' });
+        for (const k of SIDES) lineOf[k] = Object.assign(document.createElement('div'), { className: 'guide' }), (lineOf[k].dataset.side = k);
+        document.body.appendChild(layer);
+        fitLayer();
+      }
+      const a = app.unitsToClient(v, r.x, r.y), b = app.unitsToClient(v, r.x + r.w, r.y + r.h);
+      const turned = (v.page.userRotation || 0) % 180 !== 0, d = window.devicePixelRatio || 1;
+      // (a turned page: its left and right edges lie across the screen)
+      const line = (k, vertical, p, strong, show = true) => {
+        const e = lineOf[k];
+        if (!show) return void e.remove();
+        const w = strong ? 2 : 1, o = vertical ? at.x : at.y, px = Math.round((p - w / 2) * d) / d - o;
+        e.className = `guide ${vertical ? 'guide-v' : 'guide-h'}${strong ? ' snapped' : ''}`;
+        e.style.transform = vertical ? `translate(${px}px, 0)` : `translate(0, ${px}px)`;
+        if (!e.parentNode) layer.appendChild(e);
+      };
+      const [x0, x1, y0, y1] = turned ? [a.y, b.y, a.x, b.x] : [a.x, b.x, a.y, b.y];
+      line('l', !turned, x0, hit?.l);
+      line('r', !turned, x1, hit?.r);
+      line('t', turned, y0, hit?.t);
+      line('b', turned, y1, hit?.b);
+      line('cx', !turned, (x0 + x1) / 2, true, !!hit?.cx && !hit.l && !hit.r);
+      line('cy', turned, (y0 + y1) / 2, true, !!hit?.cy && !hit.t && !hit.b);
+    },
+    again: () => last && me.place(last.v, last.r, last.hit),
+    end() {
+      if (linesLive !== me) return;
+      linesLive = null;
+      clearAll();
+    },
+  };
+  linesLive?.end();
+  linesLive = me;
+  return me;
 }
 
 // Guides for one drag on `page` (its view v). r0: the dragged thing's box at the start (page
 // units), its contents never count. skipIds: objects that never count (the dragged one).
-// Returns { move(r0, dx, dy, ev, base), edges(fx, fy, ev), end() }:
+// Returns { move(r0, dx, dy, ev, base), edges(fx, fy, ev), hits(...), end() }:
 // - move: the rectangle r0 moved by (dx, dy), its left / centre / right and top / middle /
 //   bottom (and the first baseline at base, page units, when given) snapped; returns the
-//   snapped { dx, dy };
+//   snapped { dx, dy } and hit: which of them now sit on a candidate (edgeLines);
 // - edges: free features (a resize's moving edges): x values fx, y values fy; returns the
-//   correction { dx, dy } to add to them.
+//   correction { dx, dy } to add to them;
+// - hits: which features of the box r sit on a candidate, of those in `moving` ('l', 'b', ...).
 export function startGuides(page, v, r0 = null, skipIds = null) {
   if (!page || !v) return null;
-  clearAll();
   const c0 = performance.now(), cand = collect(page, v, r0, skipIds);
   stats.collect = performance.now() - c0;
   stats.lines = cand.xs.length + cand.ys.length;
-  let shown = '', over = false;
-  const paint = (gx, gy) => {
-    const key = gx.join() + '|' + gy.join();
-    if (key === shown || over) return; // (once ended, a late snap computes but paints nothing)
-    shown = key;
-    if (!v.inner.isConnected) return;
-    const el = layerOf(v), W = page.width, H = page.height;
-    el.innerHTML = gx.map((x) => `<div class="guide-v" style="left:${((x / W) * 100).toFixed(4)}%"></div>`).join('') + gy.map((y) => `<div class="guide-h" style="top:${((y / H) * 100).toFixed(4)}%"></div>`).join('');
-  };
   // best correction for features f (one axis) against sorted candidates a
   const axis = (a, f, tol) => {
     let best = null;
@@ -118,30 +163,20 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
     }
     return best ?? 0;
   };
-  // the candidates the snapped features meet
-  const meets = (a, f) => {
-    const out = [];
-    for (const x of f) {
-      const n = nearest(a, x);
-      if (n != null && Math.abs(n - x) < 0.02 && !out.includes(n)) out.push(n);
-    }
-    return out;
+  const meets = (a, x) => {
+    const n = nearest(a, x);
+    return n != null && Math.abs(n - x) < 0.02;
   };
-  // (draw: false, the caller constrains the result first, then shows what it meets, r1)
-  const snapFeatures = (fx, fy, ev, draw = true) => {
-    const t0 = performance.now();
-    if (!on || ev?.ctrlKey) {
-      paint([], []);
-      return { dx: 0, dy: 0 };
-    }
-    const tol = SNAP_PX / app.zoom;
-    const dx = axis(cand.xs, fx, tol), dy = axis(cand.ys, fy, tol);
-    if (draw) paint(meets(cand.xs, fx.map((x) => x + dx)), meets(cand.ys, fy.map((y) => y + dy)));
+  const off = (ev) => !on || ev?.ctrlKey;
+  const snapFeatures = (fx, fy, ev) => {
+    if (off(ev)) return { dx: 0, dy: 0 };
+    const t0 = performance.now(), tol = SNAP_PX / app.zoom;
+    const s = { dx: axis(cand.xs, fx, tol), dy: axis(cand.ys, fy, tol) };
     const ms = performance.now() - t0;
     stats.moves++;
     stats.total += ms;
     stats.max = Math.max(stats.max, ms);
-    return { dx, dy };
+    return s;
   };
   const g = {
     page,
@@ -151,23 +186,18 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
       const fy = [y, y + r.h / 2, y + r.h];
       if (base != null) fy.push(base + dy);
       const s = snapFeatures([x, x + r.w / 2, x + r.w], fy, ev);
-      return { dx: dx + s.dx, dy: dy + s.dy };
+      return { dx: dx + s.dx, dy: dy + s.dy, hit: g.hits({ x: x + s.dx, y: y + s.dy, w: r.w, h: r.h }, ev) };
     },
-    edges: (fx, fy, ev, draw = true) => snapFeatures(fx, fy, ev, draw),
-    // the lines for the features as they finally are (nothing with Control or the setting off)
-    show(fx, fy, ev) {
-      if (!on || ev?.ctrlKey) return paint([], []);
-      paint(meets(cand.xs, fx), meets(cand.ys, fy));
-    },
-    // the lines off until the next move (Control pressed)
-    hide() {
-      shown = '';
-      v.inner.querySelector(':scope > .guides-layer')?.remove();
+    edges: (fx, fy, ev) => snapFeatures(fx, fy, ev),
+    hits(r, ev, moving = SIDES) {
+      if (off(ev)) return null;
+      const f = { l: r.x, cx: r.x + r.w / 2, r: r.x + r.w }, h = { t: r.y, cy: r.y + r.h / 2, b: r.y + r.h }, out = {};
+      for (const k in f) out[k] = moving.includes(k) && meets(cand.xs, f[k]);
+      for (const k in h) out[k] = moving.includes(k) && meets(cand.ys, h[k]);
+      return out;
     },
     end() {
       if (live === g) live = null;
-      over = true;
-      v.inner.querySelector(':scope > .guides-layer')?.remove();
     },
   };
   live = g;
@@ -226,7 +256,11 @@ registerFeature({
     ctx = c;
     app = c.app;
     // (nothing is left on screen once a drag ends or is cancelled, whoever ends it)
-    c.on('drag', (d) => !d && (live?.end(), clearAll()));
+    c.on('drag', (d) => !d && (live?.end(), linesLive?.end(), clearAll()));
+    // (whatever moves the pages under a still pointer moves the lines with the box)
+    document.getElementById('viewport').addEventListener('scroll', () => linesLive?.again(), { passive: true });
+    window.addEventListener('resize', () => layer && (fitLayer(), linesLive?.again()));
+    c.on('zoom', () => setTimeout(() => linesLive?.again(), 0));
     window.addEventListener('pointermove', hoverWarm, { passive: true });
     // ⌃ pressed or let go mid-drag: the guides follow at once (the snap at the next move)
     // Control pressed or let go mid-drag: the drag is run again at the pointer's last place with
@@ -237,7 +271,7 @@ registerFeature({
     window.addEventListener('pointermove', (e) => (lastPtr = e.buttons ? { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, pointerId: e.pointerId, buttons: e.buttons } : null), { capture: true, passive: true });
     for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => {
       if (e.key !== 'Control' || !live || !app.drag?.move || !lastPtr || lastPtr.pointerId !== app.drag.pointerId) return;
-      app.drag.move({ ...lastPtr, ctrlKey: type === 'keydown', type: 'pointermove' }, app.pagePointAt?.(lastPtr.clientX, lastPtr.clientY) || null);
+      app.drag.move({ ...lastPtr, ctrlKey: type === 'keydown', shiftKey: e.shiftKey, type: 'pointermove' }, app.pagePointAt?.(lastPtr.clientX, lastPtr.clientY) || null);
     }, true);
     window.addEventListener('storage', (e) => e.key === KEY && setOn(e.newValue !== '0'));
     window.__lsGuides = {
@@ -245,8 +279,13 @@ registerFeature({
       set: (v) => setOn(!!v), // (tests: not remembered)
       stats: () => ({ ...stats }),
       reset: () => Object.assign(stats, { moves: 0, total: 0, max: 0, collect: 0, lines: 0 }),
-      shown: () => [...document.querySelectorAll('.guides-layer > div')].map((d) => ({ kind: d.className, at: d.style.left || d.style.top })),
+      // (the lines on screen: their side, their middle in client px, what they span, stronger or not)
+      shown: () => [...document.querySelectorAll('.guides-layer > div')].map((d) => {
+        const r = d.getBoundingClientRect(), v = d.classList.contains('guide-v');
+        return { side: d.dataset.side, vertical: v, at: v ? (r.left + r.right) / 2 : (r.top + r.bottom) / 2, from: v ? r.top : r.left, to: v ? r.bottom : r.right, snapped: d.classList.contains('snapped') };
+      }),
       live: () => live && { xs: live.candidates.xs.length, ys: live.candidates.ys.length },
+      candidates: () => live && { page: app.doc.pages.indexOf(live.page), xs: [...live.candidates.xs], ys: [...live.candidates.ys] },
       collect: (i) => { const p = app.doc.pages[i], r = collect(p, app.views.get(p), null, null); return { xs: [...r.xs], ys: [...r.ys] }; },
     };
   },

@@ -56,6 +56,19 @@ export default async ({ launch }) => {
     g.end();
     return ms;
   }, b);
+  // the four lines placed, 5000 times in a row (no layout read: forced at the end only)
+  const draw = await t.eval(async (b) => {
+    const { edgeLines } = await import('./js/features/guides.js');
+    const a = window.__ls, v = a.views.get(a.doc.pages[0]), e = edgeLines(), N = 5000;
+    e.place(v, b, null);
+    const t0 = performance.now();
+    for (let k = 0; k < N; k++) e.place(v, { ...b, x: (k % 500) * 0.9, y: 300 + Math.sin(k / 37) * 200 }, { l: k % 9 === 0, cx: k % 50 === 0 });
+    const ms = (performance.now() - t0) / N;
+    e.end();
+    return ms;
+  }, b);
+  console.log(`the lines, 5000 in a row: ${(draw * 1000).toFixed(1)} µs`);
+  assert(draw < 0.1, `the lines (loop): under 0.1 ms: ${draw}`);
   console.log(`per move, 5000 in a row: ${(loop * 1000).toFixed(1)} µs`);
   assert(loop < 0.1, `per move (loop): under 0.1 ms: ${loop}`);
   const errs = t.errors();

@@ -1,4 +1,9 @@
-/* alignment guides (guides.js): 1 screen px, green, across the page, only during a drag */
-.guides-layer { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
-.guides-layer > .guide-v { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: #00d84a; }
-.guides-layer > .guide-h { position: absolute; left: 0; right: 0; height: 1px; margin-top: -0.5px; background: #00d84a; }
+/* alignment guides (guides.js): the moving box's four edges, across the whole view, above the
+   pages, only during a drag; stronger where the edge sits on something */
+.guides-layer { position: fixed; overflow: hidden; pointer-events: none; z-index: 41; }
+.guides-layer > .guide { position: absolute; left: 0; top: 0; background: #22b838; opacity: .75; }
+.guides-layer > .guide-v { width: 1px; height: 100%; }
+.guides-layer > .guide-h { width: 100%; height: 1px; }
+.guides-layer > .snapped { background: #12c936; opacity: 1; }
+.guides-layer > .guide-v.snapped { width: 2px; }
+.guides-layer > .guide-h.snapped { height: 2px; }

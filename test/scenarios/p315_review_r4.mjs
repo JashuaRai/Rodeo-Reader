@@ -269,7 +269,7 @@ export default async ({ launch }) => {
     await t.win.keyboard.down('Control');
     await t.win.mouse.wheel(0, 22);
     await t.idle(400);
-    const mid = await t.eval((P) => ({ z: window.__ls.zoom, over: window.__ls.pageAtPoint(P.x, P.y), guides: window.__lsGuides.shown().length, last: window.__lsDragMove.last() }), P);
+    const mid = await t.eval((P) => ({ z: window.__ls.zoom, over: window.__ls.pageAtPoint(P.x, P.y), guides: window.__lsGuides.shown().filter((l) => l.snapped).length, last: window.__lsDragMove.last() }), P);
     await t.win.mouse.up();
     await t.win.keyboard.up('Control');
     await t.idle();

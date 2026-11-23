@@ -697,16 +697,20 @@ What happens when a second thing comes along (each row has a check in
 - Choosing a text tool ends a pixel selection (as it drops an object selection), and with a
   text tool `delete` never erases one (one made meanwhile, by Select All, stays). In the
   release (e7df612) Backspace erased the selection with any tool (r2).
-- `features/guides.js`: `startGuides(page, view, r0, skipIds)` at a drag's start collects the
-  page's candidate lines once (the painted boxes, else a read model's blocks; objects; the
-  page's centre lines and content edges; nothing inside `r0`) into sorted arrays, and returns
-  `{ move(r0, dx, dy, ev, baseline), edges(xs, ys, ev), hide(), end() }`; `move` and `edges`
-  snap within 5 CSS px (not with Control held, not with View ▸ Snap to Guides off) and draw
-  the lines in a `.guides-layer` in the view; `edges(..., false)` snaps without drawing and
-  `show(xs, ys, ev)` draws only what a constrained result (a corner resize with its aspect
-  kept, a side handle at its minimum width) finally meets. Control pressed or let go mid-drag
+- `features/guides.js`: the moving box's lines (`edgeLines().place(view, rect, hit)`): four 1 px
+  lines at its left, right, top and bottom edges as the last frame placed it, across the whole
+  view, in one fixed layer (`.guides-layer`), moved by transforms at whole device pixels, from the
+  first frame of a drag to its end, over pages and between them. Every `moveDrag`, a corner resize
+  and a side handle draw them (a turned box: its bounding box). `startGuides(page, view, r0,
+  skipIds)` collects the page's candidate lines once (the painted boxes, else a read model's
+  blocks; objects; the page's centre lines and content edges; nothing inside `r0`) into sorted
+  arrays and returns `{ move(r0, dx, dy, ev, baseline), edges(xs, ys, ev), hits(rect, ev,
+  moving), end() }`; `move` and `edges` snap within 5 CSS px (not with Control held, not with View
+  ▸ Snap to Guides off), `hits` says which of the box's features sit on a candidate: those lines
+  are drawn 2 px and opaque (a centre's line only when neither edge of that axis does; a first
+  baseline that snapped has no line of its own). Control pressed or let go during a resize
   runs the drag's `move` again at the pointer's last place with the key's new state, so a
-  release applies what is shown. Every guide layer goes when any drag ends. While a drag is
+  release applies what is shown. While a drag is
   live, the viewport's, the pages' and the tab strip's boxes are read once
   (`dragRect`) and kept until a scroll, zoom, resize, relayout or tab switch.
   With the Move, Lasso, Marquee and Wand tools a page the pointer rests on has its text runs
@@ -723,6 +727,12 @@ What happens when a second thing comes along (each row has a check in
   transform (rotation, zoom) in one fixed layer over all the pages (`.drag-layer`, the view's
   size). The last frame is what the release lands (`md.last`, `md.hit()`): nothing is worked
   out again then. A Control press replays the drag only after a pointer move of this drag.
+  Shift (read like Control, in every frame) keeps the box to one axis of the screen from where
+  it started: the larger of the pointer's offsets from the press point, chosen again with 4 px
+  of hysteresis; the other coordinate is the start's, bit for bit, and doesn't snap; the box
+  stays on its own page (the grab point kept on it), and the release cancels only when that page is
+  out of the view. A Shift-press starts a move only where one starts today (the Move tool, a
+  block's or typed box's outline); with Lasso, Marquee and Wand it adds to the selection.
   r4: the release (`md.release`) is the settled frame and the end, null when no page is under
   the pointer: every kind of drag then cancels, wherever its own page is; each commit path
   refuses a placement whose box misses its page (`app.js` `assertOnPage`) before anything

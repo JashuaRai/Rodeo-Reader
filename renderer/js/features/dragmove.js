@@ -1,7 +1,7 @@
 // A drag that moves something across the pages: a placed object, a typed box, a text block, a
 // lasso or marquee piece (w5-i r3). One function, frame(x, y, ctrl), runs for every event that
 // can change what lies under the pointer during the drag: a pointer move, a scroll (wheel, keys,
-// anything that scrolls the view), a zoom, a resize, Control pressed or let go. From the
+// anything that scrolls the view), a zoom, a resize, Control or Shift pressed or let go. From the
 // pointer's screen point it works out, in order:
 // - the page under the pointer: a page's own box inside the view (none in the gutter or outside
 //   the view: no guides, no snap);
@@ -13,7 +13,7 @@
 //   clips it).
 // The result of the last frame is what a release lands: nothing is worked out again then.
 import { registerFeature } from '../features.js';
-import { startGuides } from './guides.js';
+import { startGuides, edgeLines } from './guides.js';
 
 let app = null, layer = null, live = null;
 
@@ -49,6 +49,12 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   // Control's state: the latest event's (a pointer event's own, or Control pressed or let go),
   // read by every frame, the ones a scroll or zoom runs too (r4: a guide session or not)
   let ctrlNow = false;
+  // Shift's state, read the same way: the box keeps to one axis from where it started (the larger
+  // of the pointer's screen offsets from the press point, chosen again as it moves, with a few px
+  // of hysteresis), on its own page, whatever page the pointer is over; its other coordinate is
+  // exactly the start's. Let go: the box follows the pointer again.
+  let shiftNow = false, axis = null;
+  const lines = edgeLines(); // (the box's four edges across the view, from the first frame to the end)
   const md = { last: null };
   const guidesFor = (P, v) => {
     if (gp === P) return g;
@@ -79,7 +85,30 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   const vp = document.getElementById('viewport');
   const stateNow = () => `${vp.scrollLeft},${vp.scrollTop},${app.zoom}`;
   // (live: guides and the preview; after the end only the place, unsnapped: nothing was shown there)
+  const locked = (x, y, ctrl, live) => {
+    const p = app.unitsToClient(view, grab.x, grab.y), ox = Math.abs(x - p.x), oy = Math.abs(y - p.y);
+    if (!axis) axis = ox >= oy ? 'h' : 'v';
+    else if (axis === 'h' ? oy > ox + 4 : ox > oy + 4) axis = axis === 'h' ? 'v' : 'h';
+    // (a turned page: across the screen is along its other axis)
+    const alongX = (axis === 'h') === ((page.userRotation || 0) % 180 === 0);
+    // (the grab point stays on the page, as the pointer does in a move that isn't locked)
+    const u = view.toUnits(x, y), in01 = (v, max) => Math.min(Math.max(v, 0), max), rect = { ...box };
+    if (alongX) rect.x = in01(u.x, page.width) - fx * box.w;
+    else rect.y = in01(u.y, page.height) - fy * box.h;
+    const gg = live ? guidesFor(page, view) : null, L = { page, view, rect, k: 1, locked: alongX ? 'y' : 'x' };
+    if (gg) {
+      const s = gg.move(rect, 0, 0, { ctrlKey: ctrl });
+      if (alongX) rect.x += s.dx;
+      else rect.y += s.dy;
+      // (the held axis doesn't snap: its edges stay where they were)
+      L.hit = s.hit && (alongX ? { l: s.hit.l, cx: s.hit.cx, r: s.hit.r } : { t: s.hit.t, cy: s.hit.cy, b: s.hit.b });
+      L.snap = alongX ? { dx: s.dx, dy: 0 } : { dx: 0, dy: s.dy };
+    }
+    return L;
+  };
   const compute = (x, y, ctrl, live) => {
+    if (shiftNow) return locked(x, y, ctrl, live);
+    axis = null;
     const hit = app.pageUnder(x, y);
     let L;
     if (hit) {
@@ -90,8 +119,8 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
         const s = gg.move(rect, 0, 0, { ctrlKey: ctrl }, base == null ? null : rect.y + (base - box.y) * k);
         rect.x += s.dx;
         rect.y += s.dy;
-      }
-      L = { page: P, view: hit.v, rect, k };
+        L = { page: P, view: hit.v, rect, k, hit: s.hit, snap: { dx: s.dx, dy: s.dy } };
+      } else L = { page: P, view: hit.v, rect, k };
     } else {
       // (in the gutter or outside the view: no guides, no snap; the thing stays with its own page)
       if (live) guidesFor(null);
@@ -100,28 +129,31 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     }
     return L;
   };
-  md.frame = (x, y, ctrl = ctrlNow) => {
+  md.frame = (x, y, ctrl = ctrlNow, shift = shiftNow) => {
     if (done) return md.last;
-    ctrlNow = !!ctrl;
-    pt = { x, y, ctrl: ctrlNow, at: stateNow() };
+    (ctrlNow = !!ctrl), (shiftNow = !!shift);
+    pt = { x, y, ctrl: ctrlNow, shift: shiftNow, at: stateNow() };
     md.last = compute(x, y, ctrlNow, true);
     place();
+    lines.place(md.last.view, md.last.rect, md.last.hit);
     return md.last;
   };
   // (whatever moves the pages under a still pointer runs the frame again)
-  const again = () => pt && md.frame(pt.x, pt.y, ctrlNow);
+  const again = () => pt && md.frame(pt.x, pt.y);
   const onKey = (e) => {
-    if (e.key !== 'Control' || (e.type === 'keydown') === ctrlNow) return;
-    ctrlNow = e.type === 'keydown';
+    const down = e.type === 'keydown';
+    if (e.key === 'Control' && down !== ctrlNow) ctrlNow = down;
+    else if (e.key === 'Shift' && down !== shiftNow) shiftNow = down;
+    else return;
     again();
   };
   // The release: the last frame, unless something changed since that no event has reported yet
   // (a jump and a release in the same task, the pointer or Control at the release): then the
   // frame for the release point, as the next event would have shown it.
-  md.settle = (x, y, ctrl = false) => {
-    if (!pt || pt.x !== x || pt.y !== y || !!pt.ctrl !== !!ctrl || pt.at !== stateNow()) {
-      if (!done) md.frame(x, y, ctrl);
-      else md.last = compute(x, y, ctrl, false);
+  md.settle = (x, y, ctrl = false, shift = false) => {
+    if (!pt || pt.x !== x || pt.y !== y || !!pt.ctrl !== !!ctrl || !!pt.shift !== !!shift || pt.at !== stateNow()) {
+      if (!done) md.frame(x, y, ctrl, shift);
+      else (shiftNow = !!shift), (md.last = compute(x, y, ctrl, false));
     }
     return md.last;
   };
@@ -137,10 +169,13 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   // on that page (a block held by its outline, a few px outside its box, at the page's very
   // edge): the drop is cancelled, wherever the thing's own page is. Nothing is placed where no
   // page is.
-  md.release = (x, y, ctrl = false) => {
-    const L = md.settle(x, y, ctrl);
+  // (Shift: the box lies on its own page wherever the pointer is; cancelled when that page is out of
+  // the view, where nothing of the move shows)
+  md.release = (x, y, ctrl = false, shift = false) => {
+    const L = md.settle(x, y, ctrl, shift);
     md.end();
     const r = L?.rect, P = L?.page;
+    if (L?.locked && !app.pageOnScreen(page)) return null;
     return P && r.x < P.width && r.x + r.w > 0 && r.y < P.height && r.y + r.h > 0 ? L : null;
   };
   md.setPicture = (p) => ((pic = ownPicture(p)), place());
@@ -153,6 +188,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     if (done) return;
     done = true;
     g?.end();
+    lines.end();
     el?.remove();
     hide(false);
     vp.removeEventListener('scroll', onScroll);
@@ -181,7 +217,7 @@ registerFeature({
     window.__lsDragMove = {
       last: () => {
         const L = live?.last;
-        return L && { page: L.page ? app.doc.pages.indexOf(L.page) : -1, rect: { ...L.rect }, screen: L.screen && { ...L.screen } };
+        return L && { page: L.page ? app.doc.pages.indexOf(L.page) : -1, rect: { ...L.rect }, snap: { ...L.snap }, locked: L.locked || null, screen: L.screen && { ...L.screen } };
       },
       preview: () => {
         const e = document.querySelector('.drag-layer .drag-preview');

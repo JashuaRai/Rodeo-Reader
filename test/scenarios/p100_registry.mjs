@@ -824,7 +824,7 @@ export default async ({ launch, OUT }) => {
     same([after.undo - before.undo, await t.eval((i) => window.__ls.doc.pages[i].objects.some((o) => o.id === 'p100-held'), dp), after.sel], [1, true, true], 'Escape after an earlier edit: the edit stays');
   }
   // undo / redo during a drag only cancel it, like Escape (the redo branch stays)
-  const sqId = await addSquareOn(dp, 600, 100); // a square to drag: press at (640, 140)
+  const sqId = await addSquareOn(dp, 360, 100); // a square to drag: press at (400, 140); (on its page all along: a drop where no page is cancels, W5-I r4)
   await t.idle();
   await t.eval(() => window.__ls.selectObject(null));
   await t.tool('move');
@@ -835,11 +835,11 @@ export default async ({ launch, OUT }) => {
     await t.idle();
     const before = await st(dp);
     assert(before.redo >= 1, 'no redo branch to keep');
-    await t.move(dp, 640, 140);
+    await t.move(dp, 400, 140);
     await t.win.keyboard.down('Alt');
     await t.win.mouse.down();
-    await t.move(dp, 660, 160);
-    await t.move(dp, 680, 180);
+    await t.move(dp, 420, 160);
+    await t.move(dp, 440, 180);
     await clickMenu('Edit', 'Redo');
     await t.idle();
     same([await dragOn(), await st(dp)], [false, before], 'native Redo during an ⌥-drag only cancels it');
@@ -849,10 +849,10 @@ export default async ({ launch, OUT }) => {
     await t.idle();
     same((await st(dp)).redo, before.redo - 1, 'the kept redo branch still redoes');
     const b3 = await st(dp);
-    await t.move(dp, 640, 140);
+    await t.move(dp, 400, 140);
     await t.win.mouse.down();
-    await t.move(dp, 660, 160);
-    await t.move(dp, 680, 180);
+    await t.move(dp, 420, 160);
+    await t.move(dp, 440, 180);
     await clickMenu('Edit', 'Undo');
     await t.idle();
     same([await dragOn(), await st(dp)], [false, b3], 'native Undo during a move only cancels it');
@@ -860,9 +860,11 @@ export default async ({ launch, OUT }) => {
   }
   // other pointers: a second pointer's hover, release or cancel leaves the drag alone
   {
-    await t.move(dp, 640, 140);
+    await t.move(dp, 400, 140);
     await t.win.mouse.down();
-    await t.move(dp, 660, 160);
+    await t.move(dp, 420, 160);
+    const lastOf = () => t.eval(() => { const L = window.__lsDragMove.last(); return { page: L.page, rect: L.rect }; });
+    const l0 = await lastOf();
     const u0 = (await st(dp)).undo;
     await t.eval(() => {
       const v = document.getElementById('viewport');
@@ -870,7 +872,8 @@ export default async ({ launch, OUT }) => {
     });
     await t.idle();
     assert(await dragOn(), 'another pointer ended the drag');
-    await t.move(dp, 680, 180);
+    same(await lastOf(), l0, 'another pointer moved what is dragged');
+    await t.move(dp, 440, 180);
     await endMouse(false);
     same((await st(dp)).undo - u0, 1, 'the drag still committed once');
   }
