@@ -2498,7 +2498,7 @@ function startHandleDrag(e, hit, handle) {
         const ncx = cx + dx * Math.cos(a) - dy * Math.sin(a), ncy = cy + dx * Math.sin(a) + dy * Math.cos(a);
         result = { ...o, x: ncx - w / 2, y: ncy - h / 2, w, h };
         const b = objectBounds(result);
-        lines.place(v, b, g?.hits(b, ev, [handle.includes('w') ? 'l' : 'r', handle.includes('n') ? 't' : 'b']));
+        lines.place(v, b, g?.hits(b, ev, [handle.includes('w') ? 'l' : 'r', handle.includes('n') ? 't' : 'b']), true);
       }
       const z = app.zoom, r = result;
       const rec = v.objEls.get(o.id);
@@ -3352,7 +3352,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
     const L = side === 'w' ? Math.min(x, R0 - minW) : L0, R = side === 'e' ? Math.max(x, L0 + minW) : R0;
     result = rewrapped(o, L, R, at0);
     const b = objectBounds(result);
-    lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r'])); // (snapped: only the edge, as it ends up, r1)
+    lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r']), true); // (snapped: only the edge, as it ends up, r1)
     if (rec) rec.el.style.visibility = 'hidden';
     preview?.remove();
     const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
