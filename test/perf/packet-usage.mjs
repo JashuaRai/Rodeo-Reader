@@ -16,14 +16,14 @@ export function cpuBetween(before, after) {
 export default async ({ launch }) => {
   const file = process.env.LS_USAGE_FILE || (process.env.LS_USAGE_SCAN
     ? await makeScans(TMP + 'scan500.pdf')
-    : await makeEditPacket(TMP + 'editpacket1200.pdf'));
+    : await makeEditPacket(TMP + 'editpacket-mixed1200.pdf'));
   const t = await launch(undefined, { dpr: 2, userData: TMP + 'packet-usage-profile' });
   const row = async (state, data = {}) => {
     const mem = await memoryNow(t);
     if (!mem.renderer || !mem.main) throw new Error('Physical footprint is unavailable');
     console.log(JSON.stringify({ state, mem, ...data }));
   };
-  const quiet = () => t.win.waitForFunction(() => window.__ls.quiet() && !window.__lsEditBoxes.busy(), null, { polling: 50, timeout: 60000 });
+  const quiet = () => t.win.waitForFunction(() => window.__ls.quiet() && !window.__lsEditBoxes.busy(), null, { polling: 50, timeout: 240000 });
   await openDoc(t, file);
   await t.eval(() => window.__ls.setZoom(1));
   await row('open');
