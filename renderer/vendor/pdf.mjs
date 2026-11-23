@@ -8011,7 +8011,6 @@ class FontLoader {
       const nativeFontFace = font.createNativeFontFace();
       if (nativeFontFace) {
         this.addNativeFontFace(nativeFontFace);
-        font.lsFace = nativeFontFace;
         try {
           await nativeFontFace.loaded;
         } catch (ex) {
@@ -16649,12 +16648,6 @@ class WorkerTransport {
       if (this.destroyed) {
         return null;
       }
-      if (type === "Font") {
-        this.lsSent?.add(id);
-        if (this.lsBinding?.has(id)) {
-          return null;
-        }
-      }
       if (this.commonObjs.has(id)) {
         return null;
       }
@@ -16669,14 +16662,12 @@ class WorkerTransport {
           const fontData = new FontInfo(exportedData.buffer);
           const inspectFont = this._params.pdfBug && globalThis.FontInspector?.enabled ? (font, url) => globalThis.FontInspector.fontAdded(font, url) : null;
           const font = new FontFaceObject(fontData, inspectFont, exportedData.charProcOperatorList, exportedData.extra);
-          (this.lsBinding ||= new Set()).add(id);
           this.fontLoader.bind(font).catch(() => messageHandler.sendWithPromise("FontFallback", {
             id
           })).finally(() => {
             if (!font.fontExtraProperties) {
               font.clearData();
             }
-            this.lsBinding.delete(id);
             this.commonObjs.resolve(id, font);
           });
           break;

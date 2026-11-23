@@ -1,7 +1,7 @@
 // Font matching: rebuild embedded PDF fonts with real Unicode cmaps, find
 // installed equivalents, and match scanned text against candidate fonts.
 import * as opentype from '../vendor/opentype.mjs';
-import { fontObject, loadedFont, glyphMaps, OPS, withPage, sourceBytes } from './pdfengine.js';
+import { fontObject, glyphMaps, OPS, withPage, sourceBytes } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { loadShared } from './pdfsource.js';
@@ -41,18 +41,22 @@ const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 // resources of that scope. Where a scope has as many shows both ways, they
 // pair up; a pdf.js font paired with two objects, or never paired, isn't
 // known (originalFontInfo then takes the strictest same-named font).
-// One parse of the file for all of its pages' fonts, let go with the pages' own records of it.
-const parses = new WeakMap(); // pdf -> Promise<PDFDocument>
+// One parse of the file for all of its pages' fonts (it was one per page edited), kept for a good
+// while after the last page asked; the pages' own records of it go with it.
+const KEEP_PARSE = 15 * 60000;
+const parses = new WeakMap(); // pdf -> { doc: Promise<PDFDocument>, timer }
 function parsedSource(source) {
   let p = parses.get(source.pdf);
   if (!p) {
-    parses.set(source.pdf, (p = sourceBytes(source).then(loadShared)));
-    p.catch(() => {}).then(() => setTimeout(() => parses.delete(source.pdf), 20000));
+    parses.set(source.pdf, (p = { doc: sourceBytes(source).then(loadShared), timer: 0 }));
+    p.doc.catch(() => parses.get(source.pdf) === p && parses.delete(source.pdf));
   }
-  return p;
+  clearTimeout(p.timer);
+  p.timer = setTimeout(() => parses.get(source.pdf) === p && parses.delete(source.pdf), KEEP_PARSE);
+  return p.doc;
 }
 async function fontResources(page) {
-  if (!page._fontResources) setTimeout(() => (page._fontResources = null), 20000);
+  if (!page._fontResources) setTimeout(() => (page._fontResources = null), KEEP_PARSE);
   page._fontResources ||= (async () => {
     const { contentOps } = await import('./exporter.js');
     const { FORM_DEPTH } = await import('./pdfengine.js');
@@ -116,7 +120,7 @@ async function fontResources(page) {
       ours.length = 0;
     }
     // pdf.js's shows, numbered the same way
-    const ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList({ intent: 'any', isEditing: true })); // (no picture decoded: scripts/vendor.mjs)
+    const ol = await withPage(page.pdfPage, () => page.pdfPage.getOperatorList());
     const theirs = [[]];
     {
       let font = null, form = -1, depth = 0;
@@ -387,8 +391,8 @@ export async function pdfFontStyle(page, loadedName) {
   page._fontStyles ||= new Map();
   if (page._fontStyles.has(loadedName)) return page._fontStyles.get(loadedName);
   const p = (async () => {
-    // (held: the list that names the font stays while it is waited for)
-    const { maps, fo } = await withPage(page.pdfPage, async () => ({ maps: await glyphMaps(page.pdfPage), fo: await loadedFont(page.pdfPage, loadedName) }));
+    const maps = await glyphMaps(page.pdfPage); // (its fonts are here when it answers)
+    const fo = fontObject(page.pdfPage, loadedName);
     const glyphMap = maps.get(loadedName) || new Map();
     const raw = (fo?.data && embeddedName(fo)) || fo?.systemFontInfo?.baseFontName || '';
     const info = parseFontName(raw);

@@ -137,10 +137,11 @@ export default async ({ launch, OUT }) => {
   await editText(' FIRSTEDIT');
   assert(await copyOpen(), 'no edit copy after a text edit');
   await t.tool('move');
-  for (let i = 0; await copyOpen(); i++) {
-    if (i > 90) throw new Error('the edit copy does not close');
-    await t.win.waitForTimeout(1000);
-  }
+  await t.win.waitForTimeout(50000);
+  assert(await copyOpen(), 'the edit copy closed within a minute of leaving the Text tool');
+  // (closed all the same, as after a quarter of an hour: the next edit opens it again)
+  await t.eval(async () => (await import('./js/pdfengine.js')).dropEditDoc(window.__ls.doc.sources[0].pdf));
+  assert(!(await copyOpen()), 'the edit copy does not close');
   await editText(' SECONDEDIT');
   const out = OUT + 'p404_edited.pdf';
   await t.save(out);

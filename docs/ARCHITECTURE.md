@@ -425,14 +425,22 @@ whether anyone holds it.
   byte for byte); should its worker not answer, from the file on disk, if that is still the
   one opened (`noteFile`). Don't keep a parse of them (`loadShared`): its streams are views into
   them.
-- The edit copy (`acquireEdit`) closes 45 s after its last user, except the front document's while
-  a Text tool is chosen (features/rest.js: `keepEditDocs`, looked at again by `settleEditDocs` on
-  a tool change, a tab switch, and when the window is hidden or shown). Its pages keep decoded
-  pictures for the last two pages used, and not those after 10 s. Hold it (`acquireEdit`) while
-  you use one of its pages.
+- The edit copy (`acquireEdit`) keeps everything it has read of every page (text boxes, operator
+  lists) for as long as it is open: a click, or coming back to a page, must read nothing again
+  (p406 counts). Only decoded pictures are bounded (400 MB; the pages used longest ago go first).
+  It closes 15 minutes after its last user, except the front document's while a Text tool is
+  chosen (features/rest.js: `keepEditDocs`, looked at again by `settleEditDocs` on a tool change and
+  a tab switch). Hold it (`acquireEdit`) while you use one of its pages. The parse of the file for
+  its font programs (fonts.js) is one for all pages and lives as long. While a Text tool is chosen
+  no shown page lets its hold go.
 - `getOperatorList({ intent: 'any', isEditing: true })` is the list without the pixels of opaque
-  images (a patch of the worker in scripts/vendor.mjs): what reads text, fonts or placements asks
-  for that one, and they share it. The plain call decodes every image again.
+  images (a patch of the worker in scripts/vendor.mjs): the raster analysis and OCR's layer check
+  ask for that one. The plain call decodes every image again.
+- `glyphMaps` waits for the fonts its list names to be there (`fontsOf`): `fontObject` is null until
+  the browser has made a font's face.
+- A click with the Text tool recognizes a page only on what its finished model and analysis say: a
+  page with no text of its own, or ink of a picture on it where there is no text. Never because the
+  model had not been read yet.
 - JPEGs are decoded by the browser's libjpeg through `createImageBitmap` in pdf.js's worker (also
   scripts/vendor.mjs). Each patch there is checked on its own: vendoring a pdf.js it doesn't apply
   to fails.
@@ -440,7 +448,8 @@ whether anyone holds it.
   pdf.mjs) has one worker, upload-worker.js, make GPU bitmaps of them, which is what pages are
   drawn from. Never stop that worker: the bitmaps it made go blank with it.
 - Nothing of ours runs at rest: no interval, no animation frame. p400 counts the callbacks and the
-  CPU-seconds; p401 to p403 hold the memory, p404 that nothing is lost by it.
+  CPU-seconds; p401 to p403 hold the memory, p404
+  that nothing is lost by it, p406 that editing pays nothing for it.
 
 ## Sidebar tabs
 

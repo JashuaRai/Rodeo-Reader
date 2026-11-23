@@ -622,6 +622,7 @@ let restTimer = 0;
 function releaseAtRest() {
   if (renderBusy || idleBusy || app.drag) return void (restTimer = setTimeout(releaseAtRest, REST_MS));
   const here = !document.hidden && document.hasFocus();
+  if (isTextTool()) return; // (the Text tools read every page in view: theirs all stay)
   for (const v of shown) if (!here || v.page !== app.current) v.unhold?.(), (v.unhold = null);
 }
 window.addEventListener('blur', () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS))));
@@ -3297,8 +3298,16 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing)
-  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
+  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing.
+  // The finished model decides, never when it came: a page with text of its own is recognized only
+  // for ink of a picture on it. What a click does while the model is being read was not what it
+  // does once it is (editOpensNothing): on a vector page any ink near it recognized the page)
+  if (live() && !tgt && !model.lines.length && !model.ocrDone && paintsText(page)) {
+    page._textModel = null; // (it paints text, and none was read: read it again before taking it for a scan)
+    model = await busy('Reading text…', () => textModelFor(app, page, { ocr: false }));
+    tgt = live() && textTarget(page, model, u, e.altKey);
+  }
+  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (overPicture(page, u) && (await inkNear(page, u))))) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -3880,6 +3889,11 @@ function endTypeAhead() {
   ta.remove();
 }
 
+// does a picture of the page lie under the point? (an image file is one picture)
+const overPicture = (page, u) => page.source.type !== 'pdf' || (page.images || []).some((im) => { const b = im.vis || im; return u.x >= b.x && u.x <= b.x + b.w && u.y >= b.y && u.y <= b.y + b.h; });
+// does the PDF page paint text of its own (its analysis, which the click has waited for: not an
+// invisible layer, not an annotation's)?
+const paintsText = (page) => page.source.type === 'pdf' && page.vectorText?.length > 0;
 async function inkNear(page, u) {
   const ws = page.workScale;
   const rad = 10 * ws * (page.source.type === 'image' ? 1 / ws : 1);

@@ -1002,9 +1002,9 @@ export function forgetPages(pages) {
   for (const p of pages) delete p._pristine;
 }
 const MAX_PRISTINE = 6; // the views on screen hold theirs too; 7 MB each at fit zoom on Retina,
-const MAX_PRISTINE_BYTES = 100e6; // 34 MB at the work scale: three pages being edited
-// (nothing asked for one for a while: they go, whole; a page being edited holds its own)
-const PRISTINE_IDLE = 30000;
+const MAX_PRISTINE_BYTES = 210e6; // 34 MB at the work scale
+// (nothing asked for one for a good while: they go, whole; a page being edited holds its own)
+const PRISTINE_IDLE = 15 * 60000;
 let pristineTimer = 0;
 const dropPristines = () => {
   for (const [pg, k] of pristineLRU.splice(0)) pg._pristine?.delete(k);
