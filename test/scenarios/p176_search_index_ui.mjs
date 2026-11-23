@@ -171,7 +171,7 @@ export default async ({ launch }) => {
         await u.eval(() => window.__ls.search.step(1));
         await u.idle(300);
       }
-      await u.eval(() => { const d = window.__ls.doc; window.__wr = [d, ...d.pages, d.pages[0].source.bytes].map((x) => new WeakRef(x)); });
+      await u.eval(async () => { const d = window.__ls.doc; window.__wr = [d, ...d.pages, await (await import('./js/pdfengine.js')).sourceBytes(d.pages[0].source)].map((x) => new WeakRef(x)); });
       await u.eval(() => window.__ls.run('closeTab'));
       await u.idle(800);
       const cdp = await u.win.context().newCDPSession(u.win);
