@@ -83,9 +83,13 @@ export default async ({ launch }) => {
   await t.eval(() => window.__lsNav.setLock(true, false));
   await m.zoom(0.5);
   await t.idle(200);
-  const pr = await t.eval(() => { const r = window.__ls.pageRect(0); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+  // (where page 1 lies once the inspector has opened or closed for what was there before)
+  const at0 = () => t.eval(() => { const r = window.__ls.pageRect(0); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+  let pr = await at0();
   for (const steps of [[], [0.4]]) {
     await m.fresh();
+    await t.idle(600);
+    pr = await at0();
     const a = [pr.left - 20, pr.top + 60], b = [pr.left + 120, pr.top + 160], e = await m.rect(0, a, b);
     await m.drag(a, b, steps);
     await m.done();
@@ -94,6 +98,8 @@ export default async ({ launch }) => {
   }
   for (const [from, at] of [['the rail', [(await mid('#page-rail'))[0], pr.top + 100]], ['the sidebar', await t.eval(() => { const r = document.querySelector('#thumbs').getBoundingClientRect(); return [r.left + 4, r.bottom - 6]; })]]) {
     await m.fresh();
+    await t.idle(600);
+    pr = await at0();
     await m.drag(at, [pr.left + 150, pr.top + 180], [0.3, 0.7, 1]);
     await m.done();
     check(!(await m.sel()), `a drag that began on ${from} draws no selection`);
