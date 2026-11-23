@@ -1511,7 +1511,9 @@ async function vectorEdit(page, lines, allLines, justified) {
         // the same glyph outline as the original (fill and stroke text looks heavier), and its copies
         if (pc.stroke > 0) style.stroke = pc.stroke;
         if (pc.strike?.length) style.strike = pc.strike;
-        Object.assign(style, run.gap ? { spacing: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
+        // (a gap is its space's word spacing, so what is typed after it isn't spread out; a justified
+        // line's word spacing is its stretch)
+        Object.assign(style, run.gap ? { [justified.has(ln) ? 'spacing' : 'wordSpacing']: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
         runs.push({ text: pc.text, style });
       }
     }

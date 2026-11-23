@@ -5,9 +5,9 @@ export { assert } from './lib_editboxes.mjs';
 import { assert } from './lib_editboxes.mjs';
 
 // a block's printed characters (spaces left out), each bold or not, and where its parts meet
-export function printedChars(b) {
+export function printedChars(b, blocks = BLOCKS) {
   const out = [];
-  for (const l of BLOCKS[b][4]) for (const q of l) for (const c of q.replace(/^\*/, '')) if (c !== ' ') out.push({ c, b: q[0] === '*' });
+  for (const l of blocks[b][4]) for (const q of l) for (const c of q.replace(/^\*/, '')) if (c !== ' ') out.push({ c, b: q[0] === '*' });
   return out;
 }
 const SIG = `(s) => JSON.stringify([s.family.replace(/["']/g, ''), s.weight, !!s.italic, +s.size.toFixed(3), s.color, +(s.stroke || 0).toFixed(3), (s.strike || []).map((d) => d.map((v) => +v.toFixed(2))), +(s.rise || 0).toFixed(2)])`;
@@ -39,8 +39,8 @@ export const wordInk = (t, scale, i = 0, obj = null) => t.eval(async ([scale, i,
 }, [scale, i, obj]);
 // a list of edits of a block: { what, sel: [a, b) in the editor's text, type }, their typed
 // character's place in the printed characters and whose style it takes
-export function editsOf(b, text) {
-  const P = printedChars(b), at = []; // (index in the editor's text of each printed character)
+export function editsOf(b, text, blocks = BLOCKS) {
+  const P = printedChars(b, blocks), at = []; // (index in the editor's text of each printed character)
   for (let i = 0, k = 0; i < text.length; i++) if (!/\s/.test(text[i])) (at[k++] = i);
   const cut = P.findIndex((p, k) => k && p.b !== P[k - 1].b);
   const reg = P.map((p, k) => k).filter((k) => !P[k].b), bold = P.map((p, k) => k).filter((k) => P[k].b);

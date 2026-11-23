@@ -30,12 +30,14 @@ export const BLOCKS = {
   para: [300, 160, 10, 12.5, [['The walk starts at noon and ', '*every guest'], ['*must sign', ' the book at the desk before'], ['leaving, then follows the long path.']]],
 };
 
+// a stack of label and value lines a blank line apart, one big box (W6): its own page
+export const STACK = { stack: [60, 80, 10, 24, [['*Effective Date:', ' 07/02/2026 23:18'], ['*Ward:', ' 4 West, bed 12'], ['The gate is ', '*kept closed', ' after dusk.'], ['*Status:', ' open until noon']]] };
 // kind: two (a bold face and a regular one, embedded), twotr2 (the bold face outlined too), tr2 (one face, the bold filled and stroked),
 // tr2space (its label's string ends with the space), tr2tj (label and value words shown one by
 // one), tr2gs (the line width from a graphics state), strike (drawn twice, 0.3 pt apart), named (the bold
 // one only named), base (both only named), same (bold and regular subsets under one name)
 export const KINDS = ['two', 'twotr2', 'tr2', 'tr2space', 'tr2words', 'tr2gs', 'strike', 'named', 'base', 'same'];
-export async function makeBold(kind, name = 'bold_' + kind) {
+export async function makeBold(kind, name = 'bold_' + kind, blocks = BLOCKS) {
   const d = await PDFDocument.create(), p = d.addPage([612, 792]);
   let reg = R, bold = B;
   const one = /^(tr2|strike)/.test(kind);
@@ -59,7 +61,7 @@ export async function makeBold(kind, name = 'bold_' + kind) {
     else s += `BT /${f} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${esc(t)}) Tj ET\n`;
     if (b && kind === 'strike') s += `BT /${f} ${size} Tf 1 0 0 1 ${x + 0.3} ${y} Tm (${esc(t)}) Tj ET\n`;
   };
-  for (const [x0, top, size, lead, lines] of Object.values(BLOCKS)) lines.forEach((parts, i) => {
+  for (const [x0, top, size, lead, lines] of Object.values(blocks)) lines.forEach((parts, i) => {
     let x = x0;
     const y = 792 - top - i * lead;
     let pr = parts.map((q) => ({ b: q[0] === '*', t: q.replace(/^\*/, '') }));
@@ -76,4 +78,3 @@ export async function makeBold(kind, name = 'bold_' + kind) {
   writeFileSync(file, await d.save());
   return file;
 }
-export const textOf = (b) => BLOCKS[b][4].map((l) => l.map((q) => q.replace(/^\*/, '')).join(''));
