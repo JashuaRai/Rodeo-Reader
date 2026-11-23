@@ -5,11 +5,16 @@
 // 3 a typed note's drag cancelled by Escape on an image page: the note keeps its picture
 // 4 a soft-wrapped line keeps its gap in the open editor: the editor's lines are where a commit
 //   now puts them
+//   (the paragraph still flows as one: text goes up and down across the gapped line, and an edit
+//   undone in the editor commits nothing)
 // 5 Right Arrow to a line start, Enter, type: the new line takes the original start's gap
 // 6 zoom during a printed block's drag: the paper patch follows the page
 // 7 Control held through a wheel zoom from the gutter: no snap, the drop lands unsnapped
 // 8 (minor) Move's candidates after a visit to Edit Text are the same text runs
-// 9 (minor) zoom during an image move: its source handles stay hidden
+// 9 (minor) an image move: its source and its handles stay hidden through a zoom, a resize and
+//   a scroll far from the page and back
+// 10 a block held by its outline over the last points of a page, none of it on the page: cancelled;
+//   arrows stop at the page's edge, quietly
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -172,6 +177,29 @@ export default async ({ launch }) => {
     assert(tops.length === bases.length && step(tops).every((v, i) => Math.abs(v - step(bases)[i]) < 0.75), '4: the open editor\'s lines are not where the commit puts them');
     noErrors(t, '4');
     await t.close();
+    // the paragraph flows as one
+    const edits = [
+      ['a deletion pulls the gapped line up', async (t, s) => { const i = s.indexOf('of the weekly totals '); await select(t, i, i + 21); await t.key('Backspace'); }, [100, 116, 132, 148], 'found that most were entered on time but a few of the visit '],
+      ['typing pushes words down into it', async (t, s) => { await select(t, s.indexOf('weekly totals')); await t.type('several new '); }, [100, 116, 132, 148], 'found that most of the several new weekly totals were '],
+      ['Backspace at its start deletes the space before it', async (t, s) => { await select(t, s.indexOf('a few of')); await t.key('Backspace'); }, [100, 116, 132, 148], 'found that most of the weekly totals were entered on time '],
+      ['the same undone', async (t, s) => { await select(t, s.indexOf('a few of')); await t.key('Backspace'); await t.key('Meta+z'); }, null, null],
+    ];
+    for (const [name, act, want, second] of edits) {
+      const u = await launch(await makeFile('wrappedUneven', all.wrappedUneven));
+      await u.eval(() => window.__ls.setZoom(1));
+      await u.tool('text');
+      await showPage(u, 0);
+      await u.click(0, 84, 96);
+      await act(u, await editorText(u));
+      await u.key('Escape');
+      await u.idle();
+      const c = await committed(u);
+      console.log('4', name, JSON.stringify(c && c.map((l) => [l.text.slice(0, 24), +l.base.toFixed(1)])));
+      if (!want) assert(!c, `4: ${name}: something was committed`);
+      else assert(JSON.stringify(c.map((l) => Math.round(l.base))) === JSON.stringify(want) && c[1].text === second, `4: ${name}: ${JSON.stringify(c.map((l) => [l.text, l.base]))}`);
+      noErrors(u, '4 ' + name);
+      await u.close();
+    }
   }
   if (on(5)) {
     const t = await launch(await makeFile('uneven', all.uneven));
@@ -276,7 +304,7 @@ export default async ({ launch }) => {
   }
   if (on(9)) {
     const d = await PDFDocument.create();
-    d.addPage([612, 792]);
+    for (let i = 0; i < 12; i++) d.addPage([612, 792]);
     const file = TMP + 'p315_handles.pdf';
     writeFileSync(file, await d.save());
     const t = await launch(file);
@@ -292,12 +320,66 @@ export default async ({ launch }) => {
     await t.idle();
     await cmdWheel(t, -203);
     const h = await t.eval(() => { const v = window.__ls.views.get(window.__ls.doc.pages[0]); return { z: window.__ls.zoom, box: !!v.selBox, vis: v.selBox && getComputedStyle(v.selBox).visibility }; });
+    const look = () => t.eval(() => { const a = window.__ls, v = a.views.get(a.doc.pages[0]), r = v.objEls.get(a.doc.pages[0].objects[0].id); return { mounted: v.mounted, box: !!v.selBox && getComputedStyle(v.selBox).visibility, obj: r && getComputedStyle(r.el).visibility, drag: !!a.drag }; });
+    const st0 = await t.eval(() => document.getElementById('viewport').scrollTop);
+    const away = [];
+    await t.win.evaluate(() => window.dispatchEvent(new Event('resize')));
+    await t.idle(200);
+    away.push(await look());
+    await t.eval(() => (document.getElementById('viewport').scrollTop = 1e6));
+    await t.idle(600);
+    const out = await look();
+    await t.eval((s) => (document.getElementById('viewport').scrollTop = s), st0);
+    await t.idle(600);
+    away.push(await look());
+    console.log('9 resize, then scrolled away and back:', JSON.stringify(away), 'away:', JSON.stringify(out));
     await t.win.mouse.up();
     await t.idle();
+    for (const l of [...away, ...(out.mounted ? [out] : [])]) // (the app keeps a dragged page mounted)
+      assert(l.drag && (!l.box || l.box === 'hidden') && l.obj === 'hidden', '9: the source shows mid-drag: ' + JSON.stringify(l));
+    const end = await look();
+    assert(end.obj === 'visible' && end.box === 'visible', '9: not shown after the drop: ' + JSON.stringify(end));
     console.log('9 handles mid-drag after a zoom:', JSON.stringify(h));
     assert(h.z > 1.2, '9: setup: zoomed');
     assert(!h.box || h.vis === 'hidden', '9: the source handles show mid-drag');
     noErrors(t, '9');
+    await t.close();
+  }
+  if (on(10)) {
+    const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 2; i++) { const p = pdf.addPage([612, 792]); if (!i) p.drawText('Held by the top edge', { x: 100, y: 692, size: 12, font }); }
+    const file = TMP + 'p315_edge.pdf';
+    writeFileSync(file, await pdf.save());
+    const t = await launch(file);
+    await t.eval(() => { window.__ls.setZoom(0.5); window.__lsGuides.set(false); });
+    await t.idle(300);
+    await t.tool('text');
+    const b = (await showPage(t, 0)).find((x) => x.ids), G = await grabPoint(t, 0, b), A = await t.pt(0, ...G), before = await pageState(t, 0);
+    assert(G[1] < b.y, '10: setup: held by the top outline');
+    const B = await t.eval(() => window.__ls.toClient(0, 300, 790));
+    await t.win.mouse.move(A.x, A.y);
+    await t.win.mouse.down();
+    await t.win.mouse.move(B.x, B.y, { steps: 6 });
+    await t.idle(200);
+    const L = await t.eval((P) => ({ over: window.__ls.pageAtPoint(P.x, P.y), last: window.__lsDragMove.last() }), B);
+    assert(L.over === 0 && L.last.rect.y >= 792, '10: setup: over page 1, the block below it: ' + JSON.stringify(L));
+    await t.win.mouse.up();
+    await t.idle();
+    const s1 = await pageState(t, 0);
+    console.log('10 wholly off the page:', JSON.stringify(s1));
+    assert(JSON.stringify(s1) === JSON.stringify(before), '10: a drop wholly off the page was written');
+    // arrows at the edge (a block moved to the bottom edge, then nudged down 10 pt at a time)
+    await t.win.mouse.move(A.x, A.y);
+    await t.win.mouse.down();
+    const C = await t.eval(([dx, dy]) => window.__ls.toClient(0, 300, 792 + dy - 4), [0, G[1] - b.y]);
+    await t.win.mouse.move(C.x, C.y, { steps: 6 });
+    await t.win.mouse.up();
+    await t.idle(400);
+    for (let k = 0; k < 4; k++) await t.key('Shift+ArrowDown'), await t.idle(200);
+    const o = (await pageState(t, 0)).objs[0];
+    console.log('10 arrows at the edge:', JSON.stringify(o));
+    assert(o && o.y < 792, '10: arrows took the block off its page');
+    noErrors(t, '10');
     await t.close();
   }
   console.log('ok');

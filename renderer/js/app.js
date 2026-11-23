@@ -2414,9 +2414,13 @@ const getObjById = (page, id) => page.objects.find((o) => o.id === id);
 // Every drop's placement (r4): an object put by a move lies (at least partly) on its page's box;
 // any other placement is refused before anything changes (a drop where no page is is cancelled
 // before this, dragmove.js release).
+function onPage(page, o) {
+  const b = objectBounds(o);
+  return b.x < page.width && b.x + b.w > 0 && b.y < page.height && b.y + b.h > 0;
+}
 function assertOnPage(page, o) {
   const b = objectBounds(o);
-  if (!(b.x < page.width && b.x + b.w > 0 && b.y < page.height && b.y + b.h > 0)) throw new Error(`A placement outside its page was refused (${b.x.toFixed(1)}, ${b.y.toFixed(1)} on ${page.width.toFixed(0)} x ${page.height.toFixed(0)})`);
+  if (!onPage(page, o)) throw new Error(`A placement outside its page was refused (${b.x.toFixed(1)}, ${b.y.toFixed(1)} on ${page.width.toFixed(0)} x ${page.height.toFixed(0)})`);
 }
 // a text object's first baseline (page units) for the guides, else null
 const guideBaseline = (o) => (o.kind === 'text' && !o.rot ? o.y + layoutText(o).baseOff : null);
@@ -5343,7 +5347,7 @@ const afterCancel = (fn) => {
 // The one object every feature gets (renderer/js/features.js adds on, addOverlayPainter,
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, assertOnPage, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)

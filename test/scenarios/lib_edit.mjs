@@ -1,7 +1,6 @@
 // Editing helpers for the W5-I gap scenarios (p311, p312). Not a scenario itself.
 // The open editor's text: its blocks joined by "\n" (a hard break); soft lines are inside a block.
-// (a block joined softly to the one before it, data-soft: no break between them)
-export const editorText = (t) => t.eval(() => [...document.querySelector('.text-editor').children].map((d, i) => (i && !d.dataset.soft ? '\n' : '') + d.textContent).join(''));
+export const editorText = (t) => t.eval(() => [...document.querySelector('.text-editor').children].map((d) => d.textContent).join('\n'));
 // the open object's lines as the text it was opened with: each line's start in that text
 export const openLines = (t) => t.eval(() => {
   const L = window.__ls.editor.active.obj.lines;
@@ -17,9 +16,8 @@ export const select = (t, a, b = a) => t.eval(([a, b]) => {
   const ed = document.querySelector('.text-editor'), blocks = [...ed.children];
   const point = (n) => {
     for (const d of blocks) {
-      const len = d.textContent.length, next = blocks[blocks.indexOf(d) + 1];
-      // (at a soft join the end of one block is the next one's start: the caret goes to the start)
-      if (n < len || (n === len && !next?.dataset.soft)) {
+      const len = d.textContent.length;
+      if (n <= len) {
         const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
         for (let x = w.nextNode(); x; x = w.nextNode()) {
           if (n <= x.data.length) return [x, n];
@@ -27,8 +25,7 @@ export const select = (t, a, b = a) => t.eval(([a, b]) => {
         }
         return [d, d.childNodes.length && d.lastChild.nodeName === 'BR' ? 0 : d.childNodes.length];
       }
-      n -= len;
-      if (next && !next.dataset.soft) n -= 1;
+      n -= len + 1;
     }
     const d = blocks.at(-1);
     return [d, d.childNodes.length];

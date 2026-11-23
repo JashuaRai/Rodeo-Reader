@@ -116,6 +116,15 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
     }
     if (s.pi < 0) gutter = true;
   }
+  // (held by its outline the block may still hang wholly off the page's edge: such a drop cancels,
+  // r4, p315; the pointer goes on until it lies on the page)
+  for (let k = 0; k < 10 && s.pi === to; k++) {
+    const g = await t.eval(() => { const L = window.__lsDragMove.last(), P = window.__ls.doc.pages[L.page], r = L.rect; return { on: r.x > 0 && r.y > 0 && r.x + r.w < P.width && r.y + r.h < P.height || (r.x + r.w / 2 > 0 && r.x + r.w / 2 < P.width && r.y + r.h / 2 > 0 && r.y + r.h / 2 < P.height), y: (Math.max(window.__ls.pageRect(L.page).top, 100) + window.__ls.pageRect(L.page).bottom) / 2 }; });
+    if (g.on) break;
+    y += Math.sign(g.y - y) * 20;
+    await t.win.mouse.move(x, y, { steps: 2 });
+    s = await at(x, y, `onto page ${to + 1}`);
+  }
   // a stop in the gutter beside the page (between it and the page the drag came from), then back
   {
     const gy = await t.eval(([i, d]) => {

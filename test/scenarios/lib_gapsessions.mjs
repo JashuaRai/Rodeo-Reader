@@ -49,7 +49,7 @@ const caret = (t) => t.eval(() => {
   const off = (node, o) => {
     let n = 0;
     for (const [i, d] of blocks.entries()) {
-      if (i && !d.dataset.soft) n += 1;
+      if (i) n += 1;
       if (node === ed && o === i) return n;
       if (d === node) return n + [...d.childNodes].slice(0, o).reduce((k, c) => k + c.textContent.length, 0);
       if (d.contains(node)) {
@@ -159,6 +159,23 @@ async function op(t, st, r, kind) {
       await t.idle(60);
       return `${kind}:${c}`;
     }
+    case 'undoRedo': {
+      // an edit, then the editor's own Undo back to the text before it, and (half the time) Redo
+      const t0 = T, m0 = st.marks;
+      const did = await op(t, st, r, ['deleteWord', 'join', 'deleteAcross', 'replace', 'enter', 'typeMid'][Math.floor(r() * 6)]);
+      if (!did) return null;
+      const t1 = st.text, m1 = st.marks;
+      let k = 0;
+      for (; k < 8 && (await editorText(t)) !== t0; k++) await t.key('Meta+z');
+      assert((await editorText(t)) === t0, `${did}, Undo: the text isn't the one before: ${JSON.stringify(await editorText(t))} vs ${JSON.stringify(t0)}`);
+      (st.text = t0), (st.marks = m0);
+      if (r() < 0.5) {
+        for (let q = 0; q < k; q++) await t.key('Meta+Shift+z');
+        assert((await editorText(t)) === t1, `${did}, Redo: the text isn't the edit: ${JSON.stringify(await editorText(t))} vs ${JSON.stringify(t1)}`);
+        (st.text = t1), (st.marks = m1);
+      }
+      return `undoRedo:${did}`;
+    }
     case 'nav': {
       // a caret move from a place in the text, then an edit where the caret is
       await select(t, Math.floor(r() * (T.length + 1)));
@@ -210,7 +227,7 @@ async function op(t, st, r, kind) {
     }
   }
 }
-const KINDS = ['replace', 'typeStart', 'typeMid', 'typeEnd', 'deleteWord', 'deleteAcross', 'deleteLine', 'enter', 'join', 'paste', 'panel', 'nav', 'nav'];
+const KINDS = ['replace', 'typeStart', 'typeMid', 'typeEnd', 'deleteWord', 'deleteAcross', 'deleteLine', 'enter', 'join', 'paste', 'panel', 'nav', 'nav', 'undoRedo'];
 // the open editor's visual lines against the lines a commit now gives (client px, each line with
 // text: an empty line shows no glyph)
 async function shownIsCommit(t, where) {
@@ -219,6 +236,28 @@ async function shownIsCommit(t, where) {
     const pi = window.__ls.doc.pages.indexOf(e.active.page);
     return { shown: s.map((l) => l.base), commit: p.map((l) => window.__ls.toClient(pi, l.x, l.base).y) };
   });
+  // the paragraph flows as one: no wrapped line ends while the next line's first word would fit on it
+  // (by the app's own widths, whatever the editor's markup is)
+  const early = await t.eval(async () => {
+    const { runWidth } = await import('./js/render.js');
+    const e = window.__ls.editor, o = e.active.obj;
+    if (!o.wrap) return null;
+    const L = e.current();
+    for (let i = 0; i + 1 < L.length; i++) {
+      if (!L[i].soft) continue;
+      const plain = (r) => ({ ...r, style: { ...r.style, ...(o.align === 'justify' ? { wordSpacing: 0 } : {}) } });
+      let w = L[i].dx || 0, next = 0, done = false;
+      for (const r of L[i].runs) w += runWidth(plain(r));
+      for (const r of L[i + 1].runs) {
+        const m = r.text.match(/^[^\s-]*-?/)[0];
+        next += runWidth(plain({ ...r, text: m }));
+        if (m.length < r.text.length) { done = true; break; }
+      }
+      if (done && w + next < o.wrap - 1) return `line ${i + 1} "${L[i].runs.map((r) => r.text).join('')}" ${(w + next).toFixed(1)} of ${o.wrap.toFixed(1)}`;
+    }
+    return null;
+  });
+  assert(!early, `${where}: a wrapped line breaks before the next word needs it: ${early}`);
   const ok = d.shown.length === d.commit.length && d.shown.every((v, i) => Math.abs(v - d.commit[i]) < 0.75);
   if (!ok && process.env.GAP_DEBUG) console.log(JSON.stringify(await t.eval(() => { const ed = document.querySelector('.text-editor'), w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), out = [], rg = document.createRange(); for (let x = w.nextNode(); x; x = w.nextNode()) for (let i = 0; i < x.data.length; i++) { rg.setStart(x, i); rg.setEnd(x, i + 1); const r = rg.getBoundingClientRect(); out.push([x.data[i], +r.left.toFixed(1), +r.top.toFixed(1), +r.bottom.toFixed(1)]); } return out; })));
   if (!ok && process.env.GAP_DEBUG) console.log(await t.eval(() => document.querySelector('.text-editor').innerHTML), JSON.stringify(await t.eval(() => window.__ls.editor.current().map((l) => [l.runs.map((r) => [r.text, r.style.rise || 0, r.style.size]), l.gap]))));
@@ -282,7 +321,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
           }
         }
         // (an indented line's start: the one the editor shows for its block)
-        const shownDx = st.dx === 'shown' && (await t.eval(() => [...document.querySelector('.text-editor').children].filter((d) => !d.dataset.soft).map((d) => parseFloat(d.dataset.dx || '0') || 0)));
+        const shownDx = st.dx === 'shown' && (await t.eval(() => [...document.querySelector('.text-editor').children].map((d) => parseFloat(d.dataset.dx || '0') || 0)));
         const live = await editorText(t);
         assert(live === st.text, `${where} [${ops}]: setup: the editor's text ${JSON.stringify(live)} vs the model ${JSON.stringify(st.text)}`);
         await t.key('Escape');

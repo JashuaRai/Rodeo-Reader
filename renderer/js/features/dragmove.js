@@ -133,12 +133,15 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', onKey, true);
   // The release, for every kind of drag (r4): the settled frame, then the end; null when no page is
-  // under the pointer (the gutter, outside the view or the window): the drop is cancelled,
-  // wherever the thing's own page is. Nothing is placed where no page is.
+  // under the pointer (the gutter, outside the view or the window), or none of the thing would lie
+  // on that page (a block held by its outline, a few px outside its box, at the page's very
+  // edge): the drop is cancelled, wherever the thing's own page is. Nothing is placed where no
+  // page is.
   md.release = (x, y, ctrl = false) => {
     const L = md.settle(x, y, ctrl);
     md.end();
-    return L?.page ? L : null;
+    const r = L?.rect, P = L?.page;
+    return P && r.x < P.width && r.x + r.w > 0 && r.y < P.height && r.y + r.h > 0 ? L : null;
   };
   md.setPicture = (p) => ((pic = ownPicture(p)), place());
   // the drop point on the last frame's page: the press point carried along with the box

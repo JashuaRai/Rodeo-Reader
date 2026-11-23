@@ -46,8 +46,8 @@ export default async ({ launch }) => {
     // a point where no page is, in the view: left of the page, else below or above it
     const gutterNow = () => t.eval((vp) => {
       const a = window.__ls, r = a.pageRect(0), y = Math.min(Math.max((r.top + r.bottom) / 2, vp.y + 20), vp.y + vp.height - 80);
-      for (const g of [{ x: r.left - 40, y }, { x: (r.left + r.right) / 2, y: r.bottom + 10 }, { x: (r.left + r.right) / 2, y: r.top - 10 }]) {
-        if (g.x > vp.x + 5 && g.x < vp.x + vp.width - 20 && g.y > vp.y + 5 && g.y < vp.y + vp.height - 5 && !a.pageUnder(g.x, g.y)) return g;
+      for (const g of [{ x: r.left - 40, y }, { x: (r.left + r.right) / 2, y: r.bottom + 10 }, { x: (r.left + r.right) / 2, y: r.top - 10 }, { x: (r.left + r.right) / 2, y: r.top - 4 }]) {
+        if (g.x > vp.x + 5 && g.x < vp.x + vp.width - 20 && g.y > vp.y + 1 && g.y < vp.y + vp.height - 5 && !a.pageUnder(g.x, g.y)) return g;
       }
       return null;
     }, vp);
@@ -82,12 +82,7 @@ export default async ({ launch }) => {
       const s0 = await pageState(t, 0), px0 = await shot(), at0 = await t.eval(() => [document.getElementById('viewport').scrollTop, document.getElementById('viewport').scrollLeft]);
       const g = await K.grab();
       assert(g, `${P.name} ${K.name}: setup: a grab point`);
-      const A = await t.pt(0, g[0], g[1]), gutter = end === 'gutter' && (await gutterNow());
-      if (end === 'gutter' && !gutter) {
-        console.log(`${P.name} | ${K.name} | gutter: no gutter in the view at this zoom, skipped`);
-        if (K.tool === 'marquee') await t.eval(() => window.__ls.run('deselect'));
-        continue;
-      }
+      const A = await t.pt(0, g[0], g[1]);
       await t.win.mouse.move(A.x, A.y);
       await t.win.mouse.down();
       await t.win.mouse.move(A.x + 45, A.y + 30, { steps: 3 });
@@ -101,7 +96,17 @@ export default async ({ launch }) => {
         await t.win.keyboard.press('Escape');
       }
       if (end === 'pointercancel') await t.eval(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.__ls.drag.pointerId ?? 1 })));
-      if (end === 'gutter') await t.win.mouse.move(gutter.x, gutter.y, { steps: 6 });
+      if (end === 'gutter') {
+        // (none in the view at this zoom: scrolled to the page's top, above which there is one)
+        let g2 = await gutterNow();
+        if (!g2) {
+          await t.eval(() => (document.getElementById('viewport').scrollTop = 0));
+          await t.idle(200);
+          g2 = await gutterNow();
+        }
+        assert(g2, `${P.name} ${K.name}: setup: a gutter in the view`);
+        await t.win.mouse.move(g2.x, g2.y, { steps: 6 });
+      }
       await t.idle(100);
       await t.win.mouse.up();
       await t.idle();

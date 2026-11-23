@@ -436,11 +436,14 @@ re-wrap uses the same `mapLines`. Each marker carries its own line's gap and sta
 panel change that rebuilds the line array (alignment, font, size) never refers back to it; an
 indent moves the start of the markers at the indented lines' starts. A change is taken at the
 input itself (`beforeinput`'s target range, or the selection at a paste, cut or drop), never
-at a key press that makes no edit. In a wrapping paragraph a line with a gap is its own block
-(`data-soft`, joined to the one before with no break), so the editor shows the gap where the
-commit puts it; such a block joins the one before once its start has no marker with a gap or
-no longer follows a space, and a delete key at its edge deletes the neighbouring character as
-in any wrapping paragraph (the browser would merge the blocks with no text change).
+at a key press that makes no edit. A
+wrapping paragraph stays one flowing block: its text from a gapped line on sits in a nested
+wrapper (`.ln-tail`), plain inline text, and `showTails` makes a wrapper a block with the gap
+as its margin only while its text starts a visual line at a surviving marker (the break is
+where the text breaks anyway, so nothing re-wraps). The wrappers are inline again for every
+edit (`beforeinput`, the panel's styles), so Backspace, Enter and Undo work on an ordinary
+paragraph; the markup itself is never changed by it. A blank line keeps its own style (its
+`<br>`'s), which `layoutText` counts.
 
 ## Pages
 

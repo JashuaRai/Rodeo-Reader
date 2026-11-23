@@ -128,7 +128,6 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
           const gap = parseFloat(ch.dataset.gap || '0') || 0;
           if (gap) cur.gap = gap;
           else delete cur.gap;
-          if (ch.dataset.soft) cur.softJoin = true;
           afterBlock = false;
           walk(ch, ch);
           afterBlock = true; // text after a nested block starts a new line
@@ -140,9 +139,6 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
   if (!lines.length) newLine(0);
   const out = [];
   for (const ln of lines) {
-    // (a block joined softly to the one before: that one's last line wraps into it)
-    if (ln.softJoin && out.length) out[out.length - 1].soft = true;
-    delete ln.softJoin;
     const pieces = wrap ? visualLines(ln, angle, pitch) : [ln];
     for (const pc of pieces) {
       delete pc.fromBlock;
@@ -256,19 +252,19 @@ export function fillEditor(el, obj) {
   const blocks = [];
   for (const ln of obj.lines) {
     const b = blocks.at(-1);
-    // (a wrapped line with its own space above it starts a block of its own, joined softly to the
-    // one before (data-soft): the editor shows that space as a block's margin, and the paragraph
-    // re-wraps on either side of it, r4)
-    if (obj.wrap && b?.open && !ln.gap) {
+    if (obj.wrap && b?.open) {
+      // (a wrapped line with its own space above it: the paragraph's text from here on sits in a
+      // wrapper, inline, so the paragraph flows as one; trackLines shows the space while the
+      // line starts there, r4)
+      if (ln.gap) b.tails.add(b.runs.length);
       b.runs.push(...ln.runs);
       b.open = !!ln.soft;
-    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, softStart: !!(obj.wrap && b?.open), runs: [...ln.runs], open: !!ln.soft });
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(), runs: [...ln.runs], open: !!ln.soft });
   }
   for (const b of blocks) {
     const d = document.createElement('div');
     d.dataset.dx = b.dx;
     if (b.gap) Object.assign(d.style, { marginTop: b.gap + 'px' }), (d.dataset.gap = b.gap); // (the line's own extra space above it, w5-i r1)
-    if (b.softStart) d.dataset.soft = '1';
     if (obj.wrap) {
       d.dataset.rest = b.rest;
       if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });
@@ -276,13 +272,15 @@ export function fillEditor(el, obj) {
       if (b.jw) d.dataset.jw = b.jw;
       if (left && b.dx) d.style.paddingLeft = b.dx + 'px';
     }
-    for (const r of b.runs) {
+    let into = d;
+    for (const [i, r] of b.runs.entries()) {
+      if (b.tails.has(i)) into = into.appendChild(Object.assign(document.createElement('span'), { className: 'ln-tail' }));
       if (!r.text) continue;
       const s = document.createElement('span');
       // justified: the browser stretches the spaces itself
       s.style.cssText = styleCss(just && obj.wrap ? { ...r.style, wordSpacing: 0 } : r.style);
       s.textContent = r.text;
-      d.appendChild(s);
+      into.appendChild(s);
     }
     if (!d.childNodes.length) d.appendChild(document.createElement('br'));
     el.appendChild(d);
@@ -400,7 +398,7 @@ function editorModel(el) {
   let n = 0, ok = true;
   [...el.childNodes].forEach((b, bi) => {
     if (b.nodeType !== 1 || !/^(DIV|P)$/.test(b.tagName)) return void (ok = false);
-    if (bi && !b.dataset.soft) n += 1; // (a soft-joined block follows without a break)
+    if (bi) n += 1;
     segs.push({ node: b, at: n, len: 0 });
     const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     for (let x = w.nextNode(); x; x = w.nextNode()) {
@@ -452,7 +450,16 @@ function moveMarks(marks, { a, b, s }) {
 // Follows the original line starts through an editing session (w5-i r3): each input's change
 // from the text before it and the selection it started from; the editor's own Undo and Redo put
 // back the markers the text they restore had. null marks: lost track (mapLines' diff decides).
-function trackLines(el, lines) {
+// Gapped lines' wrappers made inline (the paragraph one flowing block); false when none was shown.
+function flat(el) {
+  let any = false;
+  for (const w of el.querySelectorAll('.ln-tail.gapped')) (any = true), w.classList.remove('gapped'), w.removeAttribute('style');
+  if (any) for (const b of el.children) b.style.textAlignLast = '';
+  return any;
+}
+// lineStarts(): the offsets (editorModel's text) where the visual lines start, read with the
+// paragraph as one flowing block.
+function trackLines(el, lines, lineStarts) {
   const m0 = editorModel(el);
   let t = '';
   const marks = [];
@@ -480,63 +487,16 @@ function trackLines(el, lines) {
     setTimeout(() => tr.pending === p && (tr.pending = null), 0);
   };
   for (const type of ['beforeinput', 'paste', 'cut', 'drop']) el.addEventListener(type, snap, true);
-  // A wrapped line shown as its own block (its space above, fillEditor) is still one paragraph:
-  // a delete key at its start deletes the character before it (Backspace) and at the end of the
-  // block before it the one after (Delete), as anywhere in a wrapping paragraph; the browser's
-  // own action there would join the two blocks and change no text (r4)
-  el.addEventListener('beforeinput', (e) => {
-    const back = /^delete\w*Backward$/.test(e.inputType), fwd = /^delete\w*Forward$/.test(e.inputType), s = getSelection();
-    if ((!back && !fwd) || !s.rangeCount || !s.isCollapsed) return;
-    const node = s.anchorNode, blk = (node?.nodeType === 1 ? node : node?.parentNode)?.closest?.('.text-editor > div, .text-editor > p');
-    if (!blk || blk.parentNode !== el) return;
-    const before = document.createRange();
-    before.selectNodeContents(blk);
-    before.setEnd(s.anchorNode, s.anchorOffset);
-    const other = back ? blk.dataset.soft && !before.toString().length && blk.previousElementSibling : (() => {
-      const after = document.createRange();
-      after.selectNodeContents(blk);
-      after.setStart(s.anchorNode, s.anchorOffset);
-      return !after.toString().length && blk.nextElementSibling?.dataset.soft && blk.nextElementSibling;
-    })();
-    if (!other) return;
-    e.preventDefault();
-    const r = document.createRange();
-    r.selectNodeContents(other);
-    r.collapse(!back);
-    s.removeAllRanges();
-    s.addRange(r);
-    s.modify('extend', back ? 'backward' : 'forward', /Word/.test(e.inputType) ? 'word' : /Line/.test(e.inputType) ? 'lineboundary' : 'character');
-    if (!s.isCollapsed) document.execCommand(back ? 'delete' : 'forwardDelete');
-  });
-  // (a wrapped line's own block stays only while it shows a line start with a space above it: one
-  // whose start lost its marker, or no longer follows a space, joins the block before it)
-  const joinSoft = (m) => {
-    let joined = false;
-    for (const g of m.segs) {
-      const b = g.node;
-      if (b.nodeType !== 1 || b.parentNode !== el || !b.dataset.soft || !b.previousElementSibling) continue;
-      const k = tr.marks.find((x) => x.pos === g.at);
-      if (k?.gap && /\s$/.test(b.previousElementSibling.textContent)) continue;
-      const s = getSelection(), sel = s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null;
-      const a = b.previousElementSibling;
-      if (a.lastChild?.nodeName === 'BR') a.lastChild.remove();
-      while (b.firstChild) a.appendChild(b.firstChild);
-      b.remove();
-      if (sel && el.contains(sel[0]) && el.contains(sel[2])) try { s.setBaseAndExtent(...sel); } catch {}
-      joined = true;
-    }
-    return joined ? editorModel(el) : m;
-  };
+  // an edit runs on the paragraph as it is, one flowing block (its gapped lines' wrappers inline);
+  // what they show is worked out again after it (or at once, when no input follows)
+  el.addEventListener('beforeinput', () => {
+    if (!flat(el)) return;
+    setTimeout(() => tr.show(), 0);
+  }, true);
   el.addEventListener('input', (e) => {
     const p = tr.pending;
     tr.pending = null;
     if (!tr.marks) return;
-    // (Enter splits a block: the browser copies its attributes to the new one; a block Enter made is
-    // never a soft continuation)
-    if (/^insert(Paragraph|LineBreak)$/.test(e.inputType)) {
-      const a = getSelection().anchorNode, b = a && (a.nodeType === 1 ? a : a.parentNode).closest?.('.text-editor > div, .text-editor > p');
-      if (b && el.contains(b)) delete b.dataset.soft;
-    }
     const m = editorModel(el);
     if (!m.ok) return void (tr.marks = null);
     const t0 = p?.text ?? tr.text, t1 = m.text;
@@ -557,11 +517,12 @@ function trackLines(el, lines) {
     tr.redo = [];
     tr.marks = marks1;
     tr.text = t1;
-    showGaps(joinSoft(m));
+    showGaps(m);
   });
   // (the editor shows each block's own space above it from the marker at its start: a line Enter
   // made doesn't keep the copy of its source line's margin the browser gives it)
   const showGaps = (m) => {
+    showTails(m);
     for (const g of m.segs) {
       if (g.node.nodeType !== 1 || g.len || !/^(DIV|P)$/.test(g.node.tagName) || g.node.parentNode !== el) continue;
       const k = g.at ? tr.marks.find((x) => x.pos === g.at) : null, gap = k ? k.gap : 0;
@@ -570,6 +531,26 @@ function trackLines(el, lines) {
       else delete g.node.dataset.gap;
     }
   };
+  // inside a wrapping paragraph: a wrapper whose text starts a visual line at a marker with a gap
+  // is a block with that margin (the break is where the text breaks anyway, so nothing re-wraps)
+  const showTails = (m) => {
+    flat(el);
+    const tails = [...el.querySelectorAll('.ln-tail')], at = new Map();
+    for (const w of tails) {
+      const g = m.segs.find((g) => g.node.nodeType === 3 && g.len && w.contains(g.node)), k = g && tr.marks.find((x) => x.pos === g.at && x.gap);
+      if (k) at.set(w, k);
+    }
+    if (!at.size) return;
+    const starts = lineStarts();
+    const on = [...at].filter(([, k]) => starts.has(k.pos));
+    for (const [w, k] of on) {
+      w.classList.add('gapped');
+      w.style.marginTop = k.gap + 'px';
+    }
+    // (justified: the line before a gapped one is stretched as any wrapped line)
+    if (on.length && getComputedStyle(el).textAlign === 'justify') for (const n of new Set(on.flatMap(([w]) => [w, w.closest('.text-editor > *')]))) n.style.textAlignLast = n.querySelector('.ln-tail.gapped') ? 'justify' : 'left';
+  };
+  tr.flat = () => flat(el);
   tr.show = () => tr.marks && showGaps(editorModel(el));
   return tr;
 }
@@ -617,8 +598,15 @@ export class TextEditor {
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
     this.active.lines0 = this.active.obj.lines; // (the lines as opened, for the whole session: r4)
-    this.active.track = trackLines(el, this.active.obj.lines); // (the original line starts through the session, r3)
+    // (the original line starts through the session, r3; the visual lines' starts for showTails)
+    this.active.track = trackLines(el, this.active.obj.lines, () => {
+      const at = new Set(), lines = this.parse();
+      let n = 0;
+      lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
+      return at;
+    });
     this.active.baseline = JSON.stringify(this.parse());
+    this.active.track.show();
     this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
     // the app keeps them (the clipboard itself gets the native copy)
@@ -926,6 +914,7 @@ export class TextEditor {
         if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
         a.obj = { ...a.obj, ax, wrap: R - L };
             this.reposition();
+        a.track?.show(); // (re-wrapped: which lines start at a marker)
         this.checkOverlapSoon();
       },
       up: () => {}, // the editor already has the width; its commit saves it
@@ -1038,6 +1027,7 @@ export class TextEditor {
       a.el.focus({ preventScroll: true });
       return this.checkOverlapSoon();
     }
+    a.track?.flat(); // (the edit runs on the paragraph as one flowing block)
     this.restoreSelection();
     document.execCommand('styleWithCSS', false, true);
     if (patch.family) document.execCommand('fontName', false, patch.family);
@@ -1053,6 +1043,7 @@ export class TextEditor {
       document.execCommand('fontSize', false, '7');
       this.fixSizes();
     }
+    a.track?.show();
     this.saveSelection();
     this.checkOverlapSoon();
   }

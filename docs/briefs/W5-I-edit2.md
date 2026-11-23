@@ -122,11 +122,12 @@ check each, p305 guides on each drag kind, p306 guide cost, p307 the screenshots
   patch is in page fractions; Control's state is read in every frame; source handles stay
   hidden through a redraw; guide candidates follow the active tool.
 - Markers carry their own gap and start for the session; changes are taken at the input
-  itself; a wrapped line with a gap is its own soft block in the editor.
+  itself; a wrapped line's gap is shown by a wrapper that is a block only at a natural line
+  start (the paragraph flows as one).
 - p315: one section per finding, each failing on b7afaab. p316: cancel by Escape, a tool key,
   a pointer cancel and a release in the gutter, for a note by Move, the note by its outline, a
-  page block and a marquee piece, on vector, scan and image pages (46 drags; the marquee's
-  gutter release on the zoomed raster pages has no gutter in view and is skipped). p312 adds
+  page block and a marquee piece, on vector, scan and image pages (48 drags). p312 adds
   the panel controls and caret moves (arrows, Home/End, a click, Shift-selections, then an edit
   at the caret) as operations, and after every operation checks that the open editor's lines
-  are where a commit then puts them.
+  are where a commit then puts them, and that no wrapped line breaks before the next word
+  needs it; the editor's own Undo and Redo are operations too.
