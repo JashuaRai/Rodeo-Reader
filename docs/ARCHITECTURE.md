@@ -218,6 +218,7 @@ await ctx.mutate(() => {
 | `doc-close` | doc | its tab was closed |
 | `tab-switch` | tab record (or null) | a tab came forward (also the empty New Tab) |
 | `page-current` | page or null | the current page changed: scrolling, a click on another page, Go to Page / the page box / navigation keys, deletion, undo, tab switch; null when the last tab closes. Once per real change: every assignment of `app.current` goes through one setter (an accessor), and a tab switch announces only its final page |
+| `history-step` | { doc, page, pages, whole, still } | an Undo or Redo ran and the view shows its change (app.js `showStep`): `page` the page shown, `pages` every page it changed, `whole` a page operation, `still` a press or drag was held, so nothing scrolled |
 | `pages-changed` | doc | pages added, removed or reordered, including by undo/redo (fires after the views are rebuilt). Only for a real change: undo/redo of an object edit restores a new array with the same pages in the same order and fires nothing |
 | `history` | none | a checkpoint was taken (`history.push()`, **before** the edit changes anything), or an undo, redo or rollback (`revertLast`) restored a checkpoint (**after** the restore) |
 | `page-edited` | page, doc | this page's `objects` or `layers` changed since you were last told: look at the page now (details below) |
@@ -381,6 +382,15 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   position after a layout change, except a command's own navigation: Fit brings in a
   fitted page that was off screen, and Insert Blank Page after a page in view shows the
   new page. p122 measures each case in pixels.
+- Undo and Redo show what they changed (app.js `showStep`, p335). A history step is two
+  snapshots; `stepChanges` (model.js) compares them: pages that came, turned or moved as
+  wholes (a reorder passes the pages it moves to `history.push(moved)`), else each changed
+  page with the boxes of its changed objects and patches. Part of it out of view: the view
+  jumps there (`scrollToPage` with an area); all of it in view: nothing scrolls. Of several
+  pages, the first not in view, unless the current page is one of them. Not while a press or
+  drag is held. A `.change-mark` lies over the area for 600 ms, and `.changed` on the
+  thumbnail and the grid cell of a page operation; both are DOM above the page, in no canvas.
+  Recognized text is not in the undo history, so there is no step to show for it.
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
   analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after

@@ -118,6 +118,48 @@ export class Doc {
   }
 }
 
+// Where an undo or redo changed the document, from its states before and after (snapshots: arrays
+// are never changed in place, so identity is the test). Pages that came, turned or moved (`moved`:
+// the pages a reorder step moved) count as wholes; pages only taken away: the page now in the first
+// one's place. Otherwise the pages whose content changed, each with the boxes (page units) of what
+// changed, in the order to show them in: objects as they are now, patches put on, patches taken
+// off, objects gone. null: nothing.
+const boxOf = (o) => {
+  const t = ((o.rot || 0) * Math.PI) / 180, c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+  const w = o.w * c + o.h * s, h = o.w * s + o.h * c;
+  return { x: o.x + (o.w - w) / 2, y: o.y + (o.h - h) / 2, w, h };
+};
+// [gone, come]; the same things in another order: those out of place have "come"
+function between(x, y) {
+  let i = 0, j = 0;
+  while (i < x.length && i < y.length && x[i] === y[i]) i++;
+  while (j < x.length - i && j < y.length - i && x.at(-1 - j) === y.at(-1 - j)) j++;
+  const xs = x.slice(i, x.length - j), ys = y.slice(i, y.length - j), inX = new Set(xs), inY = new Set(ys);
+  const gone = xs.filter((e) => !inY.has(e)), come = ys.filter((e) => !inX.has(e));
+  return gone.length || come.length ? [gone, come] : [[], ys];
+}
+export function stepChanges(a, b, moved = null) {
+  const was = new Map(a.states.map((s) => [s[0], s])), now = new Set(b.pages);
+  const kept = a.pages.filter((p) => now.has(p)), same = b.pages.filter((p) => was.has(p));
+  const shuffled = new Set(kept.every((p, i) => p === same[i]) ? [] : moved?.some((p) => now.has(p)) ? moved : between(kept, same)[1]);
+  const whole = b.states.filter(([p, , , r]) => !was.has(p) || was.get(p)[3] !== r || shuffled.has(p)).map(([p]) => p);
+  if (whole.length) return { whole: true, items: whole.map((page) => ({ page })) };
+  const k = a.pages.findIndex((p) => !now.has(p));
+  if (k >= 0) {
+    const page = a.pages.slice(k).find((p) => now.has(p)) || a.pages.slice(0, k).findLast((p) => now.has(p));
+    return page ? { whole: true, items: [{ page }] } : null;
+  }
+  const items = [];
+  for (const [page, l, o] of b.states) {
+    const [, l0, o0] = was.get(page);
+    if (l === l0 && o === o0) continue;
+    const [lGone, lCome] = between(l0, l), [oGone, oCome] = between(o0, o), ids = new Set(o.map((x) => x.id));
+    const groups = [oCome, lCome, lGone, oGone.filter((x) => !ids.has(x.id))].map((g) => g.map(boxOf)).filter((g) => g.length);
+    if (groups.length) items.push({ page, groups });
+  }
+  return items.length ? { whole: false, items } : null;
+}
+
 export class History {
   constructor(doc, onChange) {
     this.doc = doc;
@@ -145,10 +187,11 @@ export class History {
       p.userRotation = r;
     }
   }
-  // Call BEFORE mutating.
-  push() {
+  // Call BEFORE mutating. (`moved`: the pages a reorder is about to move, for stepChanges)
+  push(moved = null) {
     this.beforePush?.();
     const s = this.snap();
+    s.moved = moved;
     s.id = this.stateId;
     this.stateId = ++this.ids;
     // so a cancelled edit can give redo back; only the newest checkpoint can be
@@ -233,6 +276,7 @@ export class History {
     cur.id = this.stateId;
     this.redoStack.push(cur);
     const s = this.undoStack.pop();
+    cur.moved = s.moved;
     this.restore(s);
     this.stateId = s.id;
     this.onChange?.();
@@ -246,6 +290,7 @@ export class History {
     cur.redo = null;
     this.undoStack.push(cur);
     const s = this.redoStack.pop();
+    cur.moved = s.moved;
     this.restore(s);
     this.stateId = s.id;
     this.onChange?.();

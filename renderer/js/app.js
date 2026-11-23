@@ -1,7 +1,7 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { activation } from './activation.js';
 import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
-import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
+import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
@@ -1487,7 +1487,10 @@ function viewFromPoint(x, y, overhang = true) {
 }
 // A jump, at once (no animated scroll: a layout change or another jump right after one
 // must not be undone by it). The page comes into view on both axes; `at`: a point on the
-// page (units) to bring a third of the way down the view (and across into view).
+// page (units) to bring a third of the way down the view (and across into view), or an area
+// on it (it has `w` and `h`) to bring wholly into view: its top a third of the way down, if it
+// fits, else its top at the view's; across, the page as for any jump, then only as far as the
+// area needs; an axis it already lies in view on stays.
 // Positions from the layout model. `smooth` is accepted and ignored.
 let scrollGen = 0; // bumped by whoever sets the scroll position: a delayed correction runs only if nobody has since
 function scrollToPage(p, smooth = false, at = null) {
@@ -1497,7 +1500,8 @@ function scrollToPage(p, smooth = false, at = null) {
   const aim = () => {
     const g = layoutOf(uiOf(app.doc)), i = g.index.get(p), b = modelRect(v), vr = viewportRect();
     let top = g.tops[i] - 24, left = viewport.scrollLeft;
-    if (at) {
+    const area = at?.w != null ? at : null;
+    if (at && !area) {
       const c = unitsToClient(v, at.x, at.y, b);
       top = g.tops[i] + (c.y - b.top) - viewport.clientHeight / 3;
       const x = viewport.scrollLeft + (c.x - vr.left);
@@ -1513,11 +1517,20 @@ function scrollToPage(p, smooth = false, at = null) {
         left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
       }
     }
+    if (area) {
+      const r = areaRect(v, area, b);
+      if (r.top >= vr.top - 1 && r.bottom <= vr.bottom + 1) top = viewport.scrollTop;
+      else top = viewport.scrollTop + (r.top - vr.top) - (r.height > vr.height ? 24 : r.height + 24 <= (vr.height * 2) / 3 ? vr.height / 3 : (vr.height - r.height) / 2);
+      const x = r.left - vr.left - (left - viewport.scrollLeft), m = clamp((vr.width - r.width) / 2, 0, 24);
+      if (r.width > vr.width) left += x > 0 ? x : Math.min(0, x + r.width - vr.width);
+      else if (x < 0) left += x - m;
+      else if (x + r.width > vr.width) left += x + r.width - vr.width + m;
+    }
     return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left: Math.max(0, Math.min(left, viewport.scrollWidth - viewport.clientWidth)) };
   };
   const { top, left } = aim();
   viewport.scrollTo({ top, left, behavior: 'instant' });
-  if (lastPress === 'outside') focusView(); // (a jump a click outside the page view asked for)
+  if (lastPress === 'outside' && !covered) focusView(); // (a jump a click outside the page view asked for)
   markProg(); // (the jump places itself, across too: its scroll event is the program's)
   lockedPage = p; // (the page the lock's rule was last applied for: the jump's own)
   const gen = ++scrollGen;
@@ -1538,6 +1551,70 @@ function scrollToPage(p, smooth = false, at = null) {
     if (Math.abs(viewport.scrollTop - want.top) > 1) viewport.scrollTo({ top: want.top, left: want.left, behavior: 'instant' }), markProg();
   }));
 }
+// ---------- where an undo or redo changed the document ----------
+// (client box of a page area, kept to the page: an object can hang out over its edge)
+function areaRect(v, a, b = modelRect(v)) {
+  const W = v.page.width, H = v.page.height, x = clamp(a.x, 0, W), y = clamp(a.y, 0, H);
+  const p = unitsToClient(v, x, y, b), q = unitsToClient(v, clamp(a.x + a.w, 0, W), clamp(a.y + a.h, 0, H), b);
+  const left = Math.min(p.x, q.x), top = Math.min(p.y, q.y), right = Math.max(p.x, q.x), bottom = Math.max(p.y, q.y);
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+const unionOf = (rs) => {
+  const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y));
+  return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
+};
+// The step's change is brought into view (the program's own jump, its page held like one; not
+// while a press or drag is held) and marked for a moment. A change already in view moves nothing.
+// `c`: stepChanges. Of several pages: the first not in view, unless the current page is one.
+const MARK_MS = 600;
+function showStep(c) {
+  if (!c || !app.doc) return;
+  const vr = viewportRect(), still = pressed || !!app.drag || !!app.pageHold?.();
+  const inside = (r) => r.top >= vr.top - 1 && r.bottom <= vr.bottom + 1 && r.left >= vr.left - 1 && r.right <= vr.right + 1;
+  // (a whole page larger than the view is in view when it fills it)
+  const fills = (a0, a1, v0, v1) => (a0 >= v0 - 1 && a1 <= v1 + 1) || (a0 <= v0 + 1 && a1 >= v1 - 1);
+  for (const it of c.items) {
+    it.v = app.views.get(it.page);
+    const b = modelRect(it.v);
+    if (!it.groups) {
+      it.seen = fills(b.top, b.bottom, vr.top, vr.bottom) && fills(b.left, b.right, vr.left, vr.right);
+      continue;
+    }
+    const all = unionOf(it.groups.flat()), r = areaRect(it.v, all, b);
+    it.area = r.width <= vr.width && r.height <= vr.height ? all : unionOf(it.groups[0]); // (too large together: what is there now first)
+    it.seen = inside(areaRect(it.v, it.area, b));
+  }
+  const cur = c.items.find((it) => it.page === app.current && visiblePage(it.page));
+  const it = (c.items.length > 1 && cur) || c.items.find((x) => !x.seen) || cur || c.items[0];
+  if (!still && !(c.items.length > 1 && cur)) {
+    if (!it.seen) scrollToPage(it.page, false, it.area || null);
+    else if (it !== cur) holdCurrentPage(it.page);
+  }
+  for (const m of document.querySelectorAll('.change-mark')) m.remove();
+  for (const e of document.querySelectorAll('.changed')) e.classList.remove('changed');
+  for (const { v, groups, page } of c.items) {
+    if (!visiblePage(page)) continue;
+    const b = modelRect(v);
+    for (const a of groups ? (groups.flat().length > 40 ? [unionOf(groups.flat())] : groups.flat()) : [null]) {
+      const r = a ? areaRect(v, a, b) : b, m = el('div', 'change-mark');
+      // (percentages of the page: it stays on its place through a zoom)
+      m.style.cssText = `left:${(100 * (r.left - b.left)) / b.width}%;top:${(100 * (r.top - b.top)) / b.height}%;width:${(100 * r.width) / b.width}%;height:${(100 * r.height) / b.height}%`;
+      v.el.append(m);
+      setTimeout(() => m.remove(), MARK_MS);
+    }
+  }
+  // (after 'pages-changed', also a microtask: the sidebar and the grid are laid out for it)
+  const doc = app.doc, step = { doc, page: it.page, pages: c.items.map((x) => x.page), whole: c.whole, still };
+  queueMicrotask(() => app.doc === doc && emit('history-step', step));
+}
+// the same mark on a thumbnail or a grid cell
+app.markChanged = (e) => {
+  clearTimeout(e._changed);
+  e.classList.remove('changed');
+  void e.offsetWidth; // (a mark still fading starts over)
+  e.classList.add('changed');
+  e._changed = setTimeout(() => e.classList.remove('changed'), MARK_MS);
+};
 // The sideways lock's one rule (navigator.js), for a page that becomes current by scrolling or
 // by a jump: the sideways position stays when the page shows across at least a third of the
 // view's width (all of it, if it is narrower than that); otherwise the view moves sideways by
@@ -1595,6 +1672,10 @@ function lockAcross(program) {
 let lastPress = 'key'; // where the user's last input went: a press in the 'view' or 'outside', or a 'key'
 window.addEventListener('pointerdown', (e) => (lastPress = viewport.contains(e.target) ? 'view' : 'outside'), true);
 window.addEventListener('keydown', () => (lastPress = 'key'), true);
+let pressed = false; // a button (or finger) is down somewhere in the window: the view is the hand's
+window.addEventListener('pointerdown', () => (pressed = true), true);
+for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, (e) => (ev !== 'blur' || e.target === window) && (pressed = false), true);
+window.addEventListener('pointermove', (e) => !e.buttons && (pressed = false), { passive: true, capture: true });
 function focusView() {
   const a = document.activeElement;
   if (!app.doc || a === viewport || isTyping(a) || a?.closest?.('#find-bar') || editor.isOpen || typeAhead || dialogOpen()) return;
@@ -4494,7 +4575,7 @@ const deletePage = (page) => deletePages([page]);
 const movePage = pageOp((page, dir) => {
   const i = app.doc.pages.indexOf(page), j = i + dir;
   if (j < 0 || j >= app.doc.pages.length) return;
-  app.history.push();
+  app.history.push([page]);
   const pages = app.doc.pages.slice();
   [pages[i], pages[j]] = [pages[j], pages[i]];
   app.doc.pages = pages;
@@ -4511,7 +4592,7 @@ const movePagesTo = (pages, before) =>
     const at = before ? rest.indexOf(before) : rest.length;
     const next = [...rest.slice(0, at), ...pages, ...rest.slice(at)];
     if (next.every((p, i) => p === app.doc.pages[i])) return;
-    app.history.push();
+    app.history.push(pages);
     app.doc.pages = next;
     refreshAll();
   }, here());
@@ -4896,14 +4977,14 @@ const commands = {
     if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
     if (editor.isOpen) commitText();
-    return mutate(() => app.history?.undo() && afterHistory(sel));
+    return historyStep('undo', sel);
   },
   redo: async () => {
     const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending;
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
-    return mutate(() => app.history?.redo() && afterHistory(sel));
+    return historyStep('redo', sel);
   },
   delete: async () => {
     // (with a text tool a pixel selection is never erased: choosing one ends it, and one made
@@ -5146,14 +5227,26 @@ function external(fn) {
   return run;
 }
 // (`sel`: the selection there when it was asked for; one drawn since, while it waited, stays)
-function afterHistory(sel) {
-  if (app.sel === sel || !app.doc.pages.includes(app.sel?.page)) clearSelection();
-  if (app.selObj && !getObj()) app.selObj = null;
-  // undo/redo can take the current page away (an inserted page): the anchor rule picks
-  // its replacement from what is visible, announced once (refreshAll)
-  refreshAll();
-  renderPanel();
-}
+const historyStep = (way, sel) => mutate(() => {
+  const h = app.history, before = h?.snap();
+  if (!h?.[way]()) return;
+  const moved = h[way === 'undo' ? 'redoStack' : 'undoStack'].at(-1).moved;
+  holdCurrent++;
+  try {
+    if (app.sel === sel || !app.doc.pages.includes(app.sel?.page)) clearSelection();
+    if (app.selObj && !getObj()) app.selObj = null;
+    // undo/redo can take the current page away (an inserted page): the anchor rule picks
+    // its replacement from what is visible (refreshAll), then the view goes to the change;
+    // the current page is announced once
+    refreshAll();
+    renderPanel();
+    showStep(stepChanges(before, h.snap(), moved));
+  } finally {
+    holdCurrent--;
+  }
+  noteCurrent();
+  noteAnchor();
+});
 // A close or quit asked (main.js, question `ask`) while edits or tab requests run: answer
 // once both are done, checked again a macrotask later (finishing one can queue another), with
 // the edited state they leave. Escape cancels the close or quit; main cancels the wait when

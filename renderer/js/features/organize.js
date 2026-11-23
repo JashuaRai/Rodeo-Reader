@@ -805,6 +805,15 @@ registerFeature({
       updateCount();
     });
     c.on('history', () => doc && queueMicrotask(() => doc && windowCells())); // (undo of a rotation: after the restore)
+    // an undo or redo: the page it changed shows in the grid, marked for a moment, and is where
+    // closing the grid without another choice goes
+    c.on('history-step', (s) => {
+      if (s.doc !== doc || !inDoc(s.page)) return;
+      returnTo = s.page;
+      if (!s.still) revealIndex(doc.pages.indexOf(s.page));
+      windowCells();
+      for (const p of s.pages) if (cells.has(p)) app.markChanged(cells.get(p).el);
+    });
     c.on('page-edited', (p) => cells.has(p) && pump());
     c.on('page-current', () => doc && markAll());
     // the grid follows the front tab
