@@ -85,15 +85,16 @@ export default async ({ launch }) => {
   assert(e.slice(0, -1).every((l) => Math.abs(l.right - (72 + o.wrap)) < 0.6), 'wrapped lines stretched to both edges: ' + JSON.stringify(e.map((l) => l.right)));
   assert(e.at(-1).right < 72 + o.wrap - 20, 'last line ragged: ' + e.at(-1).right);
 
-  // --- hanging indent: a list item re-wraps under its text, the next item stays ---
+  // --- hanging indent: the list is one box, each item its own hard line; an item re-wraps
+  // under its text, the items after it move down by the line it grew ---
   await t.click(0, 100, Y(T.list[1].y));
   s = await shown(t);
-  assert(s.lines.length === 2 && s.lines[0].text.startsWith('1. First') && !s.lines.some((l) => /Second/.test(l.text)), 'only item 1 opens: ' + JSON.stringify(s.lines));
+  assert(s.lines.length === T.list.length && s.blocks === 3 && s.lines.every((l, i) => l.text.trimEnd() === T.list[i].text && Math.abs(72 + l.dx - T.list[i].x) < 0.1 && l.soft === (i + 1 < T.list.length && T.list[i + 1].x > 72.1)), 'the whole list opens, its items hard lines: ' + JSON.stringify(s.lines));
   assert(await caret(t, 'number.', 7), 'caret at the end of item 1');
   await t.type(' It goes on long enough to need a third line.');
   ({ id } = await commitSame(t, 0, 'list item'));
   e = await edges(t, id);
-  assert(e.length === 3 && Math.abs(e[0].x - 72) < 0.1 && e.slice(1).every((l) => Math.abs(l.x - 90) < 0.1), 'hanging indent kept: ' + JSON.stringify(e));
+  assert(e.length === T.list.length + 1 && e.every((l, i) => Math.abs(l.x - [72, 90, 90, 72, 72, 90][i]) < 0.1), 'hanging indent kept: ' + JSON.stringify(e));
   const items = await t.eval(() => window.__ls.doc.pages[0].objects.length);
 
   // --- address block: real line ends stay; no wrap ---

@@ -29,6 +29,12 @@ const WORDS = ['alpha', 'beta', 'grid', 'note', 'ward', 'plan', 'team', 'data', 
 // the text-side effect of an operation: delete [a, b), insert s at a; markers follow the rules
 function apply(st, a, b, s) {
   const out = [];
+  // (a block that wraps: a line whose hard break goes joins the paragraph before it, and its
+  // marker goes with the break)
+  if (!st.fixed && b > a && st.text[b - 1] === '\n') {
+    const p = a + s.length, t = st.text.slice(0, a) + s;
+    if (p > 0 && t[p - 1] !== '\n') st.marks = st.marks.filter((m) => m.pos !== b);
+  }
   const atEnd = st.marks.some((m) => m.pos === b) && b > a && !s;
   for (const m of st.marks) {
     if (m.pos > a && m.pos < b) continue;
@@ -253,7 +259,7 @@ async function shownIsCommit(t, where) {
         next += runWidth(plain({ ...r, text: m }));
         if (m.length < r.text.length) { done = true; break; }
       }
-      if (done && w + next < o.wrap - 1) return `line ${i + 1} "${L[i].runs.map((r) => r.text).join('')}" ${(w + next).toFixed(1)} of ${o.wrap.toFixed(1)}`;
+      if (done && w + next < o.wrap - (L[i].inset || 0) - 1) return `line ${i + 1} "${L[i].runs.map((r) => r.text).join('')}" ${(w + next).toFixed(1)} of ${o.wrap.toFixed(1)}`;
     }
     return null;
   });

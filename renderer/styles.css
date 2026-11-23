@@ -155,8 +155,6 @@ input, select, textarea { font: inherit; }
 /* a text box being dragged out with the Text tool */
 .text-drag-box { position: absolute; border: 1px dashed var(--accent); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
-/* a wrapped line with its own space above it (texteditor.js showTails; the margin is the space) */
-.text-editor .ln-tail.gapped { display: block; text-indent: 0; }
 .text-editor.offpage, .text-editor.overlap { outline: 2px solid rgba(230, 140, 30, .75); background: rgba(255, 170, 40, .08); }
 .text-box:not(.wraps) .ed-h { display: none; }
 .text-box .ed-h { --k: var(--iz, 1); position: absolute; top: 50%; width: calc(7px * var(--k)); height: calc(16px * var(--k)); margin-top: calc(-8px * var(--k)); background: #fff; border: calc(1px * var(--k)) solid var(--accent); border-radius: calc(2px * var(--k)); pointer-events: auto; cursor: ew-resize; box-sizing: border-box; }
