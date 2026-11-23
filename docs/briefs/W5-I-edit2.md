@@ -37,7 +37,8 @@ code (the `w5/j-nav` branch).
   (blank paper, the page's own text, an image) a click places a new box there and a drag
   draws one out (the release's code, unchanged: style from the last typed text, the scan
   look on raster). The tool stays Add Text after a commit; Escape with no editor and no
-  waiting click goes back to Edit Text. Boxes are shown in both tools.
+  waiting click goes back to Edit Text. Boxes are shown in both tools; the hover outline in Add
+  Text comes only over a text object (what its click opens; elsewhere it makes a box).
 - Hints, panel text, tooltips, Quick Start, tutorial and README follow.
 
 ## Part 2: moving a block with its words
@@ -92,7 +93,8 @@ lasso or marquee selection move and a block move:
   (Control is free during these drags: ⇧ is aspect for resize, ⌥ decides copy at press).
   Arrow nudges never snap. The guide layer is emptied at the end or cancel of any drag.
 - View ▸ Snap to Guides, a checked menu item, on by default, kept in `localStorage`.
-- Budget: per move under 0.5 ms on a page with 400 boxes (p310 measures).
+- Budget (p306, 416 boxes): candidates collected at drag start under 15 ms; per move mean
+  under 0.3 ms, worst under 3 ms.
 
 ## Scenarios
 

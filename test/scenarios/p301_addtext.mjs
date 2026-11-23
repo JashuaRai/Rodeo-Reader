@@ -60,6 +60,18 @@ export default async ({ launch }) => {
   o = await objs(t);
   assert(o.length === 4 && o[3].text === 'Over' && Math.abs(o[3].x - (l.x + 20)) < 2, 'a new box at the click on the page text: ' + JSON.stringify(o[3]));
   assert(await t.eval(() => window.__ls.doc.pages[0].layers.length) === layers0, 'the page text was not taken (no patch)');
+  // the hover in Add Text: over the page's own text nothing (a click there makes a new box),
+  // over a box the user made its outline (a click opens it)
+  const hov = () => t.eval(() => !!document.querySelector('.text-hover:not([hidden])'));
+  const l2 = L.find((x) => x !== l && x.w > 60 && Math.abs(x.y - l.y) > 20);
+  await t.move(0, l2.x + 30, l2.y + l2.h / 2);
+  await t.move(0, l2.x + 31, l2.y + l2.h / 2);
+  await t.idle(200);
+  assert(!(await hov()), 'Add Text: no hover over the page\u2019s own text');
+  await t.move(0, o[0].x + 10, o[0].y + 6);
+  await t.move(0, o[0].x + 11, o[0].y + 6);
+  await t.idle(200);
+  assert(await hov(), 'Add Text: a typed box is outlined under the pointer');
   // an empty box goes again unrecorded
   const u0 = await t.eval(() => window.__ls.history.undoStack.length);
   await t.click(0, 400, 760);

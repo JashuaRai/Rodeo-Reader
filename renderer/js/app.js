@@ -3103,8 +3103,10 @@ function showTextHover(hit) {
   const { page, u, v } = hit;
   let r = null;
   if (isTextTool() && !app.drag && app.doc?.pages.includes(page) && v.inner.isConnected) {
-    // exactly what a click here would open (nothing, if it would open nothing)
-    const ed = editor.active, t = textTarget(page, freshModel(page), u, hoverAlt);
+    // exactly what a click here would open (nothing, if it would open nothing; with Add Text
+    // only a text object opens, anywhere else a click makes a new box, w5-i)
+    const ed = editor.active, ao = app.tool === 'addtext' && hitObject(page, u, (x) => x.kind === 'text');
+    const t = app.tool === 'addtext' ? ao && { obj: ao } : textTarget(page, freshModel(page), u, hoverAlt);
     if (t?.obj) r = ed?.obj.id === t.obj.id ? null : objectBounds(t.obj);
     else if (t?.line) {
       const run = editableRun(page, t.line, hoverAlt);
