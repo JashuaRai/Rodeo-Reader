@@ -5,6 +5,7 @@
 // page with pdf-lib as it copies inserted pages (text, recognized text, links, forms,
 // rotation). Nothing is rendered. See docs/briefs/W3-G-organize-combine.md.
 import { registerFeature, showDialog } from '../features.js';
+import { ICONS } from '../icons.js';
 import { openPdf } from '../pdfengine.js';
 import { Doc } from '../model.js';
 import { decryptPdf } from '../decrypt.js';
@@ -188,13 +189,11 @@ function render() {
   const fa = document.activeElement, keep = els.list.contains(fa) && fa.matches('.cb-range') && { id: fa.closest('[data-row]').dataset.row, a: fa.selectionStart, b: fa.selectionEnd };
   els.list.innerHTML = s.rows.length
     ? s.rows.map((r, i) => `<div class="cb-row" data-row="${r.id}" draggable="true">
-        <span class="cb-grip" title="Drag to reorder">⋮⋮</span>
+        <span class="cb-grip" title="Drag to reorder">${ICONS.grip}</span>
         <span class="cb-name" title="${esc(r.kind === 'tab' ? 'Open document' : r.path)}">${esc(r.name)}${r.kind === 'tab' ? ' <em>(open)</em>' : ''}</span>
         <span class="cb-count">${r.error ? '' : r.count == null ? 'reading…' : plural(r.kind === 'tab' ? r.doc.pages.length : r.count)}</span>
         <input class="cb-range" type="text" spellcheck="false" value="${esc(r.range)}" title="Pages: all, or forms like 1-5, 8, 12-" ${r.error ? 'disabled' : ''}>
-        <button class="btn cb-sm" data-a="up" title="Move up" ${i ? '' : 'disabled'}>↑</button>
-        <button class="btn cb-sm" data-a="down" title="Move down" ${i < s.rows.length - 1 ? '' : 'disabled'}>↓</button>
-        <button class="btn cb-sm" data-a="remove" title="Remove">✕</button>
+        <span class="cb-act"><button class="ib" data-a="up" title="Move up" aria-label="Move up" ${i ? '' : 'disabled'}>${ICONS.up}</button><button class="ib" data-a="down" title="Move down" aria-label="Move down" ${i < s.rows.length - 1 ? '' : 'disabled'}>${ICONS.down}</button><button class="ib" data-a="remove" title="Remove" aria-label="Remove">${ICONS.x}</button></span>
         <div class="cb-err">${esc(r.error || '')}</div>
       </div>`).join('')
     : '<div class="cb-empty">Add files, or drag them here from Finder.</div>';

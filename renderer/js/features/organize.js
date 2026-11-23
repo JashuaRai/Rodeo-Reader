@@ -7,6 +7,7 @@ import { registerFeature, dialogOpen, clampMenu } from '../features.js';
 import { renderComposite } from '../render.js';
 import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
+import { ICONS } from '../icons.js';
 
 const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 10, LABEL = 20;
 const dpr = () => window.devicePixelRatio || 1;
@@ -54,6 +55,7 @@ function show(d) {
   focus = inDoc(k?.focus) ? k.focus : ordered().at(-1) || null;
   dropCells();
   root.hidden = false;
+  document.getElementById('organize-btn').classList.add('on');
   app.coverPages(true); // the page views leave the render window (view-hidden)
   layout();
   const i = d.pages.indexOf(app.current);
@@ -81,6 +83,7 @@ function close(target = null, scroll = true) {
   sel = new Set();
   anchor = focus = returnTo = null;
   root.hidden = true;
+  document.getElementById('organize-btn').classList.remove('on');
   dropCells();
   app.coverPages(false); // the views in the render window come back (view-visible)
   if (scroll && target && app.doc === d && d.pages.includes(target)) origScroll(target, false);
@@ -410,12 +413,7 @@ function gapMenu(x, y, g, above = y) {
 // ---------- hover controls (Acrobat's): rotate left, rotate right, delete, more ----------
 // On the thumbnail under the pointer. They act on that page, or on the whole selection when
 // the page is part of it, read at the click (the "more" menu: when it opens, as every menu).
-const HOVER_ICONS = {
-  left: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5A5 5 0 1 1 4 11"/><path d="M3 3v3.5h3.5"/></svg>',
-  right: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 6.5A5 5 0 1 0 12 11"/><path d="M13 3v3.5H9.5"/></svg>',
-  del: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
-  more: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>',
-};
+const HOVER_ICONS = { left: ICONS.rotateLeft, right: ICONS.rotateRight, del: ICONS.trash, more: ICONS.more };
 const hoverPages = (p) => (inDoc(p) ? (sel.has(p) ? ordered() : [p]) : []);
 function buildHover() {
   hover = document.createElement('div');
@@ -624,7 +622,6 @@ function onKey(e) {
 // (files from Finder: inserted at the gap under the pointer, by the shared drag, pagedrag.js)
 
 // ---------- build ----------
-const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>';
 function build() {
   root = document.createElement('div');
   root.id = 'organize';
@@ -679,7 +676,7 @@ function build() {
   grid.className = 'org-grid';
   plus = document.createElement('button');
   plus.className = 'org-plus';
-  plus.textContent = '+';
+  plus.innerHTML = ICONS.plusBold;
   plus.title = 'Insert pages here';
   plus.hidden = true;
   plus.onclick = (e) => {
@@ -709,17 +706,13 @@ function build() {
   window.addEventListener('keydown', onKey, true);
   new ResizeObserver(() => doc && relayoutKeepingTop()).observe(scroller);
   // the title-bar button
-  const tb = document.createElement('div');
-  tb.className = 'tb-group';
   const b = document.createElement('button');
-  b.className = 'tb text org-tb';
+  b.className = 'tb text icon org-tb';
   b.id = 'organize-btn';
   b.title = 'Organize Pages: move, rotate, delete and insert pages (⇧⌘O)';
-  b.innerHTML = ICON + '<span>Organize</span>';
+  b.innerHTML = ICONS.organize + '<span>Organize</span>';
   b.onclick = () => ctx.runCommand('organize.toggle');
-  tb.appendChild(b);
-  const first = document.querySelector('#titlebar .tb-group');
-  first ? first.before(tb) : document.getElementById('titlebar')?.appendChild(tb);
+  document.getElementById('tb-doc').prepend(b);
 }
 function relayoutKeepingTop() {
   const i = Math.max(0, Math.floor((scroller.scrollTop - PAD) / geo.rowH)) * geo.cols;

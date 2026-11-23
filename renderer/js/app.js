@@ -13,7 +13,8 @@ import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
-import { applyIcons } from './icons.js';
+import { applyIcons, ICONS } from './icons.js';
+import { PAPER } from './papercolors.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
@@ -394,15 +395,14 @@ class PageView {
       }
       const { pts } = sel._outline;
       const ox = Math.round(sel.mask.x * k), oy = Math.round(sel.mask.y * k);
-      ctx.fillStyle = 'rgba(77,141,255,0.10)';
       ctx.drawImage(selTint(sel), ox, oy, Math.round(sel.mask.w * k), Math.round(sel.mask.h * k));
       ctx.beginPath();
       for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) < 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = PAPER.ant;
       ctx.fill();
       ctx.beginPath();
       for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) >= 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
-      ctx.fillStyle = '#fff';
+      ctx.fillStyle = PAPER.antGap;
       ctx.fill();
       this._dirtyOverlay = true;
     }
@@ -412,12 +412,12 @@ class PageView {
     }
     if (cursor) {
       const p = app.pointer;
-      ctx.strokeStyle = '#fff';
+      ctx.strokeStyle = PAPER.brushRing;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(p.x * s, p.y * s, app.opts.brush * s, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.strokeStyle = '#000';
+      ctx.strokeStyle = PAPER.brushRing2;
       ctx.lineWidth = 0.75;
       ctx.stroke();
       this._dirtyOverlay = true;
@@ -444,7 +444,7 @@ function selTint(sel) {
     const c = maskCanvas(sel.mask);
     const ctx = c.getContext('2d');
     ctx.globalCompositeOperation = 'source-in';
-    ctx.fillStyle = 'rgba(77,141,255,0.16)';
+    ctx.fillStyle = PAPER.selTint;
     ctx.fillRect(0, 0, c.width, c.height);
     sel._tint = c;
   }
@@ -673,7 +673,7 @@ function buildViews() {
 // Every group, spacer or not, gets its exact height here (in the gap and padding geometry
 // of styles.css) as an explicit height: a skipped group otherwise keeps the size Chrome
 // last laid it out at (a zoom that skips it on the way left it at the old zoom's height).
-const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb label + margins
+const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb's padding, label and margin
 // Groups far from what is on screen are not in the DOM at all: a spacer of the
 // same size stands in (windowChunks). Even skipped, 1000 page and thumbnail
 // boxes cost every real pointer event ~1 ms in the browser's own work (hit
@@ -721,7 +721,7 @@ function chunked(els, cls) {
   }
   return out;
 }
-const PAGES_PAD = 32, THUMBS_PAD = 10; // #pages / #thumbs top padding (styles.css)
+const PAGES_PAD = 32, THUMBS_PAD = 4; // #pages / #thumbs top padding (styles.css)
 // A group out of the DOM has its boxes taken off the observers too (so they
 // track the few groups near the screen, not every page): its shown views are
 // hidden (a pinned page's group never leaves), its thumbnails released.
@@ -1178,16 +1178,9 @@ let thumbCols = 1;
 const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
 // (never narrower than a thumbnail, its margins and the list's own scrollbar: no picture lies
 // under the scrollbar or the edge grip at any width)
-// The platform's scrollbar width, measured once on a probe (the same in every window, whether or not
-// its list scrolls: the list keeps the gutter, styles.css); the 1 is the sidebar's border.
-const LIST_BAR = (() => {
-  const d = el('div');
-  d.style.cssText = 'position:absolute;visibility:hidden;width:100px;height:50px;overflow:scroll';
-  document.body.appendChild(d);
-  const w = d.offsetWidth - d.clientWidth;
-  d.remove();
-  return w;
-})();
+// The list's scrollbar is 9 px and its room is kept on both sides (styles.css #thumbs), whether or
+// not it scrolls; the 1 is the sidebar's border.
+const LIST_BAR = 2 * 9;
 const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + LIST_BAR + 1);
 function setSideWidth(w, remember = false) {
   w = Math.round(clamp(w, sideMin(), SIDE_MAX));
@@ -1236,6 +1229,7 @@ function thumbLayout(u) {
   }
   return (u.tlay = { tops, hs, first, rowOf, cols: thumbCols, cell: THUMB_CELL, n });
 }
+app.widestPage = () => (app.doc ? layoutOf(uiOf(app.doc)).maxW : 0); // (inspector.js)
 app.thumbLayout = () => (app.doc && uiOf(app.doc).tchunks ? thumbLayout(uiOf(app.doc)) : null);
 // Scroll the sidebar so page's thumbnail is in view (a step: just enough; a jump: a third of
 // the way down). Returns the scroll position it left, for the follower to know its own scroll.
@@ -1321,7 +1315,7 @@ function pageMenu(e, page) {
   const pages = pageSelection();
   const n = pages.length, s = n > 1 ? `${n} pages` : 'page';
   const m = el('div', 'ctx-menu');
-  Object.assign(m.style, { position: 'fixed', left: e.clientX + 'px', top: e.clientY + 'px', background: '#2c2d32', border: '1px solid #3a3c42', borderRadius: '8px', padding: '4px', zIndex: 70, minWidth: '170px' });
+  Object.assign(m.style, { left: e.clientX + 'px', top: e.clientY + 'px' });
   const items = [
     [`Rotate ${s} right`, () => rotatePages(pages, 90)],
     [`Rotate ${s} left`, () => rotatePages(pages, 270)],
@@ -1332,11 +1326,9 @@ function pageMenu(e, page) {
     [`Delete ${s}`, () => deletePages(pages)],
   ];
   for (const [label, fn] of items) {
+    if (/^(Insert blank|Move up|Delete)/.test(label)) m.appendChild(el('hr'));
     const b = el('div');
     b.textContent = label;
-    Object.assign(b.style, { padding: '6px 10px', borderRadius: '5px' });
-    b.onmouseenter = () => (b.style.background = '#2f6fe0');
-    b.onmouseleave = () => (b.style.background = '');
     b.onclick = () => {
       closeMenu();
       guard(fn)();
@@ -1404,6 +1396,7 @@ function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
     app.zoom = z;
     for (const v of app.views.values()) v.layout();
     sizeChunks();
+    app.inspector?.shift();
     editor.updateZoom();
   };
   // (a tab switch lays a fresh view out: it puts its own anchor back afterwards)
@@ -1666,7 +1659,7 @@ viewport.addEventListener('scroll', () => {
 });
 // a window resize (or anything else that resizes the viewport): the view as it was after
 // the last scroll or layout change, put back by the anchor rule
-new ResizeObserver(() => app.doc && lastAnchor && relayout(() => {}, null, lastAnchor)).observe(viewport);
+new ResizeObserver(() => app.doc && lastAnchor && relayout(() => app.inspector?.shift(), null, lastAnchor)).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -1856,6 +1849,7 @@ function showTab(t) {
       renderPanel();
     } else {
       if (app.selObj && !getObj()) app.selObj = null;
+      app.inspector?.settle(panelKind()); // (the inspector takes its room before the views are laid out)
       attachDoc();
       setZoom(t.zoom || fitZoom(), null, true, true); // (lays out every box whatever the zoom)
       if (t.anchor) {
@@ -2033,6 +2027,8 @@ function renderTabs() {
     name.textContent = t.doc ? t.doc.name : 'New Tab';
     const x = el('button', 'x');
     x.title = 'Close tab (⌘W)';
+    x.setAttribute('aria-label', 'Close tab');
+    x.innerHTML = ICONS.x;
     x.onpointerdown = (e) => e.stopPropagation();
     x.onclick = (e) => {
       e.stopPropagation();
@@ -2048,12 +2044,17 @@ function renderTabs() {
   }
   if (tabs.length) {
     const add = el('button', 'tab-add');
-    add.textContent = '+';
+    add.innerHTML = ICONS.plus;
     add.title = 'New tab (⌘T)';
+    add.setAttribute('aria-label', 'New tab');
     add.onclick = () => runCommand('newTab');
     tabsEl.appendChild(add);
   }
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
+  // Save is solid blue while there is something to save; undo and redo show whether they can
+  $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
+  $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
+  $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
 let closing = false;
 function closeTab(t = activeTab) {
@@ -2850,10 +2851,10 @@ function selectToolDown(e, hit) {
       } else {
         pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
       }
-      ctx.strokeStyle = '#fff';
+      ctx.strokeStyle = PAPER.antGap;
       ctx.setLineDash([]);
       ctx.stroke();
-      ctx.strokeStyle = '#000';
+      ctx.strokeStyle = PAPER.ant;
       ctx.setLineDash([4, 4]);
       ctx.stroke();
       ctx.restore();
@@ -3126,8 +3127,7 @@ function healDown(e, hit) {
     view: v,
     paint: (ctx, s) => {
       ctx.save();
-      ctx.strokeStyle = 'rgba(255,70,70,0.45)';
-      ctx.fillStyle = 'rgba(255,70,70,0.45)';
+      ctx.strokeStyle = ctx.fillStyle = PAPER.brush;
       ctx.lineWidth = r * 2 * s;
       ctx.lineCap = ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -5233,35 +5233,49 @@ viewport.addEventListener('drop', guard(async (e) => {
   });
 }));
 
-// ---------- panel ----------
+// ---------- the inspector's contents (#panel; features/inspector.js opens and closes it) ----------
 const panel = $('#panel');
+// what it has to show now, or null
+function panelKind() {
+  if (!app.doc) return null;
+  if (editor.isOpen) return 'text';
+  if (getObj()) return 'object';
+  return { lasso: 'selection', marquee: 'selection', wand: 'selection', heal: 'heal', sign: 'sign', text: 'text', addtext: 'text' }[app.tool] || null;
+}
 function renderPanel() {
-  if (!app.doc) {
-    panel.innerHTML = '';
-    return;
-  }
-  if (editor.isOpen) return textPanel();
-  const o = getObj();
-  if (o) return objectPanel(o);
-  switch (app.tool) {
-    case 'lasso':
-    case 'marquee':
-    case 'wand': return selectionPanel();
-    case 'heal': return healPanel();
-    case 'sign': return signPanel();
-    case 'text': return (panel.innerHTML = `<h3>Edit text</h3><p>${HINTS.text}</p><div class="note">Works on real PDF text and on scans or photos (OCR). The font, size, color, spacing and alignment are matched automatically, and you can change them while editing. Drag a box\u2019s edge to move the block with its words; click the edge to select it (arrows nudge, ⌫ removes).</div>`);
-    case 'addtext': return (panel.innerHTML = `<h3>Add text</h3><p>${HINTS.addtext}</p><div class="note">The font and size follow the text you typed last. After a box is done the tool stays Add Text; press Esc or T for Edit Text.</div>`);
-    default:
-      panel.innerHTML = `<h3>${escapeHtml(app.doc.name)}</h3><p>${app.doc.pages.length} page${app.doc.pages.length > 1 ? 's' : ''}</p><h3>Quick start</h3>
-        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph (boxes show what opens; drag a box\u2019s edge to move it)<br><kbd>⇧T</kbd> Add a new text box<br><kbd>⌥⌘G</kbd> Type a page number: top bar, or the page box at the right edge<br><kbd>⌥⌘L</kbd> Lock sideways scrolling (the padlock, on at start)<br><kbd>⌘2</kbd> Fit Width, <kbd>⌘0</kbd> Fit Page<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages (the Organize button; hover a page for its controls)<br><kbd>⌥⌘S</kbd> Show or hide the page sidebar; drag its edge to resize, its ⋮⋮ grip to move it to the other side; drag thumbnails to reorder, drop PDFs between them<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
-        <button class="btn" data-pcmd="tutorial">Open tutorial</button>`;
-  }
-  bindPanel();
+  const kind = panelKind();
+  if (!app.doc) panel.innerHTML = '';
+  else if (editor.isOpen) textPanel();
+  else if (kind === 'object') objectPanel(getObj());
+  else if (kind === 'selection') selectionPanel();
+  else if (kind === 'heal') healPanel();
+  else if (kind === 'sign') signPanel();
+  else if (kind === 'text') idleTextPanel();
+  else docPanel();
+  app.inspector?.update(kind);
 }
 app.renderPanel = renderPanel;
 
+const inHead = (title) => `<div class="in-head"><h3>${title}</h3><button class="ib" data-pcmd="panelClose" title="Close the inspector" aria-label="Close the inspector">${ICONS.x}</button></div>`;
+const inSec = (html) => `<div class="in-sec">${html}</div>`;
+const inRow = (label, html) => `<div class="row"><label>${label}</label>${html}</div>`;
+// a slider and the number it stands for (`k`: shown = value × k); the range carries the attribute
+const inSlider = (attr, { min, max, step = 1, value, unit = '', k = 1, off = false }) => `<div class="slide"><input type="range" min="${min}" max="${max}" step="${step}" value="${value}" ${attr} ${off ? 'disabled' : ''}><span class="field"><input class="plain val" type="number" step="any" data-scale="${k}" value="${+(value * k).toFixed(1)}" ${off ? 'disabled' : ''}>${unit ? `<span class="unit">${unit}</span>` : ''}</span></div>`;
+
 function bindPanel() {
   for (const b of panel.querySelectorAll('[data-pcmd]')) b.onclick = () => panelCmd(b.dataset.pcmd, b);
+  // a slider and its number follow each other (the number's change is the slider's)
+  for (const d of panel.querySelectorAll('.slide')) {
+    const r = d.querySelector('input[type=range]'), n = d.querySelector('.val'), k = +n.dataset.scale;
+    const show = () => (n.value = +(+r.value * k).toFixed(1));
+    r.addEventListener('input', show);
+    n.addEventListener('change', () => {
+      if (n.value.trim() === '' || !Number.isFinite(+n.value)) return show();
+      r.value = String(+n.value / k);
+      r.dispatchEvent(new Event('input', { bubbles: true }));
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
 }
 function panelCmd(cmd, b) {
   if (app.drag || waitingDrag || dialogOpen()) return; // same guard as runCommand
@@ -5277,31 +5291,32 @@ function editSelected(fn) {
   }, here(page));
 }
 
+// nothing selected (it shows only when the user pinned it open): the document
+function docPanel() {
+  const n = app.doc.pages.length, p = app.current;
+  const size = !p ? '' : p.source.type === 'image' ? `${Math.round(p.width)} x ${Math.round(p.height)} px` : `${+((p.width * p.ptPerUnit) / 72).toFixed(2)} x ${+((p.height * p.ptPerUnit) / 72).toFixed(2)} in`;
+  panel.innerHTML = inHead('Document') + inSec(`<div class="in-name">${escapeHtml(app.doc.name)}</div><div class="note">${n} page${n > 1 ? 's' : ''}${size ? `, ${size}` : ''}</div>`);
+  bindPanel();
+}
+
 function selectionPanel() {
-  const has = !!app.sel;
-  panel.innerHTML = `<h3>${{ lasso: 'Lasso', marquee: 'Rectangle select', wand: 'Magic wand' }[app.tool]}</h3>
-    <p>${HINTS[app.tool]}</p>
-    ${app.tool === 'wand' ? `<div class="row"><label>Tolerance</label><input type="range" min="1" max="120" value="${app.opts.wandTol}" data-opt="wandTol"><span class="val">${app.opts.wandTol}</span></div>
-      <label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}> Contiguous only</label>` : ''}
-    <h3>Selection</h3>
-    <div class="btn-grid">
-      <button class="btn" data-pcmd="liftMove" ${has ? '' : 'disabled'}>Float to move</button>
-      <button class="btn" data-pcmd="duplicate" ${has ? '' : 'disabled'}>Duplicate</button>
-      <button class="btn" data-pcmd="copy" ${has ? '' : 'disabled'}>Copy</button>
-      <button class="btn" data-pcmd="cut" ${has ? '' : 'disabled'}>Cut</button>
-      <button class="btn wide" data-pcmd="delete" ${has ? '' : 'disabled'}>Erase (fill with background)</button>
+  const has = !!app.sel, off = has ? '' : 'disabled';
+  panel.innerHTML = inHead({ lasso: 'Lasso', marquee: 'Rectangle select', wand: 'Magic wand' }[app.tool])
+    + (app.tool === 'wand' ? inSec(inRow('Tolerance', inSlider('data-opt="wandTol"', { min: 1, max: 120, value: app.opts.wandTol }))
+      + `<label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}>Contiguous only</label>`) : '')
+    + inSec(`<div class="btn-grid">
+      <button class="btn" data-pcmd="liftMove" ${off}>Float to move</button>
+      <button class="btn" data-pcmd="duplicate" ${off}>Duplicate</button>
+      <button class="btn" data-pcmd="copy" ${off}>Copy</button>
+      <button class="btn" data-pcmd="cut" ${off}>Cut</button>
+      <button class="btn wide" data-pcmd="delete" ${off}>Erase (fill with background)</button>
       <button class="btn wide" data-pcmd="selectAll">Select whole page</button>
-    </div>`;
-  for (const inp of panel.querySelectorAll('[data-opt]')) {
-    inp.oninput = () => {
-      app.opts[inp.dataset.opt] = inp.type === 'checkbox' ? inp.checked : +inp.value;
-      const v = inp.parentNode.querySelector('.val');
-      if (v) v.textContent = inp.value;
-    };
-  }
+    </div>`);
+  for (const inp of panel.querySelectorAll('[data-opt]')) inp.oninput = () => (app.opts[inp.dataset.opt] = inp.type === 'checkbox' ? inp.checked : +inp.value);
   bindPanel();
 }
 const panelActions = {
+  panelClose: () => app.inspector.close(),
   liftMove: async () => {
     const o = await liftSelection(false);
     selectObject(app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id)), o);
@@ -5352,24 +5367,24 @@ function objectPanel(o) {
   const page = app.selObj.page;
   const unit = page.source.type === 'image' ? 'px' : 'pt';
   const r1 = (v) => Math.round(v * 10) / 10;
-  panel.innerHTML = `<h3>${o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image'}</h3>
-    <div class="row"><label>X</label><input type="number" step="1" data-f="x" value="${r1(o.x)}"><label style="min-width:auto">Y</label><input type="number" step="1" data-f="y" value="${r1(o.y)}"></div>
-    <div class="row"><label>Width</label><input type="number" step="1" data-f="w" value="${r1(o.w)}"><label style="min-width:auto">H</label><input type="number" step="1" data-f="h" value="${r1(o.h)}"></div>
-    <div class="row"><label>Rotate</label><input type="range" min="-180" max="180" value="${Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0)}" data-f="rot"><span class="val">${Math.round(o.rot || 0)}°</span></div>
-    <div class="row"><label>Opacity</label><input type="range" min="0.05" max="1" step="0.05" value="${o.opacity ?? 1}" data-f="opacity"><span class="val">${Math.round((o.opacity ?? 1) * 100)}%</span></div>
-    <p style="font-size:11px">Units: ${unit}. Drag corners to resize (⇧ for free aspect on images).</p>
-    ${o.kind === 'image' ? `<label class="check"><input type="checkbox" data-pcmd="objKnockout" ${o.knock ? 'checked' : ''}> Remove background</label>
-      <div class="row"><label>Tolerance</label><input type="range" min="5" max="120" value="${app.opts.knockTol}" data-k="knockTol"><span class="val">${app.opts.knockTol}</span></div>` : ''}
-    <div class="btn-grid">
-      ${o.kind === 'text' ? '<button class="btn wide primary" data-pcmd="objEdit">Edit text</button>' : ''}
+  const num = (f, lead, v) => `<span class="field"><span class="lead">${lead}</span><input type="number" step="1" data-f="${f}" value="${r1(v)}" title="In ${unit}"></span>`;
+  panel.innerHTML = inHead(o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image')
+    + inSec(inRow('Position', `<div class="pair">${num('x', 'X', o.x)}${num('y', 'Y', o.y)}</div>`)
+      + inRow('Size', `<div class="pair">${num('w', 'W', o.w)}${num('h', 'H', o.h)}</div>`)
+      + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0), unit: '°' }))
+      + inRow('Opacity', inSlider('data-f="opacity"', { min: 0.05, max: 1, step: 0.05, value: o.opacity ?? 1, unit: '%', k: 100 })))
+    + (o.kind === 'image' ? inSec(`<label class="check"><input type="checkbox" data-pcmd="objKnockout" ${o.knock ? 'checked' : ''}>Remove background</label>`
+      + inRow('Tolerance', inSlider('data-k="knockTol"', { min: 5, max: 120, value: app.opts.knockTol }))) : '')
+    + inSec(`<div class="btn-grid">
+      ${o.kind === 'text' ? '<button class="btn wide" data-pcmd="objEdit">Edit text</button>' : ''}
       <button class="btn" data-pcmd="duplicate">Duplicate</button>
       <button class="btn" data-pcmd="copy">Copy</button>
-      <button class="btn wide" data-pcmd="objAllPages">Copy to all pages</button>
       <button class="btn" data-pcmd="objFront">Bring to front</button>
       <button class="btn" data-pcmd="objBack">Send to back</button>
-      <button class="btn" data-pcmd="objFlatten" title="Bake into the page so it moves with lasso">Merge into page</button>
-      <button class="btn danger" data-pcmd="objDelete">Delete</button>
-    </div>`;
+      <button class="btn wide" data-pcmd="objAllPages">Copy to all pages</button>
+      <button class="btn wide" data-pcmd="objFlatten" title="Bake into the page so it moves with lasso">Merge into page</button>
+    </div>`)
+    + inSec(`<button class="btn danger full" data-pcmd="objDelete">${ICONS.trash}Delete</button>`);
   for (const inp of panel.querySelectorAll('[data-f]')) {
     const live = inp.type === 'range';
     inp.addEventListener(live ? 'input' : 'change', () => {
@@ -5390,15 +5405,12 @@ function objectPanel(o) {
       else n = { ...cur, [f]: v };
       replaceObj(page, n);
       refresh(page);
-      const val = inp.parentNode.querySelector('.val');
-      if (val) val.textContent = f === 'rot' ? Math.round(v) + '°' : Math.round(v * 100) + '%';
       }, here(page));
     });
     if (live) inp.addEventListener('change', () => (panel._pushed = false));
   }
   const kt = panel.querySelector('[data-k=knockTol]');
   if (kt) {
-    kt.oninput = () => (kt.nextElementSibling.textContent = kt.value);
     kt.onchange = () => {
       app.opts.knockTol = +kt.value;
       if (getObj()?.knock) guard(() => setKnockout(true, app.opts.knockTol))();
@@ -5408,22 +5420,17 @@ function objectPanel(o) {
 }
 
 function healPanel() {
-  panel.innerHTML = `<h3>Remove brush</h3><p>${HINTS.heal}</p>
-    <div class="row"><label>Size</label><input type="range" min="1" max="80" value="${app.opts.brush}" data-opt="brush"><span class="val">${app.opts.brush}</span></div>
-    <div class="note">Tip: for bigger areas, lasso them and press <kbd>⌫</kbd>.</div>`;
-  const inp = panel.querySelector('[data-opt]');
-  inp.oninput = () => {
-    app.opts.brush = +inp.value;
-    inp.nextElementSibling.textContent = inp.value;
-  };
+  panel.innerHTML = inHead('Remove brush') + inSec(inRow('Size', inSlider('data-opt="brush"', { min: 1, max: 80, value: app.opts.brush }))
+    + '<div class="note">For larger areas, lasso them and press Delete.</div>');
+  panel.querySelector('[data-opt]').oninput = (e) => (app.opts.brush = +e.target.value);
+  bindPanel();
 }
 
 function signPanel() {
-  panel.innerHTML = `<h3>Signatures</h3>
-    <div class="sig-list">${app.signatures.map((s) => `<div class="sig-item ${s === app.activeSig ? 'active' : ''}" data-sid="${s.id}"><img src="${s.png}"><button class="x" data-del="${s.id}" title="Delete">×</button></div>`).join('')}</div>
-    <button class="btn primary" data-pcmd="newSig" style="width:100%">New signature…</button>
-    ${app.activeSig ? `<div class="row" style="margin-top:12px"><label>Width</label><input type="range" min="30" max="400" value="${app.activeSig.widthPt || 150}" data-sw><span class="val">${app.activeSig.widthPt || 150}pt</span></div>` : ''}
-    <p style="margin-top:12px">${app.signatures.length ? 'Click the page to stamp the selected signature. Each stamp can be moved, resized, or copied to every page.' : 'Draw one, import a photo of your signature, or type it.'}</p>`;
+  panel.innerHTML = inHead('Signatures') + inSec(`<div class="sig-list">${app.signatures.map((s) => `<div class="sig-item ${s === app.activeSig ? 'active' : ''}" data-sid="${s.id}"><img src="${s.png}"><button class="x" data-del="${s.id}" title="Delete" aria-label="Delete">${ICONS.x}</button></div>`).join('')}</div>
+    <button class="btn full" data-pcmd="newSig">${ICONS.plus}New signature…</button>`)
+    + (app.activeSig ? inSec(inRow('Width', inSlider('data-sw', { min: 30, max: 400, value: app.activeSig.widthPt || 150, unit: 'pt' }))) : '')
+    + inSec(`<div class="note">${app.signatures.length ? 'Click the page to stamp the selected signature. Each stamp can be moved, resized, or copied to every page.' : 'Draw one, import a photo of your signature, or type it.'}</div>`);
   for (const it of panel.querySelectorAll('[data-sid]')) {
     it.onclick = (e) => {
       if (e.target.dataset.del) return;
@@ -5443,12 +5450,31 @@ function signPanel() {
   }
   const sw = panel.querySelector('[data-sw]');
   if (sw) {
-    sw.oninput = () => {
-      app.activeSig.widthPt = +sw.value;
-      sw.nextElementSibling.textContent = sw.value + 'pt';
-    };
+    sw.oninput = () => (app.activeSig.widthPt = +sw.value);
     sw.onchange = () => host.sigUpdate(app.activeSig.id, { widthPt: app.activeSig.widthPt });
   }
+  bindPanel();
+}
+
+// the text controls: `t`/`al`/`ind` give each its attribute (none in the idle form, nothing open)
+const segBtn = (icon, title, attr, on, off) => `<button class="btn ${on ? 'on' : ''}" ${attr} title="${title}" aria-label="${title.replace(/ \(.*/, '')}" ${off ? 'disabled' : ''}>${ICONS[icon]}</button>`;
+function textForm({ options, size, color, bold, italic, underline, align, lh, spacing, soft, unit, off = false }) {
+  const t = (k) => (off ? 'disabled' : `data-t="${k}"`), step = (k, v) => `<span class="field"><input type="number" min="1" step="0.5" value="${v}" ${t(k)}><span class="unit">${unit}</span></span>`;
+  return inSec(`<div class="row full"><select ${t('family')} aria-label="Font">${options}</select></div>`
+      + inRow('Size', `<div class="pair">${step('size', size)}<input type="color" value="${color}" ${t('color')} title="Text color"></div>`)
+      + inRow('Style', `<div class="seg toggles">${segBtn('bold', 'Bold (⌘B)', t('bold'), bold, off)}${segBtn('italic', 'Italic (⌘I)', t('italic'), italic, off)}${segBtn('underline', 'Underline (⌘U)', t('underline'), underline, off)}</div>`))
+    + inSec(inRow('Align', `<div class="seg">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, name]) => segBtn('align' + name, name, off ? '' : `data-align="${al}"`, align === al, off)).join('')}</div>`)
+      + inRow('Indent', `<div class="seg toggles">${segBtn('outdent', 'Decrease indent', off ? '' : 'data-indent="-1"', false, off)}${segBtn('indent', 'Increase indent', off ? '' : 'data-indent="1"', false, off)}</div>`)
+      + inRow('Line gap', step('lh', lh))
+      + inRow('Spacing', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
+      + inRow('Scan blur', inSlider(t('soft'), { min: 0, max: 1.5, step: 0.05, value: soft, off })));
+}
+// Edit Text or Add Text with no box open: the same controls, off, and one line
+function idleTextPanel() {
+  const add = app.tool === 'addtext';
+  panel.innerHTML = inHead(add ? 'Add text' : 'Edit text')
+    + textForm({ options: '<option>Helvetica</option>', size: 12, color: '#000000', align: 'left', lh: 14, spacing: 0, soft: 0, unit: 'pt', off: true })
+    + inSec(`<div class="note">${add ? 'Click to place a text box, or drag to draw one. The font and size follow the text you typed last.' : 'Click text to edit it. Drag a box’s edge to move it.'}</div>`);
   bindPanel();
 }
 
@@ -5461,28 +5487,18 @@ function textPanel() {
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
   // with the caret in the text, what the next character gets (the browser's typing style)
   const on = (cmd, fallback) => (document.activeElement === a.el ? document.queryCommandState(cmd) : fallback);
-  panel.innerHTML = `<h3>Text</h3>
-    <div class="row"><select data-t="family">
-      ${!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : ''}
-      ${families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join('')}
-    </select></div>
-    <div class="row"><label>Size</label><input type="number" min="1" step="0.5" value="${Math.round(st.size * 10) / 10}" data-t="size"><input type="color" value="${st.color}" data-t="color"></div>
-    <div class="row"><div class="seg" style="flex:1">
-      <button class="btn ${on('bold', st.weight >= 600) ? 'on' : ''}" data-t="bold" title="Bold (⌘B)"><b>B</b></button>
-      <button class="btn ${on('italic', st.italic) ? 'on' : ''}" data-t="italic" title="Italic (⌘I)"><i>I</i></button>
-      <button class="btn ${on('underline', st.underline) ? 'on' : ''}" data-t="underline" title="Underline (⌘U)"><u>U</u></button>
-    </div></div>
-    <div class="row"><div class="seg" style="flex:1">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, t]) => `<button class="btn ${a.obj.align === al ? 'on' : ''}" data-align="${al}" title="${t}">${t}</button>`).join('')}</div></div>
-    <div class="row"><label>Indent</label><div class="seg" style="flex:1"><button class="btn" data-indent="-1" title="Decrease indent">⇤</button><button class="btn" data-indent="1" title="Increase indent">⇥</button></div></div>
-    <div class="row"><label>Line gap</label><input type="number" min="1" step="0.5" value="${Math.round(a.obj.lineHeight * 10) / 10}" data-t="lh"></div>
-    <div class="row"><label>Spacing</label><input type="range" min="-0.1" max="0.4" step="0.005" value="${(st.spacing || 0) / st.size}" data-t="spacing"></div>
-    <div class="row"><label>Scan blur</label><input type="range" min="0" max="1.5" step="0.05" value="${a.obj.softness || 0}" data-t="soft"></div>
-    <div class="btn-grid" style="margin-top:12px">
-      <button class="btn" data-pcmd="textCancel">Cancel</button>
-      <button class="btn primary" data-pcmd="textDone">Done</button>
-    </div>
+  const unit = a.page.source.type === 'image' ? 'px' : 'pt';
+  panel.innerHTML = inHead('Text')
+    + textForm({
+      options: (!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : '')
+        + families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join(''),
+      size: Math.round(st.size * 10) / 10, color: st.color,
+      bold: on('bold', st.weight >= 600), italic: on('italic', st.italic), underline: on('underline', st.underline),
+      align: a.obj.align, lh: Math.round(a.obj.lineHeight * 10) / 10, spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
+    })
+    + inSec(`<div class="btn-grid"><button class="btn" data-pcmd="textCancel">Cancel</button><button class="btn" data-pcmd="textDone">Done</button></div>
     ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
-    <div class="note">${a.obj.matched ? `Matched: <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${a.page.source.type === 'image' ? 'px' : 'pt'}. ` : ''}Select some text first to style just that part. <kbd>Esc</kbd> or click outside to finish.</div>`;
+    <div class="note">${a.obj.matched ? `Matched <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${unit}. ` : ''}Select some of the text to style only that part.</div>`);
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
   panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));

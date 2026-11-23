@@ -4,24 +4,24 @@
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' 'unsafe-inline' app:; font-src 'self' app: data: blob:; script-src 'self' app: 'wasm-unsafe-eval'; worker-src 'self' app: blob:; connect-src 'self' app: data: blob:" />
   <title>Lasso Pro</title>
+  <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header id="titlebar">
+    <div class="tb-group" id="tb-side"></div>
     <div id="doc-title">Lasso Pro</div>
     <div id="tabs" hidden></div>
     <div class="spacer"></div>
-    <div class="tb-group">
-      <button class="tb" data-cmd="undo" title="Undo (⌘Z)"><span data-icon="undo"></span></button>
-      <button class="tb" data-cmd="redo" title="Redo (⇧⌘Z)"><span data-icon="redo"></span></button>
-      <button class="tb text" data-cmd="paste" title="Paste (⌘V): puts what you copied in the middle of the page you're looking at">Paste</button>
+    <div class="tb-group" id="tb-edit">
+      <button class="tb" data-cmd="undo" title="Undo (⌘Z)" aria-label="Undo" data-icon="undo"></button>
+      <button class="tb" data-cmd="redo" title="Redo (⇧⌘Z)" aria-label="Redo" data-icon="redo"></button>
+      <button class="tb" data-cmd="paste" title="Paste (⌘V): puts what you copied in the middle of the page you're looking at" aria-label="Paste" data-icon="paste"></button>
     </div>
-    <div class="tb-group zoom">
-      <button class="tb" data-cmd="zoomOut" title="Zoom out (⌘−)"><span data-icon="minus"></span></button>
-      <button class="tb zoom-label" data-cmd="zoomFit" title="Fit page (⌘0)" id="zoom-label">100%</button>
-      <button class="tb" data-cmd="zoomIn" title="Zoom in (⌘+)"><span data-icon="plus"></span></button>
-    </div>
-    <div class="tb-group">
+    <i class="tb-sep"></i>
+    <div class="tb-group" id="tb-doc"></div>
+    <i class="tb-sep"></i>
+    <div class="tb-group" id="tb-file">
       <button class="tb text" data-cmd="open" title="Open (⌘O)">Open</button>
       <button class="tb text primary" data-cmd="save" title="Save (⌘S)">Save</button>
     </div>
@@ -29,18 +29,18 @@
 
   <div id="main">
     <nav id="tools">
-      <button class="tool" data-tool="move" title="Move / Select objects (V)"><span data-icon="move"></span></button>
-      <button class="tool" data-tool="lasso" title="Lasso (L): draw around anything, then drag it"><span data-icon="lasso"></span></button>
-      <button class="tool" data-tool="marquee" title="Rectangle select (M)"><span data-icon="marquee"></span></button>
-      <button class="tool" data-tool="wand" title="Magic wand (W): select by color"><span data-icon="wand"></span></button>
-      <button class="tool" data-tool="heal" title="Remove brush (B): paint over things to erase them"><span data-icon="heal"></span></button>
+      <button class="tool" data-tool="move" title="Select (V)" aria-label="Select" data-icon="move"></button>
+      <button class="tool" data-tool="lasso" title="Lasso (L)" aria-label="Lasso" data-icon="lasso"></button>
+      <button class="tool" data-tool="marquee" title="Rectangle select (M)" aria-label="Rectangle select" data-icon="marquee"></button>
+      <button class="tool" data-tool="wand" title="Magic wand (W)" aria-label="Magic wand" data-icon="wand"></button>
+      <button class="tool" data-tool="heal" title="Remove brush (B)" aria-label="Remove brush" data-icon="heal"></button>
       <div class="tool-sep"></div>
-      <button class="tool" data-tool="text" title="Edit Text (T): click text to edit it, drag a box's edge to move it"><span data-icon="text"></span></button>
-      <button class="tool" data-tool="addtext" title="Add Text (⇧T): click or drag to make a new text box"><span data-icon="addtext"></span></button>
-      <button class="tool" data-tool="sign" title="Signatures (S)"><span data-icon="sign"></span></button>
-      <button class="tool" data-cmd="insertImage" title="Insert image (⇧⌘I)"><span data-icon="image"></span></button>
+      <button class="tool" data-tool="text" title="Edit Text (T)" aria-label="Edit Text" data-icon="text"></button>
+      <button class="tool" data-tool="addtext" title="Add Text (⇧T)" aria-label="Add Text" data-icon="addtext"></button>
+      <button class="tool" data-tool="sign" title="Signatures (S)" aria-label="Signatures" data-icon="sign"></button>
+      <button class="tool" data-cmd="insertImage" title="Insert image (⇧⌘I)" aria-label="Insert image" data-icon="image"></button>
       <div class="tool-sep"></div>
-      <button class="tool" data-tool="hand" title="Hand (H, or hold Space)"><span data-icon="hand"></span></button>
+      <button class="tool" data-tool="hand" title="Hand (H, or hold Space)" aria-label="Hand" data-icon="hand"></button>
     </nav>
 
     <aside id="thumbs"></aside>
@@ -60,14 +60,13 @@
       </div>
     </section>
 
-    <aside id="panel"></aside>
+    <aside id="panel" hidden></aside>
   </div>
 
   <footer id="status">
     <span id="status-hint"></span>
     <span class="spacer"></span>
     <span id="status-pos"></span>
-    <span id="status-page" hidden>Page <input id="page-box" type="text" inputmode="numeric" spellcheck="false" title="Go to page (type a number, Enter)"> <span id="page-count"></span></span>
   </footer>
 
   <div id="busy" hidden><div class="spinner"></div><span id="busy-text">Working…</span></div>

@@ -1,10 +1,8 @@
 // Page navigation: Go to Page… (⌥⌘G, View menu; the sample feature docs/ARCHITECTURE.md
-// walks through) and the page box, in the title bar (◀ [212] of 455 ▶, where Acrobat has
-// it) and in the status bar ("Page [212] / 455"). One implementation for every page box
-// (PageField; also the right-edge navigator's, navigator.js, and the Organize strip's,
-// through pageField below): they follow page-current, and steps and jumps go through one
-// queue (request) to app.goToPage, which Organize wraps (a jump closes the grid), each after
-// any text edit has settled.
+// walks through) and the page box: one, in the rail at the right edge (navigator.js), and the
+// Organize strip's, both through pageField below. One implementation (PageField): they follow
+// page-current, and steps and jumps go through one queue (request) to app.goToPage, which
+// Organize wraps (a jump closes the grid), each after any text edit has settled.
 import { registerFeature } from '../features.js';
 
 let ctx, app;
@@ -98,7 +96,6 @@ class PageField {
     const n = pageCount(), i = this.num(), b = this.input;
     this.wrap.hidden = !n;
     if (!n) return;
-    b.style.width = String(n).length + 1 + 'ch';
     this.count.textContent = this.fmt(n);
     if (this.state !== 'showing' || b.value === String(i)) return;
     const all = document.activeElement === b && b.selectionStart === 0 && b.selectionEnd === b.value.length;
@@ -147,7 +144,7 @@ class PageField {
 }
 const show = () => fields.forEach((f) => f.show());
 const reset = () => fields.forEach((f) => f.toShowing());
-// every ◀ ▶ / ▲ ▼ pair (the title bar's, the navigator's)
+// every ▲ ▼ pair (the rail's)
 function showSteps() {
   const n = pageCount(), i = target != null ? clampPage(target) : pageNo();
   for (const btn of document.querySelectorAll('.pg-step')) {
@@ -168,38 +165,21 @@ export function pageField(input, count, wrap, fmt, opts) {
   return f;
 }
 
-function buildToolbar() {
-  const zoom = document.querySelector('#titlebar .tb-group.zoom');
-  const g = document.createElement('div');
-  g.className = 'tb-group';
-  g.id = 'tb-pages';
-  g.hidden = true;
-  const chev = (d) => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
-  g.innerHTML = `<button class="tb pg-step" data-step="-1" title="Previous page">${chev('M10 3 5 8l5 5')}</button>`
-    + '<input id="tb-page-box" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" title="Page number: type a page and press Enter (⌥⌘G)">'
-    + '<span id="tb-page-count"></span>'
-    + `<button class="tb pg-step" data-step="1" title="Next page">${chev('M6 3l5 5-5 5')}</button>`;
-  zoom.before(g);
-  for (const btn of g.querySelectorAll('.pg-step')) btn.addEventListener('click', () => step(+btn.dataset.step));
-  bind(g.querySelector('#tb-page-box'), g.querySelector('#tb-page-count'), g, (n) => `of ${n}`);
-}
-
 registerFeature({
   id: 'gotopage',
-  css: true,
   menu: [{ menu: 'View', label: 'Go to Page…', accelerator: 'CmdOrCtrl+Alt+G', cmd: 'page.goto', separatorBefore: true }],
   commands: {
     'page.goto': async (c, arg) => {
       if (typeof arg === 'number') return jump(arg, false);
-      // the title-bar box, selected, ready for a number; the prompt only when it can't show
-      const input = document.getElementById('tb-page-box');
-      if (input && !input.closest('[hidden]') && input.getClientRects().length) {
+      // the rail's box, selected, ready for a number; the prompt only when it can't show
+      const input = document.getElementById('nav-page-box');
+      if (input && !input.closest('[hidden]') && input.getClientRects().length && !input.closest('.covered')) {
         input.focus({ preventScroll: true });
         return input.select();
       }
       return c.runCommand('page.prompt');
     },
-    // the prompt (⌥⌘G before the title-bar box; also the dialog the registry tests use)
+    // the prompt (⌥⌘G over the Organize grid; also the dialog the registry tests use)
     'page.prompt': async (c) => {
       const n = app.doc.pages.length;
       const answer = await c.askText(`Go to page (1–${n}):`, String(pageNo()));
@@ -209,8 +189,6 @@ registerFeature({
   init(c) {
     ctx = c;
     app = c.app;
-    buildToolbar();
-    bind(document.getElementById('page-box'), document.getElementById('page-count'), document.getElementById('status-page'), (n) => `/ ${n}`);
     c.on('page-current', () => (show(), showSteps()));
     // a draft ends when the page count changes (a reorder keeps it: fields in SHOWING refresh)
     let count = pageCount();
