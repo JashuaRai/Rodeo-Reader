@@ -6,7 +6,7 @@
 import { registerFeature, emit } from '../features.js';
 import { ICONS } from '../icons.js';
 import { drawLayers } from '../render.js';
-import { renderRegion, textOpBoxes, hasEditDoc, dropEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
+import { renderRegion, textOpBoxes, hasEditDoc, dropIdleEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
@@ -64,7 +64,7 @@ async function realBoxes(page, visible) {
     // same rendering list: textOpBoxes' gl.widths, null for a space; post/kept-layer)
     const boxes = await textOpBoxes(page);
     // (its document closed while this read: dropReaders found nothing open yet)
-    if (mine && !opened.has(pdf)) dropEditDoc(pdf);
+    if (mine && !opened.has(pdf)) dropIdleEditDoc(pdf);
     const out = [];
     for (const b of boxes) {
       if ([3, 7].includes(b.tr) || b.annot || !(b.x1 > b.x0 && b.y1 > b.y0)) continue;
@@ -96,7 +96,7 @@ async function paintedWords(page, visible) {
 }
 const opened = new Set(); // pdf.js documents whose second reader recognition opened
 function dropReaders(pdfs = [...opened]) {
-  for (const pdf of pdfs) if (opened.delete(pdf)) dropEditDoc(pdf);
+  for (const pdf of pdfs) if (opened.delete(pdf)) dropIdleEditDoc(pdf);
 }
 
 // Does the page's existing text, as pdf.js extracts it, hold real words over the images

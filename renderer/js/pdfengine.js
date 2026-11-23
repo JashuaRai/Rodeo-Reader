@@ -222,7 +222,7 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
 // Edits render from a private second copy of the document so swapping an op's
 // arguments can never race with on-screen rendering. Renders run one at a time.
 const editDocs = new Map(); // pdf -> { doc: Promise, users, drop, timer } (open copies only)
-const editPages = new WeakSet(); // pages of edit copies (not held: cleanEditDoc frees them)
+const editPages = new WeakSet(); // pages of edit copies (their own cache policy)
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 
@@ -302,19 +302,14 @@ function closeEdit(pdf, e) {
   e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
 }
 
-// Is there an edit copy of `pdf`, free its caches, or let it go: an export
-// cleans up after itself, so saving leaves no second parse of the file and no
-// decoded images behind; both wait while anyone holds the copy.
 export const hasEditDoc = (pdf) => editDocs.has(pdf);
-// Free what renders cached in the edit copy (decoded images, operator lists).
-export function cleanEditDoc(pdf) {
-  const e = editDocs.get(pdf);
-  if (!e || e.users) return Promise.resolve();
-  return serial(async () => {
-    if (!e.users) await (await e.doc).cleanup().catch(() => {});
-  });
+
+// A job that opened its own reader can release it, unless the editor picked it up.
+export function dropIdleEditDoc(pdf) {
+  if (!editWanted(pdf)) return dropEditDoc(pdf);
 }
-// (also when the last tab showing `pdf` closes: app.js forgetDoc)
+
+// Also called when the last tab sharing the source closes.
 export function dropEditDoc(pdf) {
   const f = files.get(pdf);
   if (f) clearTimeout(f.timer), (f.bytes = null); // (its bytes, if something had asked for them)

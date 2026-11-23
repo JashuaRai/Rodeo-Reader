@@ -6,7 +6,7 @@ import {
   PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { copiesOf, renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
-import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropEditDoc, cleanEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
+import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropIdleEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
 import { paintBounds, typedCharId } from './render.js';
@@ -3314,8 +3314,7 @@ export async function exportPdf(doc, opts = {}) {
   } finally {
     shareStreams(false);
     for (const s of doc.sources) {
-      if (!s.pdf || !hasEditDoc(s.pdf)) continue;
-      await (had.has(s.pdf) ? cleanEditDoc(s.pdf) : dropEditDoc(s.pdf)).catch(() => {});
+      if (s.pdf && !had.has(s.pdf)) await dropIdleEditDoc(s.pdf);
     }
   }
 }
