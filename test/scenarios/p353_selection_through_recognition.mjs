@@ -8,6 +8,7 @@
 // the other's centre: a word of an old layer is drawn on the recognized word it pairs
 // with), never on another page. (Recognition itself is not in the edit history; an Undo
 // past the edit a result was read on goes back to the page without it.) Fails on a15503a.
+import { settled } from './lib_find.mjs';
 import { recognize, typeAt } from './lib_session_saved.mjs';
 
 export default async ({ launch }) => {
@@ -16,8 +17,7 @@ export default async ({ launch }) => {
   const check = (what, ok, got) => { n++; if (!ok) (fails.push(`${what}: ${got}`), console.log(`BAD  ${what}: ${got}`)); };
   const settle = async (t) => {
     await t.eval(() => window.__ls.run('search.find'));
-    await t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 45000, polling: 40 });
-    await t.idle(300);
+    await settled(t);
   };
   const where = (t) => t.eval(async () => {
     const a = window.__ls, c = a.search.state().cur;

@@ -1,4 +1,10 @@
 // Find helpers for the integ scenarios (p243-p247). Not a scenario itself.
+// Find settled, by its own signal (search.state().done: every page read as it is now, searched,
+// and shown), once the edits asked for have been made. No fixed time: an edit leaves Find
+// unsettled from the assignment that makes it.
+export const settled = async (t) => {
+  await t.win.waitForFunction(() => !window.__ls?.pending && document.getElementById('busy').hidden && window.__ls.search.state().done, null, { timeout: 90000, polling: 20 });
+};
 export const findCount = async (t, q) => {
   await t.eval(() => window.__ls.run('search.find'));
   await t.win.fill('#find-q', q);

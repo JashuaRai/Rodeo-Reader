@@ -6,12 +6,14 @@
 //    moved, undone and redone; and `fee` with only `ee` bold is highlighted on its word.
 // 2. Deleting text before a typed hit (`Distribution: ` before `the draft and the final`)
 //    keeps the hit before `draft` selected, through Undo and Redo.
+import { settled } from './lib_find.mjs';
+
 const wait = (t, f, a) => t.win.waitForFunction(f, a, { timeout: 45000, polling: 40 });
 
 export default async ({ launch }) => {
   const fails = [];
   const check = (what, ok, got) => { console.log(`${ok ? 'ok  ' : 'BAD '} ${what}: ${got}`); if (!ok) fails.push(`${what}: ${got}`); };
-  const settle = (t) => wait(t, () => { const s = window.__ls.search.state(); return s.done && s.last.done; }).then(() => t.idle(250));
+  const settle = settled;
   const find = async (t, q, n) => {
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', q);

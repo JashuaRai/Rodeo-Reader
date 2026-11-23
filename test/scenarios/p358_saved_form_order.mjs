@@ -10,11 +10,12 @@
 //    Flattened reopened; the editor keeps the word one (no space after the soft hyphen), and
 //    the saved text has no hyphen inside a line.
 import { execFileSync } from 'node:child_process';
+import { settled } from './lib_find.mjs';
 
 export default async ({ launch, OUT }) => {
   const fails = [];
   const check = (what, ok, got) => { console.log(`${ok ? 'ok  ' : 'BAD '} ${what}: ${got}`); if (!ok) fails.push(`${what}: ${got}`); };
-  const settle = (t) => t.win.waitForFunction(() => { const s = window.__ls.search.state(); return s.done && s.last.done; }, null, { timeout: 45000, polling: 40 }).then(() => t.idle(300));
+  const settle = settled;
   const find = async (t, q) => {
     await t.eval(() => window.__ls.run('search.find'));
     await t.win.fill('#find-q', q);
@@ -31,7 +32,7 @@ export default async ({ launch, OUT }) => {
   let t = await launch('test/fixtures/post_billing.pdf');
   await find(t, 'is');
   await t.eval(() => window.__ls.search.step(1));
-  await t.idle(200);
+  await settle(t);
   const r0 = await rects(t), s0 = await sel(t);
   await t.eval(async () => { const j = window.__lsOcr.start([window.__ls.doc.pages[0]]); await j.promise; });
   await settle(t);

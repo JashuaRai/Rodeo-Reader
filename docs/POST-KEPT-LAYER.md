@@ -268,3 +268,30 @@ difference: a box the generator ran off the page, since kept on it), 200 generat
 342 session states. Not run on this commit: three rounds and the four shards (left to the
 integrator).
 
+
+## After `60a8f96`: the count after Undo and Redo, and Find's settled signal
+
+1. The count (0 of a page's one hit after Redo, then -1): `67539f1` let `moveBack` run on
+   past its test for a selection and read the page of a selection that wasn't there, and
+   the total, a number kept beside the hits, was updated after that line. The total is now
+   counted from the hits stored per page, and selection handling runs after a page's hits
+   are in and can't stop them (`guarded`: it logs, and drops the selection). The sessions
+   missed it because they left out the states with no hit at all. p364: typed text on a
+   plain, a recognized and a vector page, with and without a selected hit, Undo and Redo
+   five times each, and every way of asking Find while it has no hit: count, list, rows and
+   highlights equal a fresh reading; an error thrown on purpose in selection handling too.
+2. The signal (`search.state().done`): settled means every page read as it is now, worked
+   out from the pages (`DocIndex.settled`), so it turns off with the assignment an edit,
+   Undo or Redo makes; nothing is scheduled; every page searched and shown. Before, it
+   stayed on until the sweep 120 ms later. A page that must be read again (a recognized
+   one) drops its entry and hits at the edit (`DocIndex.drop`); a plain page keeps its hits
+   until the sweep rebuilds it, unsettled. "No results" waits for settled too. No hit was
+   ever missing once indexing had finished: p350 and p358 read too early because the signal
+   said they could. The scenarios wait on it (`settled` in lib_find.mjs).
+   p365 holds the re-read with an export hook and samples every 7 ms through Undo, Redo, a
+   move and a delete, stepping, listing, repainting and clicking rows meanwhile.
+3. Found looking for the rest: a results row took the k-th hit of whatever the page then
+   had (a click within 120 ms of an Undo selected another box's hit); it finds its own hit
+   by identity. A query change during a re-read lost the selected hit's earlier place. The
+   entry a page gets when its text can't be built had no recognition stamp, so it would
+   have read as out of date for good.
