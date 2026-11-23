@@ -66,13 +66,14 @@ function expireParse(ref) {
 }
 function fontResources(page) {
   const parse = parsedSource(page.source);
-  if (!parse.resources.has(page)) parse.resources.set(page, findFontResources(page, parse.doc));
+  if (!parse.resources.has(page)) parse.resources.set(page, readFontResources(page, parse).catch(() => null));
   return parse.resources.get(page);
 }
-async function findFontResources(page, document) {
+
+async function readFontResources(page, parse) {
   const { contentOps } = await import('./exporter.js');
   const { FORM_DEPTH } = await import('./pdfengine.js');
-  const doc = await document;
+  const doc = await parse.doc;
   const node = doc.getPages()[page.index]?.node;
   if (!node) return null;
   const ctx = doc.context;
@@ -173,7 +174,6 @@ async function findFontResources(page, document) {
     return all.filter((f) => baseName(f) === n);
   };
   return { doc, byLoaded: pairs, named };
-})().catch(() => null);
 }
 
 // { fsType, names } of font dictionary `font`'s program (Type0: its
