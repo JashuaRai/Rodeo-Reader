@@ -68,7 +68,24 @@ export default async ({ launch }) => {
   // a gap at the end of a row (6 across: after page 12, before page 13 in the next row)
   await top();
   await clickCell(t, 20);
-  await dragTo(t, 20, 12, { atEnd: true });
+  // (rows 2 to 4 in view, so the gap is under the pointer at the release: a drop counts only
+  // over the grid, W5-J review r1)
+  await t.eval(() => {
+    window.__o.setAcross(6); // (the 6 across this step is written for; another scenario may have left the size)
+    const s = window.__o.scroller(), G = window.__o.geo(), top = (i) => 16 + Math.floor(i / G.cols) * G.rowH;
+    s.scrollTop = (top(11) + top(20)) / 2 + G.rowH / 2 - s.clientHeight / 2;
+    window.__o.sync();
+  });
+  {
+    const a = await t.eval(() => { const r = [...document.querySelectorAll('.org-cell')].find((e) => e.querySelector('span').textContent === '21').querySelector('.org-box').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await t.win.mouse.move(a.x, a.y);
+    await t.win.mouse.down();
+    await t.win.mouse.move(a.x + 12, a.y + 8, { steps: 3 });
+    const b = await t.eval(() => window.__o.gapPoint(12, true));
+    await t.win.mouse.move(b.x, b.y, { steps: 6 });
+    await t.win.mouse.up();
+    await t.idle(200);
+  }
   assert((await order()) === seq(range(1, 12), 21, range(13, 20), range(22, 40)), 'page 21 to the end of row 2: ' + (await order()));
   await undo();
 
@@ -109,7 +126,9 @@ export default async ({ launch }) => {
   await dragTo(t, 3, 4);
   assert((await order()) === all && (await t.eval(() => window.__ls.history.stateId)) === steps1, 'a drop in its own gap is no edit');
 
-  // final: three moves, then Save
+  // final: three moves, then Save (12 across: every page in view, so each release is over its
+  // gap; a drop counts only over the grid)
+  await t.eval(() => window.__o.setAcross(12));
   await top();
   await dragTo(t, 39, 0); // 40 first
   await t.eval(() => window.__ls.run('deselect'));
@@ -124,6 +143,7 @@ export default async ({ launch }) => {
   const got = pageLabels(out).map((s) => +s.split(' ')[1]).join();
   const want = seq(40, 1, 10, 11, range(2, 9), range(12, 39));
   assert(got === want, 'saved order: ' + got + ' want ' + want);
+  await t.eval(() => window.__o.setAcross(6)); // (the default size back for later scenarios)
   const errs = t.errors();
   assert(!errs.length, 'errors: ' + errs.join('\n'));
 };

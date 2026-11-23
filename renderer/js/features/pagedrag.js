@@ -138,7 +138,7 @@ export class PageDrag {
   }
   over(x, y) {
     const r = this.o.scroller.getBoundingClientRect();
-    return x >= r.left && x < r.left + this.o.scroller.clientLeft + this.o.scroller.clientWidth && y >= r.top && y < r.bottom;
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom; // (its scrollbar included)
   }
   track() {
     const d = this.drag;
