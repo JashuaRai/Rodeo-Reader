@@ -1431,15 +1431,18 @@ export function glyphBoxes(b, kind = 'core') { // (exported: ocrpage.js reads th
 // break, so a reader of the saved file sees the same words), back by under 0.3 em,
 // across by under 0.3 em, in the same direction and render mode (invisible or not). A
 // space, a break, or anything else ends it; a combining mark joins the letter before
-// it. Text is NFC.
-// [{ text, quad, c, h, inv, first, last }] (first, last: its glyphs).
+// it (and the next letter may follow on from the mark's own advance). Text is NFC.
+// [{ text, quad, c, h, inv, first, last, glyphs }] (first, last: its glyphs; glyphs: all
+// of them, combining marks included, in order).
 export function glyphWords(glyphs) {
   const out = [];
   let cur = null;
   const flush = () => {
     if (cur?.text.trim()) {
-      const q = [cur.a.quad[0], cur.z.quad[1], cur.z.quad[2], cur.a.quad[3]];
-      out.push({ text: cur.text.normalize('NFC'), quad: q, c: [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2], h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv: cur.inv, first: cur.a, last: cur.z });
+      // (to its last glyph's end: a combining mark that ends it with an advance of its own too)
+      const m = cur.m, z = m && Math.hypot(m.quad[1][0] - m.quad[0][0], m.quad[1][1] - m.quad[0][1]) > 0 ? m : cur.z;
+      const q = [cur.a.quad[0], z.quad[1], z.quad[2], cur.a.quad[3]];
+      out.push({ text: cur.text.normalize('NFC'), quad: q, c: [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2], h: Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), inv: cur.inv, first: cur.a, last: cur.z, glyphs: cur.gs });
     }
     cur = null;
   };
@@ -1456,11 +1459,15 @@ export function glyphWords(glyphs) {
   };
   for (const g of glyphs) {
     if (!g || g.brk || !g.ch || !g.ch.trim()) { flush(); continue; }
-    if (cur && cur.inv === g.inv && /^\p{M}+$/u.test(g.ch)) { cur.text += g.ch; continue; }
-    if (cur && (cur.inv !== g.inv || !follows(cur.z, g))) flush();
-    if (!cur) cur = { text: '', a: g, z: g, inv: g.inv };
+    if (cur && cur.inv === g.inv && /^\p{M}+$/u.test(g.ch)) { cur.text += g.ch; cur.gs.push(g); cur.m = g; continue; }
+    // (after a combining mark that has an advance of its own, the word goes on from its end
+    // too: a decomposed é is one letter, as pdf.js reads it)
+    if (cur && (cur.inv !== g.inv || !(follows(cur.z, g) || (cur.m && follows(cur.m, g))))) flush();
+    if (!cur) cur = { text: '', a: g, z: g, inv: g.inv, gs: [] };
     cur.text += g.ch;
+    cur.gs.push(g);
     cur.z = g;
+    cur.m = null;
   }
   flush();
   return out;

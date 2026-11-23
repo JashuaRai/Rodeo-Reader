@@ -5,7 +5,7 @@
 // the text editor's own commit path.)
 import { registerFeature, dialogOpen } from '../features.js';
 import { settleFindLines, current as currentOcr } from '../ocrpage.js';
-import { pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
+import { geomStats, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
 const ROW = 22; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
@@ -393,11 +393,22 @@ const lastGlyph = (E, s, e) => {
   while (e > s && E.seg[e - 1] < 0) e--;
   return e > s ? e - 1 : -1;
 };
-const isText = (E, k, test) => {
+// the text object glyph k of entry E is typed in (its id), or null: an object segment, or
+// in a recognized page's saved form a character whose source is a typed one (glyphKey)
+const typedId = (E, k) => {
   const sg = E.seg[k];
-  if (sg < E.nItems) return false;
-  const x = E.extra[sg - E.nItems];
-  return x.kind === 'obj' && test(x.o.id);
+  if (sg < 0) return null;
+  if (sg >= E.nItems) {
+    const x = E.extra[sg - E.nItems];
+    return x.kind === 'obj' ? x.o.id : null;
+  }
+  if (!E.raw?.saved) return null;
+  const m = /^qo(.+?):\d+:\d+:\d+(?::\d+)?$/.exec(glyphKey(E, k)); // (object, line, run, offset; a word placed whole adds its place in it)
+  return m ? E.objects.find((o) => String(o.id) === m[1])?.id ?? m[1] : null;
+};
+const isText = (E, k, test) => {
+  const id = typedId(E, k);
+  return id != null && test(id);
 };
 const pdfGlyphs = (E) => {
   const out = new Set();
@@ -406,10 +417,10 @@ const pdfGlyphs = (E) => {
 };
 // the hit's source in the old entry and what stands for it in the new one
 function sourcePair(old, e, k) {
-  const sg = old.seg[k], x = sg >= old.nItems ? old.extra[sg - old.nItems] : null;
+  const sg = old.seg[k], x = sg >= old.nItems ? old.extra[sg - old.nItems] : null, tid = typedId(old, k);
   let A, B;
-  if (x?.kind === 'obj') {
-    const id = x.o.id;
+  if (tid != null) {
+    const id = tid;
     A = sourceText(old, (i) => isText(old, i, (o) => o === id));
     if (e.objects.some((o) => o.id === id)) B = sourceText(e, (i) => isText(e, i, (o) => o === id));
     else { // its text back in the PDF (taking it into the object undone)
@@ -437,8 +448,8 @@ function reconcileCur(e, m, had) {
   const set = (j) => void (S.cur = { page: cur.page, s: m[j], e: m[j + 1], entry: e });
   // a hit whose whole text object went (its creation undone, the box deleted): remembered, for moveBack
   const leave = () => {
-    const k0 = firstGlyph(old, cur.s, cur.e), x = k0 >= 0 && old.seg[k0] >= old.nItems ? old.extra[old.seg[k0] - old.nItems] : null;
-    const gone = x?.kind === 'obj' && !e.objects.some((o) => o.id === x.o.id);
+    const k0 = firstGlyph(old, cur.s, cur.e), id = k0 >= 0 ? typedId(old, k0) : null;
+    const gone = id != null && !e.objects.some((o) => o.id === id);
     lastMove = gone ? { page: cur.page, state: [old.objects, old.layers, old.ocr], key: hitKey(old, cur.s, cur.e), to: null } : null;
   };
   // 1. the same glyphs
@@ -1036,6 +1047,8 @@ registerFeature({
       },
       setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar?.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
       sweep: () => sweepNow(),
+      // matches placed without their glyphs since the last call: { share, whole } (scenarios)
+      geomStats: () => { const v = { ...geomStats }; geomStats.share = geomStats.whole = 0; return v; },
       step: (dir = 1) => step(dir),
       showList: () => showList(),
       // drop the active document's index (tests time a fresh build)

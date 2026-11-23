@@ -11,11 +11,12 @@ import { findWords, fileWords, sameBag, bagDiff } from './lib_find.mjs';
 // The words that spell q on page i: runs of recognized words, with typed words (text
 // objects) put on the recognized line they sit on, in order along it; else runs of the
 // page's own words (the printed text Save keeps, findOwn), in content order. Each hit's
-// quads' centres against those runs' boxes. { hits, checked, unchecked, bad }
+// quads against those runs' boxes: centre inside, no wider or taller than the word but for a
+// margin. { hits, checked, unchecked, bad, share, whole }
 export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
-  const { findOwn } = await import('./js/ocrpage.js');
+  const { findOwn, ownWords } = await import('./js/ocrpage.js');
   // (as Find folds an unaccented query: case and accents aside)
-  const n = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const n = (w) => w.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); // (and a ligature is its letters)
   const want = q.split(/\s+/).map(n).filter(Boolean);
   const page = window.__ls.doc.pages[i];
   const lines = (page.ocr?.lines || []).map((l) => ({ box: [l.x, l.y, l.x + l.w, l.y + l.h], words: l.words.map((w) => ({ text: w.text, b: [w.x, w.y, w.x + w.w, w.y + w.h] })) }));
@@ -30,7 +31,8 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
     else lines.push({ box: b, words: typed });
   }
   const boxes = [];
-  const own = (findOwn(page) || []).map((w) => { const xs = w.quad.map((p) => p[0]), ys = w.quad.map((p) => p[1]); return { text: w.text, b: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] }; });
+  // (a page without recognized text: its own words as Save keeps them)
+  const own = (findOwn(page) || (page.ocr ? [] : await ownWords(page))).map((w) => { const xs = w.quad.map((p) => p[0]), ys = w.quad.map((p) => p[1]); return { text: w.text, b: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] }; });
   for (const { words: ws } of [...lines, { words: own }]) for (let a = 0; a + want.length <= ws.length; a++) {
     // (Find matches within words: the first word may end with the query's first, the last
     // start with its last; one word may hold it)
@@ -46,15 +48,25 @@ export const highlights = (t, i, q) => t.eval(async ([i, q]) => {
     const t = n(w.text);
     if (t && want.some((q) => q.includes(t) || t.includes(q))) parts.push(w.b);
   }
-  const out = { hits: 0, checked: 0, unchecked: 0, bad: [] };
-  for (const [h, qs] of window.__ls.search.quads(i).entries()) {
+  const out = { hits: 0, checked: 0, unchecked: 0, bad: [], share: 0, whole: 0 };
+  // (the hits as drawn once their glyphs are placed; then how many were placed without
+  // them: by their share of an item, or as a whole right-to-left or vertical item)
+  const stats = () => window.__ls.search.geomStats?.() || { share: 0, whole: 0 }; // (a build without the count)
+  await window.__ls.search.geometry(i);
+  stats();
+  const geo = await window.__ls.search.geometry(i);
+  Object.assign(out, stats());
+  for (const [h, { quads: qs }] of geo.entries()) {
     out.hits++;
     const on = boxes.length ? boxes : parts;
     if (!on.length) { out.unchecked++; continue; }
     out.checked++;
     for (const qd of qs) {
-      const cx = (qd[0] + qd[2] + qd[4] + qd[6]) / 4, cy = (qd[1] + qd[3] + qd[5] + qd[7]) / 4;
-      if (!on.some((b) => cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], boxes: on.map((b) => b.map(Math.round)) });
+      const xs = [qd[0], qd[2], qd[4], qd[6]], ys = [qd[1], qd[3], qd[5], qd[7]];
+      const cx = xs.reduce((a, v) => a + v) / 4, cy = ys.reduce((a, v) => a + v) / 4, w = Math.max(...xs) - Math.min(...xs), hh = Math.max(...ys) - Math.min(...ys);
+      // (its centre inside the word, and no wider or taller than it, but for a small margin)
+      const fits = (b) => { const m = Math.max(2, 0.3 * (b[3] - b[1])); return cx >= b[0] - 1 && cx <= b[2] + 1 && cy >= b[1] - 1 && cy <= b[3] + 1 && w <= b[2] - b[0] + m && hh <= b[3] - b[1] + m; };
+      if (!on.some(fits)) out.bad.push({ hit: h, c: [Math.round(cx), Math.round(cy)], size: [Math.round(w), Math.round(hh)], boxes: on.map((b) => b.map(Math.round)) });
     }
   }
   return out;
@@ -106,6 +118,9 @@ export async function compareSaved(t, k, what, { fails, tally, OUT, tag, files =
   for (const [key, r] of Object.entries(live.marks)) {
     tally.checked += r.checked;
     tally.unchecked += r.unchecked;
+    tally.share = (tally.share || 0) + r.share;
+    tally.whole = (tally.whole || 0) + r.whole;
+    if ((r.share || r.whole) && k.noFallback) fails.push(`${k.file} ${what}: "${key.split('|')[0]}" on p${+key.split('|')[1] + 1}: ${r.share} placed by their share of an item, ${r.whole} as a whole item`);
     if (r.unchecked && !tally.seen?.has(k.file + key)) (tally.seen ||= new Set()).add(k.file + key), console.log(`  (unchecked: ${k.file} "${key.split('|')[0]}" p${+key.split('|')[1] + 1}: ${r.unchecked} hits no word on the page spells)`);
     if (r.bad.length) fails.push(`${k.file} ${what}: highlight of "${key.split('|')[0]}" on p${+key.split('|')[1] + 1} off its word: ${JSON.stringify(r.bad)}`);
   }
@@ -219,6 +234,6 @@ export async function runKinds({ launch, OUT }, KINDS, tag) {
     }
     await t.close();
   }
-  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page`);
+  console.log(`highlights: ${tally.checked} hits checked on their words, ${tally.unchecked} on no word of the page; placed without their glyphs: ${tally.share || 0} by their share of an item, ${tally.whole || 0} as a whole item`);
   return fails;
 }

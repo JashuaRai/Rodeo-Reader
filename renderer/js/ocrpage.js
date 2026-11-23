@@ -491,10 +491,11 @@ export async function ownWords(page) {
     const inv = [3, 7].includes(b.tr);
     // (a glyph whose start is off the page is no text of it: pdf.js leaves it out)
     const off = (g) => { const [x, y] = g.quad[0]; return x < 0 || y < 0 || x > page.width || y > page.height; };
-    glyphBoxes(b).forEach((g, j) => glyphs.push((h && h.keep && !h.keep[j]) || off(g) ? { brk: true } : { ch: b.uni[g.el] ?? '', quad: g.quad, em: g.em, inv, op: b.op }));
+    glyphBoxes(b).forEach((g, j) => glyphs.push((h && h.keep && !h.keep[j]) || off(g) ? { brk: true } : { ch: b.uni[g.el] ?? '', quad: g.quad, em: g.em, inv, op: b.op, el: g.el }));
   }
-  // (op0, op: its first and last glyph's text operator)
-  return glyphWords(glyphs).map(({ text, quad, c, h, inv, first, last }) => ({ text, quad, c, h, inv, op0: first.op, op: last.op }));
+  // (op0, op: its first and last glyph's text operator; glyphs: each glyph's text, quad and
+  // identity in the page's content, operator and element, which no edit changes)
+  return glyphWords(glyphs).map(({ text, quad, c, h, inv, first, last, glyphs: gs }) => ({ text, quad, c, h, inv, op0: first.op, op: last.op, glyphs: gs.map((g) => ({ ch: g.ch, quad: g.quad, id: g.op + '.' + g.el })) }));
 }
 const boxOf = (q) => {
   const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);

@@ -37,12 +37,21 @@ Pages without recognized text keep the object path.
   exporter placed it: a PDF page by its source's base viewport (whatever rotation the
   app added), an image or blank page by `ptPerUnit`; item advances by the same scale
   (p340; they stayed in points, so image highlights were off their words).
-- **Highlights** (`savedPositions`). An item's words are placed, in order along the line,
-  on: a recognized word Save wrote (where `placeWords` put it), on its box; a typed word,
-  on its own characters (the object's layout); a word of the page's own text (`findOwn`,
-  from `ownWords`/`glyphBoxes`), on its glyph box, or, when a recognized word pairs with
-  it (`pageText`'s `pairedAt`), on the recognized word's box, where the print is (a kept
-  layer out of register). What none of these place is drawn as its whole item.
+- **Highlights and identity** (`savedPositions`, worked out once per saved form). Each
+  word of an item is matched, in order along the line and as NFKC (a ligature glyph is two
+  letters in pdf.js's text), to a word of its source, each source word once: a recognized
+  word Save wrote (where `placeWords` put it), on its box; a word of the page's own text
+  (`findOwn`, from `ownWords`/`glyphBoxes`, which now carry each word's glyphs), on its
+  glyphs, or, an invisible one a recognized word pairs with (`pageText`'s `pairedAt`), on
+  the recognized word's box, where the print is; a typed word, on its characters. A source
+  word may be spelled by several tokens across items (small caps in two sizes, a
+  letter-spaced heading read letter by letter). Each matched character takes its source's
+  identity (`glyphKey`): a recognized word by its values, a glyph of the page by operator
+  and element, a typed character by object id, line, run and offset. An edit elsewhere,
+  one that splits the line's item or moves a box, leaves those alone, so the selection
+  stays on its hit (p349). What no source word matches is placed by its share of its item,
+  never the whole item; right-to-left and vertical text stay whole (`geomStats` counts
+  both; zero on the glyph fixtures, p344).
 - **Export Flattened** is held to the session too, in p263. The one page marked
   `flatOpen` is where its rules differ by design: a letter-spaced painted label is
   carried whole.
@@ -128,6 +137,27 @@ Found while hardening, also fixed:
   check.
 - An edit anywhere on a recognized page moved the selection off its hit (the release
   kept it): saved-form glyphs keyed by content. p348.
+
+## Round 7 (2026-11-23, review r6 of `6256b4a`: FAIL, two majors)
+
+1. The selection jumped to another hit when an edit split its line's item (erase
+   `shipping` beside a selected `the`) or moved a typed box: identity came from pdf.js's
+   item grouping. Now from the hit's source (above). p349: every kind of hit (kept layer,
+   recognized, painted label, typed) × erase on its line, another line, another page, type
+   beside, move and delete another box, move its own box; each undone and redone; its own
+   word erased hands it to the next hit. 72 checks.
+2. A ligature made the highlight cover the whole heading (`Oﬁce of Emergency
+   Management`): words are matched as NFKC, and the fallback is the item's share. p344
+   adds `post_painted_forms` (ligatures fi, fl, ffi; small caps of two sizes; a soft
+   hyphen at a line end; accents composed and decomposed; a letter-spaced heading, on a
+   recognized and a vector page) and the review's two-column table; the highlight check
+   also holds each highlight to its word's width and height (plus a margin), and those
+   kinds may place nothing without its glyphs.
+
+Found on the way and fixed: a decomposed accent with an advance of its own split its word
+in `glyphWords` (`ré` + `sumé`, in the session and in Export Flattened's carried text;
+pdf.js reads one word), and a word ended before such a mark; on a vector page pdf.js leaves
+the marks' advances out of the item's width, so the item's glyphs weren't placed.
 
 Still open (README Known limits, unchanged): a stale word in a kept layer that Redo could
 not replace can block a phrase printed in its place (`post_matrix_kept`); a kept layer
