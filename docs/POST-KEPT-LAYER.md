@@ -295,3 +295,12 @@ integrator).
    by identity. A query change during a re-read lost the selected hit's earlier place. The
    entry a page gets when its text can't be built had no recognition stamp, so it would
    have read as out of date for good.
+
+## Batch review A, item 1: text left after a second edit
+
+A glyphless font's glyphs paint nothing, so `textOpBoxes` left every operator of the text
+Save writes itself out: an edit of a reopened line kept the first save's text beside its own.
+Invisible text (modes 3 and 7) that paints nothing has its bounds from the text matrix, the
+pen's advance and the font's ascent and descent, so every reader of the boxes (the erase
+rules, pairing, Find's saved form) has the app's own layers too. p450: four edits through
+save and reopen, then an erase; saved text, Find in the session and reopened agree.
