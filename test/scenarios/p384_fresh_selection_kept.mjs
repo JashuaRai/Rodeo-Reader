@@ -7,7 +7,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 export default async ({ launch }) => {
   const t = await launch('test/fixtures/scanned.pdf');
   const m = await mouse(t);
-  await t.eval(() => window.__ls.inspector?.pinned() || window.__ls.run('view.inspector')); // (pinned: the page stays put while a selection comes and goes, w6)
+  await t.eval(() => { window.__ls.inspector?.pinned() || window.__ls.run('view.inspector'); localStorage.removeItem('inspectorPinned'); }); // (pinned, this run only: the page stays put while a selection comes and goes, w6)
   await t.idle(200);
   await m.zoom(1);
   await t.eval(async () => {

@@ -8,7 +8,7 @@ export default async ({ launch }) => {
   for (const file of ['scanned.pdf', 'scanned_page.jpg']) {
     const t = await launch('test/fixtures/' + file);
     const m = await mouse(t);
-    await t.eval(() => window.__ls.inspector?.pinned() || window.__ls.run('view.inspector')); // (pinned: the page stays put while a selection comes and goes, w6)
+    await t.eval(() => { window.__ls.inspector?.pinned() || window.__ls.run('view.inspector'); localStorage.removeItem('inspectorPinned'); }); // (pinned, this run only: the page stays put while a selection comes and goes, w6)
     await t.idle(200);
     for (const z of [0.25, 0.5, 1]) {
       await m.zoom(z);
