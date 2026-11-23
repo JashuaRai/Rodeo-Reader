@@ -396,14 +396,14 @@ class PageView {
       const { pts } = sel._outline;
       const ox = Math.round(sel.mask.x * k), oy = Math.round(sel.mask.y * k);
       ctx.drawImage(selTint(sel), ox, oy, Math.round(sel.mask.w * k), Math.round(sel.mask.h * k));
-      ctx.beginPath();
-      for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) < 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
-      ctx.fillStyle = PAPER.ant;
-      ctx.fill();
-      ctx.beginPath();
-      for (let i = 0; i < pts.length; i += 2) if (((pts[i] + pts[i + 1] + phase) & 7) >= 4) ctx.rect(ox + pts[i], oy + pts[i + 1], 1, 1);
-      ctx.fillStyle = PAPER.antGap;
-      ctx.fill();
+      // (on a Retina screen 1.5 px wide and dashes twice as long: the white ones first, the black over them)
+      const fine = dpr() >= 1.5, n = fine ? 3 : 1, o = fine ? 1 : 0, sh = fine ? 1 : 0, dash = (v) => ((v >> sh) & 7) < 4;
+      for (const black of [false, true]) {
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i += 2) if (dash(pts[i] + pts[i + 1] + (phase << sh)) === black) ctx.rect(ox + pts[i] - o, oy + pts[i + 1] - o, n, n);
+        ctx.fillStyle = black ? PAPER.ant : PAPER.antGap;
+        ctx.fill();
+      }
       this._dirtyOverlay = true;
     }
     if (mine) {
@@ -1229,7 +1229,7 @@ function thumbLayout(u) {
   }
   return (u.tlay = { tops, hs, first, rowOf, cols: thumbCols, cell: THUMB_CELL, n });
 }
-app.widestPage = () => (app.doc ? layoutOf(uiOf(app.doc)).maxW : 0); // (inspector.js)
+app.widestPage = () => { let w = 0; for (const v of app.views.values()) w = Math.max(w, v.bw || 0); return w; }; // (inspector.js; from the views themselves: the layout model may be asked while an edit's pages have none yet)
 app.thumbLayout = () => (app.doc && uiOf(app.doc).tchunks ? thumbLayout(uiOf(app.doc)) : null);
 // Scroll the sidebar so page's thumbnail is in view (a step: just enough; a jump: a third of
 // the way down). Returns the scroll position it left, for the follower to know its own scroll.
