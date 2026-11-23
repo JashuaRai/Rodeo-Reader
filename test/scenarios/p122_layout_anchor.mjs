@@ -92,6 +92,7 @@ export default async ({ launch }) => {
   // ---- 80 letter pages
   const file = await makeBig(TMP + 'big80.pdf', 80, { scanEvery: 0 });
   const t = await launch(file);
+  await t.eval(() => window.__lsNav.setLock(false, false)); // (the anchor rule alone: the sideways lock's centring is p320's)
   await t.idle();
   await t.eval(MEASURE);
   await zoom(t, 1);
@@ -145,6 +146,7 @@ export default async ({ launch }) => {
   }
   writeFileSync(mixed, await d.save());
   const t2 = await launch(mixed);
+  await t2.eval(() => window.__lsNav.setLock(false, false)); // (the anchor rule alone: the sideways lock's centring is p320's)
   await t2.idle();
   await t2.eval(MEASURE);
   // delete the last two pages at 25% after a jump to 42: page 41 takes page 42's place
@@ -203,6 +205,7 @@ export default async ({ launch }) => {
 
   // ---- the matrix: mixed sizes at 200% and 300%, scrolled left / centred / right
   const t3 = await launch(mixed);
+  await t3.eval(() => window.__lsNav.setLock(false, false)); // (the anchor rule alone: the sideways lock's centring is p320's)
   await t3.idle();
   await t3.eval(MEASURE);
   const cdp = await t3.win.context().newCDPSession(t3.win);

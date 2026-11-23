@@ -23,14 +23,25 @@ const noPage = (value) => ctx.toast(`No page ${value}. This file has ${pageCount
 // text edit to settle, then applies in order, a step against the page the request before it
 // left. So two Next presses during a pending edit go two pages, and a step landing never
 // races typing in a field (fields only change in SHOWING, PageField).
-let navQueue = Promise.resolve();
+// While requests wait, the steps' buttons are enabled by the page the queue will arrive at
+// (`target`), not the page shown now: on page 1, a jump to 10 then Previous goes to 9. Each step
+// is still clamped when it runs.
+let navQueue = Promise.resolve(), target = null, queued = 0;
+const clampPage = (i) => Math.min(pageCount(), Math.max(1, i));
 function request(kind, n) {
+  target = kind === 'step' ? clampPage((target ?? pageNo()) + n) : n;
+  queued++;
+  showSteps();
   const run = navQueue.then(async () => {
     if (!app.doc) return;
     await ctx.pageOps.settleText();
     if (!app.doc) return;
-    const to = kind === 'step' ? Math.min(pageCount(), Math.max(1, pageNo() + n)) : n;
+    const to = kind === 'step' ? clampPage(pageNo() + n) : n;
     if (to >= 1 && to <= pageCount()) app.goToPage(to);
+  }).finally(() => {
+    if (--queued) return;
+    target = null;
+    showSteps();
   });
   navQueue = run.catch(() => {});
   return run;
@@ -138,7 +149,7 @@ const show = () => fields.forEach((f) => f.show());
 const reset = () => fields.forEach((f) => f.toShowing());
 // every ◀ ▶ / ▲ ▼ pair (the title bar's, the navigator's)
 function showSteps() {
-  const n = pageCount(), i = pageNo();
+  const n = pageCount(), i = target != null ? clampPage(target) : pageNo();
   for (const btn of document.querySelectorAll('.pg-step')) {
     const off = !n || (btn.dataset.step < 0 ? i <= 1 : i >= n);
     if (btn.disabled !== off) btn.disabled = off;
@@ -201,7 +212,15 @@ registerFeature({
     buildToolbar();
     bind(document.getElementById('page-box'), document.getElementById('page-count'), document.getElementById('status-page'), (n) => `/ ${n}`);
     c.on('page-current', () => (show(), showSteps()));
-    for (const ev of ['pages-changed', 'tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => (reset(), showSteps()));
+    // a draft ends when the page count changes (a reorder keeps it: fields in SHOWING refresh)
+    let count = pageCount();
+    c.on('pages-changed', () => {
+      if (pageCount() !== count) reset();
+      else show();
+      count = pageCount();
+      showSteps();
+    });
+    for (const ev of ['tab-switch', 'doc-open', 'doc-close']) c.on(ev, () => ((count = pageCount()), reset(), showSteps()));
     reset();
     showSteps();
     app.pageBoxJump = jump; // tests

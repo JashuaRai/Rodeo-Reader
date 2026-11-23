@@ -674,9 +674,15 @@ function sizeChunks() {
     c.style.height = h + 'px';
     Object.assign(c._spacer.style, { width: w + 'px', height: h + 'px' });
   }
+  u.tlay = null; // (the thumbnails' rows: sizes or columns changed)
   for (const c of u.tchunks) {
     let h = 0;
-    for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
+    const els = c.children;
+    for (let k = 0; k < els.length; k += thumbCols) {
+      let rh = 0;
+      for (let j = k; j < Math.min(els.length, k + thumbCols); j++) rh = Math.max(rh, els[j]._thumb.h);
+      h += rh + THUMB_EXTRA;
+    }
     c._h = h;
     c.style.containIntrinsicSize = `auto ${h}px`;
     c.style.height = h + 'px';
@@ -1061,22 +1067,11 @@ function thumbOf(p) {
   t.el._thumb = t;
   t.canvas.width = t.canvas.height = 1;
   t.el.append(t.canvas, t.label);
-  t.el.draggable = true;
   t.el.classList.toggle('current', p === app.current);
   t.el.addEventListener('click', (e) => thumbClick(e, p));
   t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
-  t.el.addEventListener('dragstart', (e) => thumbDragStart(e, p));
-  t.el.addEventListener('dragover', (e) => {
-    if (e.dataTransfer.types.includes('text/x-page')) {
-      e.preventDefault();
-      t.el.classList.add('drop-before');
-    }
-  });
-  t.el.addEventListener('dragleave', () => t.el.classList.remove('drop-before'));
-  t.el.addEventListener('drop', (e) => {
-    t.el.classList.remove('drop-before');
-    thumbDrop(e, p);
-  });
+  // (dragging thumbnails, and files dropped between them: features/sidebar.js, the page drag
+  // shared with Organize Pages)
   thumbState.set(p, t);
   return sizeThumb(t);
 }
@@ -1149,26 +1144,89 @@ async function renderThumb(t) {
 // for more room while it shows (addSidebarTab minWidth sets --side-min).
 const mainEl = $('#main'), sideGrip = $('#side-grip');
 const SIDE_MIN = 100, SIDE_MAX = 520;
+// Thumbnails in 1, 2 or 4 columns as the sidebar widens (counts that divide the groups of 8,
+// so every group fills whole rows; THUMB_CELL is a thumbnail and its side margins)
+const THUMB_CELL = 108;
+let thumbCols = 1;
+const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
 function setSideWidth(w, remember = false) {
   w = Math.round(clamp(w, SIDE_MIN, SIDE_MAX));
-  if (app.doc) relayout(() => mainEl.style.setProperty('--side-w', w + 'px')); // (the anchor rule)
-  else mainEl.style.setProperty('--side-w', w + 'px');
+  const set = () => {
+    mainEl.style.setProperty('--side-w', w + 'px');
+    const cols = colsFor(w);
+    if (cols === thumbCols) return;
+    thumbCols = cols;
+    mainEl.dataset.thumbCols = String(cols);
+    sizeChunks();
+  };
+  if (app.doc) relayout(set); // (the anchor rule)
+  else set();
   if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
+  emit('sidebar-layout');
   return w;
 }
+// a change to the sidebar's place (features/sidebar.js: its side, shown or hidden), through
+// the anchor rule
+app.relayoutSide = (fn) => {
+  if (app.doc) relayout(fn);
+  else fn();
+  emit('sidebar-layout');
+};
+// The thumbnails' rows from the layout model (groups stacked under #thumbs' padding, rows of
+// thumbCols in a group): { tops, hs, first (page index of each row's first thumbnail), rowOf
+// (page index -> row), cols, cell }. The sidebar follows the current page and places its drop
+// marker with this, never with a thumbnail's box (a far one is in a spacer).
+function thumbLayout(u) {
+  if (u.tlay) return u.tlay;
+  const n = app.doc.pages.length, tops = [], hs = [], first = [], rowOf = new Int32Array(n);
+  let y = THUMBS_PAD, i = 0;
+  for (const c of u.tchunks || []) {
+    const els = c.children; // (a group out of the DOM keeps its boxes)
+    for (let r = 0; r < els.length; r += thumbCols) {
+      const end = Math.min(els.length, r + thumbCols);
+      let rh = 0;
+      for (let j = r; j < end; j++) rh = Math.max(rh, els[j]._thumb.h);
+      for (let j = r; j < end; j++) rowOf[i + j] = tops.length;
+      tops.push(y);
+      hs.push(rh + THUMB_EXTRA);
+      first.push(i + r);
+      y += rh + THUMB_EXTRA;
+    }
+    i += els.length;
+  }
+  return (u.tlay = { tops, hs, first, rowOf, cols: thumbCols, cell: THUMB_CELL, n });
+}
+app.thumbLayout = () => (app.doc && uiOf(app.doc).tchunks ? thumbLayout(uiOf(app.doc)) : null);
+// Scroll the sidebar so page's thumbnail is in view (a step: just enough; a jump: a third of
+// the way down). Returns the scroll position it left, for the follower to know its own scroll.
+app.revealThumb = (page) => {
+  const L = app.thumbLayout(), i = app.doc?.pages.indexOf(page);
+  if (!L || i == null || i < 0 || !thumbsEl.clientHeight) return null;
+  const r = L.rowOf[i], top = L.tops[r], h = L.hs[r], st = thumbsEl.scrollTop, ch = thumbsEl.clientHeight;
+  let to = st;
+  if (top + h < st - ch || top > st + 2 * ch) to = top - ch / 3;
+  else if (top < st + 6) to = top - 6;
+  else if (top + h > st + ch - 6) to = top + h - ch + 6;
+  to = clamp(Math.round(to), 0, Math.max(0, thumbsEl.scrollHeight - ch));
+  if (to !== st) {
+    thumbsEl.scrollTop = to;
+    windowChunks();
+  }
+  return thumbsEl.scrollTop;
+};
 app.setSideWidth = setSideWidth;
 try { const w = +localStorage.getItem('sideWidth'); if (w) setSideWidth(w); } catch {}
 sideGrip.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   e.preventDefault();
   const side = sideGrip.previousElementSibling;
-  const x0 = e.clientX, w0 = side.getBoundingClientRect().width;
+  const x0 = e.clientX, w0 = side.getBoundingClientRect().width, dir = mainEl.classList.contains('side-right') ? -1 : 1; // (docked right: its left edge)
   sideGrip.setPointerCapture?.(e.pointerId);
-  const move = (ev) => setSideWidth(w0 + ev.clientX - x0);
+  const move = (ev) => setSideWidth(w0 + dir * (ev.clientX - x0));
   const up = (ev) => {
     sideGrip.removeEventListener('pointermove', move);
     sideGrip.removeEventListener('pointerup', up);
-    setSideWidth(w0 + ev.clientX - x0, true);
+    setSideWidth(w0 + dir * (ev.clientX - x0), true);
   };
   sideGrip.addEventListener('pointermove', move);
   sideGrip.addEventListener('pointerup', up);
@@ -1209,25 +1267,6 @@ function thumbClick(e, p) {
   } else setPageSel([p], p);
   scrollToPage(p, false);
 }
-function thumbDragStart(e, p) {
-  if (!uiOf(app.doc).sel.has(p)) setPageSel([p], p);
-  e.dataTransfer.setData('text/x-page', String(p.id));
-  e.dataTransfer.effectAllowed = 'move';
-}
-// Drop before `target` (null: at the end). The dragged page brings the whole
-// selection when it is part of it.
-function thumbDrop(e, target) {
-  const id = +e.dataTransfer.getData('text/x-page');
-  const from = app.doc?.pages.find((x) => x.id === id);
-  if (!from || from === target) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const u = uiOf(app.doc);
-  const moving = u.sel.has(from) ? app.doc.pages.filter((p) => u.sel.has(p)) : [from];
-  movePagesTo(moving, target).catch(fail);
-}
-thumbsEl.addEventListener('dragover', (e) => e.dataTransfer.types.includes('text/x-page') && e.preventDefault());
-thumbsEl.addEventListener('drop', (e) => !e.target.closest('.thumb') && thumbDrop(e, null));
 
 function pageMenu(e, page) {
   e.preventDefault();
@@ -1386,11 +1425,13 @@ function scrollToPage(p, smooth = false, at = null) {
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
     } else {
       // across: a page that fits and is cut is centred; a wider one that leaves part of the
-      // view empty shows its nearer edge (sideways lock on: a wider page keeps where it is)
+      // view empty shows its nearer edge (sideways lock on: a wider page that would fill a
+      // third of the view's width or more keeps where it is; mixed page widths can land on less)
       const x0 = viewport.scrollLeft + (b.left - vr.left);
+      const keep = app.lockX && Math.min(b.right, vr.right) - Math.max(b.left, vr.left) >= vr.width / 3;
       if (b.width <= vr.width) {
         if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
-      } else if (!app.lockX && (b.left > vr.left || b.right < vr.right)) {
+      } else if (!keep && (b.left > vr.left || b.right < vr.right)) {
         left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
       }
     }
@@ -4143,8 +4184,9 @@ async function bringForward(t) {
 // All chosen files are read first, then inserted in one edit (one undo step). The edit's
 // slot is taken when the file picker returns and the files load inside it.
 // (Organize Pages: `before` puts them in front of `after`, the start of the document;
-// `paths`, files dropped on its grid, skip the picker; resolves the pages added)
-async function addPagesFromFileNow(after = app.current, { before = false, paths = null } = {}) {
+// `paths`, files dropped on its grid, skip the picker; resolves the pages added; `replace`:
+// those pages go in the same step, Organize's Replace, one Undo step)
+async function addPagesFromFileNow(after = app.current, { before = false, paths = null, replace = null } = {}) {
   if (!app.doc) return;
   // the target and its neighbours as they are at the command (the picker can stay open
   // while queued edits change the pages)
@@ -4188,16 +4230,20 @@ async function addPagesFromFileNow(after = app.current, { before = false, paths 
     app.history.push();
     doc.sources.push(...staged);
     all.splice(at, 0, ...added);
-    doc.pages = all;
+    const gone = new Set(replace || []), replaced = all.filter((p) => gone.has(p)).length;
+    doc.pages = replaced ? all.filter((p) => !gone.has(p)) : all;
+    if (gone.has(app.sel?.page)) app.sel = null;
+    if (gone.has(app.selObj?.page)) app.selObj = null;
     refreshAll();
-    return { at, moved };
+    return { at, moved, replaced };
   }, here());
   if (!done) return drop();
   const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
   // where they went, numbered as before the insert; and why, if not where asked
   const m = done.moved;
   const where = m && (m.how === 'after' ? (m.ref ? `after page ${m.ref}` : 'at the start') : `before page ${m.ref}`);
-  toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
+  if (done.replaced) toast(`Replaced ${done.replaced} page${done.replaced > 1 ? 's' : ''} with ${n}.`);
+  else toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
   return added;
 }
 
@@ -5250,6 +5296,7 @@ const featureCtx = {
   pageOps: {
     rotatePages, deletePages, movePagesTo, insertBlank, addPagesFromFile, extractPages, copyPage,
     pagesFromFile, addBuiltTab, bringForward,
+    replacePages: (pages, paths = null) => addPagesFromFile(pages.at(-1), { paths, replace: pages }),
     settleText: async () => (await textSettled(), finishEdit()),
   },
 };

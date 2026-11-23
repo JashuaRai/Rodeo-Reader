@@ -5,19 +5,20 @@
 // docs/briefs/W3-G-organize-combine.md.
 import { registerFeature, dialogOpen } from '../features.js';
 import { renderComposite } from '../render.js';
+import { PageDrag, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
+import { pageField } from './gotopage.js';
 
 const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 10, LABEL = 20;
 const dpr = () => window.devicePixelRatio || 1;
 let ctx, app, ops, origScroll, origGoTo;
-let root, scroller, grid, countEl, slider, marker, plus;
+let root, scroller, grid, countEl, slider, plus, dnd, hover, field;
 let doc = null; // the document shown (null: closed)
 let across = 6;
 let sel = new Set(), anchor = null, focus = null;
 const cells = new Map(); // page -> { page, el, box, canvas, label, i, sig, failed }
 let geo = null;
 let returnTo = null; // the current page when it opened
-let press = null; // a pointer-down on a cell, before it is a click or a drag
-let drag = null; // a live move drag: { pages, gap, pointerId, scrollTimer }
+let press = null; // a pointer-down on a cell, before it is a click or a drag (the drag itself: dnd, pagedrag.js)
 let renders = 0; // thumbnail renders running
 
 const isOpen = () => !!doc;
@@ -36,7 +37,8 @@ async function open() {
 // user switches tabs (weak: it goes with the document)
 const kept = new WeakMap();
 function show(d) {
-  closeMenu(); // (a menu, the "+" or a drag of the document it leaves never acts on the next one)
+  closeMenu(); // (a menu, the "+", the hover controls or a drag of the document it leaves never acts on the next one)
+  hideHover();
   if (plus) plus.hidden = true;
   endDrag();
   if (doc) kept.set(doc, { top: scroller.scrollTop, anchor, focus, returnTo });
@@ -64,6 +66,7 @@ function close(target = null, scroll = true) {
   const d = doc;
   endDrag();
   closeMenu();
+  hideHover();
   plus.hidden = true;
   target ||= ordered()[0] || (inDoc(returnTo) ? returnTo : app.current);
   doc = null;
@@ -156,7 +159,7 @@ function markCell(c) {
   c.el.classList.toggle('selected', sel.has(c.page));
   c.el.classList.toggle('current', c.page === app.current);
   c.el.classList.toggle('focus', c.page === focus);
-  c.el.classList.toggle('moving', !!drag?.pages.includes(c.page));
+  c.el.classList.toggle('moving', !!dnd.pages?.includes(c.page));
 }
 const markAll = () => cells.forEach(markCell);
 
@@ -227,6 +230,7 @@ function setSel(pages, a = anchor, f = focus) {
   updateCount();
 }
 function updateCount() {
+  field?.f?.show();
   if (!doc) return;
   const n = ordered().length;
   countEl.textContent = n ? `${n} of ${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''} selected` : `${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''}`;
@@ -269,14 +273,9 @@ function showResult(pages) {
 }
 
 // ---------- actions (each an existing page operation) ----------
-// a gap by the pages on either side of it; where it is now: after the page before it, else in
-// front of the page after it, else at the end
-const gapRef = (g) => ({ prev: doc.pages[g - 1] || null, next: doc.pages[g] || null });
-function place({ prev, next }) {
-  if (inDoc(prev)) return { page: prev, before: false };
-  if (inDoc(next)) return { page: next, before: true };
-  return { page: doc.pages.at(-1), before: false };
-}
+// a gap by the pages on either side of it, and where it is now (pagedrag.js, shared with the sidebar)
+const gapRef = (g) => gapOf(doc, g);
+const place = (ref) => placeOf(doc, ref);
 function need() {
   const pages = ordered();
   if (!pages.length) ctx.toast('Select pages first.');
@@ -298,12 +297,17 @@ const act = {
     const pages = list ? list.filter(inDoc) : need();
     if (pages.length) await ops.extractPages(pages);
   },
+  // pages from a file (picked, or `paths`) in place of `list`: one Undo step
+  replace: async (list, paths = null) => {
+    const pages = list.filter(inDoc);
+    if (!pages.length) return;
+    const added = await ops.replacePages(pages, paths);
+    if (added?.length) showResult(added);
+  },
   // move `pages` into gap g (0..n)
   move: async (pages, g) => {
     if (!doc) return;
-    const moving = new Set(pages);
-    const before = doc.pages.slice(g).find((p) => !moving.has(p)) || null;
-    await ops.movePagesTo(pages.filter(inDoc), before);
+    await moveToGap(ops, doc, pages, g);
     showResult(pages);
   },
   // a blank page into a gap (gapRef: the pages on either side, so an Undo or another edit
@@ -317,8 +321,7 @@ const act = {
   // pages from files (picked, or `paths`) into a gap, in the order given
   files: async (gap, paths = null) => {
     if (!doc) return;
-    const { page, before } = place(gap);
-    const added = await ops.addPagesFromFile(page, { before, paths });
+    const added = await filesToGap(ops, doc, gap, paths);
     if (added?.length) showResult(added);
   },
   // the strip's inserts: after the last selected page, or at the end
@@ -384,83 +387,129 @@ function gapMenu(x, y, g) {
   ]);
 }
 
+// ---------- hover controls (Acrobat's): rotate left, rotate right, delete, more ----------
+// On the thumbnail under the pointer. They act on that page, or on the whole selection when
+// the page is part of it, read at the click (the "more" menu: when it opens, as every menu).
+const HOVER_ICONS = {
+  left: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5A5 5 0 1 1 4 11"/><path d="M3 3v3.5h3.5"/></svg>',
+  right: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 6.5A5 5 0 1 0 12 11"/><path d="M13 3v3.5H9.5"/></svg>',
+  del: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
+  more: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>',
+};
+const hoverPages = (p) => (inDoc(p) ? (sel.has(p) ? ordered() : [p]) : []);
+function buildHover() {
+  hover = document.createElement('div');
+  hover.className = 'org-hover';
+  hover.hidden = true;
+  const b = (k, title, fn) => {
+    const x = document.createElement('button');
+    x.dataset.act = k;
+    x.title = title;
+    x.innerHTML = HOVER_ICONS[k];
+    x.onclick = (e) => {
+      e.stopPropagation();
+      const p = hover._page, d = doc;
+      if (d && app.doc === d && inDoc(p)) fn(p, e);
+    };
+    hover.appendChild(x);
+  };
+  b('left', 'Rotate left', (p) => ctx.guard(() => act.rotate(270, hoverPages(p)))());
+  b('right', 'Rotate right', (p) => ctx.guard(() => act.rotate(90, hoverPages(p)))());
+  b('del', 'Delete', (p) => ctx.guard(() => act.delete(hoverPages(p)))());
+  b('more', 'More', (p, e) => moreMenu(p, e.currentTarget));
+  hover.addEventListener('pointerdown', (e) => e.stopPropagation());
+  grid.appendChild(hover);
+}
+function moreMenu(p, at) {
+  const pages = hoverPages(p);
+  if (!pages.length) return;
+  const n = pages.length, s = n > 1 ? `${n} pages` : 'page';
+  const i0 = doc.pages.indexOf(pages[0]), i1 = doc.pages.indexOf(pages.at(-1));
+  const beforeGap = gapRef(i0), afterGap = gapRef(i1 + 1);
+  const r = at.getBoundingClientRect();
+  menu(r.left, r.bottom + 2, [
+    ['Insert blank page before', () => act.blank(beforeGap)],
+    ['Insert pages from file before…', () => act.files(beforeGap)],
+    ['Insert blank page after', () => act.blank(afterGap)],
+    ['Insert pages from file after…', () => act.files(afterGap)],
+    [`Extract ${s} to a new tab`, () => act.extract(pages)],
+    [`Replace ${s} with pages from a file…`, () => act.replace(pages)],
+  ]);
+}
+// the controls on the thumbnail under a resting pointer
+function hoverCell(e) {
+  if (!doc || !geo || !hover) return;
+  const { x, y } = gridPoint(e), p = pageAt(x, y);
+  if (!p) return hideHover();
+  if (hover._page === p && !hover.hidden) return;
+  const i = doc.pages.indexOf(p);
+  hover._page = p;
+  hover.hidden = false;
+  hover.style.left = colLeft(i % geo.cols) + geo.cellW - GAP - 4 + 'px';
+  hover.style.top = rowTop(i) + GAP + 4 + 'px';
+}
+function hideHover() {
+  if (!hover) return;
+  hover.hidden = true;
+  hover._page = null; // (nothing of a page stays on it)
+}
+
 // ---------- pointer: click, double-click, move drag (pure until release), the "+" ----------
 function onDown(e) {
-  if (e.button !== 0 || !doc || drag || e.target.closest('.org-plus') || e.offsetX >= scroller.clientWidth) return; // (not the scrollbar)
+  if (e.button !== 0 || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return; // (not the scrollbar)
   closeMenu();
   const { x, y } = gridPoint(e), p = pageAt(x, y);
   press = { p, x: e.clientX, y: e.clientY, pointerId: e.pointerId, e };
+  dnd.down(e, p);
   scroller.setPointerCapture?.(e.pointerId);
 }
 function onMove(e) {
-  if (drag) {
-    if (e.pointerId !== drag.pointerId) return;
-    if (!e.buttons) return endDrag(); // a release we never saw
-    drag.client = { clientX: e.clientX, clientY: e.clientY };
-    trackDrag();
-    return;
-  }
+  if (dnd.move(e)) return;
   if (press && e.pointerId === press.pointerId) {
-    if (!e.buttons) return void (press = null);
-    if (press.p && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) startDrag(e);
+    if (!e.buttons) press = null;
     return;
   }
-  if (!e.buttons) hoverPlus(e);
+  if (!e.buttons) (hoverPlus(e), hoverCell(e));
 }
 function onUp(e) {
-  if (drag && e.pointerId === drag.pointerId) {
-    const d = drag;
-    endDrag();
-    if (d.gap != null) ctx.guard(() => act.move(d.pages, d.gap))();
-    return;
-  }
+  if (dnd.up(e)) return;
   if (!press || e.pointerId !== press.pointerId) return;
   const p = press.p, ev = press.e;
   press = null;
   if (p && inDoc(p)) clickPage(ev, p);
   else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
 }
-function startDrag(e) {
-  const p = press.p;
-  press = null;
-  if (!sel.has(p)) setSel([p], p, p);
-  drag = { pages: ordered(), gap: null, pointerId: e.pointerId, client: { clientX: e.clientX, clientY: e.clientY } };
-  plus.hidden = true;
-  root.classList.add('dragging');
-  drag.badge = document.createElement('div');
-  drag.badge.className = 'org-badge';
-  drag.badge.textContent = drag.pages.length > 1 ? `${drag.pages.length} pages` : `Page ${doc.pages.indexOf(p) + 1}`;
-  document.body.appendChild(drag.badge);
-  // near the top or bottom edge the grid scrolls (faster nearer the edge)
-  drag.timer = setInterval(() => {
-    if (!drag) return;
-    const r = scroller.getBoundingClientRect(), y = drag.client.clientY, edge = 48;
-    const v = y < r.top + edge ? -(r.top + edge - y) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
-    if (v) (scroller.scrollTop += Math.sign(v) * Math.min(60, 4 + Math.abs(v))), trackDrag();
-  }, 30);
-  markAll();
-  trackDrag();
-}
-function trackDrag() {
-  const { x, y } = gridPoint(drag.client);
-  drag.gap = gapAt(x, y);
-  const col = Math.round((x - geo.x0) / geo.cellW);
-  const pos = gapPos(drag.gap, col >= geo.cols);
-  marker.hidden = false;
-  marker.style.cssText = `left:${pos.x - 2}px;top:${pos.y + GAP}px;height:${geo.boxH}px`;
-  drag.badge.style.left = drag.client.clientX + 12 + 'px';
-  drag.badge.style.top = drag.client.clientY + 12 + 'px';
+// the shared page drag (pagedrag.js) on the grid's geometry
+function makeDrag() {
+  dnd = new PageDrag({
+    scroller, layer: grid, markerClass: 'org-marker', host: ctx.host,
+    gapAt: (cx, cy) => {
+      const { x, y } = gridPoint({ clientX: cx, clientY: cy });
+      return gapAt(x, y);
+    },
+    markerAt: (g, cx) => {
+      const { x } = gridPoint({ clientX: cx, clientY: 0 });
+      const pos = gapPos(g, Math.round((x - geo.x0) / geo.cellW) >= geo.cols);
+      return { left: pos.x - 2, top: pos.y + GAP, width: 4, height: geo.boxH };
+    },
+    pagesFor: (p) => (sel.has(p) || setSel([p], p, p), ordered()),
+    label: (pages, p) => (pages.length > 1 ? `${pages.length} pages` : `Page ${doc.pages.indexOf(p) + 1}`),
+    drop: (pages, g) => ctx.guard(() => act.move(pages, g))(),
+    files: (paths, g) => ctx.guard(() => act.files(gapRef(g), paths))(),
+    active: () => !!doc,
+    onChange: () => {
+      press = null;
+      plus.hidden = true;
+      hideHover();
+      root.classList.toggle('dragging', dnd.dragging);
+      markAll();
+    },
+  });
 }
 // Escape, a lost pointer, closing the view: nothing was changed, so nothing to put back
 function endDrag() {
   press = null;
-  if (!drag) return;
-  clearInterval(drag.timer);
-  drag.badge.remove();
-  drag = null;
-  marker.hidden = true;
-  root.classList.remove('dragging');
-  markAll();
+  dnd.end();
 }
 // the "+" in the gap nearest the pointer, when it is close to one
 function hoverPlus(e) {
@@ -484,8 +533,8 @@ function onKey(e) {
   if (typing) return;
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
-  if (k === 'Escape') return stop(), drag ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
-  if (drag) return stop(), mod && k.toLowerCase() === 'z' && endDrag(); // (⌘Z only ends the drag, as for the page view's drags)
+  if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
+  if (dnd.dragging) return stop(), mod && k.toLowerCase() === 'z' && endDrag(); // (⌘Z only ends the drag, as for the page view's drags)
   if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
@@ -497,25 +546,7 @@ function onKey(e) {
   if (k === 'Enter' && inDoc(focus)) return stop(), close(focus);
 }
 
-// ---------- files from Finder: inserted at the gap under the pointer ----------
-function onDragOver(e) {
-  if (!doc || !e.dataTransfer?.types.includes('Files')) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const { x, y } = gridPoint(e);
-  const g = gapAt(x, y), pos = gapPos(g, Math.round((x - geo.x0) / geo.cellW) >= geo.cols);
-  marker.hidden = false;
-  marker.style.cssText = `left:${pos.x - 2}px;top:${pos.y + GAP}px;height:${geo.boxH}px`;
-}
-function onDrop(e) {
-  if (!doc || !e.dataTransfer?.files.length) return;
-  e.preventDefault();
-  e.stopPropagation();
-  marker.hidden = true;
-  const { x, y } = gridPoint(e);
-  const paths = [...e.dataTransfer.files].map((f) => ctx.host.pathForFile(f)).filter(Boolean);
-  if (paths.length) ctx.guard(() => act.files(gapRef(gapAt(x, y)), paths))();
-}
+// (files from Finder: inserted at the gap under the pointer, by the shared drag, pagedrag.js)
 
 // ---------- build ----------
 const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>';
@@ -544,6 +575,15 @@ function build() {
   countEl = document.createElement('span');
   countEl.className = 'org-count';
   bar.appendChild(countEl);
+  // go to a page: the same page box (PageField), here it scrolls the grid there and selects it
+  const go = document.createElement('label');
+  go.className = 'org-go';
+  const input = document.createElement('input');
+  Object.assign(input, { id: 'org-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off', title: 'Go to page: type a number, Enter' });
+  const of = document.createElement('span');
+  go.append('Page', input, of);
+  bar.appendChild(go);
+  field = { input, of, go };
   const size = document.createElement('label');
   size.className = 'org-size';
   size.title = 'Thumbnail size';
@@ -562,9 +602,6 @@ function build() {
   scroller.tabIndex = -1;
   grid = document.createElement('div');
   grid.className = 'org-grid';
-  marker = document.createElement('div');
-  marker.className = 'org-marker';
-  marker.hidden = true;
   plus = document.createElement('button');
   plus.className = 'org-plus';
   plus.textContent = '+';
@@ -575,17 +612,18 @@ function build() {
     gapMenu(r.left, r.bottom + 2, +plus.dataset.gap);
     e.stopPropagation();
   };
-  grid.append(marker, plus);
+  grid.append(plus);
+  buildHover();
   scroller.appendChild(grid);
   root.append(bar, scroller);
   document.body.appendChild(root);
-  scroller.addEventListener('scroll', () => (closeMenu(), windowCells()));
+  scroller.addEventListener('scroll', () => (closeMenu(), hideHover(), windowCells()));
   scroller.addEventListener('pointerdown', onDown);
   scroller.addEventListener('pointermove', onMove);
   scroller.addEventListener('pointerup', onUp);
   scroller.addEventListener('pointercancel', () => endDrag());
-  scroller.addEventListener('lostpointercapture', (e) => drag && e.pointerId === drag.pointerId && endDrag());
-  scroller.addEventListener('pointerleave', () => !drag && (plus.hidden = true));
+  scroller.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && endDrag());
+  scroller.addEventListener('pointerleave', () => !dnd.dragging && ((plus.hidden = true), hideHover()));
   scroller.addEventListener('dblclick', (e) => {
     const { x, y } = gridPoint(e), p = pageAt(x, y);
     if (p) close(p);
@@ -595,9 +633,7 @@ function build() {
     if (p) pageMenu(e, p);
     else e.preventDefault();
   });
-  scroller.addEventListener('dragover', onDragOver);
-  scroller.addEventListener('dragleave', () => (marker.hidden = !drag));
-  scroller.addEventListener('drop', onDrop);
+  makeDrag();
   window.addEventListener('keydown', onKey, true);
   new ResizeObserver(() => doc && relayoutKeepingTop()).observe(scroller);
   // the title-bar button
@@ -635,6 +671,17 @@ registerFeature({
     app = c.app;
     ops = c.pageOps;
     build();
+    field.f = pageField(field.input, field.of, field.go, (n) => `of ${n}`, {
+      num: () => (doc && inDoc(focus) ? doc.pages.indexOf(focus) + 1 : app.doc ? app.doc.pages.indexOf(app.current) + 1 : 0),
+      go: (i) => {
+        if (!doc || !doc.pages[i - 1]) return;
+        const p = doc.pages[i - 1];
+        setSel([p], p, p);
+        revealIndex(i - 1);
+        windowCells();
+      },
+      home: () => scroller,
+    });
     // a feature (Find's hits, Header & Footer's preview) or Go to Page going to a page
     // leaves the grid for the page view first
     origScroll = c.scrollToPage;
@@ -661,13 +708,14 @@ registerFeature({
     // Undo / Redo (keys or the native menu) during a move drag only end it
     for (const name of ['undo', 'redo']) {
       const orig = t[name];
-      t[name] = (arg) => (drag ? endDrag() : orig(arg));
+      t[name] = (arg) => (dnd.dragging ? endDrag() : orig(arg));
     }
     c.on('pages-changed', (d) => {
       if (d !== doc) return;
       // the page order changed: an open gap or page menu, the "+" and a move drag were for the old one
       closeMenu();
       plus.hidden = true;
+      hideHover();
       endDrag();
       const live = ordered();
       if (live.length !== sel.size) setSel(live, inDoc(anchor) ? anchor : null, inDoc(focus) ? focus : null);
@@ -680,8 +728,8 @@ registerFeature({
     c.on('page-current', () => doc && markAll());
     // the grid follows the front tab
     // a tab closing, or the window losing focus, closes any menu of the grid too
-    c.on('doc-close', () => (closeMenu(), plus && (plus.hidden = true)));
-    window.addEventListener('blur', () => (closeMenu(), plus && (plus.hidden = true)));
+    c.on('doc-close', () => (closeMenu(), hideHover(), plus && (plus.hidden = true)));
+    window.addEventListener('blur', () => (closeMenu(), hideHover(), plus && (plus.hidden = true)));
     c.on('tab-switch', () => {
       if (!doc || app.doc === doc) return;
       if (app.doc) show(app.doc);
@@ -695,6 +743,7 @@ registerFeature({
       painted: () => [...cells.values()].filter((x) => x.sig).map((x) => x.i),
       gapRef: (g) => gapRef(g), refs: () => ({ sel: sel.size, anchor: !!anchor, focus: !!focus, returnTo: !!returnTo, doc: !!doc }),
       quiet: () => !renders && !nextCell(), sync: () => windowCells(), scroller: () => scroller, gapPos, setAcross,
+      hover: () => (hover.hidden ? -1 : doc.pages.indexOf(hover._page)), hoverEl: () => hover,
       // client points: the middle of page i's thumbnail (scrolled into view), the middle of gap g
       cellPoint: (i) => {
         revealIndex(i);
