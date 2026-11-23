@@ -1,6 +1,5 @@
 // Moving a text block with its words (Edit Text; typed boxes in Add Text too), as Acrobat's
-// Edit mode does: the pointer near a box's outline (up to 8 px outside it and 4 inside, never on
-// a glyph) shows a move cursor and a stronger outline; a drag there moves the block, a plain
+// Edit mode does: the pointer on a box's outline (or up to 8 px outside it, never on a glyph) shows a move cursor and a stronger outline; a drag there moves the block, a plain
 // click selects it (arrows nudge, Delete removes, Escape or any other press deselects); a
 // selected block moves from anywhere inside it. See docs/briefs/W5-I-edit2.md, Part 2.
 //
@@ -47,7 +46,8 @@ function onGlyphs(page, u) {
 }
 const padded = (b) => ({ x: b.x - PAD / app.zoom, y: b.y - PAD / app.zoom, w: b.w + (2 * PAD) / app.zoom, h: b.h + (2 * PAD) / app.zoom });
 // The block whose outline is grabbed at page point u of view v: within the band around its
-// painted outline (dragmove.js GRAB: up to 8 px outside, 4 inside), not on a glyph; of several,
+// painted outline (dragmove.js GRAB: the 1 px line and up to 8 px outside; inside it every press is
+// the caret's), not on a glyph; of several,
 // the one whose edge is nearest. Deep inside another box is that box's text, unless the block
 // lies in it. null otherwise.
 function outlineAt(v, u) {
@@ -57,9 +57,9 @@ function outlineAt(v, u) {
   for (const b of paintedBoxes(v)) {
     if (b.turn || (b.kind === 'object' && !b.block)) continue; // (turned text, pictures: not here)
     const s = boxDist(padded(b), u, z);
-    if (s < -GRAB.in) deep.push(b);
+    if (s <= -GRAB.in) deep.push(b);
     if (app.tool === 'addtext' && !b.obj) continue; // (Add Text: the boxes the user made)
-    if (s >= -GRAB.in && s <= GRAB.out && Math.abs(s) < bd) (bd = Math.abs(s)), (best = b);
+    if (s > -GRAB.in && s <= GRAB.out && Math.abs(s) < bd) (bd = Math.abs(s)), (best = b);
   }
   if (!best || onGlyphs(page, u)) return null;
   const within = (a, o) => a.x >= o.x - 0.5 && a.y >= o.y - 0.5 && a.x + a.w <= o.x + o.w + 0.5 && a.y + a.h <= o.y + o.h + 0.5;
@@ -72,7 +72,7 @@ function outlineAt(v, u) {
 function grabAt(v, u) {
   if (sel && v && sel.page === v.page && app.isTextTool?.() && (app.tool !== 'addtext' || sel.id)) {
     const s = boxDist(padded(boxOf(sel)), u, app.zoom);
-    if (s <= 0) return { blk: sel, inside: s < -GRAB.in || onGlyphs(v.page, u) };
+    if (s <= 0) return { blk: sel, inside: s <= -GRAB.in || onGlyphs(v.page, u) };
     if (s <= GRAB.out && !onGlyphs(v.page, u)) return { blk: sel, inside: false };
   }
   const blk = outlineAt(v, u);
@@ -112,7 +112,8 @@ function paintSel() {
   const b = boxOf(sel), W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
   layer = Object.assign(document.createElement('div'), { className: 'bm-layer' });
   const o = objOf(sel);
-  const handles = o?.kind === 'text' && !o.rot ? '<div class="bm-h w" data-bm="w"></div><div class="bm-h e" data-bm="e"></div>' : '';
+  // (the width handles: the middle of each side and the corners, a corner its side's)
+  const handles = (o ? o.kind === 'text' && !o.rot : linesOf(page, sel.ids)) ? ['w', 'e', 'nw', 'ne', 'sw', 'se'].map((at) => `<div class="tb-h bm-h ${at}" data-bm="${at.includes('w') ? 'w' : 'e'}" title="Drag to change the box width"></div>`).join('') : '';
   layer.innerHTML = `<div class="bm-sel" style="left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)">${handles}</div>`;
   v.inner.appendChild(layer);
 }
@@ -312,6 +313,26 @@ function startMove(e, hit, blk, click = null) {
   };
 }
 
+// The page's own lines (a scan's recognized ones too) for a width drag: read as opening them for
+// editing reads them, nothing on the page until the release, which puts them there re-wrapped.
+function linesWidth(blk, done) {
+  const { page, v } = blk, L = linesOf(page, blk.ids), lp = linesPicture(v, boxOf(blk));
+  let covered = false;
+  return {
+    box: boxOf(blk),
+    load: async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, L)), // (tests: a slow match)
+    cover: (on) => on !== covered && lp.cover((covered = on)),
+    commit: (result, { patches }) => {
+      if (!app.doc?.pages.includes(page) || !linesOf(page, blk.ids)) return; // (taken or changed meanwhile)
+      app.history.push();
+      page.layers = [...page.layers, ...patches];
+      page.objects = [...page.objects, result];
+      ops.refresh(page);
+      done(page, result);
+    },
+  };
+}
+
 // a pointer-down in a Text tool (app.js onPointerDown): ours if it is on a block's outline or
 // on the selected block's side handle
 function press(e, hit) {
@@ -326,10 +347,12 @@ function press(e, hit) {
     const target = { page: blk.page, id: blk.id };
     own = true;
     paintSel();
-    ops.startWrapDrag(e, hit, side, target, (page, r) => setTimeout(() => {
+    const done = (page, r) => setTimeout(() => {
       const v = app.views.get(page);
       if (!interrupted && v?.visible && app.isTextTool?.() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
-    }, 0));
+    }, 0);
+    ops.startWrapDrag(e, hit, side, target, done, blk.id ? null : linesWidth(blk, done));
+    if (!app.drag) return (own = false), paintSel(), true;
     // (a pure drag here, nothing changes until release: its commit goes through the edit queue,
     // owned by its page, as the Move tool's handle commit does; selected again after it, as a move)
     const d = app.drag, up = d?.up;

@@ -18,9 +18,10 @@ import { startGuides, edgeLines } from './guides.js';
 let app = null, layer = null, live = null;
 
 // Where a press grabs a box to move it, in screen px at any zoom: up to `out` beyond its edge
-// (and, for an edit box that isn't selected, up to `in` inside it); a move starts once the
+// (an edit box that isn't selected: its painted outline, `in` wide, and beyond; inside it is the
+// caret's); a move starts once the
 // pointer has travelled `start`.
-export const GRAB = { out: 8, in: 4, start: 4 };
+export const GRAB = { out: 8, in: 1, start: 4 };
 // the distance (screen px) from point u to box b's edge (both in one frame): negative inside
 export function boxDist(b, u, z) {
   const dx = Math.max(b.x - u.x, u.x - b.x - b.w), dy = Math.max(b.y - u.y, u.y - b.y - b.h);

@@ -1,12 +1,13 @@
 // W5-I, the user's live test: grabbing things to move them is forgiving, in screen px at any zoom.
-// (One file per zoom, p319_grab_*: the runner's limit. Not a scenario itself.) At 50, 100, 189 and 300%, points from 12 px outside a box to its centre (all round it), each
+// (Four files per zoom, p319_grab_*: the runner's limit. Not a scenario itself.) At 50, 100, 189 and 300%, points from 12 px outside a box to its centre (all round it), each
 // hovered (cursor, outline), pressed with a 6 px drag (does a move start, of which thing) and, every
 // third, clicked (nothing ever moves; what the click does). The expected answer is worked out here
 // from the boxes and glyph boxes, not asked from the app:
 // - a selected object, a 10 pt tick, a typed box, a lifted lasso piece, a marquee selection: anywhere
 //   in its box and 8 px outside it; a handle's own 14 px square is the handle's;
-// - an edit box that isn't selected: 8 px outside its outline, 4 px inside, never on a glyph (a
-//   click on a letter places the caret there), the outline stronger while the pointer is there;
+// - an edit box that isn't selected: its painted outline and 8 px outside it, never on a glyph; a
+//   click anywhere inside the outline opens it at the caret, at a line's start or end left of its
+//   first letter or right of its last; the outline stronger while the pointer is in the band;
 // - a selected block: anywhere inside and 8 px outside; a click inside opens it at the caret;
 // - close and overlapping boxes: the selected one first, then the nearest edge.
 import { writeFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ function ring(b) {
 }
 // each handle's hit area (found by probing), client px
 const handles = (t) => t.eval(() => [...document.querySelectorAll('.sel-box .h, .bm-sel .bm-h')].map((h) => {
-  const r = h.getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2, on = (x, y) => document.elementFromPoint(x, y) === h;
+  const r = h.getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2, on = (x, y) => { const e = document.elementFromPoint(x, y); return e === h || (!!h.dataset.bm && e?.dataset?.bm === h.dataset.bm); }; // (a side's three handles do the same: on a short box they overlap)
   if (!on(x, y)) return null; // (off the view)
   const go = (dx, dy) => { let k = 0; while (k < 30 && on(x + dx * (k + 0.5), y + dy * (k + 0.5))) k += 0.5; return k; };
   return { left: x - go(-1, 0), right: x + go(1, 0), top: y - go(0, -1), bottom: y + go(0, 1) };
@@ -41,7 +42,7 @@ const handles = (t) => t.eval(() => [...document.querySelectorAll('.sel-box .h, 
 const cursorAt = (t, x, y) => t.eval(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [x, y]);
 const inView = (vp, x, y) => x > vp.left + 4 && x < vp.right - 20 && y > vp.top + 4 && y < vp.bottom - 4;
 
-export async function grab({ launch }, zooms) {
+export async function grab({ launch }, zooms, part = 'objects') {
   const d = await PDFDocument.create(), f = await d.embedFont(StandardFonts.Helvetica);
   const p = d.addPage([612, 792]);
   // an isolated block (a short last line), and two blocks close together
@@ -100,8 +101,8 @@ export async function grab({ launch }, zooms) {
         await t.win.waitForTimeout(25);
         const hs = await handles(t);
         if (hs.some((h) => x >= h.left - 1 && x <= h.right + 1 && y >= h.top - 1 && y <= h.bottom + 1)) continue; // (a handle's own square)
-        const s = dist(b, x, y), want = !glyph(x, y) && s <= reach + 1e-6 && (inside || s >= -4 - 1e-6);
-        if (Math.abs(s - reach) < 0.6 || (!inside && Math.abs(s + 4) < 0.6)) continue; // (the very edge of the rule: rounding)
+        const s = dist(b, x, y), want = !glyph(x, y) && s <= reach + 1e-6 && (inside || s > -1);
+        if (Math.abs(s - reach) < 0.6 || (!inside && Math.abs(s + 1) < 0.6)) continue; // (the very edge of the rule: rounding)
         const cur = await cursorAt(t, x, y), where = `${zoom * 100}% ${what} ${s.toFixed(1)} px from its edge (${x.toFixed(0)},${y.toFixed(0)})`;
         if ((cur === 'move') !== want) bad.push(`${where}: cursor ${cur}, want ${want ? 'move' : 'none'}`);
         const moved = await pressed(x, y, true);
@@ -123,15 +124,17 @@ export async function grab({ launch }, zooms) {
       }
       assert(!bad.length, bad.join('\n'));
     };
+    const pickObj = (id) => async () => { await t.eval((id) => { const a = window.__ls, pg = a.doc.pages[0]; a.selectObject(pg, pg.objects.find((o) => o.id === id)); }, id); await t.idle(20); };
+    if (part === 'objects' || part === 'pieces') {
     // ----- objects
     const big = await image(400, 120, 60), tick = await image(470, 300, 10);
-    const pickObj = (id) => async () => { await t.eval((id) => { const a = window.__ls, pg = a.doc.pages[0]; a.selectObject(pg, pg.objects.find((o) => o.id === id)); }, id); await t.idle(20); };
-    for (const [name, id] of [['object', big], ['10 pt tick', tick]]) for (const tool of ['move', 'lasso']) {
+    for (const [name, id] of part === 'objects' ? [['object', big], ['10 pt tick', tick]] : []) for (const tool of ['move', 'lasso']) {
       await grid(`${name} (${tool})`, await objBox(id), { reach: 8, inside: true, tool, reselect: pickObj(id) });
       await t.tool(tool);
       await pickObj(id)();
       for (const h of await handles(t)) assert(h.right - h.left >= 13.4 && h.bottom - h.top >= 13.4, `${zoom * 100}% ${name}: a handle's hit square is under 14 px: ${JSON.stringify(h)}`);
     }
+    if (part === 'pieces') {
     // a lifted lasso piece, after a drop: still selected, grabbed again from its empty corner
     await t.tool('lasso');
     await t.eval(() => window.__ls.selectObject(null));
@@ -151,7 +154,10 @@ export async function grab({ launch }, zooms) {
     const mb = await t.eval((M) => { const ws = window.__ls.doc.pages[0].workScale; return { x: Math.round(M.x * ws) / ws, y: Math.round(M.y * ws) / ws, w: Math.round(M.w * ws) / ws, h: Math.round(M.h * ws) / ws }; }, M);
     await grid('marquee selection', mb, { reach: 8, inside: true, tool: 'marquee', reselect: reMarquee });
     await t.eval(() => window.__ls.run('deselect'));
+    }
+    }
 
+    if (part === 'edit' || part === 'typed') {
     // ----- edit boxes
     await t.tool('addtext');
     await t.click(0, 380, 560);
@@ -168,7 +174,7 @@ export async function grab({ launch }, zooms) {
       return L.map((r) => { const p = a.toClient(0, r.x, r.y), q = a.toClient(0, r.x + r.w, r.y + r.h); return { left: p.x, top: p.y, right: q.x, bottom: q.y }; });
     }, b);
     const none = async () => { await t.eval(() => window.__lsBlocks.selected()) && (await t.key('Escape')); if (await t.eval(() => window.__ls.editor.isOpen)) await t.key('Escape'); };
-    for (const [name, b] of [['edit box', block], ['typed box', note]]) {
+    for (const [name, b] of part === 'edit' ? [['edit box', block]] : [['typed box', note]]) {
       const outline = { x: b.x - 2 / zoom, y: b.y - 2 / zoom, w: b.w + 4 / zoom, h: b.h + 4 / zoom };
       await t.tool('text');
       let G = [];
@@ -186,11 +192,11 @@ export async function grab({ launch }, zooms) {
       const oc = await client(t, outline), G2 = await glyphs(b);
       for (const [x, y] of ring(oc)) {
         const s = dist(oc, x, y);
-        if (Math.abs(s - 8) < 0.6 || Math.abs(s + 4) < 0.6) continue;
+        if (Math.abs(s - 8) < 0.6 || Math.abs(s + 1) < 0.6) continue;
         await t.win.mouse.move(x + 1, y);
         await t.win.mouse.move(x, y);
         await t.win.waitForTimeout(15);
-        const want = s <= 8 && s >= -4 && !G2.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+        const want = s <= 8 && s > -1 && !G2.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
         const h = await t.eval(() => window.__lsBlocks.hovered());
         assert(!!h === want, `${zoom * 100}% ${name} ${s.toFixed(1)}: the stronger outline ${h ? 'shows' : "doesn't show"}`);
       }
@@ -268,9 +274,28 @@ export async function grab({ launch }, zooms) {
     const o1 = await objBox(over);
     assert(Math.abs((o1.w - o0.w) * zoom - 10) < 1.5 && Math.abs((o1.h - o0.h) * zoom - 10) < 1.5, `${zoom * 100}%: a handle over a block resizes its object by what the pointer moved: ${JSON.stringify([o0, o1])}`);
     assert(JSON.stringify((await pageState(t, 0)).objs.filter((o) => o.id !== over)) === w0, `${zoom * 100}%: a handle over a block moved the block`);
-    await t.eval(() => window.__ls.run('undo'));
-    await t.idle(80);
+    for (let k = 0; k < 2; k++) await t.eval(() => window.__ls.run('undo')), await t.idle(80); // (the resize, the image)
+    assert((await pageState(t, 0)).objs.every((o) => o.id !== over), 'setup: the image is gone');
     await t.eval(() => window.__ls.selectObject(null));
+    await t.tool('text');
+    await showPage(t, 0);
+    // inside the outline beside a line's first and last letter: the caret at that line's start or end
+    await boxesOf(t, 0);
+    {
+      const gl = await glyphs(block);
+      for (const [k, side] of [[0, 'l'], [0, 'r'], [1, 'l'], [2, 'l']]) {
+        const r = gl[k], x = side === 'l' ? r.left - 0.6 : r.right + 0.6, y = (r.top + r.bottom) / 2;
+        await t.win.mouse.click(x, y);
+        await t.win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 5000 }).catch(() => {});
+        await t.idle(80);
+        const at = await t.eval(() => { const s = getSelection(), ed = document.querySelector('.text-editor'); if (!ed?.contains(s.anchorNode)) return null; const b = [...ed.children].findIndex((d) => d.contains(s.anchorNode)); const q = document.createRange(); q.selectNodeContents(ed); q.setEnd(s.anchorNode, s.anchorOffset); return { b, n: q.toString().length }; });
+        const L = ['The first line of a printed block', 'a second line of it here', 'short'], want = L.slice(0, k).join('').length + (side === 'r' ? L[k].length : 0);
+        assert(at && Math.abs(at.n - want) <= 1 + k, `${zoom * 100}%: a click just ${side === 'l' ? 'left' : 'right'} of line ${k + 1} inside the outline puts the caret at ${JSON.stringify(at)}, want ${want}`);
+        await t.key('Escape');
+        await t.idle(40);
+      }
+      await boxesOf(t, 0);
+    }
     // two close boxes: the nearest edge, and the selected one first
     await boxesOf(t, 0);
     const L = boxes.find((b) => b.ids && Math.abs(b.x - 150) < 3 && Math.abs(b.y + b.h - 395) < 8 && b.w < 100), R = boxes.find((b) => b.ids && Math.abs(b.x - 262) < 4);
@@ -281,6 +306,7 @@ export async function grab({ launch }, zooms) {
         const g = await t.eval(([x, y]) => window.__lsBlocks.grabAt(0, x, y), [u.x, u.y]);
         assert(g && String(g.ids) === String((fx < 0.5 ? L : R).ids), `${zoom * 100}%: between two boxes, the nearest: ${JSON.stringify(g)}`);
       }
+    }
     }
     const errs = t.errors();
     await t.close();

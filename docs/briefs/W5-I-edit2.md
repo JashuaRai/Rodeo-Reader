@@ -137,3 +137,4 @@ check each, p305 guides on each drag kind, p306 guide cost, p307 the screenshots
 - The guides are the moving box's own four edges, across the whole view, for the whole drag;
   an edge that sits on something is drawn stronger (p317; p305, p306, p308, p310, p313, p314).
 - Shift keeps a move on one axis (p318).
+- Grabbing is forgiving (p319). Text boxes have width handles, selected and open (p320, p321).

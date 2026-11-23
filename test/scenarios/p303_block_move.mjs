@@ -147,7 +147,7 @@ export default async ({ launch, OUT }) => {
   assert(t1.objs.length === 1 && Math.abs(t1.objs[0].x - t0.objs[0].x - md.dx) < 0.6 && Math.abs(t1.objs[0].y - t0.objs[0].y - md.dy) < 0.6, 'the typed box moved: ' + JSON.stringify([t0.objs[0], t1.objs[0]]));
   assert(t1.layers.length === t0.layers.length, 'a typed box moves as an object (no patch)');
   assert(await t.eval(() => window.__lsBlocks.selected()?.shown), 'selected after the move');
-  assert(await t.eval(() => document.querySelectorAll('.bm-sel .bm-h').length) === 2, 'a typed box has its two side handles');
+  assert(await t.eval(() => document.querySelectorAll('.bm-sel .bm-h').length) === 6, 'a typed box has its handles: the sides and the corners');
   await t.key('ArrowDown');
   await t.idle(200);
   assert(Math.abs((await pageState(t, 0)).objs[0].y - t1.objs[0].y - 1) < 1e-6, 'ArrowDown: 1 pt');
