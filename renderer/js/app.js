@@ -2441,7 +2441,8 @@ async function onPointerDown(e, live = false) {
   // the open editor's outline, where a click would only open that text again: a press in the text
   if (isTextTool() && hit && onOpenText(e, hit)) return editor.selectDrag(e, true);
   // a text block's outline or the selected block's side handle: select or move it (blockmove.js, w5-i)
-  if (isTextTool() && hit && app.blockPress?.(e, hit)) return;
+  // (an object's own handle first)
+  if (isTextTool() && hit && !(handle && app.selObj) && app.blockPress?.(e, hit)) return;
   if (editor.isOpen) {
     commitText();
     // Text tools: the click is a Text click like any other (other text opens; Edit Text
@@ -2504,7 +2505,7 @@ function onPointerMove(e) {
       // (a button down, Space held: a press pans; a Text press may be drawing out a box; over a
       // block's outline: the move cursor and no hover, blockmove.js, which is told every time it
       // isn't asked so it drops the cursor, r1)
-      const ok = !e.buttons && !app.spaceDown && !textPressing && pageSurfaceAt(e.clientX, e.clientY);
+      const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && pageSurfaceAt(e.clientX, e.clientY);
       ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
     } else app.blockHover?.(e, hit, false);
     // (the move cursor wherever a press would move what is selected)
@@ -2777,6 +2778,9 @@ function startHandleDrag(e, hit, handle) {
   if (!o) return;
   const v = app.views.get(page);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  // (the corner keeps its distance from the pointer: a small box's handles are outside it)
+  const p0 = objLocal(o, v.toUnits(e.clientX, e.clientY));
+  const off = { x: p0.x - (handle.includes('w') ? o.x : o.x + o.w), y: p0.y - (handle.includes('n') ? o.y : o.y + o.h) };
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
   const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null;
@@ -2792,7 +2796,7 @@ function startHandleDrag(e, hit, handle) {
         result = { ...o, rot: ((ang % 360) + 360) % 360 };
       } else {
         // scale about the opposite corner, in the object's local frame
-        const p = objLocal(o, u);
+        const q = objLocal(o, u), p = { x: q.x - off.x, y: q.y - off.y };
         const fx = handle.includes('w') ? o.x + o.w : o.x, fy = handle.includes('n') ? o.y + o.h : o.y;
         const keep = !ev.shiftKey || o.kind === 'text', min = 4 / app.zoom;
         const size = (px, py) => {
