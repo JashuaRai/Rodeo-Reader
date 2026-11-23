@@ -8,6 +8,8 @@ export default async ({ launch }) => {
   for (const file of ['scanned.pdf', 'scanned_page.jpg']) {
     const t = await launch('test/fixtures/' + file);
     const m = await mouse(t);
+    await t.eval(() => window.__ls.inspector?.pinned() || window.__ls.run('view.inspector')); // (pinned: the page stays put while a selection comes and goes, w6)
+    await t.idle(200);
     for (const z of [0.25, 0.5, 1]) {
       await m.zoom(z);
       const g = await t.eval(() => { const v = document.getElementById('viewport').getBoundingClientRect(), p = window.__ls.pageRect(0); return { v: { l: v.left, t: v.top, r: v.right, b: v.bottom }, l: p.left, t: p.top, r: p.right, b: p.bottom }; });
