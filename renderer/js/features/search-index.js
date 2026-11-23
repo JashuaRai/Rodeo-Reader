@@ -512,8 +512,10 @@ export function charPoint(entry, k) {
     // (a saved form's character on its glyph, as it is drawn and listed; else its item's share)
     const P = entry.raw.saved ? savedPositions(entry.raw) : null, qi = P?.items[sg]?.[off] ?? -1;
     q = qi >= 0 ? P.quads[qi] : roughQuad(entry.raw, sg, off, off + 1);
-    const f = frameOf(entry.raw, sg);
-    if (Math.abs(f.uy) < 0.05 && f.ux > 0) (bl = entry.raw.geo[sg * G + 5]), (size = f.size);
+    const f = frameOf(entry.raw, sg), o = P?.lines.get(qi);
+    // (a typed character: its object's line, or none when the box is turned, as below)
+    if (o) ({ bl, size } = o);
+    else if (Math.abs(f.uy) < 0.05 && f.ux > 0) (bl = entry.raw.geo[sg * G + 5]), (size = f.size);
   } else {
     const x = entry.extra[sg - entry.nItems];
     if (x.kind === 'obj') {
@@ -685,7 +687,7 @@ const made = new WeakMap(); // page -> the edit page whose text-op data Find had
 // What pdf.js leaves out (p363 holds it to this): whitespace glyphs (a space it makes up, or
 // none) and format characters (all but the soft hyphen, vendored), which the walk steps past,
 // and glyphs off the page (leftOut), which are no part of the sequence.
-// { items: [Int32Array char -> quad], quads, ids: [[id]] }.
+// { items: [Int32Array char -> quad], quads, ids: [[id]], lines }.
 const NFKC = (t) => t.normalize('NFKC');
 const boxQuad = (b) => [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h];
 // The page's own glyphs in a saved form, in content order: each { t, q (quad), pt (baseline
@@ -716,7 +718,7 @@ const rawPositions = new WeakMap(); // saved form -> its positions
 function savedPositions(raw) {
   let v = rawPositions.get(raw);
   if (v) return v;
-  const quads = [], items = new Array(raw.n), ids = new Array(raw.n);
+  const quads = [], items = new Array(raw.n), ids = new Array(raw.n), lines = new Map(); // (lines: a typed quad -> its line's baseline and size)
   // where each typed character is drawn, by its identity
   const typed = new Map();
   for (const o of raw.typed || []) {
@@ -726,7 +728,7 @@ function savedPositions(raw) {
       const xs = runOffsets(lay, li, ri, r.text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
       for (let c = 0; c < r.text.length; c++) {
         const q = objQuad(o, lay, li, ri, xs[c], xs[c + 1]);
-        typed.set(typedCharId(o, li, ri, c), { q, pt: [q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f] });
+        typed.set(typedCharId(o, li, ri, c), { q, pt: [q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f], line: o.rot ? { bl: null, size: null } : { bl: lay.lines[li].baseline, size: lay.lines[li].runs[ri].style.size } });
       }
     }));
   }
@@ -748,7 +750,7 @@ function savedPositions(raw) {
         if (!u.every(Boolean)) return void seq.push({ t, q: -1, id: () => undefined });
         const wide = w ?? Math.hypot(u.at(-1).q[2] - u[0].q[0], u.at(-1).q[3] - u[0].q[1]);
         if (raw.leftOut?.(u[0].pt, wide, 1)) return;
-        const qs = u.map((x) => quads.push(x.q) - 1);
+        const qs = u.map((x) => (lines.set(quads.length, x.line), quads.push(x.q) - 1));
         seq.push({ t, q: qs[0], qs, pt: u[0].pt, id: (k) => ids[k], edge: !!raw.leftOut?.(u[0].pt, wide, -1) });
       };
       if (!g.word) put(g.t, g.ids);
@@ -830,7 +832,7 @@ function savedPositions(raw) {
   raw.walk = { resync, lost };
   geomStats.resync += resync;
   geomStats.lost += lost;
-  rawPositions.set(raw, (v = { items, quads, ids }));
+  rawPositions.set(raw, (v = { items, quads, ids, lines }));
   return v;
 }
 // a page text's placed glyphs, when known: a saved form's at once, a file text's once placed
