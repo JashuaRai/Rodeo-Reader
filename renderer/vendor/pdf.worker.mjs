@@ -34769,6 +34769,7 @@ class PartialEvaluator {
       this.fontCache.put(font.cacheKey, promise);
     }
     font.loadedName = `${this.idFactory.getDocId()}_${fontID}`;
+    this.fontCache.setName(fontRefIsRef ? fontRef : font.cacheKey, font.loadedName);
     this.translateFont(preEvaluatedFont).then(async translatedFont => {
       const translated = new TranslatedFont({
         loadedName: font.loadedName,
@@ -40254,6 +40255,7 @@ function fetchRemoteDest(action) {
 }
 class LsFontCache {
   #map = new Map();
+  #names = new Map();
   #kept = new Set();
   get size() {
     return this.#map.size;
@@ -40283,7 +40285,19 @@ class LsFontCache {
   keep(ref) {
     this.#kept.add(ref.toString());
   }
+  setName(ref, name) {
+    this.#names.set(ref.toString(), name);
+  }
+  forget(names) {
+    names = new Set(names);
+    for (const [key, name] of this.#names) {
+      if (names.has(name) && !this.#kept.has(key)) {
+        this.#map.delete(key);
+      }
+    }
+  }
   putAlias(ref, aliasRef) {
+    this.setName(ref, this.#names.get(aliasRef.toString()));
     this.put(ref, this.get(aliasRef));
   }
   [Symbol.iterator]() {
@@ -40291,6 +40305,7 @@ class LsFontCache {
   }
   clear() {
     this.#map.clear();
+    this.#names.clear();
     this.#kept.clear();
   }
 }
@@ -64908,6 +64923,9 @@ class WorkerMessageHandler {
       id
     }) {
       return pdfManager.fontFallback(id, handler);
+    });
+    handler.on("LsForgetFonts", function (names) {
+      pdfManager.pdfDocument.catalog.fontCache.forget(names);
     });
     handler.on("Cleanup", function () {
       return pdfManager.cleanup(true);

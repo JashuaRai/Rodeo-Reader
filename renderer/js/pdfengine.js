@@ -179,6 +179,84 @@ function tryClean(pp) {
   cleanTimer = setTimeout(() => [...cleanLater].forEach(tryClean), 500);
 }
 
+// ---------- fonts ----------
+// pdf.js keeps every font of every page drawn: its data here and the face the browser made of it
+// (0.2 + 0.6 MB each in a real packet with a set of fonts per record: half a gigabyte). Which
+// fonts a page uses is noted when it is drawn; trimFonts lets go of the ones used longest ago once
+// there are many, except those of the pages `keep` names (on screen, or with text read) and of any
+// list pdf.js holds. A page that comes back has its operator list read again by the worker, which
+// then sends the font again, as the first time: the page waits for it before it draws.
+const MANY_FONTS = 160, KEEP_FONTS = 100;
+const fontUse = new WeakMap(); // pdf (its transport) -> Map(font name -> turn)
+let fontTurn = 0, trimming = false;
+const listsOf = (pp) => [...(pp._intentStates?.values() || [])].map((st) => st.operatorList).filter(Boolean);
+function fontsIn(list, out) {
+  const { fnArray, argsArray } = list;
+  for (let i = 0; i < fnArray.length; i++) if (fnArray[i] === OPS.dependency) for (const id of argsArray[i]) if (/^g_.*_f\d+$/.test(id)) out.add(id);
+  return out;
+}
+function noteFonts(pp) {
+  const tr = pp._transport, names = new Set();
+  for (const l of listsOf(pp)) fontsIn(l, names);
+  if (!names.size) return;
+  pp._lsFonts = [...names];
+  let m = fontUse.get(tr);
+  if (!m) fontUse.set(tr, (m = new Map()));
+  fontTurn++;
+  for (const n of names) m.set(n, fontTurn);
+}
+// pps: every page object of `pdf` in any tab; keep: those whose fonts stay
+export async function trimFonts(pdf, pps, keep) {
+  const tr = pdf._transport, use = fontUse.get(tr);
+  if (trimming || !use || use.size <= MANY_FONTS) return 0;
+  const kept = () => {
+    const s = new Set();
+    for (const pp of pps()) if (keep(pp) || holds.has(pp)) for (const n of pp._lsFonts || []) s.add(n);
+    for (const pp of pps()) for (const l of listsOf(pp)) fontsIn(l, s);
+    return s;
+  };
+  const here = kept(), gone = [];
+  for (const [name] of [...use].sort((a, b) => a[1] - b[1])) {
+    if (use.size - gone.length <= KEEP_FONTS) break;
+    const f = !here.has(name) && tr.commonObjs.has(name) && tr.commonObjs.get(name);
+    if (f?.lsFace && !f.disableFontFace && !f.isType3Font) gone.push(name);
+  }
+  if (!gone.length) return 0;
+  trimming = true;
+  // names the worker sends from now on: it has read them again and won't a second time
+  const sent = (tr.lsSent = new Set());
+  try {
+    await tr.messageHandler.sendWithPromise('LsForgetFonts', gone);
+    // lists that were being read meanwhile may name one sent long ago: until they are whole
+    const open = pps().flatMap(listsOf).filter((l) => !l.lastChunk);
+    for (let i = 0; open.some((l) => !l.lastChunk && pps().some((pp) => listsOf(pp).includes(l))); i++) {
+      if (tr.destroyed || i > 100) return 0; // (they stay; what the worker sends again is ignored)
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (tr.destroyed) return 0;
+    const now = kept();
+    let n = 0;
+    for (const name of gone) {
+      if (sent.has(name) || now.has(name) || !tr.commonObjs.has(name)) continue;
+      tr.fontLoader.removeNativeFontFace(tr.commonObjs.get(name).lsFace);
+      tr.commonObjs.delete(name);
+      use.delete(name);
+      n++;
+    }
+    for (const pp of pps()) if (pp._lsGlyphs && pp._lsFonts?.some((f) => !tr.commonObjs.has(f))) pp._lsGlyphs = null;
+    return n;
+  } finally {
+    tr.lsSent = null;
+    trimming = false;
+  }
+}
+// The font `loadedName` of a page, once it is here (its list names it: glyphMaps has read that).
+export async function loadedFont(pdfPage, loadedName) {
+  const f = fontObject(pdfPage, loadedName);
+  if (f || !listsOf(pdfPage).some((l) => fontsIn(l, new Set()).has(loadedName))) return f;
+  return Promise.race([new Promise((r) => pdfPage.commonObjs.get(loadedName, r)), new Promise((r) => setTimeout(() => r(null), 5000))]);
+}
+
 // Viewport at 1 unit = 1 PDF point, honoring the page's own /Rotate.
 export function baseViewport(pdfPage) {
   return pdfPage.getViewport({ scale: 1 });
@@ -211,6 +289,7 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
     // forms are painted too: there is no HTML form layer, and Save keeps them
     annotationMode: pdfjsLib.AnnotationMode.ENABLE,
   }).promise;
+  if (!editPages.has(pdfPage)) noteFonts(pdfPage);
   return canvas;
 }
 

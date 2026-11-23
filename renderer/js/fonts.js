@@ -1,7 +1,7 @@
 // Font matching: rebuild embedded PDF fonts with real Unicode cmaps, find
 // installed equivalents, and match scanned text against candidate fonts.
 import * as opentype from '../vendor/opentype.mjs';
-import { fontObject, glyphMaps, OPS, withPage, sourceBytes } from './pdfengine.js';
+import { fontObject, loadedFont, glyphMaps, OPS, withPage, sourceBytes } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { loadShared } from './pdfsource.js';
@@ -387,8 +387,8 @@ export async function pdfFontStyle(page, loadedName) {
   page._fontStyles ||= new Map();
   if (page._fontStyles.has(loadedName)) return page._fontStyles.get(loadedName);
   const p = (async () => {
-    const fo = fontObject(page.pdfPage, loadedName);
-    const maps = await glyphMaps(page.pdfPage);
+    // (held: the list that names the font stays while it is waited for)
+    const { maps, fo } = await withPage(page.pdfPage, async () => ({ maps: await glyphMaps(page.pdfPage), fo: await loadedFont(page.pdfPage, loadedName) }));
     const glyphMap = maps.get(loadedName) || new Map();
     const raw = (fo?.data && embeddedName(fo)) || fo?.systemFontInfo?.baseFontName || '';
     const info = parseFontName(raw);
