@@ -1,11 +1,11 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
-import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
+import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
-import { keepAnchor } from './texteditor.js';
+import { keepAnchor, shownWidths } from './texteditor.js';
 
 const median = (arr) => {
   if (!arr.length) return 0;
@@ -59,12 +59,15 @@ async function vectorLines(page) {
     const sx = Math.hypot(tx[0], tx[1]);
     if (Math.abs(angle) > 0.035 && (Math.abs(tx[0] * tx[2] + tx[1] * tx[3]) > 0.05 * sx * size || tx[0] * tx[3] - tx[1] * tx[2] > 0)) continue;
     const st = tc.styles[it.fontName] || {};
+    // (the width it is set at: Tz, or a text matrix wider or narrower than it is tall)
+    const hs = Math.abs(sx / size - 1) < 0.01 ? 1 : Math.round((sx / size) * 1000) / 1000;
     items.push({
       str: it.str,
       px: tx[4],
       py: tx[5],
       angle,
       size,
+      ...(hs === 1 ? {} : { hs }),
       w: it.width,
       font: it.fontName,
       asc: st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85,
@@ -182,17 +185,17 @@ async function linesFrom(page, items, angle) {
         let str = it.str;
         let r = runs[runs.length - 1];
         if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) {
-          // (a gap where the font changes, or a wide one, is a space of its own exact width, so
+          // (a gap where the font, size or rise changes, or a wide one, is a space of its own exact width, so
           // what follows stays where it is when the line is retyped)
           const gap = it.x - prevEnd;
-          if (r.font !== it.font || (gap > 0.5 * it.size && gap > 1.8 * usual)) runs.push((r = { text: ' ', font: it.font, size: it.size, x: prevEnd, w: gap, gap: true }));
+          if (r.font !== it.font || r.hs !== it.hs || Math.abs(r.size - it.size) >= 0.01 || (r.rise || 0) !== (it.rise || 0) || (gap > 0.5 * it.size && gap > 1.8 * usual)) runs.push((r = { text: ' ', font: it.font, size: it.size, ...(it.hs && { hs: it.hs }), x: prevEnd, w: gap, gap: true }));
           else str = ' ' + str;
         }
-        if (r && !r.gap && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
+        if (r && !r.gap && r.font === it.font && r.hs === it.hs && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
-          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
+          runs.push({ text: str, font: it.font, size: it.size, ...(it.hs && { hs: it.hs }), x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
         }
         prevEnd = it.x + it.w;
       }
@@ -250,8 +253,9 @@ async function findColumns(page, bands) {
   for (const b of bands) b.items = await splitAtOps(page, b);
   const styles = new Map();
   const styleOf = async (it) => {
-    if (!styles.has(it.font)) styles.set(it.font, await pdfFontStyle(page, it.font));
-    return { ...styles.get(it.font), size: it.size };
+    const key = `${it.font}|${it.hs || 1}`;
+    if (!styles.has(key)) styles.set(key, await pdfFontStyle(page, it.font, it.hs));
+    return { ...styles.get(key), size: it.size };
   };
   for (const b of bands) {
     const its = words(b);
@@ -337,7 +341,7 @@ async function splitAtOps(page, band, minGap = 0.4) {
     const it = queue.shift();
     let cut = null;
     if (it.str.includes(' ')) {
-      const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+      const style = { ...(await pdfFontStyle(page, it.font, it.hs)), size: it.size };
       for (const op of ops) {
         if (op.x0 <= it.x + 0.3 * it.size || op.x0 >= it.x + it.w - 0.3 * it.size) continue;
         for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
@@ -584,7 +588,7 @@ function chainBlocks(lines, marked) {
 // May line b, below a, join the box whose last line a is? (blk: that box so far)
 const shareFont = (a, b) => a.domFont === b.domFont || (a.runs || []).some((r) => (b.runs || []).some((q) => q.font === r.font));
 function stacks(blk, a, b, para, limit) {
-  if (a.angle !== b.angle || a.barred?.has(b)) return false;
+  if (a.angle !== b.angle || a.barred?.has(b) || a.alone || b.alone) return false;
   const size = Math.max(a.size, b.size), gap = b.baseline - a.baseline;
   if (Math.abs(a.size - b.size) > 0.15 * size || gap < 0.8 * size || gap > limit * size) return false;
   if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) < Math.min(a.w, b.w) * 0.3) return false;
@@ -787,8 +791,8 @@ export function warmText(app, page) {
       const m = await textModelFor(app, page);
       await textOpBoxes(page); // opens the edit copy on first use
       // the page's fonts, matched and loaded (the editor and patches use them)
-      const fonts = new Set(m.lines.flatMap((l) => (l.runs || []).map((r) => r.font)).filter(Boolean));
-      for (const f of fonts) await pdfFontStyle(page, f);
+      const fonts = new Map(m.lines.flatMap((l) => (l.runs || []).filter((r) => r.font).map((r) => [`${r.font}|${r.hs}`, r])));
+      for (const r of fonts.values()) await pdfFontStyle(page, r.font, r.hs);
       if (forgotten.has(page)) return;
       page._textWarmed = true;
       warmed.push(page);
@@ -1263,18 +1267,18 @@ function snapRect(x, y, w, h, ws, W, H) {
   return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 
+// The spacing that gives a run the width it is printed at, whatever it takes: the face has the
+// page's own letter widths (pdfFontStyle), so this is the page's own letter or word spacing.
 function spacingFor(text, style, targetW, justified = false) {
   const measured = textWidth(text, style); // as runWidth lays it out
   const extra = targetW - measured;
   const n = [...text].length;
   const spaces = (text.match(/ /g) || []).length;
   const size = style.size;
-  if (Math.abs(extra) < 0.01 * size * Math.max(1, n / 10)) return {};
+  if (Math.abs(extra) < Math.min(0.4, 0.01 * size * Math.max(1, n / 10)) || targetW < 0.1 * measured) return {}; // (a font without widths)
   // stretched spaces only happen in justified paragraphs; elsewhere it's tracking
   if (justified && spaces && extra > 0 && extra / spaces < 0.8 * size) return { wordSpacing: extra / spaces };
-  const s = extra / n;
-  if (Math.abs(s) > 0.2 * size) return {};
-  return { spacing: s };
+  return { spacing: extra / n };
 }
 
 // Each text op belongs to the vector line whose middle is closest to it
@@ -1451,7 +1455,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
     const lineOps = ln.angle ? [] : ops.filter((b) => skipAll.has(b.op) && Math.abs((b.y0 + b.y1) / 2 - (ln.top + ln.bottom) / 2) < ln.size).sort((a, b) => a.x0 - b.x0);
-    const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font)));
+    const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = await paintCuts(page, ln, lineOps, colorOf, bases);
     const runs = [];
     let off = 0;
@@ -1475,6 +1479,12 @@ async function vectorEdit(page, lines, allLines, justified) {
         });
         const stroke = Math.max(0, ...runOps.map((b) => b.stroke || 0));
         if (stroke > 0) style.stroke = stroke;
+        // (a face standing in for one the page doesn't carry, with other widths: drawn at the width
+        // the page gives these letters; what is left is the page's own spacing)
+        if (!run.gap && base.source !== 'embedded') {
+          const nat = (await pdfTextWidth(page, run.font, pc.text)) * run.size * (run.hs || 1), face = textWidth(pc.text, style);
+          if (nat && Math.abs(nat - face) > 0.05 * face) Object.assign(style, await pdfFontStyle(page, run.font, Math.round((run.hs || 1) * (nat / face) * 50) / 50));
+        }
         Object.assign(style, run.gap ? { spacing: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
         runs.push({ text: pc.text, style });
       }
@@ -2073,7 +2083,7 @@ async function isJustified(page, lines, vector) {
   for (const ln of lines.slice(0, -1)) {
     let nat = 0, sp = 0;
     for (const r of ln.runs) {
-      nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
+      nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font, r.hs)), size: r.size });
       sp += (r.text.match(/ /g) || []).length;
     }
     if (sp) ratios.push((ln.w - nat) / sp / ln.size);
@@ -2082,7 +2092,24 @@ async function isJustified(page, lines, vector) {
 }
 
 // Create the erase patches + the editable text object for a set of lines.
-export async function buildTextEdit(page, lines) {
+// at: the line clicked. A box is only opened as printed (w6): a line whose text the browser would
+// draw more than 1 pt off its printed width (a face that can't be matched) doesn't belong in a
+// bigger box; it and its paragraph go back to the box they had without the stack, and the
+// clicked line's own, smaller, box opens.
+export const printedTest = { off: null }; // (tests: line text -> points its drawn width is off)
+export async function buildTextEdit(page, lines, at = null) {
+  const made = await buildEdit(page, lines);
+  if (!at || lines.length < 2 || lines[0].source !== 'vector' || !page._textModel) return made;
+  const w = shownWidths(made.obj);
+  const bad = lines.filter((l, i) => Math.abs(w[i] + (printedTest.off?.(l.text) || 0) - l.w) > 1);
+  if (!bad.length || bad.every((l) => l.alone)) return made;
+  for (const l of bad) l.alone = true;
+  const m = page._textModel;
+  m.blocks = groupBlocks(m.lines);
+  const run = editableRun(page, at);
+  return run && run.length < lines.length ? buildEdit(page, run) : made;
+}
+async function buildEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
@@ -2299,7 +2326,8 @@ export function paragraphize(obj) {
     const t0 = lineText(L[i]), t1 = lineText(L[i + 1]);
     let ok = !!t0.trim() && !!t1.trim() && !LIST_START.test(t1);
     // the paragraph's other lines share one left edge (the first may differ)
-    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[i]) > 0.5 * size) ok = false;
+    // (a scan's recognized lines wander a little; printed ones don't: they would be shown moved)
+    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[start + 1]) > (obj.rasterScale || obj.bilevel ? 0.5 * size : 0.75)) ok = false;
     if (ok) {
       if (fits(i)) ok = false; // it would have fit: a real line end
       else if (/[.!?:;]["'”’)\]]?$/.test(t0) && dx[i] + nat[i] < 0.8 * W) ok = false;

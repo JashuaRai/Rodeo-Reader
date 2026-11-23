@@ -305,6 +305,28 @@ export function fillEditor(el, obj) {
   }
 }
 
+// The width the browser gives each line of `obj` on its own (trailing spaces left out), units.
+export function shownWidths(obj) {
+  const host = document.createElement('div');
+  host.className = 'text-editor';
+  Object.assign(host.style, { position: 'absolute', left: '-100000px', top: '0', visibility: 'hidden', outline: 'none', width: 'max-content' });
+  for (const ln of obj.lines) {
+    const d = host.appendChild(document.createElement('span'));
+    Object.assign(d.style, { display: 'block', width: 'max-content', whiteSpace: 'pre' });
+    const last = ln.runs.findLastIndex((r) => r.text.trim());
+    ln.runs.forEach((r, i) => {
+      if (i > last) return;
+      const s = d.appendChild(document.createElement('span'));
+      s.style.cssText = styleCss(r.style);
+      s.textContent = i === last ? r.text.trimEnd() : r.text;
+    });
+  }
+  document.body.append(host);
+  const out = [...host.children].map((d) => d.getBoundingClientRect().width);
+  host.remove();
+  return out;
+}
+
 // The lines `obj` wraps into at its wrap width, as the editor would show
 // them: the same blocks in a hidden copy of the editor, read back the same way.
 export function reflowLines(obj) {

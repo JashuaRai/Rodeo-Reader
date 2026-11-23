@@ -22,6 +22,7 @@ import { assert, grabPoint, dragBy, pageState } from './lib_blocks.mjs';
 import { boxesOf } from './lib_editboxes.mjs';
 import { allLayouts, makeFile } from './lib_layouts.mjs';
 import { openLines, select, committed, editorText } from './lib_edit.mjs';
+import { modelOf, compareOpen } from './lib_printed.mjs';
 
 const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
 const WORDS = ['alpha', 'beta', 'grid', 'note', 'ward', 'plan', 'team', 'data', 'unit', 'log'];
@@ -288,6 +289,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
     await t.eval(() => window.__lsGuides.set(false));
     await t.tool('text');
     const box0 = (await boxesOf(t, 0)).filter((b) => b.ids).sort((a, c) => c.ids.length - a.ids.length || a.y - c.y)[0];
+    const printedLines = await modelOf(t, 0, box0.ids);
     const s0 = await pageState(t, 0), u0 = await t.eval(() => window.__ls.history.undoStack.length);
     const pageText = execFileSync('pdftotext', ['-raw', file, '-'], { encoding: 'utf8' }); // (all the page's text, as the fixture has it)
     for (let k = 0; k < perLayout; k++) {
@@ -308,6 +310,10 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
           await t.click(0, c[0].x + 3, c[0].base - 3);
         } else await t.click(0, first[1] + 3, first[2] - 3);
         assert(await t.eval(() => window.__ls.editor.isOpen), `${where}: the block opens`);
+        if (variant !== 'aftermove') {
+          const c = await compareOpen(t, 0, printedLines);
+          assert(!c.bad.length, `${where}: opened as printed: ${JSON.stringify(c.bad)}`);
+        }
         const L = await openLines(t), st = { text: await editorText(t), marks: L.map((l, i) => ({ k: i, pos: l.at })).filter((m) => m.k > 0) };
         st.text0 = st.text;
         const base0 = variant === 'aftermove' ? (await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const o = window.__ls.editor.active.obj; return layoutText(o).lines[0].baseline; })) : first[2];

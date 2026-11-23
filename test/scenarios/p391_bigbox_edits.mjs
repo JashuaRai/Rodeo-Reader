@@ -18,7 +18,7 @@ const words = (file, page) => {
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 };
 // the wrapped paragraphs each page's box has (lines), in order of the page
-const WRAPPED = { note: [], columns: 2, letter: 2, just: 3, quote: 3, lists: 2, heading: 1, mixed: 3 };
+const WRAPPED = { note: [], columns: 2, letter: 2, just: 3, quote: 3, lists: 2, heading: 1, mixed: 3, acrobat: 3, faces: 2 };
 const D = [30, 20];
 
 export default async ({ launch }) => {

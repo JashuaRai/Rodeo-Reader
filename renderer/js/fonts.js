@@ -294,7 +294,49 @@ export function glyphBox(fo, ch) {
 
 // Build a font whose cmap maps real Unicode to the embedded glyph outlines,
 // so the browser can type with the PDF's own font.
-async function rebuildFont(fo, glyphMap, family, bold, italic) {
+// A glyph's outline drawn at `hs` times its width.
+function squeeze(path, hs) {
+  if (hs === 1) return path;
+  const out = new opentype.Path();
+  out.unitsPerEm = path.unitsPerEm;
+  out.commands = path.commands.map((c) => {
+    const q = { ...c };
+    for (const k of ['x', 'x1', 'x2']) if (q[k] != null) q[k] *= hs;
+    return q;
+  });
+  return out;
+}
+// An installed face drawn at `hs` times its width, as a family of its own (for text the page
+// sets squeezed or stretched in a face it doesn't carry), or null.
+const squeezed = new Map();
+const LATIN = [[0x20, 0x17f], [0x2010, 0x2044], [0x20ac, 0x20ac], [0x2122, 0x2122]];
+function squeezedFace(name, family, bold, italic, hs, chars) {
+  const key = [name, family, bold, italic, hs].join('|');
+  if (!squeezed.has(key)) squeezed.set(key, (async () => {
+    const info = (name && (await window.host.feat('font-name', name))) || (family && (await window.host.feat('font-face', family, bold, italic)));
+    if (!info?.bytes) return null;
+    const map = new Map([...chars, ...LATIN.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => String.fromCodePoint(a + i)))].map((c) => [c, { fontChar: c, width: 0 }]));
+    const made = await rebuildFont({ data: info.bytes }, map, `lsr-squeezed-${squeezed.size}`, bold, italic, hs);
+    if (made) appFamilies.get(made.family).ps = info.ps;
+    return made?.family || null;
+  })().catch(() => null));
+  return squeezed.get(key);
+}
+
+// The width a PDF gives a text in its font `loadedName`, natural (no spacing), per unit of size,
+// or null when a character's isn't known.
+export async function pdfTextWidth(page, loadedName, text) {
+  const m = (await glyphMaps(page.pdfPage)).get(loadedName);
+  let w = 0;
+  for (const c of text) {
+    const g = m?.get(c);
+    if (!g?.width) return null;
+    w += g.width / 1000;
+  }
+  return w;
+}
+
+async function rebuildFont(fo, glyphMap, family, bold, italic, hs = 1) {
   try {
     const f = opentype.parse(toArrayBuffer(fo.data));
     const upm = f.unitsPerEm || 1000;
@@ -310,7 +352,7 @@ async function rebuildFont(fo, glyphMap, family, bold, italic) {
       if (!gi && cp !== 32) continue;
       const src = gi ? f.glyphs.get(gi) : null;
       const adv = g.width ? (g.width / 1000) * upm : src?.advanceWidth || upm / 4;
-      glyphs.push(new opentype.Glyph({ name: 'u' + cp.toString(16), unicode: cp, advanceWidth: adv, path: src ? src.path : new opentype.Path() }));
+      glyphs.push(new opentype.Glyph({ name: 'u' + cp.toString(16), unicode: cp, advanceWidth: adv * hs, path: src ? squeeze(src.path, hs) : new opentype.Path() }));
       seen.add(cp);
     }
     if (glyphs.length < 2) return null;
@@ -366,9 +408,12 @@ function widthMatch(glyphMap, generic, bold, italic) {
 }
 
 // Style (without size/color) for text drawn with PDF font `loadedName` on `page`.
-export async function pdfFontStyle(page, loadedName) {
+// hs: how wide the page sets it (horizontal scaling, a text matrix with unequal scales): the face
+// is rebuilt at that width, since a text editor has no such setting.
+export async function pdfFontStyle(page, loadedName, hs = 1) {
   page._fontStyles ||= new Map();
-  if (page._fontStyles.has(loadedName)) return page._fontStyles.get(loadedName);
+  const key = hs === 1 ? loadedName : `${loadedName}|${hs}`;
+  if (page._fontStyles.has(key)) return page._fontStyles.get(key);
   const p = (async () => {
     const fo = fontObject(page.pdfPage, loadedName);
     const maps = await glyphMaps(page.pdfPage);
@@ -384,7 +429,7 @@ export async function pdfFontStyle(page, loadedName) {
     // the document's own glyphs come first, for every character they have;
     // the installed face (then the substitute) only for the others
     if (fo?.data && !fo.isType3Font && glyphMap.size) {
-      rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}`, bold, italic);
+      rebuilt = await rebuildFont(fo, glyphMap, `lsr-${page.id}-${loadedName}` + (hs === 1 ? '' : `-h${Math.round(hs * 1000)}`), bold, italic, hs);
       if (rebuilt) {
         const own = appFamilies.get(rebuilt.family);
         // (saved text in it carries the original name, so it matches again on reopen)
@@ -394,7 +439,8 @@ export async function pdfFontStyle(page, loadedName) {
         if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
       }
     }
-    const stack = [rebuilt?.family, exact, subst, generic].filter(Boolean);
+    const wide = hs === 1 ? null : await squeezedFace(info.name, subst, bold, italic, hs, glyphMap.keys());
+    const stack = [rebuilt?.family, wide, exact, subst, generic].filter(Boolean);
     return {
       family: [...new Set(stack)].map(quote).join(', '),
       weight: bold ? 700 : 400,
@@ -403,7 +449,7 @@ export async function pdfFontStyle(page, loadedName) {
       source: rebuilt ? 'embedded' : exact ? 'installed' : 'substitute',
     };
   })();
-  page._fontStyles.set(loadedName, p);
+  page._fontStyles.set(key, p);
   return p;
 }
 

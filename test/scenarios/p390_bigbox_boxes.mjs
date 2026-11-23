@@ -4,6 +4,7 @@
 // the caret at that line and character, and Escape leaves the page as it was; ⌥-click opens
 // the line alone. (BB_PAGES=note,form: those pages only.)
 import { assert, partition, showPage, hoverEqualsClick } from './lib_editboxes.mjs';
+import { printed } from './lib_printed.mjs';
 import { makeBigBox } from '../gen/make_bigbox_fixtures.mjs';
 import { TMP } from '../tmp.mjs';
 
@@ -64,7 +65,9 @@ export default async ({ launch }) => {
       assert(one.length === 1 && one[0] === l.id, `${pg.name}/${name}: ⌥-click opens one line: ${one.length}`);
       await t.key('Escape');
     }
-    console.log(`${pg.name}: ${pg.lines.length} lines, ${boxes.length} boxes, ${clicks} clicks`);
+    // opened as printed (lib_printed.mjs), every box at 100%, the bigger ones zoomed
+    const pr = await printed(t, i, pg.name), zoomed = await printed(t, i, pg.name, { zooms: pg.name === 'acrobat' ? [1, 1.36, 1.49, 2.16] : [1.49, 3], min: 3 });
+    console.log(`${pg.name}: ${pg.lines.length} lines, ${boxes.length} boxes, ${clicks} clicks; opened as printed to ${Math.max(pr.worst, zoomed.worst)} pt (${pr.opened + zoomed.opened})`);
     if (['note', 'form'].includes(pg.name)) await hoverEqualsClick(t, i, pg.name);
   }
   const errs = t.errors();

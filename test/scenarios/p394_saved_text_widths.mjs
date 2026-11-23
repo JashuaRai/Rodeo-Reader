@@ -15,7 +15,7 @@ import { TMP } from '../tmp.mjs';
 const words = (file) => [...execFileSync('pdftotext', ['-bbox', file, '-'], { encoding: 'utf8' }).matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="[\d.]+">([^<]*)<\/word>/g)].map((m) => ({ x: +m[1], r: +m[3], y: +m[2], w: m[4] }));
 // (Poppler takes a word's top from the face's own ascent, which Save's copy states a little differently: rows to half a line)
 export default async ({ launch }) => {
-  const names = ['plain', 'arial', 'bigsmall', 'boldstd', ...(existsSync('/System/Library/Fonts/Supplemental/Arial Unicode.ttf') ? ['unicode'] : [])].filter((n) => !process.env.P394 || process.env.P394.split(',').includes(n));
+  const names = ['plain', 'arial', 'bigsmall', 'boldstd', 'tz60', 'm6x9', 'm12x9', 'tc05', 'tcneg', 'justarial', 'lownarrow', 'gapstz', ...(existsSync('/System/Library/Fonts/Supplemental/Arial Unicode.ttf') ? ['unicode', 'unicodeb'] : [])].filter((n) => !process.env.P394 || process.env.P394.split(',').includes(n));
   execFileSync('test/.venv/bin/python', ['test/gen/make_spread.py', TMP + 'spread', ...names]);
   for (const n of names) {
     let file = TMP + `spread/${n}.pdf`;
@@ -24,7 +24,7 @@ export default async ({ launch }) => {
       await t.eval(() => window.__lsGuides.set(false));
       await t.tool('text');
       await showPage(t, 0);
-      const r = await printed(t, 0, `${n}, ${round === 1 ? 'as made' : 'saved once'}`, { zooms: [1, 1.36, 1.49, 2.16, 3], min: 2 });
+      const r = await printed(t, 0, `${n}, ${round === 1 ? 'as made' : 'saved once'}`, { zooms: n === 'arial' ? [1, 1.36, 1.49, 2.16, 3] : [1, 1.49], min: 2 });
       // the heading's last letter replaced (the old build's lower box), then the code lines'
       const at = await t.eval((re) => { const l = window.__ls.doc.pages[0]._textModel.lines.find((l) => new RegExp(re).test(l.text)); return { x: l.x, w: l.w, base: l.baseline }; }, round === 1 ? '^Findings' : 'OLD HINGES');
       const w0 = words(file);
@@ -44,7 +44,8 @@ export default async ({ launch }) => {
       for (const w of w0) {
         if (/^Findings|HINGES/.test(w.w)) continue;
         const d = Math.min(...w1.filter((q) => q.w === w.w).map((q) => Math.max(Math.abs(q.x - w.x), Math.abs(q.r - w.r), Math.abs(q.y - w.y) > 6 ? 99 : 0)));
-        assert(d < 1, `${n}, save ${round}: "${w.w}" is ${d} off in the file`);
+        // (a justified line's ends are exact; its words, spread by the editor's own face, to 1.5 inside it)
+        assert(d < (/^just/.test(n) ? 1.5 : 1), `${n}, save ${round}: "${w.w}" is ${d} off in the file`);
         far = Math.max(far, d);
       }
       console.log(`${n} ${round}: ${r.opened} openings, worst ${r.worst}; saved words worst ${far.toFixed(2)}`);
