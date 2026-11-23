@@ -1100,9 +1100,9 @@ export default async ({ launch, OUT }) => {
     const sel = await t.eval(() => window.__ls.selObj?.id);
     assert(sel, 'nothing selected');
     await t.tool('marquee');
-    await t.move(dp, 420, 420);
+    await t.move(dp, 440, 520); // (clear of the selection bar of the selection left from above)
     await t.win.mouse.down();
-    await t.move(dp, 460, 460);
+    await t.move(dp, 480, 560);
     await t.win.keyboard.press('Escape');
     await t.win.mouse.up();
     await t.idle();
