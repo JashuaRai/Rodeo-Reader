@@ -583,13 +583,16 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
 // Text model requests for a page, one after another: a second request waits
 // for the first and finds its result, so every click and warm-up on a page
 // sees the same lines (the same identities) while it loads.
+export function hasPixelEdits(page) {
+  return page.layers.some((l) => l.kind === 'patch' && !l.srcLines && l.canvas) || page.objects.some((o) => o.kind === 'image');
+}
+
 export function textModelFor(app, page, opts = {}) {
   page._tmBusy = (page._tmBusy || 0) + 1;
   const run = (page._tmChain || Promise.resolve()).catch(() => {}).then(async () => {
     const m = await getTextModel(app, page, opts);
-    // (each line's glyph ink, for wordErased; `ink: false` (editboxes.js) skips it on a
-    // page without pixel edits, where erasedPart can't be true; the same lines either way)
-    if (opts.ink !== false) await readInk(page, m.lines);
+    // Glyph ink is used to tell whether a pixel edit covered the original text.
+    if (hasPixelEdits(page)) await readInk(page, m.lines);
     for (const f of modelListeners) try { f(page, m); } catch (err) { console.error(err); }
     return m;
   }).finally(() => {
@@ -685,6 +688,7 @@ export function linesBox(lines) {
 // ink (where the content stream puts it), and each connected group of ink
 // around the line, which needs no glyph positions (see readInk).
 export function erasedPart(page, ln) {
+  if (!hasPixelEdits(page)) return false;
   if (coreEdited(page, ln)) return true;
   if (!ln._ink) return false; // (read with the model: textModelFor)
   return ln._ink.some((g) => wordErased(page, g.box, g.ink)) || (ln._groups || []).some((g) => wordErased(page, g.box, g.ink));

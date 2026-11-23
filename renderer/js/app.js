@@ -3300,16 +3300,9 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing.
-  // The finished model decides, never when it came: a page with text of its own is recognized only
-  // for ink of a picture on it. What a click does while the model is being read was not what it
-  // does once it is (editOpensNothing): on a vector page any ink near it recognized the page)
-  if (live() && !tgt && !model.lines.length && !model.ocrDone && paintsText(page)) {
-    page._textModel = null; // (it paints text, and none was read: read it again before taking it for a scan)
-    model = await busy('Reading text…', () => textModelFor(app, page, { ocr: false }));
-    tgt = live() && textTarget(page, model, u, e.altKey);
-  }
-  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (overPicture(page, u) && (await inkNear(page, u))))) {
+  // A scan's first click recognizes the page. A miss on printed text, including
+  // marks and logos on the same page, does not start OCR.
+  if (live() && !tgt && !model.ocrDone && !model.lines.length && !page.vectorText?.length) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -3889,26 +3882,6 @@ function endTypeAhead() {
   typeAhead = null;
   if (document.activeElement === ta) viewport.focus({ preventScroll: true });
   ta.remove();
-}
-
-// does a picture of the page lie under the point? (an image file is one picture)
-const overPicture = (page, u) => page.source.type !== 'pdf' || (page.images || []).some((im) => { const b = im.vis || im; return u.x >= b.x && u.x <= b.x + b.w && u.y >= b.y && u.y <= b.y + b.h; });
-// does the PDF page paint text of its own (its analysis, which the click has waited for: not an
-// invisible layer, not an annotation's)?
-const paintsText = (page) => page.source.type === 'pdf' && page.vectorText?.length > 0;
-async function inkNear(page, u) {
-  const ws = page.workScale;
-  const rad = 10 * ws * (page.source.type === 'image' ? 1 / ws : 1);
-  const r = { x: Math.max(0, Math.round(u.x * ws - rad)), y: Math.max(0, Math.round(u.y * ws - rad)), w: Math.round(rad * 2), h: Math.round(rad * 2) };
-  const c = await workRegion(page, r);
-  const d = ctxOf(c).getImageData(0, 0, r.w, r.h).data;
-  let min = 255, max = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const l = (d[i] + d[i + 1] + d[i + 2]) / 3;
-    if (l < min) min = l;
-    if (l > max) max = l;
-  }
-  return max - min > 60;
 }
 
 // New text on raster content looks like the scan around it (resolution,

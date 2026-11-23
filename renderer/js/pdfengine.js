@@ -553,8 +553,12 @@ async function fontsOf(pdfPage, { fnArray, argsArray }) {
 // Per-font map of unicode -> { fontChar, width } built from the operator list.
 export async function glyphMaps(pdfPage) {
   if (pdfPage._lsGlyphs) return pdfPage._lsGlyphs;
-  const ol = editPages.has(pdfPage) ? await pdfPage.getOperatorList() : await withPage(pdfPage, () => pdfPage.getOperatorList());
-  await fontsOf(pdfPage, ol);
+  const read = async () => {
+    const ol = await pdfPage.getOperatorList({ intent: 'any', isEditing: true });
+    await fontsOf(pdfPage, ol);
+    return ol;
+  };
+  const ol = editPages.has(pdfPage) ? await read() : await withPage(pdfPage, read);
   const maps = new Map();
   let font = null;
   const stack = [];
