@@ -650,6 +650,9 @@ What happens when a second thing comes along (each row has a check in
   release applies what is shown. Every guide layer goes when any drag ends. While a drag is
   live, the viewport's, the pages' and the tab strip's boxes are read once
   (`dragRect`) and kept until a scroll, zoom, resize, relayout or tab switch.
+  With the Move, Lasso, Marquee and Wand tools a page the pointer rests on has its text runs
+  read (pdf.js's text content of the document itself, `textContent`) as candidates; never the
+  text model, whose read opens the PDF's edit copy.
   Used by the object move, corner handles, the text box side handle, the selection move
   and block moves.
 

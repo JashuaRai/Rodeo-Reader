@@ -7,7 +7,8 @@
 // arrays; each move is a binary search per feature. See docs/briefs/W5-I-edit2.md.
 import { registerFeature } from '../features.js';
 import { objectBounds, layoutText } from '../render.js';
-import { freshModel, linesBox, isConsumed, warmText } from '../textmodel.js';
+import { freshModel, linesBox, isConsumed } from '../textmodel.js';
+import { textContent, baseViewport, withPage, Util } from '../pdfengine.js';
 import { paintedBoxes } from './editboxes.js';
 
 const KEY = 'snapGuides';
@@ -63,7 +64,7 @@ function collect(page, view, r0, skipIds) {
       const L = blk.lines.filter((l) => !isConsumed(page, l) && !(l.angle && Math.abs(Math.sin(2 * l.angle)) > 0.02));
       if (L.length) add(linesBox(L), L[0].baseline);
     }
-  }
+  } else for (const b of runBoxes.get(page) || []) add(b, b.base); // (the runs read while the pointer rested)
   for (const o of page.objects) if (!skipIds?.has(o.id) && !(o.rot && Math.abs(Math.sin((o.rot * Math.PI) / 90)) > 0.02)) add(objectBounds(o), firstBaseline(o));
   if (c) xs.push(c.x0, c.x1), ys.push(c.y0, c.y1);
   return { xs: sortedUnique(xs), ys: sortedUnique(ys) };
@@ -166,16 +167,34 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
   return g;
 }
 
-// Pages hovered with the Move, Lasso, Marquee or Wand tool get their text read while the
-// pointer rests (the Text tool's own warm-up), so their blocks are candidates by the time a
-// drag starts; nothing is read during a drag.
+// Pages hovered with the Move, Lasso, Marquee or Wand tool get their text runs read while the
+// pointer rests (pdf.js's text content of the document itself, which Find reads too), so the
+// runs' boxes are candidates by the time a drag starts; nothing is read during a drag. Not
+// the text model: reading that opens the PDF's edit copy, ~150 MB on a big packet (r1, p111).
 let restTimer = 0, lastPtr = null;
+const runBoxes = new WeakMap(); // page -> its upright text runs' boxes (page units, with baselines), or null while read
+// The boxes of a page's upright text runs, from pdf.js's text content
+function boxesOfRuns(page, tc) {
+  const vp = baseViewport(page.pdfPage), out = [];
+  for (const it of tc.items) {
+    if (!it.str?.trim()) continue;
+    const tx = Util.transform(vp.transform, it.transform), size = Math.hypot(tx[2], tx[3]);
+    if (size < 1 || Math.abs(tx[1]) > 0.01 * size || tx[0] <= 0) continue; // (upright only)
+    const w = it.width * Math.hypot(vp.transform[0], vp.transform[1]);
+    out.push({ x: tx[4], y: tx[5] - 0.8 * size, w, h: size, base: tx[5] });
+  }
+  return out;
+}
 function hoverWarm(e) {
   clearTimeout(restTimer);
   if (!on || e.buttons || app.drag || !app.doc || !['move', 'lasso', 'marquee', 'wand'].includes(app.tool)) return;
   const page = app.pointer?.page;
   if (!page || page._textModel || page.source.type !== 'pdf') return;
-  restTimer = setTimeout(() => !app.drag && app.pointer?.page === page && warmText(app, page), 250);
+  restTimer = setTimeout(() => {
+    if (app.drag || app.pointer?.page !== page || page._textModel || runBoxes.has(page)) return;
+    runBoxes.set(page, null);
+    withPage(page.pdfPage, () => textContent(page.pdfPage)).then((tc) => runBoxes.set(page, boxesOfRuns(page, tc)), () => runBoxes.delete(page));
+  }, 250);
 }
 
 function setOn(v) {

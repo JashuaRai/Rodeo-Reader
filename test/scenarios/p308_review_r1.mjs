@@ -11,6 +11,8 @@
 //  9 arrows move in screen directions, 1 pt whatever the page's unit
 // 10 a drag doesn't measure text or read page boxes on every pointer move
 // 11 the move cursor doesn't stay when the pointer goes into an open editor
+// 12 resting on a page with the Move tool reads its text runs for the guides without opening
+//    the PDF's edit copy (p111's memory budget)
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -324,6 +326,22 @@ export default async ({ launch }) => {
     await t.idle(100);
     assert(!(await t.eval(() => document.getElementById('viewport').classList.contains('over-block'))), '11: the move cursor went into the open editor');
     console.log('ok 11');
+    await t.close();
+  }
+  if (on(12)) {
+    const t = await launch('test/fixtures/clean_mixed.pdf');
+    await t.tool('move');
+    await t.move(0, 200, 300);
+    await t.move(0, 201, 300);
+    await t.win.waitForFunction(() => window.__lsGuides.collect(0).xs.length > 10, null, { timeout: 8000, polling: 50 });
+    const st = await t.eval(async () => {
+      const { hasEditDoc } = await import('./js/pdfengine.js');
+      const p = window.__ls.doc.pages[0];
+      return { model: !!p._textModel, edit: hasEditDoc(p.source.pdf), cand: window.__lsGuides.collect(0).xs.length };
+    });
+    assert(st.cand > 10 && !st.model, '12: the page\u2019s text runs are read for the guides, not its text model: ' + JSON.stringify(st));
+    assert(!st.edit, '12: resting with the Move tool opened the edit copy');
+    console.log('ok 12');
     await t.close();
   }
 };
