@@ -1,0 +1,94 @@
+# W5-J: getting around a long document (scenarios p320 to p339)
+
+Branch `w5/j-nav`, cut from b271084. Read `docs/PRO-PLAN.md`, `docs/ARCHITECTURE.md`
+(registry, events, the anchor rule, drags and dialogs, page holds), `docs/briefs/W1-A-perf.md`,
+`docs/briefs/W3-G-organize-combine.md` first.
+
+The owner reads 500 to 1,300 page records daily and comes from Acrobat. Four requests, from
+their screenshots: a lock against sideways drift, Acrobat's page navigator at the right edge,
+a sidebar that can be resized, moved, hidden and that follows the document, and an Organize
+Pages they can find.
+
+## Files
+
+Mine: `renderer/js/features/navigator.js` + `.css` (the lock, Fit Width, the right-edge
+navigator), `renderer/js/features/sidebar.js` + `.css` (sidebar head, side, hide, follow,
+drag and drop), `renderer/js/features/pagedrag.js` (the one page drag-and-drop, used by the
+sidebar and the Organize grid), scenarios `p320..p339`, this brief, README / tutorial / Quick
+Start lines.
+Shared, small hunks: `app.js` (lock reads, Fit Width, sidebar columns and side, the thumbnail
+layout model, the HTML5 thumbnail drag removed), `gotopage.js` (exports the one `PageField`
+binder and the step queue), `organize.js` (the shared drag, the Organize button, hover
+controls, the strip's page field), `features.js` + `main.js` (a `submenu` field for feature
+menu items), `index.html` (two buttons in the zoom group), `styles.css`.
+Not touched: the Text tool, `editboxes.js`, `textmodel.js`, object drags, the tool column
+(another branch, `w5/i-edit2`).
+
+## 1. Sideways lock
+
+- View ▸ Lock Sideways Scrolling (⌥⌘L, checked), a padlock button in the title bar's zoom group
+  and on the navigator ("Lock sideways scrolling"). On by default; remembered per application
+  (localStorage, like Show Editable Boxes).
+- Locked and the pages wider than the view (there is a sideways range): every wheel/trackpad
+  event without ⌘/Ctrl is taken (`preventDefault`) and only its vertical delta scrolls.
+  Decision: all of them, not only the ones with a sideways delta, because Chromium makes only
+  the first wheel event of a gesture cancelable; a gesture that starts straight and drifts
+  could not be stopped later. With no sideways range nothing is taken (native scrolling, no
+  cost). ←/→ on the page do not scroll; page jumps (navigation keys, page boxes, thumbnails,
+  Go to Page) keep `scrollLeft`. Find's reveal of a match keeps its sideways reveal (it shows
+  a point the user asked for).
+- Moves both ways when locked: the horizontal scrollbar, the Hand tool, Space-drag, Fit Width.
+- Zoom keeps the anchor rule; locked, a zoom that leaves the anchor page narrower than the
+  view centres it (inside the same `relayout`, before the current page is worked out).
+- View ▸ Fit Width (⌘2) and a toolbar button: the current page's width fills the view
+  (`clientWidth - 64`), through the anchor rule, the page centred. Fit Page (⌘0) exists.
+
+## 2. The navigator
+
+A slim vertical control at the right edge of the document view, low: ▲, the page box, "of N",
+▼, then zoom in, zoom out, Fit Width, the lock. The page box is a third `PageField` from
+gotopage.js (same states, same queue, same rules). It is `position: fixed` over the
+viewport's right gutter (placed from the viewport's box, so it never covers the right-hand
+panel or the scrollbar), 34 px wide, 55% opaque until the pointer comes within 60 px. Only its
+own box takes pointer events. Hidden with no document and while the Organize grid is open.
+It follows `page-current` (one value write per change).
+
+## 3. The page sidebar
+
+- A head at its top: a grip to drag it to the other side, "Organize pages", hide.
+- Resize: the existing edge grip, now visible (a line and a wider hit area), on whichever
+  edge faces the document. Width 100 to 520 px, remembered. Thumbnails come in 1, 2 or 4
+  columns (decision: the counts that divide the groups of 8 thumbnails, so every group fills
+  whole rows and the layout model stays a sum of row heights).
+- Side: View ▸ Page Sidebar ▸ Left / Right, or drag the head's grip past the middle of the
+  window. Hide: View ▸ Page Sidebar ▸ Show Page Sidebar (⌥⌘S), the head's button, a title-bar
+  button. All through `relayout` (the anchor rule), remembered.
+- Follow: on `page-current` the current thumbnail is scrolled into view, unless the pointer
+  is over the sidebar, or the user scrolled the sidebar and has not come back to the document
+  (a wheel, press or key there) at least 2 s after that scroll. Positions from the thumbnail
+  layout model, never from a box.
+- Drag and drop: `pagedrag.js` is the one implementation for the sidebar and the grid:
+  pointer drags with a marker at the gap and auto-scroll at the edges (pure until release, one
+  `movePagesTo`), and Finder files dropped at a gap (one `addPagesFromFile` with `paths`).
+  The gap-to-operation code (`gapRef`, `place`) moves there from organize.js. The sidebar's
+  HTML5 drag is removed.
+
+## 4. Organize Pages
+
+- Title-bar button "Organize" with the grid icon; "Organize pages" at the sidebar's top;
+  ⇧⌘O stays.
+- Hover controls on a thumbnail: rotate left, rotate right, delete, ⋯ (insert before / after:
+  blank page or from file; extract; replace with pages from a file). On a selected page they
+  act on the selection. They obey the grid's menu rules (closed on selection change, tab
+  switch, page-order change; act only on the pages they were opened for). Replace is one
+  Undo step: a new `replacePages(pages, paths?)` page op in app.js that inserts the file's
+  pages after the last one and deletes the old ones inside one queue slot and one checkpoint.
+- The strip: a page count and the same `PageField` ("go to page" there scrolls the grid to
+  the page and selects it; it does not close the grid).
+
+## Budgets
+
+- Navigator and sidebar following a fast scroll (40 jumps and a continuous scroll through
+  1,300 pages): every `page-current` handled within 2 ms on average, no long task over 100 ms,
+  the navigator and the sidebar's current thumbnail right at each landing.
+- p110/p112 to p123 unchanged.
