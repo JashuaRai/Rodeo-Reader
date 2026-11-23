@@ -83,6 +83,17 @@ export default async ({ launch }) => {
     const d0 = await pixelDiff(t, px0, await shot(), 0);
     assert(d0.n === 0, `${pg.name}: open and close: ${d0.n} pixels changed`);
 
+    // the same at 300%: the wraps are still wraps (they were read before the zoom was applied), nothing left
+    const z0 = await t.eval(() => { const z = window.__ls.zoom; window.__ls.setZoom(3); return z; });
+    await t.idle(200);
+    await open();
+    const soft3 = await t.eval(() => window.__ls.editor.active.obj.lines.map((l) => !!l.soft));
+    await t.key('Escape');
+    assert(String(soft3) === String(O.lines.map((l) => l.soft)), `${pg.name}: at 300% the wraps are ${soft3}`);
+    assert((await t.eval((i) => window.__ls.doc.pages[i].objects.length, i)) === 0, `${pg.name}: at 300% open and close leaves nothing`);
+    await t.eval((z) => window.__ls.setZoom(z), z0);
+    await showPage(t, i);
+
     // the saved words of every line but `skip` where they were (moved by dx, dy)
     const check = async (what, skip, dx, dy) => {
       const out = TMP + `bigbox_${pg.name}_${what}.pdf`;

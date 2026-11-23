@@ -631,6 +631,7 @@ export class TextEditor {
     // where the text was when it opened: what it covers there isn't new
     const own = obj.w ? objectBounds(obj) : { x: obj.ax, y: obj.y, w: 0.1, h: 0.1 };
     this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
+    this.updateZoom(); // (before the first reading of its lines: wraps are read from the glyph boxes, on screen)
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
     this.active.lines0 = this.active.obj.lines; // (the lines as opened, for the whole session: r4)
