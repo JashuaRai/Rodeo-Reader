@@ -211,7 +211,7 @@ export default async ({ launch, OUT }) => {
   const file = await makeEditPacket(process.env.LS_P406_FILE || TMP + 'editpacket-mixed1200.pdf', 1200);
   const failures = [];
   for (const z of process.env.LS_P406_ZOOM ? [+process.env.LS_P406_ZOOM] : zooms) {
-    const t = await launch(undefined, { userData: TMP + 'p406-profile' });
+    const t = await launch(undefined, { userData: TMP + `p406-profile-${process.pid}` });
     try {
       await installProbe(t);
       await measure(t, file, z, failures, OUT);
