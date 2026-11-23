@@ -71,11 +71,11 @@ export async function openPdf(bytes, { password, give = false } = {}) {
 // ---------- a source's file bytes ----------
 // pdf.js's worker keeps the file for as long as the document is open, so the app keeps no second
 // copy: what needs the bytes (Save, the edit copy, OCR's classifier, font programs) asks for them
-// here, and they are let go a while after the last one asked. `src`: a page's source or one of
+// here, and they go when nothing has them any more. `src`: a page's source or one of
 // doc.sources. A source with bytes of its own (an image, an unlocked copy of a protected file)
 // answers with those.
 const files = new WeakMap(); // pdf -> { path, length, mark, bytes: Promise or null, timer }
-const KEEP_BYTES = 20000;
+const KEEP_BYTES = 1500; // (Find's page saves come one after another)
 // what a file's bytes are known by, should they have to be read from the disk again
 function markOf(b) {
   let h = 0x811c9dc5;
@@ -113,6 +113,9 @@ export async function sourceBytes(src) {
   const pdf = src.pdf;
   if (!files.has(pdf)) files.set(pdf, { path: null, length: -1, mark: 0, bytes: null, timer: 0 });
   const f = files.get(pdf);
+  // (someone still has them, a Save: the same ones)
+  const alive = !f.bytes && f.ref?.deref();
+  if (alive) return alive;
   f.bytes ||= fetchBytes(pdf);
   const mine = f.bytes;
   const later = () => {
@@ -122,6 +125,7 @@ export async function sourceBytes(src) {
   later();
   try {
     const b = await mine;
+    f.ref = new WeakRef(b);
     later();
     return b;
   } catch (e) {

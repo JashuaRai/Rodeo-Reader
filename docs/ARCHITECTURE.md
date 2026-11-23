@@ -419,8 +419,8 @@ whether anyone holds it.
 - The file's bytes are in memory once, in pdf.js's worker. `doc.sources[].bytes` and
   `page.source.bytes` are null for a PDF opened from a file (an image page's bytes, and the
   unlocked copy of a protected file inserted into another document, are there as before). What
-  needs them asks: `await sourceBytes(src)` (a source or a page's source; shared, kept 20 s after
-  the last ask, never written to) or `await takeBytes(src)` (the caller's own, to transfer to a
+  needs them asks: `await sourceBytes(src)` (a source or a page's source; shared while anyone has them,
+  never written to) or `await takeBytes(src)` (the caller's own, to transfer to a
   worker; null when the source has bytes of its own). They come from pdf.js (`getData`, the file
   byte for byte); should its worker not answer, from the file on disk, if that is still the
   one opened (`noteFile`). Don't keep a parse of them (`loadShared`): its streams are views into
