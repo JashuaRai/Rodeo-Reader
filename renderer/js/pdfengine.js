@@ -6,11 +6,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 
-// One JPEG decoder for every document the app opens: pdf.js's own (as in
-// Firefox). The browser's (WebCodecs ImageDecoder) is closer to libjpeg at
-// colour edges of 4:2:0 JPEGs, but keeps ~0.6 GB of native memory per pass over
-// a scan packet that nothing gives back, and screen and edit pixels must come
-// from the same decoder (a lifted piece left in place changes nothing). p118.
+// One JPEG decoder for every document the app opens: screen and edit pixels must come
+// from the same one (a lifted piece left in place changes nothing, p118). The browser's
+// libjpeg, through createImageBitmap in pdf.js's worker (scripts/vendor.mjs: a quarter of
+// the CPU of pdf.js's own, and libjpeg's pixels at colour edges of 4:2:0 JPEGs). Not
+// WebCodecs' ImageDecoder (isImageDecoderSupported): it keeps ~0.6 GB of native memory per
+// pass over a scan packet that nothing gives back.
 // A file that fails to open (not a PDF, a wrong password) has its loading task, and so its
 // worker, destroyed here: callers only ever get the opened document.
 export async function openPdf(bytes, { password } = {}) {

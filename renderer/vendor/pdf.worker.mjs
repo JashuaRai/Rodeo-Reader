@@ -5337,9 +5337,6 @@ class JpegStream extends DecodeStream {
     return this.stream.isAsync;
   }
   async getTransferableImage(width, height) {
-    if (!(await JpegStream.canUseImageDecoder)) {
-      return null;
-    }
     const jpegOptions = this.jpegOptions;
     let decoder;
     try {
@@ -5364,18 +5361,10 @@ class JpegStream extends DecodeStream {
         data = data.slice();
         data.fill(0x00, useImageDecoder.exifStart, useImageDecoder.exifEnd);
       }
-      const init = {
-        data,
-        type: "image/jpeg",
-        preferAnimation: false
-      };
       if (reducePower) {
-        const factor = 2 ** reducePower;
-        init.desiredWidth = Math.ceil(frameWidth / factor);
-        init.desiredHeight = Math.ceil(frameHeight / factor);
+        return null;
       }
-      decoder = new ImageDecoder(init);
-      return (await decoder.decode()).image;
+      return await createImageBitmap(new Blob([data], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
     } catch (reason) {
       warn(`getTransferableImage - failed: "${reason}".`);
       return null;
@@ -5843,6 +5832,7 @@ class OperatorList {
   static isOffscreenCanvasSupported = false;
   constructor(intent = 0, streamSink) {
     this._streamSink = streamSink;
+    this.lsNoPixels = (intent & (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING)) === (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING);
     this.fnArray = [];
     this.argsArray = [];
     this.optimizer = streamSink && !(intent & RenderingIntentFlag.OPLIST) ? new QueueOptimizer(this) : new NullOptimizer(this);
@@ -33306,7 +33296,7 @@ class PDFImage {
         });
       }
       const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext("2d");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       const imgData = ctx.createImageData(width, height);
       convertBlackAndWhiteToRGBA({
         src: imgArray,
@@ -33652,7 +33642,7 @@ class PDFImage {
     let canvas, ctx, canvasImgData, data;
     if (isOffscreenCanvasSupported && !mustBeResized) {
       canvas = new OffscreenCanvas(drawWidth, drawHeight);
-      ctx = canvas.getContext("2d");
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
       canvasImgData = ctx.createImageData(drawWidth, drawHeight);
       data = canvasImgData.data;
     }
@@ -33792,7 +33782,7 @@ class PDFImage {
   }
   createBitmap(kind, width, height, src) {
     const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     let imgData;
     if (kind === ImageKind.RGBA_32BPP) {
       imgData = new ImageData(src, width, height);
@@ -34399,6 +34389,10 @@ class PartialEvaluator {
     fn = OPS.paintImageXObject;
     args = [objId, w, h];
     operatorList.addImageOps(fn, args, optionalContent, hasMask);
+    if (!hasMask && !isInline && !this.parsingType3Font && operatorList.lsNoPixels && !(image instanceof JpxStream)) {
+      this._sendImgData(objId, null);
+      return;
+    }
     if (cacheGlobally) {
       globalCacheData = {
         objId,

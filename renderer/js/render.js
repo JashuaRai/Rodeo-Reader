@@ -148,7 +148,8 @@ async function pdfRaster(pp) {
 }
 async function pdfRasterOf(pp, gone) {
   // its own intent, so it never disturbs the display render's operator list
-  const ol = await Promise.race([pp.getOperatorList({ intent: 'any' }), gone]);
+  // (isEditing: no pixels for opaque images, scripts/vendor.mjs; the page's paint has decoded them)
+  const ol = await Promise.race([pp.getOperatorList({ intent: 'any', isEditing: true }), gone]);
   if (!ol) return { images: [], vectorText: [], vectorInk: null };
   const { fnArray, argsArray } = ol;
   const vp = baseViewport(pp).transform;
