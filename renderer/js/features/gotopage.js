@@ -65,11 +65,11 @@ export const stepPage = (d) => step(d);
 // In DRAFT nothing written by code touches the value or selection: not page-current, not a
 // step or jump landing, not a text edit finishing in the background (app.js keepControl
 // asks keepState() for a snapshot that puts DRAFT back with the value and selection).
-// (`opts`, for a box that is not the page view's, the Organize strip: `num()` the number it
+// (`opts.name(i, n)`: what its tooltip and accessible name say; the rest of `opts`, for a box that is not the page view's, the Organize strip: `num()` the number it
 // shows, `go(i)` its jump, `step(d)` its ↑/↓, `home` where Enter and Escape leave the focus)
 class PageField {
   constructor(input, count, wrap, fmt, opts = {}) {
-    Object.assign(this, { input, count, wrap, fmt, state: 'showing', num: opts.num || pageNo, go: opts.go || ((i) => request('jump', i)), stepBy: opts.step || step, home: opts.home || (() => document.getElementById('viewport')) });
+    Object.assign(this, { input, count, wrap, fmt, state: 'showing', num: opts.num || pageNo, go: opts.go || ((i) => request('jump', i)), stepBy: opts.step || step, name: opts.name || null, home: opts.home || (() => document.getElementById('viewport')) });
     input._keepState = () => this.keepState();
     input.addEventListener('input', (e) => e.isTrusted && (this.state = 'draft'));
     input.addEventListener('keydown', (e) => this.key(e));
@@ -97,6 +97,10 @@ class PageField {
     this.wrap.hidden = !n;
     if (!n) return;
     this.count.textContent = this.fmt(n);
+    if (this.name) {
+      const t = this.name(i, n);
+      if (b.title !== t) (b.title = t), b.setAttribute('aria-label', t);
+    }
     if (this.state !== 'showing' || b.value === String(i)) return;
     const all = document.activeElement === b && b.selectionStart === 0 && b.selectionEnd === b.value.length;
     b.value = String(i);

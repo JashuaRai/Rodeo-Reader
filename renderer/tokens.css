@@ -9,6 +9,10 @@
   --chrome: #2b2b2e;
   --pop: #353539;
   --well: #1f1f22;
+  /* the rail's page box: lighter than the rail, its line lighter still */
+  --box: #47474c;
+  --box-line: #66666d;
+  --box-text: #f4f4f5;
   /* edges: between regions; field edges and separators in a bar */
   --line: rgba(255, 255, 255, .085);
   --line-2: rgba(255, 255, 255, .17);

@@ -1,6 +1,6 @@
 // Getting around a long document (docs/briefs/W5-J-nav.md): the rail, the outermost column at the
-// right edge and the one place for the page box (a PageField, gotopage.js), the steps, zoom, Fit
-// Width and the sideways lock (View ▸ Lock Sideways Scrolling, ⌥⌘L). The view and the inspector
+// right edge and the one place for the page box (a PageField, gotopage.js), the steps, Fit Width, zoom
+// and the sideways lock, in Acrobat's order at its lower end: the box, the total, ▲, ▼, then those (View ▸ Lock Sideways Scrolling, ⌥⌘L). The view and the inspector
 // end where it begins, so no page is ever under it and the page box never moves. The switches of
 // the inspector and the shortcut sheet are at its top (inspector.js).
 import { registerFeature } from '../features.js';
@@ -113,7 +113,7 @@ function build() {
     return g;
   };
   const input = document.createElement('input');
-  Object.assign(input, { id: 'nav-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off', title: 'Page number: type a page and press Enter (⌥⌘G)' });
+  Object.assign(input, { id: 'nav-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off' });
   const count = document.createElement('span');
   count.id = 'nav-page-count';
   const zoom = btn('100%', 'Fit page (⌘0)', 'zoomFit'); // (app.js writes the percentage)
@@ -122,13 +122,13 @@ function build() {
   const fit = btn(ICONS.fitWidth, 'Fit width (⌘2)', 'zoomFitWidth');
   fit.id = 'fit-width-btn';
   nav.append(
-    group(btn(ICONS.up, 'Previous page', null, -1), input, count, btn(ICONS.down, 'Next page', null, 1)),
-    group(btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut')),
-    group(fit, lockButton('nav-btn')));
+    group(input, count, btn(ICONS.up, 'Previous page', null, -1), btn(ICONS.down, 'Next page', null, 1)),
+    group(fit, btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut'), lockButton('nav-btn')));
   top.append(btn(ICONS.sidebar, 'Inspector (⌥⌘I)', 'view.inspector'), btn(ICONS.help, 'Keyboard shortcuts (⌘/)', 'help.shortcuts'));
   top.firstChild.classList.add('inspector-btn');
   document.getElementById('main').append(rail); // (the last of #main: shown with a document, app.js has-doc)
-  pageField(input, count, nav, (n) => `of ${n}`);
+  // (Acrobat's: the total is a plain number; the box says the whole of it to a pointer or a reader)
+  pageField(input, count, nav, (n) => String(n), { name: (i, n) => `Page ${i} of ${n}` });
 }
 
 registerFeature({
