@@ -65,8 +65,12 @@ It follows `page-current` (one value write per change).
   button. All through `relayout` (the anchor rule), remembered.
 - Follow: on `page-current` the current thumbnail is scrolled into view, unless the pointer
   is over the sidebar, or the user scrolled the sidebar and has not come back to the document
-  (a wheel, press or key there) at least 2 s after that scroll. Positions from the thumbnail
-  layout model, never from a box.
+  (a wheel, press or key there) at least 2 s after that scroll. A run of page changes under
+  250 ms apart (a flick, jumps in quick succession) is followed once it pauses: following every
+  page of it rendered the thumbnails around each one and pushed p111's tab memory past its
+  budget. Positions from the thumbnail layout model, never from a box. (Decision during the
+  work: the thumbnail groups became flex items; in a block their -4 px margins collapsed and the
+  model drifted 4 px a group, 650 px by page 1,300.)
 - Drag and drop: `pagedrag.js` is the one implementation for the sidebar and the grid:
   pointer drags with a marker at the gap and auto-scroll at the edges (pure until release, one
   `movePagesTo`), and Finder files dropped at a gap (one `addPagesFromFile` with `paths`).
@@ -88,7 +92,9 @@ It follows `page-current` (one value write per change).
 
 ## Budgets
 
-- Navigator and sidebar following a fast scroll (40 jumps and a continuous scroll through
-  1,300 pages): every `page-current` handled within 2 ms on average, no long task over 100 ms,
-  the navigator and the sidebar's current thumbnail right at each landing.
+- Navigator following a fast scroll (40 jumps a frame apart and a continuous scroll through
+  1,300 pages): right at every frame, no long task over 100 ms (p321). Sidebar: right at every
+  jump 400 ms apart, once after a fast run pauses, under 2 ms a follow, no long task (p325).
+- Review r16 of b271084 (gotopage.js, now mine): steps enabled by the page the navigation queue
+  will reach; a draft kept through a reorder with the same page count (p323).
 - p110/p112 to p123 unchanged.
