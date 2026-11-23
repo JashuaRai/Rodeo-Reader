@@ -1,11 +1,11 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
-import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
+import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
-import { keepAnchor } from './texteditor.js';
+import { keepAnchor, shownWidths } from './texteditor.js';
 
 const median = (arr) => {
   if (!arr.length) return 0;
@@ -44,7 +44,7 @@ function clusterAngles(list) {
 }
 
 // ---------- PDF text layer ----------
-async function vectorLines(page) {
+async function vectorLines(page, free) {
   if (page.source.type !== 'pdf') return [];
   const tc = await textContent(page.pdfPage);
   const vp = baseViewport(page.pdfPage);
@@ -59,12 +59,15 @@ async function vectorLines(page) {
     const sx = Math.hypot(tx[0], tx[1]);
     if (Math.abs(angle) > 0.035 && (Math.abs(tx[0] * tx[2] + tx[1] * tx[3]) > 0.05 * sx * size || tx[0] * tx[3] - tx[1] * tx[2] > 0)) continue;
     const st = tc.styles[it.fontName] || {};
+    // (the width it is set at: Tz, or a text matrix wider or narrower than it is tall)
+    const hs = Math.abs(sx / size - 1) < 0.01 ? 1 : Math.round((sx / size) * 1000) / 1000;
     items.push({
       str: it.str,
       px: tx[4],
       py: tx[5],
       angle,
       size,
+      ...(hs === 1 ? {} : { hs }),
       w: it.width,
       font: it.fontName,
       asc: st.ascent > 0.3 && st.ascent < 1.3 ? st.ascent : 0.85,
@@ -73,7 +76,7 @@ async function vectorLines(page) {
   }
   if (!items.some((i) => i.str.trim())) return [];
   clusterAngles(items);
-  const byAngle = new Map();
+  const byAngle = new Map(), angles = items.map((it) => it.angle);
   for (const it of items) {
     const p = deskew(it.px, it.py, it.angle);
     it.x = p.x;
@@ -81,7 +84,8 @@ async function vectorLines(page) {
     if (!byAngle.has(it.angle)) byAngle.set(it.angle, []);
     byAngle.get(it.angle).push(it);
   }
-  return (await Promise.all([...byAngle].map(([angle, list]) => linesFrom(page, list, angle)))).flat();
+  if (!angles.every((a) => a)) free.paper = await textFree(page);
+  return (await Promise.all([...byAngle].map(([angle, list]) => linesFrom(page, list, angle, angle ? null : free.paper)))).flat();
 }
 
 // Text drawn over itself at a small offset (a double strike, fake bold) is one text: its copies come
@@ -111,7 +115,7 @@ async function joinStrikes(page, band) {
   }
 }
 
-async function linesFrom(page, items, angle) {
+async function linesFrom(page, items, angle, paper) {
   // 1) baseline bands
   items.sort((a, b) => a.base - b.base);
   const bands = [];
@@ -180,6 +184,10 @@ async function linesFrom(page, items, angle) {
   for (let i = bands.length - 1; i >= 0; i--) if (!bands[i].items.length) bands.splice(i, 1);
   for (const band of bands) band.items.sort((a, b) => a.x - b.x);
   for (const band of bands) await joinStrikes(page, band);
+  // (a rule or a change of fill down through an item: pdf.js joined two cells' words into it)
+  if (paper) for (const band of bands) if (band.items.some((it) => / /.test(it.str) && paper.walls(it.x, it.x + it.w, band.base, it.size).length)) {
+    band.items = (await splitAtOps(page, band, 0.02)).flatMap((it) => splitAtWalls(it, paper, band.base));
+  }
   const cuts = angle ? new Set() : await findColumns(page, bands);
   // 2) split bands into line segments at big horizontal gaps and column gutters
   const lines = [];
@@ -189,7 +197,9 @@ async function linesFrom(page, items, angle) {
       // whitespace items can span whole table gaps; they only hint at spaces
       if (!it.str.trim()) continue;
       const gap = cur ? it.x - cur.x1 : 0;
-      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size || cuts.has(it)) {
+      // (cells: a rule down between two words, or one's fill ending there)
+      const wall = cur && paper && gap > -0.1 * it.size && gap <= 1.6 * Math.max(it.size, cur.size) && paper.walls(cur.x1, it.x, band.base, Math.max(it.size, cur.size), true).length;
+      if (!cur || gap > 1.6 * Math.max(it.size, cur.size) || gap < -0.5 * it.size || cuts.has(it) || wall) {
         if (cur) lines.push(cur);
         cur = { items: [], x0: it.x, x1: it.x, size: it.size };
       }
@@ -210,17 +220,19 @@ async function linesFrom(page, items, angle) {
         let str = it.str;
         let r = runs[runs.length - 1];
         if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) {
-          // (a gap where the font changes, or a wide one, is a space of its own exact width, so
+          // (a gap where the font, size or rise changes, or a wide one, is a space of its own exact width, so
           // what follows stays where it is when the line is retyped)
           const gap = it.x - prevEnd;
-          if (r.font !== it.font || (gap > 0.5 * it.size && gap > 1.8 * usual)) runs.push((r = { text: ' ', font: it.font, size: it.size, x: prevEnd, w: gap, gap: true }));
+          if (r.font !== it.font || r.hs !== it.hs || Math.abs(r.size - it.size) >= 0.01 || (r.rise || 0) !== (it.rise || 0) || (gap > 0.5 * it.size && gap > 1.8 * usual)) runs.push((r = { text: ' ', font: it.font, size: it.size, ...(it.hs && { hs: it.hs }), x: prevEnd, w: gap, gap: true }));
           else str = ' ' + str;
         }
-        if (r && !r.gap && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
+        if (r && !r.gap && r.font === it.font && r.hs === it.hs && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
-          runs.push({ text: str, font: it.font, size: it.size, x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
+          // (set a little over the run before it, or a hair after: that run ends where this one starts)
+          if (r && !r.gap && Math.abs(it.x - prevEnd) > 0.3 && Math.abs(it.x - prevEnd) < 0.3 * it.size) r.w = it.x - r.x;
+          runs.push({ text: str, font: it.font, size: it.size, ...(it.hs && { hs: it.hs }), x: it.x, w: it.w, ...(it.rise ? { rise: it.rise } : {}) });
         }
         prevEnd = it.x + it.w;
       }
@@ -278,8 +290,9 @@ async function findColumns(page, bands) {
   for (const b of bands) b.items = await splitAtOps(page, b);
   const styles = new Map();
   const styleOf = async (it) => {
-    if (!styles.has(it.font)) styles.set(it.font, await pdfFontStyle(page, it.font));
-    return { ...styles.get(it.font), size: it.size };
+    const key = `${it.font}|${it.hs || 1}`;
+    if (!styles.has(key)) styles.set(key, await pdfFontStyle(page, it.font, it.hs));
+    return { ...styles.get(key), size: it.size };
   };
   for (const b of bands) {
     const its = words(b);
@@ -365,7 +378,7 @@ async function splitAtOps(page, band, minGap = 0.4) {
     const it = queue.shift();
     let cut = null;
     if (it.str.includes(' ')) {
-      const style = { ...(await pdfFontStyle(page, it.font)), size: it.size };
+      const style = { ...(await pdfFontStyle(page, it.font, it.hs)), size: it.size };
       for (const op of ops) {
         if (op.x0 <= it.x + 0.3 * it.size || op.x0 >= it.x + it.w - 0.3 * it.size) continue;
         for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
@@ -389,14 +402,95 @@ async function splitAtOps(page, band, minGap = 0.4) {
   return out;
 }
 
+// The page without its text, 1 px per unit: what bounds cells and boxes (rules, fills,
+// pictures), however it was drawn.
+async function textFree(page) {
+  const c = await renderRegion(page.pdfPage, { scale: 1, filter: (i, ol) => ol.fnArray[i] !== OPS.showText });
+  const W = c.width, H = c.height, d = ctxOf(c).getImageData(0, 0, W, H).data;
+  const u32 = new Uint32Array(d.buffer);
+  // the larger channel difference of two pixels of one row
+  const diff = (y, x, q) => {
+    const i = (y * W + x) * 4, j = (y * W + q) * 4, a = Math.abs(d[i] - d[j]), b = Math.abs(d[i + 1] - d[j + 1]), e = Math.abs(d[i + 2] - d[j + 2]);
+    return a > b ? (a > e ? a : e) : b > e ? b : e;
+  };
+  // The x positions of the walls between x0 and x1 (units) beside text of `size` on the baseline:
+  // a rule, solid or dashed, taller than the text's line (a drawn check box's side isn't), or an
+  // edge where one cell's fill ends, over two and a half lines (a highlight's isn't).
+  // gapOnly: between two words, dashed rules are looked for too.
+  const walls = (x0, x1, base, size, gapOnly = false) => {
+    const R = 4, out = [], a = Math.max(R, Math.floor(gapOnly ? x0 - 0.5 : x0 + 0.3 * size)), z = Math.min(W - R - 1, Math.ceil(gapOnly ? x1 + 0.5 : x1 - 0.3 * size));
+    const row = (f) => Math.max(0, Math.min(H - 1, Math.round(base + f * size)));
+    // (plain paper behind the words, most lines of most pages: nothing to look for)
+    const plain = (y) => {
+      const i = y * W;
+      for (let x = a - R + i, v = u32[x], e = z + R + i; x <= e; x++) if (u32[x] !== v) return false;
+      return true;
+    };
+    if (!gapOnly && plain(row(-0.3)) && plain(row(-0.9))) return out;
+    const on = (y, x) => diff(y, x, x - R) > 24 && diff(y, x, x + R) > 24;
+    const share = (f0, f1, test) => {
+      const r0 = row(f0), r1 = row(f1);
+      let n = 0;
+      for (let y = r0; y <= r1; y++) if (test(y)) n++;
+      return n / (r1 - r0 + 1);
+    };
+    for (let x = a; x <= z; x++) {
+      let hit = [-0.9, -0.3, 0.25].every((f) => on(row(f), x) || on(row(f), x + 1)) && share(-1, 0.35, (y) => on(y, x) || on(y, x + 1)) >= 0.9;
+      if (!hit && gapOnly) {
+        // (dashes down the column: at least two of them and the gaps between, above and below)
+        const r0 = row(-3), r1 = row(2);
+        let n = 0, runs = 0, was = false;
+        for (let y = r0; y <= r1; y++) {
+          const h = on(y, x) || on(y, x + 1);
+          if (h) n++;
+          if (h && !was) runs++;
+          was = h;
+        }
+        hit = runs >= 3 && n >= 0.3 * (r1 - r0 + 1) && share(-1, 0.35, (y) => on(y, x) || on(y, x + 1)) >= 0.2;
+      }
+      if (!hit) {
+        const edge = (y) => diff(y, x - 2, x + 2) > 8 && diff(y, x - 2, x - 4) <= 4 && diff(y, x + 2, x + 4) <= 4;
+        hit = [-1.4, -0.3, 0.8].filter((f) => edge(row(f))).length > 1 && share(-1.5, 0.9, edge) >= 0.8; // (a row's rule crosses it)
+      }
+      if (hit) {
+        if (!out.length || x - out.at(-1) > 3) out.push(x);
+      }
+    }
+    return out;
+  };
+  return { d, W, H, walls };
+}
+// An item with a wall in it, cut at the space nearest the wall (its place measured along the
+// item's width).
+function splitAtWalls(it, paper, base) {
+  if (!/ /.test(it.str)) return [it];
+  const at = paper.walls(it.x, it.x + it.w, base, it.size);
+  const n = [...it.str].length;
+  const out = [];
+  let from = 0, x = it.x;
+  for (const wx of at) {
+    let best = null;
+    for (let k = it.str.indexOf(' ', from + 1); k >= 0; k = it.str.indexOf(' ', k + 1)) {
+      const sx = it.x + (it.w * (k + 0.5)) / n, d = Math.abs(sx - wx);
+      if (it.str.slice(from, k).trim() && it.str.slice(k).trim() && (!best || d < best.d)) best = { k, d, sx };
+    }
+    if (!best || best.d > 1.2 * it.size) continue;
+    out.push({ ...it, str: it.str.slice(from, best.k).trimEnd(), x, w: Math.min(best.sx, wx) - 0.3 * it.size - x });
+    (from = best.k + 1), (x = Math.max(best.sx, wx) + 0.3 * it.size);
+  }
+  if (!out.length) return [it];
+  out.push({ ...it, str: it.str.slice(from).trimStart(), x, w: it.x + it.w - x });
+  return out;
+}
+
 // Drop lines whose glyphs aren't actually painted (OCR'd scans have invisible text).
-async function visibleOnly(page, lines) {
+async function visibleOnly(page, lines, free) {
   const s = 1;
   const full = await renderPristine(page, s);
-  const none = await renderRegion(page.pdfPage, { scale: s, filter: (i, ol) => ol.fnArray[i] !== OPS.showText });
+  const none = (free.paper ||= await textFree(page));
   const W = full.width, H = full.height;
   const a = ctxOf(full).getImageData(0, 0, W, H).data;
-  const b = ctxOf(none).getImageData(0, 0, W, H).data;
+  const b = none.d;
   const out = lines.filter((ln) => {
     const bx = pageBox(ln);
     const x0 = Math.max(0, Math.floor(bx.x)), x1 = Math.min(W, Math.ceil(bx.x + bx.w));
@@ -440,6 +534,37 @@ function markBarriers(lines, d, W, H) {
     paper.set(l, p);
     return p;
   };
+  // dashes or dots in a row, across what the two lines share and on past it on both sides: every
+  // gap between them at most 1.5 em, 30% of the way drawn, thin (a picture isn't)
+  const lum = (x, y) => { const i = (y * W + x) * 4; return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; };
+  const dashed = (y0, y1, x0, x1, size) => {
+    const e0 = clampX(x0 - 3 * size), e1 = clampX(x1 + 3 * size), T = 4;
+    for (let y = Math.max(T, y0); y <= Math.min(H - 1 - T, y1); y++) {
+      let runs = 0, n = 0, was = false, last = -1, ok = true, first = -1;
+      for (let x = e0; x < e1; x++) {
+        const v = lum(x, y), h = Math.abs(v - lum(x, y - T)) > 20 && Math.abs(v - lum(x, y + T)) > 20;
+        if (h) {
+          if (last >= 0 && x - last > 1.5 * size && x > x0 && last < x1) ok = false;
+          if (first < 0) first = x;
+          last = x;
+          n++;
+          if (!was) runs++;
+        }
+        was = h;
+      }
+      if (ok && runs >= 3 && first <= x0 + 1 && last >= x1 - 1 && n >= 0.3 * (last - first + 1)) return true;
+    }
+    return false;
+  };
+  // the two lines on different fills, each running on past its words on both sides (cells; a
+  // highlight ends with them)
+  const fills = (a, b) => {
+    const px = (x, y) => { const i = (clampY(y) * W + Math.max(0, Math.min(W - 1, Math.round(x)))) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+    const same = (p, q) => Math.max(...p.map((v, k) => Math.abs(v - q[k]))) <= 4;
+    const over = (l, c) => same(px(l.x - 0.6 * l.size, l.baseline - 0.35 * l.size), c) && same(px(l.x + l.w + 0.6 * l.size, l.baseline - 0.35 * l.size), c);
+    const pa = paperOf(a).c, pb = paperOf(b).c;
+    return Math.max(...pa.map((v, k) => Math.abs(v - pb[k]))) > 8 && over(a, pa) && over(b, pb);
+  };
   const sorted = lines.filter((l) => !l.angle).sort((a, b) => a.baseline - b.baseline);
   sorted.forEach((a, i) => {
     let next = Infinity; // (the nearest line below that shares some of its width: only its row matters)
@@ -466,6 +591,7 @@ function markBarriers(lines, d, W, H) {
         }
         bar = n >= (0.5 + noise) * k; // (a rule across what the two lines share)
       }
+      if (!bar) bar = dashed(y0, y1, x0, x1, Math.max(a.size, b.size)) || fills(a, b);
       if (!bar && y1 - y0 >= 3) bar = sum >= (0.3 + noise) * all; // (a picture in the gap)
       if (bar) (a.barred ||= new Set()).add(b);
     }
@@ -612,13 +738,13 @@ function chainBlocks(lines, marked) {
 // May line b, below a, join the box whose last line a is? (blk: that box so far)
 const shareFont = (a, b) => a.domFont === b.domFont || (a.runs || []).some((r) => (b.runs || []).some((q) => q.font === r.font));
 function stacks(blk, a, b, para, limit) {
-  if (a.angle !== b.angle || a.barred?.has(b)) return false;
+  if (a.angle !== b.angle || a.barred?.has(b) || a.alone || b.alone) return false;
   const size = Math.max(a.size, b.size), gap = b.baseline - a.baseline;
   if (Math.abs(a.size - b.size) > 0.15 * size || gap < 0.8 * size || gap > limit * size) return false;
   if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) < Math.min(a.w, b.w) * 0.3) return false;
   const tight = gap <= 1.6 * size, dl = Math.abs(a.x - b.x);
   const rightOk = Math.abs(a.x + a.w - (b.x + b.w)) < 0.5 * size, centerOk = Math.abs(a.x + a.w / 2 - (b.x + b.w / 2)) < 0.5 * size;
-  if (NUMERIC.test(a.text) && NUMERIC.test(b.text) && dl > 0.5 * size && !rightOk) return false; // (amounts that line up on neither edge)
+  if (NUMERIC.test(a.text) && NUMERIC.test(b.text) && dl > 0.5 * size && !rightOk && !(tight && centerOk)) return false; // (amounts that line up on no edge)
   // (the left edges agree, or b starts where an earlier line of the box did: a list's outer level)
   if (dl > (tight ? 4 : INDENT) * size && !blk.lines.some((l) => Math.abs(l.x - b.x) < 0.5 * size) && !(tight && (rightOk || centerOk))) return false;
   // (a right-aligned or centred paragraph only with lines aligned the same way: a block has one
@@ -738,8 +864,9 @@ function stableIds(lines) {
 
 export async function getTextModel(app, page, { ocr = false } = {}) {
   if (!page._textModel) {
-    let lines = await vectorLines(page);
-    if (lines.length) lines = await visibleOnly(page, lines);
+    const free = {};
+    let lines = await vectorLines(page, free);
+    if (lines.length) lines = await visibleOnly(page, lines, free);
     page._textModel = { lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
@@ -815,8 +942,8 @@ export function warmText(app, page) {
       const m = await textModelFor(app, page);
       await textOpBoxes(page); // opens the edit copy on first use
       // the page's fonts, matched and loaded (the editor and patches use them)
-      const fonts = new Set(m.lines.flatMap((l) => (l.runs || []).map((r) => r.font)).filter(Boolean));
-      for (const f of fonts) await pdfFontStyle(page, f);
+      const fonts = new Map(m.lines.flatMap((l) => (l.runs || []).filter((r) => r.font).map((r) => [`${r.font}|${r.hs}`, r])));
+      for (const r of fonts.values()) await pdfFontStyle(page, r.font, r.hs);
       if (forgotten.has(page)) return;
       page._textWarmed = true;
       warmed.push(page);
@@ -1291,18 +1418,18 @@ function snapRect(x, y, w, h, ws, W, H) {
   return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 
+// The spacing that gives a run the width it is printed at, whatever it takes: the face has the
+// page's own letter widths (pdfFontStyle), so this is the page's own letter or word spacing.
 function spacingFor(text, style, targetW, justified = false) {
   const measured = textWidth(text, style); // as runWidth lays it out
   const extra = targetW - measured;
   const n = [...text].length;
   const spaces = (text.match(/ /g) || []).length;
   const size = style.size;
-  if (Math.abs(extra) < 0.01 * size * Math.max(1, n / 10)) return {};
+  if (Math.abs(extra) < Math.min(0.4, 0.01 * size * Math.max(1, n / 10)) || targetW < 0.1 * measured) return {}; // (a font without widths)
   // stretched spaces only happen in justified paragraphs; elsewhere it's tracking
   if (justified && spaces && extra > 0 && extra / spaces < 0.8 * size) return { wordSpacing: extra / spaces };
-  const s = extra / n;
-  if (Math.abs(s) > 0.2 * size) return {};
-  return { spacing: s };
+  return { spacing: extra / n };
 }
 
 // Each text op belongs to the vector line whose middle is closest to it
@@ -1492,7 +1619,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
     const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b.op) === ln), ln);
-    const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font)));
+    const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = paintCuts(ln, lineOps, colorOf, bases);
     const runs = [];
     let off = 0;
@@ -1511,6 +1638,12 @@ async function vectorEdit(page, lines, allLines, justified) {
         // the same glyph outline as the original (fill and stroke text looks heavier), and its copies
         if (pc.stroke > 0) style.stroke = pc.stroke;
         if (pc.strike?.length) style.strike = pc.strike;
+        // (a face standing in for one the page doesn't carry, with other widths: drawn at the width
+        // the page gives these letters; what is left is the page's own spacing)
+        if (!run.gap && base.source !== 'embedded') {
+          const nat = (await pdfTextWidth(page, run.font, pc.text)) * run.size * (run.hs || 1), face = textWidth(pc.text, style);
+          if (nat && Math.abs(nat - face) > 0.05 * face) Object.assign(style, await pdfFontStyle(page, run.font, Math.round((run.hs || 1) * (nat / face) * 50) / 50));
+        }
         // (a gap is its space's word spacing, so what is typed after it isn't spread out; a justified
         // line's word spacing is its stretch)
         Object.assign(style, run.gap ? { [justified.has(ln) ? 'spacing' : 'wordSpacing']: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
@@ -2111,7 +2244,7 @@ async function isJustified(page, lines, vector) {
   for (const ln of lines.slice(0, -1)) {
     let nat = 0, sp = 0;
     for (const r of ln.runs) {
-      nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font)), size: r.size });
+      nat += textWidth(r.text, { ...(await pdfFontStyle(page, r.font, r.hs)), size: r.size });
       sp += (r.text.match(/ /g) || []).length;
     }
     if (sp) ratios.push((ln.w - nat) / sp / ln.size);
@@ -2120,7 +2253,24 @@ async function isJustified(page, lines, vector) {
 }
 
 // Create the erase patches + the editable text object for a set of lines.
-export async function buildTextEdit(page, lines) {
+// at: the line clicked. A box is only opened as printed (w6): a line whose text the browser would
+// draw more than 1 pt off its printed width (a face that can't be matched) doesn't belong in a
+// bigger box; it and its paragraph go back to the box they had without the stack, and the
+// clicked line's own, smaller, box opens.
+export const printedTest = { off: null }; // (tests: line text -> points its drawn width is off)
+export async function buildTextEdit(page, lines, at = null) {
+  const made = await buildEdit(page, lines);
+  if (!at || lines.length < 2 || lines[0].source !== 'vector' || !page._textModel) return made;
+  const w = shownWidths(made.obj);
+  const bad = lines.filter((l, i) => Math.abs(w[i] + (printedTest.off?.(l.text) || 0) - l.w) > 1);
+  if (!bad.length || bad.every((l) => l.alone)) return made;
+  for (const l of bad) l.alone = true;
+  const m = page._textModel;
+  m.blocks = groupBlocks(m.lines);
+  const run = editableRun(page, at);
+  return run && run.length < lines.length ? buildEdit(page, run) : made;
+}
+async function buildEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
@@ -2337,7 +2487,8 @@ export function paragraphize(obj) {
     const t0 = lineText(L[i]), t1 = lineText(L[i + 1]);
     let ok = !!t0.trim() && !!t1.trim() && !LIST_START.test(t1);
     // the paragraph's other lines share one left edge (the first may differ)
-    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[i]) > 0.5 * size) ok = false;
+    // (a scan's recognized lines wander a little; printed ones don't: they would be shown moved)
+    if (ok && left && i > start && Math.abs(dx[i + 1] - dx[start + 1]) > (obj.rasterScale || obj.bilevel ? 0.5 * size : 0.75)) ok = false;
     if (ok) {
       if (fits(i)) ok = false; // it would have fit: a real line end
       else if (/[.!?:;]["'”’)\]]?$/.test(t0) && dx[i] + nat[i] < 0.8 * W) ok = false;
@@ -2352,7 +2503,8 @@ export function paragraphize(obj) {
   for (let i = 0; i < L.length; i++) if (!i || !soft[i - 1]) firsts.push(i);
   const pairs = firsts.filter((s) => soft[s]).map((s) => [dx[s], dx[s + 1]]);
   const lines = L.map((ln, i) => {
-    const out = { ...ln };
+    // (a justified line that is no wrap keeps the stretch it is printed with)
+    const out = just && !soft[i] && !soft[i - 1] ? { ...obj.lines[i] } : { ...ln };
     if (soft[i]) {
       out.soft = true;
       const runs = [...ln.runs], r = runs.at(-1);

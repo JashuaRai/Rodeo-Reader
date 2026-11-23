@@ -3502,7 +3502,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
       if (!holds(lines)) return 'none';
       app.history.push();
       try {
-        const { patches, obj } = await busy('Matching the font…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, lines))); // (tests: a slow match)
+        const { patches, obj } = await busy('Matching the font…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, lines, e.altKey ? null : at))); // (tests: a slow match)
         if (!live() || !holds(lines)) return app.history.revertLast();
         // a dialog opened while the font was matched: wait for it, then again
         if (blocked()) return app.history.revertLast(), 'wait';

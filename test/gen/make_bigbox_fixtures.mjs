@@ -14,6 +14,9 @@
 //   just     justified paragraphs a blank line apart, with a heading and a short line
 //   quote    ragged paragraphs and one in a narrower column of its own
 //   loose    9 pt text at 12 pt spacing: a blank line is 2.67 em
+//   grid     a flow-sheet grid (gridpath: thin dotted rules in one path; gridfill: column fills, no column rules)
+//   acrobat  a 22-line note in one box, a rule, an item, a right column and a page number apart
+//   faces    bold, italic and a second face at the start, middle and end of groups
 //   mixed    a justified paragraph between two ragged ones
 //   labels   bold labels with answers placed after them, tight, every second line pale red
 //   dense    72 lines: paragraphs, lists, headings (the cost page)
@@ -177,6 +180,81 @@ export async function makeBigBox(path) {
     let y = para('o', P3, 72, 100, 300, { size: 9, pitch: 12 }) + 12;
     for (const s of ['One blank line above', 'and one more above this']) put('o', s, 72, y, { size: 9 }), (y += 24);
     put('two', 'Two blank lines above this one', 72, y + 12, { size: 9 });
+  }
+  for (const [name, o] of [['grid', {}], ['gridpath', { onePath: true, dash: [1, 2], thick: 0.5 }], ['gridfill', { fills: true }]]) {
+    // a flow-sheet grid: heavy column rules, a solid rule under the header row, dashed ones
+    // between the rows, alternate columns grey, short centred items (gridpath: the rules one
+    // thin dotted path; gridfill: no column rules, the fills alone)
+    const { p, rule } = page(name), rec = pages.at(-1), X = 60, W = 27, n = 14, Y = [100, 122, 152, 174, 196, 232];
+    const zd = await d.embedFont(StandardFonts.ZapfDingbats);
+    const cell = (c, r, text, k = 0, of = 1, font = hv, size = 9) => {
+      const w = wid(font, text, size), x = X + c * W + (W - w) / 2, base = (Y[r] + Y[r + 1]) / 2 + 3 + (k - (of - 1) / 2) * 11;
+      p.drawText(text, { x, y: H - base, size, font });
+      rec.lines.push({ box: `${c}.${r}`, text, x, base, size });
+    };
+    for (let c = 0; c < n; c += 2) p.drawRectangle({ x: X + c * W, y: H - Y.at(-1), width: W, height: Y.at(-1) - Y[0], color: rgb(0.9, 0.9, 0.9) });
+    const thick = o.thick || 1.5, dash = o.dash || [6, 4];
+    const all = [];
+    if (!o.fills) for (let c = 0; c <= n; c++) all.push([X + c * W, Y[0], X + c * W, Y.at(-1)]);
+    if (o.onePath) p.pushOperators(pushGraphicsState(), setLineWidth(thick), ...all.flatMap(([x0, y0, x1, y1]) => [moveTo(x0, H - y0), lineTo(x1, H - y1)]), stroke(), popGraphicsState());
+    else for (const l of all) rule(...l, thick);
+    for (const [r, y] of Y.entries()) p.drawLine({ start: { x: X, y: H - y }, end: { x: X + n * W, y: H - y }, thickness: r > 1 && r < 5 ? thick * 0.7 : thick, ...(r > 1 && r < 5 ? { dashArray: dash } : {}) });
+    for (let c = 0; c < n; c++) {
+      cell(c, 0, String(3 + c));
+      if (c >= 10) for (const r of [1, 2, 3]) cell(c, r, 'X', 0, 1, hb, 16);
+      else if (c < 3) cell(c, 1, ['120/', '118/', '131/'][c], 0, 2), cell(c, 1, ['60', '72', '8'][c], 1, 2), cell(c, 2, ['97', '93', '98'][c]), cell(c, 3, ['18', '93', '20'][c]), cell(c, 4, '\u2714', 0, 2, zd), cell(c, 4, ['jab', 'NAMI', 'NAMI'][c], 1, 2);
+      else cell(c, 1, String(60 + 7 * c)), cell(c, 2, String(101 + c)), cell(c, 3, String(88 + c));
+    }
+  }
+  {
+    // the reference: a note Acrobat's edit mode shows as one box (9 pt, line spacing 1.34)
+    const { put, para, rule } = page('acrobat');
+    const B = { size: 9, font: hb }, R = { size: 9 }, P = { size: 9, pitch: 12.05 };
+    para('right', P2, 250, 60, 300, P);
+    const w = put('item', 'Room:', 54, 140, B);
+    pages.at(-1).lines.at(-1).text += ' 12 Guests: four';
+    const p = d.getPages().at(-1);
+    p.drawText('12', { x: 54 + w + 3, y: H - 140, size: 9, font: hv });
+    p.drawText('Guests: four', { x: 54 + w + 3 + wid(hv, '12', 9) + 11, y: H - 140, size: 9, font: hv });
+    rule(54, 146, 560, 146, 0.75);
+    let y = 160;
+    const one = (s, o = R) => (put('note', s, 54, y, o), (y += 12.05));
+    one('Morning round', B), one('The doors were opened at six and shut again at ten.'), one('Nobody was on the stair.');
+    y += 12.05;
+    y = para('note', 'The lamps in the hall were looked at first, since two of them had been out for some days and the note in the book said that new ones would come before noon on the second day.', 54, y, 500, P) + 12.05;
+    y = para('note', 'In the store three boxes stood in the wrong row, they were moved back by the two who had counted them in the morning, and the list on the door was put right in the same hour.', 54, y, 500, P) + 12.05;
+    one('THINGS SEEN');
+    for (const s of ['Doors: none stick', 'Windows: east side closed', 'Floors: swept twice, the stair washed, the mats put out to dry in the yard and taken in by four, all but one', 'Walls: dry', 'Kitchen: warm', 'Garden: gate open', 'Store: in order']) one(s);
+    y += 12.05;
+    one('Nothing else was seen.');
+    y += 12.05;
+    one('TO:'), one('The office, a copy of this page'), one('The workshop, the list of hinges');
+    y += 12.05;
+    y = para('note', 'H10.0 - lamp, broken in the hall, two more behind it that were not tried because the ladder was out, they are to be tried as soon as it is back from the other wing of the house', 54, y, 500, P);
+    one('H13.1 - door, sticks');
+    put('page', 'Page 2 of 5', 560 - wid(hv, 'Page 2 of 5', 9), 740, R);
+  }
+  {
+    // bold and italic lines and words at the start, in the middle and at the end of groups, and a second face
+    const { put, para } = page('faces');
+    let y = 80;
+    const one = (s, o = {}) => (put('f', s, 72, y, o), (y += 13));
+    one('A bold first line', { font: hb }), one('and a line under it'), one('a bold one in the middle', { font: hb }), one('and one more'), one('the last of the group, bold', { font: hb });
+    y += 13;
+    one('An italic heading', { font: hi });
+    y = para('f', P3, 72, y, 420) + 13;
+    const p = d.getPages().at(-1);
+    for (const [a, b] of [['Bold label:', 'a short answer'], ['Another:', 'one more, longer than the first']]) {
+      const w = wid(hb, a + ' ', 11);
+      p.drawText(a + ' ', { x: 72, y: H - y, size: 11, font: hb });
+      p.drawText(b, { x: 72 + w, y: H - y, size: 11, font: hv });
+      pages.at(-1).lines.push({ box: 'f', text: `${a} ${b}`, x: 72, base: y, size: 11 });
+      y += 13;
+    }
+    one('A line in a second face', { font: tr }), one('and back in the first');
+    y += 13;
+    y = para('f', P2, 72, y, 420, { font: tr }) + 13;
+    one('BOLD, THE END', { font: hb });
   }
   {
     const { p, para } = page('mixed');

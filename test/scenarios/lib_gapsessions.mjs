@@ -22,6 +22,7 @@ import { assert, grabPoint, dragBy, pageState } from './lib_blocks.mjs';
 import { boxesOf } from './lib_editboxes.mjs';
 import { allLayouts, makeFile } from './lib_layouts.mjs';
 import { openLines, select, committed, editorText } from './lib_edit.mjs';
+import { modelOf, compareOpen } from './lib_printed.mjs';
 
 const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
 const WORDS = ['alpha', 'beta', 'grid', 'note', 'ward', 'plan', 'team', 'data', 'unit', 'log'];
@@ -251,7 +252,7 @@ async function shownIsCommit(t, where) {
     const L = e.current();
     for (let i = 0; i + 1 < L.length; i++) {
       if (!L[i].soft) continue;
-      const plain = (r) => ({ ...r, style: { ...r.style, ...(o.align === 'justify' ? { wordSpacing: 0 } : {}) } });
+      const plain = (r) => r; // (as the editor sets it: a justified paragraph's words unspread; a hard line joined onto one brings its own)
       let w = L[i].dx || 0, next = 0, done = false;
       for (const r of L[i].runs) w += runWidth(plain(r));
       for (const r of L[i + 1].runs) {
@@ -308,6 +309,10 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
           await t.click(0, c[0].x + 3, c[0].base - 3);
         } else await t.click(0, first[1] + 3, first[2] - 3);
         assert(await t.eval(() => window.__ls.editor.isOpen), `${where}: the block opens`);
+        if (variant !== 'aftermove') {
+          const c = await compareOpen(t, 0, await modelOf(t, 0, await t.eval(() => window.__ls.doc.pages[0].layers.flatMap((y) => y.srcLines || []))));
+          assert(!c.bad.length, `${where}: opened as printed: ${JSON.stringify(c.bad)}`);
+        }
         const L = await openLines(t), st = { text: await editorText(t), marks: L.map((l, i) => ({ k: i, pos: l.at })).filter((m) => m.k > 0) };
         st.text0 = st.text;
         const base0 = variant === 'aftermove' ? (await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const o = window.__ls.editor.active.obj; return layoutText(o).lines[0].baseline; })) : first[2];

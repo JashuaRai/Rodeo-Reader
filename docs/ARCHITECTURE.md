@@ -536,6 +536,23 @@ justification (`just`, when the block mixes), and the line spacing is the paragr
 a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
 marker with the break (`moveMarks`).
 
+**Cells.** Lines and boxes end at cell walls, read from the page without its text (`textFree`,
+the render `visibleOnly` needs anyway). Across: `linesFrom` starts a new line where `walls` finds
+a rule (solid or dashed, taller than the line of text) or the edge of a fill (over two and a half
+lines) between two words, and cuts an item pdf.js read across one. Down: `markBarriers` (a solid,
+dashed or dotted rule, a picture, two cells' different fills). A drawn check box, a highlight, an
+underline are no walls.
+
+**A box opened without typing is as printed**: every line, shown and as a commit would write
+it, starts and ends within 1 pt of its first and last printed glyph (`test/scenarios/lib_printed.mjs`,
+run on every fixture). What holds it up: a glyph's width is read in its font's own units
+everywhere (`pdfengine.js` `widthUnit`: pdf.js gives 1/2048 em for a CFF program on that em, which
+is what Save embeds); text set wider or narrower than it is tall (Tz, an unequal matrix), or in a
+face the page doesn't carry whose widths differ, is edited in that face redrawn at that width
+(`pdfFontStyle(page, font, hs)`), so a run's spacing (`spacingFor`, no cap) is the page's own.
+Should the browser still draw a line off (`buildTextEdit`, `shownWidths`), that line and its
+neighbours fall back to the boxes they have without the stack (`l.alone`).
+
 ## Pages
 
 `page.layers` and `page.objects` are own enumerable properties of every `Page` (accessors
