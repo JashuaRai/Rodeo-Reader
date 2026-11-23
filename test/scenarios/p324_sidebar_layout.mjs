@@ -116,13 +116,21 @@ export default async ({ launch }) => {
   await t.win.mouse.move(hg.x, hg.y);
   await t.win.mouse.down();
   await t.win.mouse.move(hg.x - 300, hg.y + 40, { steps: 5 });
-  const hint = await t.eval(() => !!document.querySelector('.side-dock-hint:not([hidden])'));
+  // the dock hint: where the sidebar would go, only while that is the other side and the pointer
+  // is over the main area (docked right now: the right half and the title bar show none)
+  const hintAt = async (x, y) => {
+    await t.win.mouse.move(x, y, { steps: 4 });
+    return t.eval(() => { const h = document.querySelector('.side-dock-hint'), m = document.getElementById('main').getBoundingClientRect(); if (!h || h.hidden) return null; const r = h.getBoundingClientRect(); return { l: Math.round(r.left - m.left), t: Math.round(r.top - m.top), h: Math.round(r.height - m.height) }; });
+  };
+  const mid = await t.eval(() => { const r = document.getElementById('main').getBoundingClientRect(); return r.left + r.width / 2; });
+  const hints = { right: await hintAt(mid + 60, hg.y + 40), left: await hintAt(mid - 60, hg.y + 40), title: await hintAt(mid - 60, 15), leftAgain: await hintAt(mid - 60, hg.y + 60) };
   await t.win.mouse.move(200, hg.y + 60, { steps: 5 });
   await t.win.mouse.up();
   await t.idle(300);
   lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(); return { s: s.right, v: v.left, side: window.__lsSidebar.side() }; });
   assert(lay.side === 'left' && lay.s <= lay.v + 1, 'the head dragged to the left half: docked left: ' + JSON.stringify(lay));
-  assert(!hint || true, 'hint');
+  assert(!hints.right && !hints.title && hints.left && JSON.stringify(hints.left) === JSON.stringify({ l: 48, t: 0, h: 0 }) && hints.leftAgain, 'the dock hint: on the left side beside the tools, full height, only over the main area\'s left half: ' + JSON.stringify(hints));
+  assert(!(await t.eval(() => document.querySelector('.side-dock-hint'))), 'the dock hint is gone after the release');
   same(p1, (p1 = await place(t)), 'dragged back left');
 
   // hide: the head's button; show: the title-bar toggle; hide and show by ⌥⌘S (the menu item)
