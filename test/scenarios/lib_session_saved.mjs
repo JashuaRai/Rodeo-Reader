@@ -4,7 +4,9 @@
 // of each phrase are the same in the session, on the normal Save reopened and on Export
 // Flattened reopened (but for pages marked flatOpen, where its rules differ by design);
 // and each hit's highlight has its centre inside the printed word's box (the recognized
-// or typed words that spell it; hits on the page's own printed text are counted apart).
+// or typed words that spell it; hits on the page's own printed text are counted apart);
+// and no hit is placed without its glyphs (by its share of an item, or as a whole item),
+// unless the kind says noFallback: false.
 // Poppler's reading of each file is printed alongside (not asserted).
 import { findWords, fileWords, sameBag, bagDiff } from './lib_find.mjs';
 
@@ -125,7 +127,7 @@ export async function compareSaved(t, k, what, { fails, tally, OUT, tag, files =
     tally.unchecked += r.unchecked;
     tally.share = (tally.share || 0) + r.share;
     tally.whole = (tally.whole || 0) + r.whole;
-    if ((r.share || r.whole) && k.noFallback) fails.push(`${k.file} ${what}: "${key.split('|')[0]}" on p${+key.split('|')[1] + 1}: ${r.share} placed by their share of an item, ${r.whole} as a whole item`);
+    if ((r.share || r.whole) && k.noFallback !== false) fails.push(`${k.file} ${what}: "${key.split('|')[0]}" on p${+key.split('|')[1] + 1}: ${r.share} placed by their share of an item, ${r.whole} as a whole item`);
     if (r.unchecked && !tally.seen?.has(k.file + key)) (tally.seen ||= new Set()).add(k.file + key), console.log(`  (unchecked: ${k.file} "${key.split('|')[0]}" p${+key.split('|')[1] + 1}: ${r.unchecked} hits no word on the page spells)`);
     if (r.bad.length) fails.push(`${k.file} ${what}: highlight of "${key.split('|')[0]}" on p${+key.split('|')[1] + 1} off its word: ${JSON.stringify(r.bad)}`);
   }

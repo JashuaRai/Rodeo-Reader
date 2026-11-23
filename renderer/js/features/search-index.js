@@ -664,16 +664,16 @@ const made = new WeakMap(); // page -> the edit page whose text-op data Find had
 // of the item (matchGeometry). { items: [Int32Array char -> quad], quads, ids: [[id]] }.
 const NFKC = (t) => t.normalize('NFKC');
 const boxQuad = (b) => [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y + b.h];
-// units [{ t, q, id }] (a glyph or character each, in order) against the word `key`: per
-// character of key its unit's quad and id (id + ':' + its place in that unit), or null when
-// they don't spell it (then the word is one unit)
+// units [{ t, q, id, pt }] (a glyph or character each, in order; pt: where it starts on its
+// baseline) against the word `key`: per character of key its unit's quad, start and id (id
+// + ':' + its place in that unit), or null when they don't spell it (the word is one unit)
 function alignUnits(units, key) {
   const out = [];
   let text = '', had = 0;
   for (const u of units) {
     text += u.t;
     const n = NFKC(text).length;
-    for (let c = had; c < n; c++) out.push({ q: u.q, id: u.id + ':' + (c - had) });
+    for (let c = had; c < n; c++) out.push({ q: u.q, pt: u.pt, id: u.id + ':' + (c - had) });
     had = Math.max(had, n);
   }
   return NFKC(text) === key && out.length === key.length ? out : null;
@@ -696,7 +696,7 @@ function savedPositions(raw) {
     const q = quads.push(b ? boxQuad(b) : [...ts, ...te, ...be, ...bs]) - 1;
     const units = (w.glyphs || []).map((g) => {
       const [gs, ge, gt, gu] = g.quad;
-      return { t: g.ch, q: b ? q : quads.push([...gu, ...gt, ...ge, ...gs]) - 1, id: 'g' + g.id };
+      return { t: g.ch, q: b ? q : quads.push([...gu, ...gt, ...ge, ...gs]) - 1, id: 'g' + g.id, pt: gs };
     });
     add(key, bs[0], bs[1], q, alignUnits(units, key), 'g' + (w.glyphs?.[0]?.id ?? w.text));
   }
@@ -708,7 +708,10 @@ function savedPositions(raw) {
       const at = 'o' + o.id + ':' + li + ':' + ri + ':';
       for (const m of r.text.matchAll(/\S+/g)) {
         const units = [];
-        for (let c = m.index; c < m.index + m[0].length; c++) units.push({ t: r.text[c], q: quads.push(objQuad(o, lay, li, ri, xs[c], xs[c + 1])) - 1, id: at + c });
+        for (let c = m.index; c < m.index + m[0].length; c++) {
+          const cq = objQuad(o, lay, li, ri, xs[c], xs[c + 1]);
+          units.push({ t: r.text[c], q: quads.push(cq) - 1, id: at + c, pt: [cq[0] + (cq[6] - cq[0]) * f, cq[1] + (cq[7] - cq[1]) * f] });
+        }
         const w = objQuad(o, lay, li, ri, xs[m.index], xs[m.index + m[0].length]), key = NFKC(m[0]);
         add(key, w[0] + (w[6] - w[0]) * f, w[1] + (w[7] - w[1]) * f, quads.push(w) - 1, alignUnits(units, key), at + m.index);
       }
@@ -721,7 +724,7 @@ function savedPositions(raw) {
     // (the source words on this item's baseline and within its length, in order along it;
     // a word partly matched already, from its next glyph: small caps in two sizes, a
     // letter-spaced word pdf.js reads letter by letter)
-    const at = (p) => (p.pos && p.chars ? [quads[p.chars[p.pos].q][6], quads[p.chars[p.pos].q][7]] : [p.x, p.y]);
+    const at = (p) => (p.pos && p.chars ? p.chars[p.pos].pt : [p.x, p.y]); // (the glyph's own place, wherever its highlight is drawn)
     const on = placed.filter((p) => {
       if (p.taken) return false;
       const [px, py] = at(p), dx = px - ox, dy = py - oy, a = dx * ux + dy * uy, n = -dx * uy + dy * ux;
