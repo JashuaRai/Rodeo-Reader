@@ -189,7 +189,7 @@ export const typeSpot = (t, i, where) => t.eval(([i, where]) => {
   return { x: ws[0].x + ws[0].w + 0.15 * h, y: cy, before: ws[0].text, after: ws[1].text };
 }, [i, where]);
 export async function typeAt(t, i, spot, word) {
-  await t.tool('text');
+  await t.tool('addtext');
   await t.click(i, spot.x, spot.y);
   await t.type(word);
   await t.key('Escape');

@@ -37,7 +37,7 @@ export default async ({ launch }) => {
     return [x0, x1].map((v) => Math.round(v * 10) / 10);
   }, [i, a, b]);
   const type = async (t, x, y, text, part, how) => {
-    await t.tool('text');
+    await t.tool('addtext');
     await t.click(0, x, y);
     await t.type(text);
     if (part) {

@@ -16,6 +16,7 @@ export default async ({ launch }) => {
   let n = 0;
   const check = (what, ok, got) => { n++; if (!ok) (fails.push(`${what}: ${got}`), console.log(`BAD  ${what}: ${got}`)); };
   const t = await launch('test/fixtures/post_select.pdf');
+  await t.eval(() => window.__lsGuides.set(false)); // (moves by exact deltas: i-edit2's guides would snap them, w6)
   if ((await recognize(t, [0, 1], true)) !== 2) fails.push('recognition');
   await typeAt(t, 0, { x: 320, y: 400 }, 'the note');
   await typeAt(t, 0, { x: 320, y: 460 }, 'the tag');

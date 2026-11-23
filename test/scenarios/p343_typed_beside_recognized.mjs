@@ -10,7 +10,7 @@ export default async ({ launch, OUT }) => {
   const check = (what, ok, got) => { console.log(`${ok ? 'ok  ' : 'BAD '} ${what}: ${got}`); if (!ok) fails.push(`${what}: ${got}`); };
   const t = await launch('test/fixtures/post_fresh_clean.pdf');
   await t.eval(async () => { const j = window.__lsOcr.start([window.__ls.doc.pages[0]]); await j.promise; });
-  await t.tool('text');
+  await t.tool('addtext');
   await t.click(0, 410, 210);
   await t.type('today');
   await t.key('Escape');

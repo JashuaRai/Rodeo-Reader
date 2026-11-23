@@ -76,7 +76,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag }) 
       // two boxes, the same text; style runs on the word in both
       const ids = [];
       for (const [x, y] of [[110, 430], [110, 520]]) {
-        await t.tool('text');
+        await t.tool('addtext');
         await t.click(0, x, y);
         await t.type(text);
         await commit();
