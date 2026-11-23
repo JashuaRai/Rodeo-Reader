@@ -68,19 +68,18 @@ export default async ({ launch, OUT }) => {
     for (let i = 0; ; i++) {
       const n = await t.eval(async (none) => { const { pageHeld } = await import('./js/pdfengine.js'), a = window.__ls; return a.doc.pages.filter((p) => pageHeld(p.pdfPage) && (none || p !== a.current)).length; }, none);
       if (!n) return;
-      if (i > 80) throw new Error(`${n} pages still held`);
+      if (i > 120) throw new Error(`${n} pages still held`);
       await t.win.waitForTimeout(500);
     }
   };
-  await onlyHeld(false); // (in front: the current page keeps its own)
-  assert((await held()) === 1, 'the current page was let go in front: ' + JSON.stringify(await t.eval(() => ({ focus: document.hasFocus(), hidden: document.hidden, cur: window.__ls.doc.pages.indexOf(window.__ls.current) }))));
+  await t.win.waitForTimeout(12000);
+  assert((await held()) >= 2, 'shown pages were let go while the user is in the window');
   // (drawn again from that picture)
   await t.eval((z) => window.__ls.setZoom(z * 1.2), z);
   await painted(4);
   await t.eval((z) => window.__ls.setZoom(z), z);
   await painted(4);
   assert((await look(4)) === a0, 'the picture from a held decode differs');
-  await onlyHeld(false);
   await t.eval(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); });
   await onlyHeld(true);
   await t.eval(() => { delete document.hasFocus; });

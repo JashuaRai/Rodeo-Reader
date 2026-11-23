@@ -402,9 +402,9 @@ const release = holdPage(page.pdfPage); try { /* ... */ } finally { release(); }
 await withPage(page.pdfPage, () => readSomething(page)); // the same
 ```
 
-A shown view lets its hold go 10 s after the last paint (`releaseAtRest`; the current page's
-only once the user has left the window): its bitmap stays, the decoded pictures go, and the next
-paint of the page (a zoom) decodes them again (~0.1 s).
+A shown view whose page has decoded pictures lets its hold go once the user has left the window
+for 30 s (`releaseAtRest`): its bitmap stays, the pictures go, and the next paint of the page (a
+zoom) decodes them again (~0.1 s). While the user is in the window every shown page keeps its own.
 
 The page is cleaned up when the last hold is released, once pdf.js has no render
 or operator list in flight for it (otherwise it retries). Shown views, `rasterInfo`
@@ -431,8 +431,7 @@ whether anyone holds it.
   It closes 15 minutes after its last user, except the front document's while a Text tool is
   chosen (features/rest.js: `keepEditDocs`, looked at again by `settleEditDocs` on a tool change and
   a tab switch). Hold it (`acquireEdit`) while you use one of its pages. The parse of the file for
-  its font programs (fonts.js) is one for all pages and lives as long. While a Text tool is chosen
-  no shown page lets its hold go.
+  its font programs (fonts.js) is one for all pages and lives as long.
 - `getOperatorList({ intent: 'any', isEditing: true })` is the list without the pixels of opaque
   images (a patch of the worker in scripts/vendor.mjs): the raster analysis and OCR's layer check
   ask for that one. The plain call decodes every image again.

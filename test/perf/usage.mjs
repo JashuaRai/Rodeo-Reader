@@ -80,8 +80,8 @@ export async function openDoc(t, path) {
   await t.win.evaluate((p) => window.__ls.openPath(p), path);
   await t.win.waitForFunction((n) => window.__ls.doc?.path === n && window.__ls.views.get(window.__ls.current)?.paintedAt, path, { timeout: 120000, polling: 100 });
 }
-// The app at rest: nothing queued, the caches that go at rest gone (the shown pages' decoded
-// pictures, 10 s), and a forced collection of the page and of its workers.
+// The app at rest: nothing queued, the timers that settle things run out, and a forced collection
+// of the page and of its workers.
 export async function atRest(t, ms = 12000) {
   await t.win.waitForTimeout(ms);
   for (let i = 0; i < 300 && !(await t.win.evaluate(() => window.__ls.quiet?.() ?? true)); i++) await sleep(100);

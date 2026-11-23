@@ -272,7 +272,7 @@ export async function editPage(page) {
 // stayed for every page visited): past 400 MB the pages used longest ago let theirs go, and their
 // lists with them; a page without a picture never does.
 const EDIT_PICTURES = 400e6;
-const pictures = (pp) => {
+export const pictureBytes = (pp) => {
   let n = 0;
   for (const [, d] of pp.objs) if (d?.bitmap) n += d.bitmap.width * d.bitmap.height * 4;
   return n;
@@ -280,7 +280,7 @@ const pictures = (pp) => {
 function trimEdit(e, p2) {
   e.recent = [p2, ...e.recent.filter((x) => x !== p2)];
   let sum = 0;
-  for (const p of e.recent) if ((sum += pictures(p)) > EDIT_PICTURES && p !== p2 && pictures(p)) serial(async () => { e.pages.get(p) || p.destroyed || p.cleanup(); });
+  for (const p of e.recent) if ((sum += pictureBytes(p)) > EDIT_PICTURES && p !== p2 && pictureBytes(p)) serial(async () => { e.pages.get(p) || p.destroyed || p.cleanup(); });
 }
 // A copy nobody has used for a good while is closed (it is a second parse of the file, its bytes
 // included), unless the app wants it warm (keepEditDocs: the Text tools' own document); whenever

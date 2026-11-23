@@ -1,5 +1,5 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile } from './pdfengine.js';
+import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -609,23 +609,25 @@ async function pumpRender() {
   } finally {
     renderBusy = false;
   }
-  clearTimeout(restTimer);
-  restTimer = setTimeout(releaseAtRest, REST_MS);
+  if (!userHere()) restSoon();
   pumpIdle();
 }
-// Nothing painted for a while: the shown pages' decoded pictures go (a 300 dpi scan page's is
-// 33 MB, several are on screen). The view keeps its own bitmap; the next paint of the page (a
-// zoom) decodes it again, ~0.1 s. The current page keeps its picture while the user is in the
-// window (a tool's first edit on it doesn't wait). One timer, armed by a paint.
-const REST_MS = 10000;
+// The user has left the window (it lost the focus, or is hidden) for a while: the shown pages'
+// decoded pictures go (a 300 dpi scan page's is 33 MB, several are on screen). The views keep their
+// own bitmaps; the next paint of such a page (a zoom) decodes it again, ~0.1 s. A page without
+// pictures keeps its lists, and while the user is in the window every shown page keeps all.
+const REST_MS = 30000;
 let restTimer = 0;
+const userHere = () => !document.hidden && document.hasFocus();
+const restSoon = () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS)));
 function releaseAtRest() {
-  if (renderBusy || idleBusy || app.drag) return void (restTimer = setTimeout(releaseAtRest, REST_MS));
-  const here = !document.hidden && document.hasFocus();
-  if (isTextTool()) return; // (the Text tools read every page in view: theirs all stay)
-  for (const v of shown) if (!here || v.page !== app.current) v.unhold?.(), (v.unhold = null);
+  if (userHere()) return;
+  if (renderBusy || idleBusy || app.drag) return void restSoon();
+  for (const v of shown) if (v.page.pdfPage && pictureBytes(v.page.pdfPage) > 4e6) v.unhold?.(), (v.unhold = null);
 }
-window.addEventListener('blur', () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS))));
+window.addEventListener('blur', restSoon);
+window.addEventListener('focus', () => { for (const v of shown) v.unhold ||= holdPage(v.page.pdfPage); });
+document.addEventListener('visibilitychange', () => document.hidden && restSoon());
 
 // After the renders: the raster analysis of shown pages (work scale, scan or
 // not; tools need it, painting doesn't), then thumbnails. One step at a time.
