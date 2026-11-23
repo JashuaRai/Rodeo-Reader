@@ -73,7 +73,10 @@ input, select, textarea { font: inherit; }
 .tool-sep { width: 24px; height: 1px; background: var(--line); margin: 4px 0; }
 
 /* thumbnails */
-#thumbs { width: var(--side-w, 132px); flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 10px 0; }
+#thumbs { width: var(--side-w, 132px); flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 10px 0; display: flex; flex-direction: column; }
+/* (a column of flex items: the groups' -4 px margins don't collapse, so each group is exactly
+   the height app.js's layout model gives it; in a block they collapsed and drifted 4 px a group) */
+#thumbs > .thumb-list > * { flex: none; }
 /* the user's width (or a shown tab's minWidth); above features.css's base #sidebar rule, below
    a feature's own rule for its tab (Find's #sidebar:has(...) width while its results show) */
 #sidebar:not([hidden]) { width: max(var(--side-w, 132px), var(--side-min, 0px)); flex: none; }

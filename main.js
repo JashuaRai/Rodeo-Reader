@@ -302,6 +302,7 @@ function buildMenu(list = featureMenu) {
         item('Zoom In', 'CmdOrCtrl+=', 'zoomIn'),
         item('Zoom Out', 'CmdOrCtrl+-', 'zoomOut'),
         item('Fit Page', 'CmdOrCtrl+0', 'zoomFit'),
+        item('Fit Width', 'CmdOrCtrl+2', 'zoomFitWidth'),
         item('Actual Size', 'CmdOrCtrl+1', 'zoom100'),
         { type: 'separator' },
         { role: 'togglefullscreen' },
@@ -339,6 +340,19 @@ function buildMenu(list = featureMenu) {
       m.submenu.splice(1, 0, { type: 'separator' });
       m.featureAt = 2;
     }
+    // (`submenu`: the item goes in a submenu of that name, made where its first item would go)
+    if (f.submenu) {
+      let sub = m.submenu.find((x) => x.label === f.submenu && x.featureSub);
+      if (!sub) {
+        sub = { label: f.submenu, submenu: [], featureSub: true };
+        const at = m.featureAt ?? m.submenu.length;
+        const add = f.separatorBefore && at && m.submenu[at - 1].type !== 'separator' ? [{ type: 'separator' }, sub] : [sub];
+        m.submenu.splice(at, 0, ...add);
+        if (m.featureAt != null) m.featureAt += add.length;
+      } else if (f.separatorBefore && sub.submenu.length) sub.submenu.push({ type: 'separator' });
+      sub.submenu.push(featureItem(f));
+      continue;
+    }
     const at = m.featureAt ?? m.submenu.length;
     const add = [];
     if (f.separatorBefore && at && m.submenu[at - 1].type !== 'separator') add.push({ type: 'separator' });
@@ -360,6 +374,7 @@ function buildMenu(list = featureMenu) {
       } else it.registerAccelerator = false;
     }
   }
+  for (const m of template) for (const it of m.submenu || []) delete it.featureSub;
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 // A feature entry only ever sends its command string to a document window's renderer
@@ -383,9 +398,9 @@ function validFeatureMenu(items) {
   const str = (v) => typeof v === 'string' && v.length > 0 && v.length < 200;
   return items
     .filter((f) => f && Object.getPrototypeOf(f) === Object.prototype && str(f.menu) && str(f.label) && str(f.cmd)
-      && (f.accelerator == null || parseAccel(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean') && (f.checked == null || typeof f.checked === 'boolean'))
+      && (f.accelerator == null || parseAccel(f.accelerator)) && (f.separatorBefore == null || typeof f.separatorBefore === 'boolean') && (f.checked == null || typeof f.checked === 'boolean') && (f.submenu == null || str(f.submenu)))
     .slice(0, 200)
-    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore, ...(f.checked != null && { checked: f.checked }) }));
+    .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore, ...(f.checked != null && { checked: f.checked }), ...(f.submenu != null && { submenu: f.submenu }) }));
 }
 
 let tutorialWin = null;

@@ -1,0 +1,19 @@
+/* the page navigator (navigator.js): its own rail at the right edge of the document area, the
+   controls at its lower end; the view ends where the rail begins */
+#page-rail { flex: none; width: 46px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; padding: 0 0 12px; background: var(--panel); border-left: 1px solid var(--line); box-sizing: border-box; }
+#main:not(.has-doc) > #page-rail { display: none; }
+#page-rail.covered { visibility: hidden; }
+#main.side-right > #page-rail { order: 1; } /* (after the view, before the docked sidebar) */
+#page-nav { display: flex; flex-direction: column; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
+#page-nav[hidden] { display: none; }
+#page-nav .nav-btn { width: 34px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text); display: flex; align-items: center; justify-content: center; padding: 0; }
+#page-nav .nav-btn:hover { background: var(--panel-2); }
+#page-nav .nav-btn:disabled { opacity: .35; }
+#nav-page-box { height: 22px; max-width: 38px; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 4px; color: inherit; font: inherit; font-size: 12px; text-align: center; padding: 0 2px; box-sizing: content-box; }
+#nav-page-box:focus { outline: none; border-color: var(--accent); }
+#nav-page-count { font-size: 11px; color: var(--muted); line-height: 14px; }
+#page-nav .nav-sep { width: 22px; height: 1px; background: var(--line); margin: 3px 0; }
+/* the lock: on is filled blue, off plain */
+.lock-btn.on { color: #fff; background: var(--accent-2); }
+.lock-btn.on:hover { background: var(--accent); }
+#page-nav .lock-btn.on { background: var(--accent-2); }

@@ -691,9 +691,15 @@ function sizeChunks() {
     c.style.height = h + 'px';
     Object.assign(c._spacer.style, { width: w + 'px', height: h + 'px' });
   }
+  u.tlay = null; // (the thumbnails' rows: sizes or columns changed)
   for (const c of u.tchunks) {
     let h = 0;
-    for (const e of c.children) h += e._thumb.h + THUMB_EXTRA;
+    const els = c.children;
+    for (let k = 0; k < els.length; k += thumbCols) {
+      let rh = 0;
+      for (let j = k; j < Math.min(els.length, k + thumbCols); j++) rh = Math.max(rh, els[j]._thumb.h);
+      h += rh + THUMB_EXTRA;
+    }
     c._h = h;
     c.style.containIntrinsicSize = `auto ${h}px`;
     c.style.height = h + 'px';
@@ -893,6 +899,9 @@ function settleCurrent(cur0 = app.current, took = null) {
 // current page stays while it is in the document
 const currentFromView = () => {
   const vr = viewportRect();
+  // (locked: from the vertical position alone; a narrow page off to the side is still the page at
+  // that height, and the lock's rule brings it in)
+  if (app.lockX) return pageNearY(vr.top + vr.height / 3);
   return visibleNearY(vr.top + vr.height / 3, false) || (app.doc.pages.includes(app.current) ? app.current : pageNearY(vr.top + vr.height / 3));
 };
 // The page a third of the way down, among the pages in the viewport on both axes (the one
@@ -913,13 +922,17 @@ function visibleNearY(y, orNear = true) {
 let lastAnchor = null; // where the view was after the last scroll or layout change (a resize restores it)
 const noteAnchor = () => (lastAnchor = captureAnchor());
 // the change `fn` (it lays the pages out again), then the anchor, then the current page, once
-function relayout(fn, pointer, a = captureAnchor(pointer)) {
+// (`after(page)`: the change's own sideways placement of the page holding the anchor, before
+// the current page is worked out: a locked zoom or Fit Width centring a page that fits)
+function relayout(fn, pointer, a = captureAnchor(pointer), after = null) {
   forgetDragRects();
   const cur0 = app.current;
   holdCurrent++;
   try {
     fn();
-    settleCurrent(cur0, applyAnchor(a));
+    const took = applyAnchor(a);
+    if (took && after) after(took);
+    settleCurrent(cur0, took);
   } finally {
     holdCurrent--;
   }
@@ -1075,22 +1088,11 @@ function thumbOf(p) {
   t.el._thumb = t;
   t.canvas.width = t.canvas.height = 1;
   t.el.append(t.canvas, t.label);
-  t.el.draggable = true;
   t.el.classList.toggle('current', p === app.current);
   t.el.addEventListener('click', (e) => thumbClick(e, p));
   t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
-  t.el.addEventListener('dragstart', (e) => thumbDragStart(e, p));
-  t.el.addEventListener('dragover', (e) => {
-    if (e.dataTransfer.types.includes('text/x-page')) {
-      e.preventDefault();
-      t.el.classList.add('drop-before');
-    }
-  });
-  t.el.addEventListener('dragleave', () => t.el.classList.remove('drop-before'));
-  t.el.addEventListener('drop', (e) => {
-    t.el.classList.remove('drop-before');
-    thumbDrop(e, p);
-  });
+  // (dragging thumbnails, and files dropped between them: features/sidebar.js, the page drag
+  // shared with Organize Pages)
   thumbState.set(p, t);
   return sizeThumb(t);
 }
@@ -1163,31 +1165,103 @@ async function renderThumb(t) {
 // for more room while it shows (addSidebarTab minWidth sets --side-min).
 const mainEl = $('#main'), sideGrip = $('#side-grip');
 const SIDE_MIN = 100, SIDE_MAX = 520;
+// Thumbnails in 1, 2 or 4 columns as the sidebar widens (counts that divide the groups of 8,
+// so every group fills whole rows; THUMB_CELL is a thumbnail and its side margins)
+const THUMB_CELL = 108;
+let thumbCols = 1;
+const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
+// (never narrower than a thumbnail, its margins and the list's own scrollbar: no picture lies
+// under the scrollbar or the edge grip at any width)
+let listBar = 0;
+const sideMin = () => Math.max(SIDE_MIN, THUMB_CELL + 4 + (listBar = Math.max(listBar, thumbsEl.offsetWidth - thumbsEl.clientWidth)));
 function setSideWidth(w, remember = false) {
-  w = Math.round(clamp(w, SIDE_MIN, SIDE_MAX));
-  if (app.doc) relayout(() => mainEl.style.setProperty('--side-w', w + 'px')); // (the anchor rule)
-  else mainEl.style.setProperty('--side-w', w + 'px');
+  w = Math.round(clamp(w, sideMin(), SIDE_MAX));
+  const set = () => {
+    mainEl.style.setProperty('--side-w', w + 'px');
+    const cols = colsFor(w);
+    if (cols === thumbCols) return;
+    thumbCols = cols;
+    mainEl.dataset.thumbCols = String(cols);
+    sizeChunks();
+  };
+  if (app.doc) relayout(set); // (the anchor rule)
+  else set();
   if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
+  emit('sidebar-layout');
   return w;
 }
+// a change to the sidebar's place (features/sidebar.js: its side, shown or hidden), through
+// the anchor rule
+app.relayoutSide = (fn) => {
+  if (app.doc) relayout(fn);
+  else fn();
+  emit('sidebar-layout');
+};
+// The thumbnails' rows from the layout model (groups stacked under #thumbs' padding, rows of
+// thumbCols in a group): { tops, hs, first (page index of each row's first thumbnail), rowOf
+// (page index -> row), cols, cell }. The sidebar follows the current page and places its drop
+// marker with this, never with a thumbnail's box (a far one is in a spacer).
+function thumbLayout(u) {
+  if (u.tlay) return u.tlay;
+  const n = app.doc.pages.length, tops = [], hs = [], first = [], rowOf = new Int32Array(n);
+  let y = THUMBS_PAD, i = 0;
+  for (const c of u.tchunks || []) {
+    const els = c.children; // (a group out of the DOM keeps its boxes)
+    for (let r = 0; r < els.length; r += thumbCols) {
+      const end = Math.min(els.length, r + thumbCols);
+      let rh = 0;
+      for (let j = r; j < end; j++) rh = Math.max(rh, els[j]._thumb.h);
+      for (let j = r; j < end; j++) rowOf[i + j] = tops.length;
+      tops.push(y);
+      hs.push(rh + THUMB_EXTRA);
+      first.push(i + r);
+      y += rh + THUMB_EXTRA;
+    }
+    i += els.length;
+  }
+  return (u.tlay = { tops, hs, first, rowOf, cols: thumbCols, cell: THUMB_CELL, n });
+}
+app.thumbLayout = () => (app.doc && uiOf(app.doc).tchunks ? thumbLayout(uiOf(app.doc)) : null);
+// Scroll the sidebar so page's thumbnail is in view (a step: just enough; a jump: a third of
+// the way down). Returns the scroll position it left, for the follower to know its own scroll.
+app.revealThumb = (page) => {
+  const L = app.thumbLayout(), i = app.doc?.pages.indexOf(page);
+  if (!L || i == null || i < 0 || !thumbsEl.clientHeight) return null;
+  const r = L.rowOf[i], top = L.tops[r], h = L.hs[r], st = thumbsEl.scrollTop, ch = thumbsEl.clientHeight;
+  let to = st;
+  if (top + h < st - ch || top > st + 2 * ch) to = top - ch / 3;
+  else if (top < st + 6) to = top - 6;
+  else if (top + h > st + ch - 6) to = top + h - ch + 6;
+  to = clamp(Math.round(to), 0, Math.max(0, thumbsEl.scrollHeight - ch));
+  if (to !== st) {
+    thumbsEl.scrollTop = to;
+    windowChunks();
+  }
+  return thumbsEl.scrollTop;
+};
 app.setSideWidth = setSideWidth;
 try { const w = +localStorage.getItem('sideWidth'); if (w) setSideWidth(w); } catch {}
 sideGrip.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   e.preventDefault();
   const side = sideGrip.previousElementSibling;
-  const x0 = e.clientX, w0 = side.getBoundingClientRect().width;
+  const x0 = e.clientX, w0 = side.getBoundingClientRect().width, dir = mainEl.classList.contains('side-right') ? -1 : 1; // (docked right: its left edge)
   sideGrip.setPointerCapture?.(e.pointerId);
-  const move = (ev) => setSideWidth(w0 + ev.clientX - x0);
+  const move = (ev) => setSideWidth(w0 + dir * (ev.clientX - x0));
   const up = (ev) => {
     sideGrip.removeEventListener('pointermove', move);
     sideGrip.removeEventListener('pointerup', up);
-    setSideWidth(w0 + ev.clientX - x0, true);
+    setSideWidth(w0 + dir * (ev.clientX - x0), true);
   };
   sideGrip.addEventListener('pointermove', move);
   sideGrip.addEventListener('pointerup', up);
 });
 sideGrip.addEventListener('dblclick', () => setSideWidth(132, true));
+// (the grip lies over the sidebar's edge: a wheel there scrolls the sidebar's shown pane)
+sideGrip.addEventListener('wheel', (e) => {
+  const pane = [...(sideGrip.previousElementSibling?.children || [])].find((c) => !c.hidden && c.scrollHeight > c.clientHeight);
+  if (pane) pane.scrollTop += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * pane.clientHeight : e.deltaY;
+}, { passive: true });
 
 // ---------- page selection (sidebar) ----------
 // Click selects a thumbnail, Shift-click a range from the last click, Cmd-click
@@ -1223,25 +1297,6 @@ function thumbClick(e, p) {
   } else setPageSel([p], p);
   scrollToPage(p, false);
 }
-function thumbDragStart(e, p) {
-  if (!uiOf(app.doc).sel.has(p)) setPageSel([p], p);
-  e.dataTransfer.setData('text/x-page', String(p.id));
-  e.dataTransfer.effectAllowed = 'move';
-}
-// Drop before `target` (null: at the end). The dragged page brings the whole
-// selection when it is part of it.
-function thumbDrop(e, target) {
-  const id = +e.dataTransfer.getData('text/x-page');
-  const from = app.doc?.pages.find((x) => x.id === id);
-  if (!from || from === target) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const u = uiOf(app.doc);
-  const moving = u.sel.has(from) ? app.doc.pages.filter((p) => u.sel.has(p)) : [from];
-  movePagesTo(moving, target).catch(fail);
-}
-thumbsEl.addEventListener('dragover', (e) => e.dataTransfer.types.includes('text/x-page') && e.preventDefault());
-thumbsEl.addEventListener('drop', (e) => !e.target.closest('.thumb') && thumbDrop(e, null));
 
 function pageMenu(e, page) {
   e.preventDefault();
@@ -1284,7 +1339,25 @@ function closeMenu(e) {
 // `now`: a zoom command (button, menu, key) repaints at once; wheel and pinch
 // zooming waits until it settles.
 let shownZoom = 0;
-function setZoom(z, anchor, now = false, fresh = false) {
+// a page that fits across the view, centred (the sideways lock and Fit Width; navigator.js)
+function centreFitting(page) {
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page), vr = viewportRect();
+  if (i == null || g.ws[i] > vr.width) return;
+  const b = geoRect(g, i);
+  const left = clamp(viewport.scrollLeft + (b.left - vr.left) - (vr.width - b.width) / 2, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), windowChunks();
+}
+// a page across the view: centred if it fits, else its left edge at the view's left edge
+function placeAcross(page) {
+  const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page);
+  if (i == null) return;
+  const vr = viewportRect(), b = geoRect(g, i);
+  const x0 = viewport.scrollLeft + (b.left - vr.left);
+  const left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : x0;
+  viewport.scrollLeft = clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+}
+// (`centre`: the page holding the anchor is centred when it fits across; locked, every zoom)
+function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
   forgetDragRects();
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
@@ -1301,7 +1374,7 @@ function setZoom(z, anchor, now = false, fresh = false) {
   };
   // (a tab switch lays a fresh view out: it puts its own anchor back afterwards)
   if (fresh) apply();
-  else relayout(apply, anchor);
+  else relayout(apply, anchor, undefined, centre ? centreFitting : null);
   $('#zoom-label').textContent = Math.round(z * 100) + '%';
   if (changed) emit('zoom', z);
   clearTimeout(setZoom.t);
@@ -1330,13 +1403,21 @@ function fitZoom() {
   const w = swap ? page.height : page.width, h = swap ? page.width : page.height;
   return Math.min((r.width - 64) / w, (r.height - 64) / h);
 }
+// Fit Width: the current page's width fills the view (inside #pages' 32 px padding)
+function fitWidthZoom() {
+  const page = app.current || app.doc?.pages[0];
+  if (!page) return 1;
+  return (viewport.clientWidth - 2 * PAGES_PAD) / (page.userRotation % 180 ? page.height : page.width);
+}
 // Fit: a zoom like any other (the anchor rule); only a fitted page that was not on screen
-// (a page command's target) is then brought in. page-current once, at the end.
-function zoomFit() {
+// (a page command's target) is then brought in. page-current once, at the end. (`width`:
+// Fit Width, the page centred across)
+function zoomFit(width = false) {
   const page = app.current;
   holdCurrent++;
   try {
-    setZoom(fitZoom(), null, true);
+    if (width === true) setZoom(fitWidthZoom(), null, true, false, true);
+    else setZoom(fitZoom(), null, true);
     if (page && !visiblePage(page) && app.doc.pages.includes(page)) scrollToPage(page, false);
   } finally {
     holdCurrent--;
@@ -1385,9 +1466,10 @@ function scrollToPage(p, smooth = false, at = null) {
       if (x < left + 40 || x > left + viewport.clientWidth - 40) left = x - viewport.clientWidth / 2;
     } else {
       // across: a page that fits and is cut is centred; a wider one that leaves part of the
-      // view empty shows its nearer edge
+      // view empty shows its nearer edge (sideways lock on: the lock's one rule, acrossLeft)
       const x0 = viewport.scrollLeft + (b.left - vr.left);
-      if (b.width <= vr.width) {
+      if (app.lockX) left = acrossLeft(b, vr);
+      else if (b.width <= vr.width) {
         if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
       } else if (b.left > vr.left || b.right < vr.right) {
         left = Math.abs(b.left - vr.left) <= Math.abs(b.right - vr.right) ? x0 : x0 + b.width - vr.width;
@@ -1397,6 +1479,8 @@ function scrollToPage(p, smooth = false, at = null) {
   };
   const { top, left } = aim();
   viewport.scrollTo({ top, left, behavior: 'instant' });
+  markProg(); // (the jump places itself, across too: its scroll event is the program's)
+  lockedPage = p; // (the page the lock's rule was last applied for: the jump's own)
   const gen = ++scrollGen;
   const landed = viewport.scrollTop; // (#viewport has no scroll anchoring: only a scroll moves it)
   windowChunks();
@@ -1412,13 +1496,48 @@ function scrollToPage(p, smooth = false, at = null) {
     // scrollBy): that scroll stands (integ)
     if (Math.abs(viewport.scrollTop - landed) > 1) return;
     const want = aim();
-    if (Math.abs(viewport.scrollTop - want.top) > 1) viewport.scrollTo({ top: want.top, left: want.left, behavior: 'instant' });
+    if (Math.abs(viewport.scrollTop - want.top) > 1) viewport.scrollTo({ top: want.top, left: want.left, behavior: 'instant' }), markProg();
   }));
+}
+// The sideways lock's one rule (navigator.js), for a page that becomes current by scrolling or
+// by a jump: the sideways position stays when the page shows across at least a third of the
+// view's width (all of it, if it is narrower than that); otherwise the view moves sideways by
+// the least amount that shows that much of it from its nearer edge. `b` is the page's box (client
+// coordinates) at the current scrollLeft; returns the scrollLeft to use.
+function acrossLeft(b, vr) {
+  const need = Math.min(b.width, vr.width / 3);
+  const shown = Math.min(b.right, vr.right) - Math.max(b.left, vr.left);
+  if (shown >= need - 0.5) return viewport.scrollLeft;
+  const d = b.left > vr.left ? b.left - (vr.right - need) : b.right - (vr.left + need);
+  return clamp(viewport.scrollLeft + d, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+}
+// Who moved the view. Code that sets the scroll position itself (a jump, Find's reveal, the
+// lock's own correction; a layout change has `settledAt`) records where it left it (markProg); a
+// scroll event at exactly that position is the program's. Every other scroll event is the user's,
+// whatever made it: wheel, momentum, the scrollbar's thumb or track, keys, touch, a drag's edge
+// scrolling, for as long as it lasts.
+let progAt = null;
+const markProg = () => (progAt = { t: viewport.scrollTop, l: viewport.scrollLeft });
+// Locked, on each of the user's scroll events: the page a third of the way down (from the vertical
+// position alone); when it isn't the page the rule was last applied for, the rule for it (its box
+// from the layout model), remembered. A jump sets that page to its target (scrollToPage).
+let lockedPage = null;
+function lockAcross(program) {
+  if (!app.lockX || !app.doc?.pages.length) return void (lockedPage = null);
+  if (program) return;
+  const vr = viewportRect(), p = pageNearY(vr.top + vr.height / 3);
+  if (!p || p === lockedPage) return;
+  lockedPage = p;
+  const left = acrossLeft(modelRect(app.views.get(p)), vr);
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
 }
 let jumpPage = null; // the page a jump asked for (scrollToPage), current until the user scrolls
 const userScrolls = () => ((jumpPage = null), ++scrollGen);
+// the user scrolling the document with the wheel: over the view, or over the navigator's rail
+// (navigator.js calls this for its rail: a jump's page stops being held, as over the view)
+app.userWheel = () => userScrolls();
 viewport.addEventListener('pointerdown', userScrolls, true); // (scrollbar, pan, a click: which sets its own page)
-viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && userScrolls(), { passive: true });
+viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && app.userWheel(), { passive: true });
 viewport.addEventListener('touchstart', userScrolls, { passive: true });
 
 // The current page: every assignment goes through here, and listeners hear
@@ -1473,7 +1592,10 @@ viewport.addEventListener('scroll', () => {
   windowSoon();
   refreshPins();
   const own = settledAt && viewport.scrollTop === settledAt.t && viewport.scrollLeft === settledAt.l;
-  settledAt = null;
+  const prog = progAt && viewport.scrollTop === progAt.t && viewport.scrollLeft === progAt.l;
+  settledAt = progAt = null;
+  if (!own && !prog) jumpPage = null; // (the user's scroll, whatever made it: a jump's page is no longer held)
+  lockAcross(own || prog);
   updateCurrentPage(false, own);
   noteAnchor();
 });
@@ -1651,6 +1773,7 @@ function showTab(t) {
     activeTab = t || null;
     for (const k of TAB_STATE) app[k] = t ? t[k] : null;
     $('#empty').hidden = !!t?.doc;
+    mainEl.classList.toggle('has-doc', !!t?.doc); // (the navigator's rail takes its room before the views are laid out)
     if (!t?.doc) {
       // no file, or an empty "new tab": the start screen (open or drop a file)
       app.views = new Map();
@@ -1666,7 +1789,7 @@ function showTab(t) {
       else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
-      }
+      } else if (app.current) placeAcross(app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place)
       windowChunks();
       observeDoc();
       updateCurrentPage(true);
@@ -4239,8 +4362,9 @@ async function bringForward(t) {
 // All chosen files are read first, then inserted in one edit (one undo step). The edit's
 // slot is taken when the file picker returns and the files load inside it.
 // (Organize Pages: `before` puts them in front of `after`, the start of the document;
-// `paths`, files dropped on its grid, skip the picker; resolves the pages added)
-async function addPagesFromFileNow(after = app.current, { before = false, paths = null } = {}) {
+// `paths`, files dropped on its grid, skip the picker; resolves the pages added; `replace`:
+// those pages go in the same step, Organize's Replace, one Undo step)
+async function addPagesFromFileNow(after = app.current, { before = false, paths = null, replace = null } = {}) {
   if (!app.doc) return;
   // the target and its neighbours as they are at the command (the picker can stay open
   // while queued edits change the pages)
@@ -4284,16 +4408,20 @@ async function addPagesFromFileNow(after = app.current, { before = false, paths 
     app.history.push();
     doc.sources.push(...staged);
     all.splice(at, 0, ...added);
-    doc.pages = all;
+    const gone = new Set(replace || []), replaced = all.filter((p) => gone.has(p)).length;
+    doc.pages = replaced ? all.filter((p) => !gone.has(p)) : all;
+    if (gone.has(app.sel?.page)) app.sel = null;
+    if (gone.has(app.selObj?.page)) app.selObj = null;
     refreshAll();
-    return { at, moved };
+    return { at, moved, replaced };
   }, here());
   if (!done) return drop();
   const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
   // where they went, numbered as before the insert; and why, if not where asked
   const m = done.moved;
   const where = m && (m.how === 'after' ? (m.ref ? `after page ${m.ref}` : 'at the start') : `before page ${m.ref}`);
-  toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
+  if (done.replaced) toast(`Replaced ${done.replaced} page${done.replaced > 1 ? 's' : ''} with ${n}.`);
+  else toast(m ? `Added ${n} ${where}: the page they were to follow was removed first.` : `Added ${n}.`, m ? 4200 : undefined);
   return added;
 }
 
@@ -4586,7 +4714,8 @@ const commands = {
   },
   zoomIn: () => setZoom(app.zoom * 1.25, null, true),
   zoomOut: () => setZoom(app.zoom / 1.25, null, true),
-  zoomFit,
+  zoomFit: () => zoomFit(),
+  zoomFitWidth: () => zoomFit(true),
   zoom100: () => setZoom(1, null, true),
   signature: () => setTool('sign'),
   insertImage: insertImageFile,
@@ -5020,7 +5149,7 @@ function renderPanel() {
     case 'addtext': return (panel.innerHTML = `<h3>Add text</h3><p>${HINTS.addtext}</p><div class="note">The font and size follow the text you typed last. After a box is done the tool stays Add Text; press Esc or T for Edit Text.</div>`);
     default:
       panel.innerHTML = `<h3>${escapeHtml(app.doc.name)}</h3><p>${app.doc.pages.length} page${app.doc.pages.length > 1 ? 's' : ''}</p><h3>Quick start</h3>
-        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph (boxes show what opens; drag a box\u2019s edge to move it)<br><kbd>⇧T</kbd> Add a new text box<br><kbd>⌥⌘G</kbd> Type a page number in the bar at the top<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
+        <p><kbd>L</kbd> Lasso anything, drag it to move<br><kbd>T</kbd> Click text to edit the paragraph (boxes show what opens; drag a box\u2019s edge to move it)<br><kbd>⇧T</kbd> Add a new text box<br><kbd>⌥⌘G</kbd> Type a page number: top bar, or the page box at the right edge<br><kbd>⌥⌘L</kbd> Lock sideways scrolling (the padlock, on at start)<br><kbd>⌘2</kbd> Fit Width, <kbd>⌘0</kbd> Fit Page<br><kbd>B</kbd> Brush away marks<br><kbd>S</kbd> Stamp your signature<br><kbd>⌘C</kbd> / <kbd>⌘V</kbd> copy and paste<br><kbd>⌘F</kbd> Find<br><kbd>⌥⌘R</kbd> Recognize text (OCR)<br><kbd>⇧⌘O</kbd> Organize pages (the Organize button; hover a page for its controls)<br><kbd>⌥⌘S</kbd> Show or hide the page sidebar; drag its edge to resize, its ⋮⋮ grip to move it to the other side; drag thumbnails to reorder, drop PDFs between them<br>File ▸ Combine Files<br>Document ▸ Header &amp; Footer: page numbers</p>
         <button class="btn" data-pcmd="tutorial">Open tutorial</button>`;
   }
   bindPanel();
@@ -5356,6 +5485,7 @@ const featureCtx = {
   pageOps: {
     rotatePages, deletePages, movePagesTo, insertBlank, addPagesFromFile, extractPages, copyPage,
     pagesFromFile, addBuiltTab, bringForward,
+    replacePages: (pages, paths = null) => addPagesFromFile(pages.at(-1), { paths, replace: pages }),
     settleText: async () => (await textSettled(), finishEdit()),
   },
 };

@@ -42,11 +42,15 @@ export default async ({ launch }) => {
   assert(rot.every((r) => r === 0), 'one undo un-rotates all three');
 
   // drag the selection (grabbed by page 4) onto page 1: 3,4,6 move in front of it
-  await t.eval(() => {
-    const a = window.__ls, dt = new DataTransfer();
-    dt.setData('text/x-page', String(a.doc.pages[3].id));
-    window.__th(0).dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
-  });
+  // (a pointer drag, the page drag shared with Organize Pages: features/pagedrag.js)
+  await t.eval(() => (document.getElementById('thumbs').scrollTop = 0));
+  const thr = (i) => t.eval((i) => { const r = window.__th(i).querySelector('canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top }; }, i);
+  const from = await thr(3), to = await thr(0);
+  await t.win.mouse.move(from.x, from.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(from.x, from.y - 20, { steps: 3 });
+  await t.win.mouse.move(to.x, to.top + 8, { steps: 6 });
+  await t.win.mouse.up();
   await t.idle();
   let ids = await t.eval(() => window.__ids());
   const want = [ids0[2], ids0[3], ids0[5], ids0[0], ids0[1], ids0[4], ...ids0.slice(6)];

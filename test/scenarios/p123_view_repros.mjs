@@ -82,6 +82,8 @@ export default async ({ launch }) => {
   const emulate = async (t, width, height) => (await t.win.context().newCDPSession(t.win)).send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
 
   const t = await launch(await probeFile());
+
+  await t.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
   await t.idle();
   await t.eval(LOOK);
   // 1. 325%, sidebar 520, fully left; page 19's bottom 70 px down; click it; Ctrl-wheel over page 21
@@ -145,6 +147,7 @@ export default async ({ launch }) => {
 
   // 5. 240 mixed pages at 400%, centred across, at page 120: delete 119-121
   const t5 = await launch(await rangeFile(240), { timeout: 60000 });
+  await t5.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
   await t5.idle();
   await t5.eval(LOOK);
   await t5.eval(() => { const a = window.__ls, vp = document.getElementById('viewport'); a.setZoom(4); vp.scrollLeft = (vp.scrollWidth - vp.clientWidth) / 2; a.goToPage(120); });
@@ -156,6 +159,7 @@ export default async ({ launch }) => {
 
   // 6. the mixed fixture at 300%, sidebar 132, 1000 px viewport, scrolled fully left: Go to Page 22
   const t6 = await launch(await mixedFile());
+  await t6.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
   await t6.idle();
   await t6.eval(LOOK);
   await emulate(t6, 1132 + 5, 900);
@@ -170,6 +174,7 @@ export default async ({ launch }) => {
 
   // 7. an edit queued, a route makes page 27 current, then the viewport gets shorter
   const t7 = await launch(await probeFile());
+  await t7.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
   await t7.idle();
   await t7.eval(LOOK);
   const small = new URL('../fixtures/invoice.pdf', import.meta.url).pathname;
@@ -211,6 +216,7 @@ export default async ({ launch }) => {
   const wfile = TMP + 'p123-widths.pdf';
   writeFileSync(wfile, await wpdf.save());
   const t8 = await launch(wfile);
+  await t8.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
   await t8.idle();
   await t8.eval(LOOK);
   const across = (p) => t8.eval((p) => { const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect(), b = window.__ls.pageRect(p - 1); return { l: Math.round(b.left - r.left - vp.clientLeft), r: Math.round(r.left + vp.clientLeft + vp.clientWidth - b.right), w: vp.clientWidth, pw: Math.round(b.width) }; }, p);
