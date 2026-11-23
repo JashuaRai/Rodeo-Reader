@@ -2780,7 +2780,7 @@ function placeAt(o, k, x, y) {
   return withBox(o.kind === 'text' ? scaleText({ ...o }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
 }
 function scaleText(o, k, x, y) {
-  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.inset ? { inset: l.inset * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
+  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.inset ? { inset: l.inset * k } : {}), ...(l.lh ? { lh: l.lh * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
   const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k, ...(o.wrap ? { wrap: o.wrap * k } : {}) };
   const lay = layoutText({ ...out, y: 0, ax: 0 });
   const ax = o.align === 'right' ? x + lay.w : o.align === 'center' ? x + lay.w / 2 : x;
@@ -4037,6 +4037,8 @@ const inView = (page) => {
 };
 function replayKeys(ops) {
   editor.refocus();
+  editor.step('keys');
+  editor.endStep();
   const sel = getSelection();
   for (const op of ops.splice(0)) {
     if (op.text) {
@@ -4975,7 +4977,7 @@ const commands = {
     const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
-    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('undo');
+    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return editor.undo();
     if (editor.isOpen) commitText();
     return historyStep('undo', sel);
   },
@@ -4983,7 +4985,7 @@ const commands = {
     const sel = app.sel;
     const pending = settlePendingText(app.doc);
     if (pending) await pending;
-    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return document.execCommand('redo');
+    if (editor.isOpen && document.activeElement?.closest('.text-editor')) return editor.undo(true);
     return historyStep('redo', sel);
   },
   delete: async () => {
@@ -5693,14 +5695,15 @@ function signPanel() {
 
 // the text controls: `t`/`al`/`ind` give each its attribute (none in the idle form, nothing open)
 const segBtn = (icon, title, attr, on, off) => `<button class="btn ${on === 'mixed' ? 'mixed' : on ? 'on' : ''}" ${on === 'mixed' ? 'aria-pressed="mixed"' : ''} ${attr} title="${title}" aria-label="${title.replace(/ \(.*/, '')}" ${off ? 'disabled' : ''}>${ICONS[icon]}</button>`;
-function textForm({ options, size, color, bold, italic, underline, align, lh, spacing, soft, unit, off = false }) {
+function textForm({ options, size, color, bold, italic, underline, align, lh, lhX = '', sb = 0, sbOff = false, spacing, soft, unit, off = false }) {
   const t = (k) => (off ? 'disabled' : `data-t="${k}"`), step = (k, v) => `<span class="field"><input type="number" min="1" step="0.5" value="${v}" ${t(k)}><span class="unit">${unit}</span></span>`;
   return inSec(`<div class="row full"><select ${t('family')} aria-label="Font">${options}</select></div>`
       + inRow('Size', `<div class="pair">${step('size', size)}<input type="color" value="${color}" ${t('color')} title="Text color"></div>`)
       + inRow('Style', `<div class="seg toggles">${segBtn('bold', 'Bold (⌘B)', t('bold'), bold, off)}${segBtn('italic', 'Italic (⌘I)', t('italic'), italic, off)}${segBtn('underline', 'Underline (⌘U)', t('underline'), underline, off)}</div>`))
     + inSec(inRow('Align', `<div class="seg">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, name]) => segBtn('align' + name, name, off ? '' : `data-align="${al}"`, align === al, off)).join('')}</div>`)
       + inRow('Indent', `<div class="seg toggles">${segBtn('outdent', 'Decrease indent', off ? '' : 'data-indent="-1"', false, off)}${segBtn('indent', 'Increase indent', off ? '' : 'data-indent="1"', false, off)}</div>`)
-      + inRow('Line gap', step('lh', lh))
+      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${lhX ? `<span class="dim">${lhX}×</span> ` : ''}${unit}</span></span>`)
+      + inRow('Space before', `<span class="field"><input type="number" min="0" step="0.5" value="${sb ?? ''}" placeholder="Mixed" ${sbOff ? 'disabled' : ''} ${t('sb')}><span class="unit">${unit}</span></span>`)
       + inRow('Spacing', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
       + inRow('Scan blur', inSlider(t('soft'), { min: 0, max: 1.5, step: 0.05, value: soft, off })));
 }
@@ -5713,6 +5716,11 @@ function idleTextPanel() {
   bindPanel();
 }
 
+// the two spacing fields' values: null where the lines chosen differ
+function spacingFields({ lh, sb, size, first }) {
+  const r = (v) => (v == null ? null : Math.round(v * 10) / 10);
+  return { lh: r(lh), lhX: lh && size ? (lh / size).toFixed(2) : '', sb: r(sb), sbOff: first };
+}
 function textPanel() {
   const a = editor.active;
   const st = editor.currentStyle() || a.obj.style;
@@ -5729,7 +5737,7 @@ function textPanel() {
         + families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join(''),
       size: Math.round(st.size * 10) / 10, color: st.color,
       bold: on('bold', st.weight >= 600), italic: on('italic', st.italic), underline: on('underline', st.underline),
-      align: a.obj.align, lh: Math.round(a.obj.lineHeight * 10) / 10, spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
+      align: a.obj.align, ...spacingFields(editor.spacingState()), spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
     })
     + inSec(`<div class="btn-grid"><button class="btn" data-pcmd="textCancel">Cancel</button><button class="btn" data-pcmd="textDone">Done</button></div>
     ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
@@ -5753,8 +5761,13 @@ function textPanel() {
   q('[data-t=underline]').onclick = () => (editor.applyStyle({ underline: 1 }), renderPanel());
   panel.querySelectorAll('[data-align]').forEach((b) => (b.onclick = () => { editor.setObjProps({ align: b.dataset.align }); renderPanel(); }));
   panel.querySelectorAll('[data-indent]').forEach((b) => (b.onclick = () => editor.indent(+b.dataset.indent * a.page.width * 0.03)));
-  q('[data-t=lh]').onchange = (e) => +e.target.value > 0 && editor.setObjProps({ lineHeight: +e.target.value });
+  for (const k of ['lh', 'sb']) q(`[data-t=${k}]`).onchange = (e) => {
+    if (e.target.value.trim() !== '' && Number.isFinite(+e.target.value)) editor.setSpacing(k, +e.target.value);
+    renderPanel(); // (the value as it was set: nothing under the least, or the old one back)
+  };
   q('[data-t=spacing]').oninput = (e) => editor.applyStyle({ all: true, toggle: (s) => ({ spacing: +e.target.value * s.size }) });
+  // (a slider's or the colour well's drag is one step of the editor's Undo)
+  for (const f of panel.querySelectorAll('[data-t]')) f.addEventListener('change', () => editor.active === a && editor.endStep());
   q('[data-t=soft]').oninput = (e) => editor.setObjProps({ softness: +e.target.value });
   bindPanel();
 }

@@ -2336,10 +2336,6 @@ async function buildEdit(page, lines) {
   const baselines = outLines.map((o) => o.ln.baseline);
   const gaps = baselines.slice(1).map((b, i) => b - baselines[i]);
   const size0 = outLines[0].runs[0].style.size;
-  // (the line spacing: the paragraphs' own; a block of one-line paragraphs takes the spacing
-  // of its lines that aren't a blank line apart)
-  const inner = gaps.filter((_, i) => (lines[i].para ?? 0) === (lines[i + 1].para ?? 0)), close = gaps.filter((g) => g <= 1.6 * size0);
-  const L = inner.length ? median(inner) : close.length ? median(close) : groups.length > 1 || !gaps.length ? size0 * 1.2 : median(gaps);
   const lefts = outLines.map((o) => o.ln.x);
   const rights = outLines.map((o) => o.ln.x + o.ln.w);
   // justified paragraph: every line but the last ends at the same right edge
@@ -2352,7 +2348,7 @@ async function buildEdit(page, lines) {
     ax,
     y: 0,
     align,
-    lineHeight: L,
+    lineHeight: size0 * 1.2,
     lines: outLines.map((o) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs })),
     style: outLines[0].runs[0].style,
     softness,
@@ -2365,6 +2361,9 @@ async function buildEdit(page, lines) {
   };
   // (a justified paragraph's wrapped lines stretched as the editor will show them)
   obj = rejustify(paragraphs(obj, groups.map((g) => ({ lines: g, just: just(g[0]), widths: g.map((i) => outLines[i].ln.w) }))));
+  // the line spacing: the box's (a wrapped paragraph's lines, else lines that aren't a blank line
+  // apart), and that of lines set otherwise as their own (lh); a blank line is space before
+  Object.assign(obj, spacings(obj, gaps, groups.length > 1 || vector, size0));
   // every line at its own baseline: where the source's leading is uneven (16, 20, 16 pt), a
   // line gets the difference as its own extra space above it (w5-i r1)
   if (obj.lines.length === outLines.length) {
@@ -2384,6 +2383,31 @@ async function buildEdit(page, lines) {
   if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
   return { patches, obj: withBox(obj) };
+}
+
+// { lineHeight, lines }: the box's line spacing, and each line's own (lh) where it differs: a
+// wrapped paragraph's is its lines' distance (their median); a line of its own has the box's, or
+// its distance from the line above when that is less, or when the next one's or the last one's is
+// the same (lines set alike); anything past 1.9 em is a blank line, space before the line.
+function spacings(obj, gaps, split, size0) {
+  const L = obj.lines, soft = (k) => !!L[k]?.soft, near = (a, b) => Math.abs(a - b) < 0.05;
+  const size = (k) => Math.max(...L[k].runs.map((r) => r.style.size || 0)) || size0;
+  const blank = (k) => !soft(k - 1) && gaps[k - 1] > 1.9 * size(k);
+  if (!split || L.length !== gaps.length + 1) return { lineHeight: gaps.length ? median(gaps) : size0 * 1.2 };
+  const wrapped = gaps.filter((_, i) => soft(i)), close = gaps.filter((_, i) => !blank(i + 1));
+  const box = close.length ? median(wrapped.length ? wrapped : close) : size0 * 1.2;
+  const lh = [];
+  for (let k = 0; k < L.length; ) {
+    let e = k; // (the paragraph's last line)
+    while (soft(e) && e + 1 < L.length) e++;
+    const d = gaps[k - 1];
+    let v = box;
+    if (e > k) v = median(gaps.slice(k, e));
+    else if (!k || blank(k)) v = k ? lh[k - 1] : L.length > 1 && !blank(1) && !soft(1) && gaps[0] < box ? gaps[0] : box;
+    else if (!near(d, box)) v = d < box || (k + 1 < L.length && !soft(k + 1) && near(gaps[k], d)) || (k > 1 && !soft(k - 2) && near(gaps[k - 2], d) && near(lh[k - 1], d)) ? d : lh[k - 1];
+    for (; k <= e; k++) lh[k] = near(v, box) ? box : v;
+  }
+  return { lineHeight: box, lines: L.map((ln, k) => (lh[k] === box ? ln : { ...ln, lh: lh[k] })) };
 }
 
 // New text typed onto an empty spot.
