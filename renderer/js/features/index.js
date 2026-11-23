@@ -9,6 +9,7 @@ import './navigator.js';
 import './ocr.js';
 import './organize.js';
 import './pagenumbers.js';
+import './rest.js';
 import './search.js';
 import './sidebar.js';
 import './spelling.js';

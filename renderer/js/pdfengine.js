@@ -14,10 +14,11 @@ export const Util = pdfjsLib.Util;
 // pass over a scan packet that nothing gives back.
 // A file that fails to open (not a PDF, a wrong password) has its loading task, and so its
 // worker, destroyed here: callers only ever get the opened document.
-export async function openPdf(bytes, { password } = {}) {
+// (give: the caller is done with `bytes`, whole, so pdf.js may have that buffer itself)
+export async function openPdf(bytes, { password, give = false } = {}) {
   const task = pdfjsLib.getDocument({
     ...(password != null ? { password } : {}),
-    data: bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
+    data: give ? bytes : bytes.slice(), // pdf.js transfers (detaches) the buffer it gets
     cMapUrl: VENDOR + 'cmaps/',
     cMapPacked: true,
     standardFontDataUrl: VENDOR + 'standard_fonts/',
@@ -31,6 +32,65 @@ export async function openPdf(bytes, { password } = {}) {
     return await task.promise;
   } catch (e) {
     task.destroy().catch(() => {});
+    throw e;
+  }
+}
+
+// ---------- a source's file bytes ----------
+// pdf.js's worker keeps the file for as long as the document is open, so the app keeps no second
+// copy: what needs the bytes (Save, the edit copy, OCR's classifier, font programs) asks for them
+// here, and they are let go a while after the last one asked. `src`: a page's source or one of
+// doc.sources. A source with bytes of its own (an image, an unlocked copy of a protected file)
+// answers with those.
+const files = new WeakMap(); // pdf -> { path, length, mark, bytes: Promise or null, timer }
+const KEEP_BYTES = 20000;
+// what a file's bytes are known by, should they have to be read from the disk again
+function markOf(b) {
+  let h = 0x811c9dc5;
+  const n = 256, step = Math.max(1, Math.floor(b.length / n));
+  for (let k = 0; k <= n; k++) {
+    const at = k < n ? k * step : Math.max(0, b.length - 4096);
+    for (let i = at, e = Math.min(b.length, at + 4096); i < e; i++) h = Math.imul(h ^ b[i], 0x01000193);
+  }
+  return h >>> 0;
+}
+export function noteFile(pdf, bytes, path) {
+  files.set(pdf, { path, length: bytes.length, mark: markOf(bytes), bytes: null, timer: 0 });
+}
+async function fetchBytes(pdf) {
+  const f = files.get(pdf);
+  let late = 0, err = null;
+  try {
+    const b = await Promise.race([pdf.getData(), new Promise((_, no) => (late = setTimeout(() => no(new Error('pdf.js did not answer')), 20000)))]);
+    if (!f || b.length === f.length) return b;
+  } catch (e) {
+    err = e;
+  } finally {
+    clearTimeout(late);
+  }
+  // pdf.js's worker is stuck or gone: the file itself, if it is still the one that was opened
+  const b = f?.path ? new Uint8Array((await window.host.loadFile(f.path).catch(() => null))?.bytes || 0) : null;
+  if (b && b.length === f.length && markOf(b) === f.mark) return b;
+  throw err || new Error("the file's contents could not be read");
+}
+export async function sourceBytes(src) {
+  if (src.bytes) return src.bytes;
+  const pdf = src.pdf;
+  if (!files.has(pdf)) files.set(pdf, { path: null, length: -1, mark: 0, bytes: null, timer: 0 });
+  const f = files.get(pdf);
+  f.bytes ||= fetchBytes(pdf);
+  const mine = f.bytes;
+  const later = () => {
+    clearTimeout(f.timer);
+    f.timer = setTimeout(() => (f.bytes = null), KEEP_BYTES);
+  };
+  later();
+  try {
+    const b = await mine;
+    later();
+    return b;
+  } catch (e) {
+    if (f.bytes === mine) f.bytes = null;
     throw e;
   }
 }
@@ -122,7 +182,7 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
 // ---------- edit renders ----------
 // Edits render from a private second copy of the document so swapping an op's
 // arguments can never race with on-screen rendering. Renders run one at a time.
-const editDocs = new WeakMap(); // pdf -> { doc: Promise, users, drop }
+const editDocs = new Map(); // pdf -> { doc: Promise, users, drop, timer } (open copies only)
 const editPages = new WeakSet(); // pages of edit copies (not held: cleanEditDoc frees them)
 let editQueue = Promise.resolve();
 const serial = (fn) => (editQueue = editQueue.then(fn, fn));
@@ -133,17 +193,27 @@ const serial = (fn) => (editQueue = editQueue.then(fn, fn));
 export async function acquireEdit(page) {
   const pdf = page.source.pdf;
   let e = editDocs.get(pdf);
-  if (!e) editDocs.set(pdf, (e = { doc: openPdf(page.source.bytes, { password: pdf._lsPassword }), users: 0, drop: false }));
+  if (!e) {
+    // (its own fetch of the bytes, handed over; a source with bytes of its own lends them)
+    const open = page.source.bytes ? openPdf(page.source.bytes, { password: pdf._lsPassword }) : fetchBytes(pdf).then((b) => openPdf(b, { password: pdf._lsPassword, give: true }));
+    open.catch(() => editDocs.get(pdf) === e && editDocs.delete(pdf)); // (tried again next time)
+    editDocs.set(pdf, (e = { doc: open, users: 0, drop: false, timer: 0, pages: new Map(), recent: [] }));
+  }
   e.users++;
   e.drop = false;
-  let held = true;
+  clearTimeout(e.timer);
+  let held = true, p2 = null;
   const release = () => {
     if (!held) return;
     held = false;
+    if (p2) e.pages.set(p2, e.pages.get(p2) - 1);
     if (--e.users === 0 && e.drop) closeEdit(pdf, e);
+    else if (!e.users) idleEdit(pdf, e);
+    if (p2) trimEdit(e, p2);
   };
   try {
-    const p2 = await (await e.doc).getPage(page.index + 1);
+    p2 = await (await e.doc).getPage(page.index + 1);
+    e.pages.set(p2, (e.pages.get(p2) || 0) + 1);
     editPages.add(p2);
     return { p2, release };
   } catch (err) {
@@ -158,7 +228,29 @@ export async function editPage(page) {
   release();
   return p2;
 }
+// The copy's pages keep what their renders decoded (a scan page's 33 MB picture) only for the
+// last two pages used (their text boxes, too): reading a page left one behind for every page visited.
+const EDIT_PAGES = 2;
+function trimEdit(e, p2) {
+  e.recent = [p2, ...e.recent.filter((x) => x !== p2)];
+  for (const old of e.recent.splice(EDIT_PAGES)) serial(async () => { e.pages.get(old) || old.destroyed || (delete old._lsTextOps, old.cleanup()); });
+}
+// A copy nobody has used for a while is closed (it is a second parse of the file, its bytes
+// included), unless the app wants it warm (keepEditDocs: the Text tools' own document); whenever
+// that answer can change (the tool, the tab), settleEditDocs looks again. No timer polls.
+const EDIT_IDLE = 45000;
+let editWanted = () => false;
+export const keepEditDocs = (fn) => (editWanted = fn);
+function idleEdit(pdf, e) {
+  clearTimeout(e.timer);
+  if (e.users || editWanted(pdf)) return;
+  e.timer = setTimeout(() => !e.users && !editWanted(pdf) && closeEdit(pdf, e), EDIT_IDLE);
+}
+export function settleEditDocs() {
+  for (const [pdf, e] of editDocs) idleEdit(pdf, e);
+}
 function closeEdit(pdf, e) {
+  clearTimeout(e.timer);
   if (editDocs.get(pdf) === e) editDocs.delete(pdf);
   e.doc.then((d) => d.loadingTask?.destroy?.()).catch(() => {});
 }
@@ -177,6 +269,8 @@ export function cleanEditDoc(pdf) {
 }
 // (also when the last tab showing `pdf` closes: app.js forgetDoc)
 export function dropEditDoc(pdf) {
+  const f = files.get(pdf);
+  if (f) clearTimeout(f.timer), (f.bytes = null); // (its bytes, if something had asked for them)
   const e = editDocs.get(pdf);
   if (!e) return Promise.resolve();
   if (e.users) e.drop = true; // (closed by the last release)
@@ -402,7 +496,9 @@ function renderWithoutOn(p2, { scale, rect, skip }) {
 // Per-font map of unicode -> { fontChar, width } built from the operator list.
 export async function glyphMaps(pdfPage) {
   if (pdfPage._lsGlyphs) return pdfPage._lsGlyphs;
-  const ol = editPages.has(pdfPage) ? await pdfPage.getOperatorList() : await withPage(pdfPage, () => pdfPage.getOperatorList());
+  // (the same list the raster analysis reads: no picture decoded for it, scripts/vendor.mjs)
+  const list = () => pdfPage.getOperatorList({ intent: 'any', isEditing: true });
+  const ol = editPages.has(pdfPage) ? await list() : await withPage(pdfPage, list);
   const maps = new Map();
   let font = null;
   const stack = [];

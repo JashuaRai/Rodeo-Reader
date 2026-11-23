@@ -5,7 +5,7 @@
 // page with pdf-lib as it copies inserted pages (text, recognized text, links, forms,
 // rotation). Nothing is rendered. See docs/briefs/W3-G-organize-combine.md.
 import { registerFeature, showDialog } from '../features.js';
-import { openPdf } from '../pdfengine.js';
+import { openPdf, sourceBytes } from '../pdfengine.js';
 import { Doc } from '../model.js';
 import { decryptPdf } from '../decrypt.js';
 
@@ -305,14 +305,15 @@ async function combine(s) {
         const locked = src.pdf._lsPassword != null || (await src.pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName;
         if (!locked) continue;
         els.ptext.textContent = `Unlocking ${r.name} for copying…`;
-        let bytes;
+        let bytes, raw;
         try {
-          bytes = await decryptPdf(src.bytes, src.pdf._lsPassword ?? '');
+          raw = await sourceBytes(src);
+          bytes = await decryptPdf(raw, src.pdf._lsPassword ?? '');
         } catch (e) {
           render();
           return ctx.toast(`${r.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was combined.`, 5000);
         }
-        if (bytes !== src.bytes) unlocked.set(src.key, { ...src, key: `${src.key}~unlocked${++rowSeq}`, bytes });
+        if (bytes !== raw) unlocked.set(src.key, { ...src, key: `${src.key}~unlocked${++rowSeq}`, bytes });
         if (s.cancelled) return cancelled(s);
       }
     }

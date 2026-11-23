@@ -53,9 +53,9 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.commitText());
   await t.idle(500);
   const during = { workers: t.win.workers().length, mem: await gcMemory(t) };
-  await t.eval(() => {
-    const a = window.__ls;
-    window.__refs = { doc: new WeakRef(a.doc), page: new WeakRef(a.doc.pages[1]), last: new WeakRef(a.doc.pages[599]), bytes: new WeakRef(a.doc.sources[0].bytes), pdfPage: new WeakRef(a.doc.pages[1].pdfPage) };
+  await t.eval(async () => {
+    const a = window.__ls, { sourceBytes } = await import('./js/pdfengine.js');
+    window.__refs = { doc: new WeakRef(a.doc), page: new WeakRef(a.doc.pages[1]), last: new WeakRef(a.doc.pages[599]), bytes: new WeakRef(await sourceBytes(a.doc.sources[0])), pdfPage: new WeakRef(a.doc.pages[1].pdfPage) };
     a.savedTop = a.history.stateId;
     a.savedSnap = null;
     return a.features.runCommand('closeTab');

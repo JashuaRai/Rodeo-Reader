@@ -1,5 +1,5 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
+import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile } from './pdfengine.js';
 import { Doc, Page, History, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -1800,8 +1800,11 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
     if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
       // never a silent fallback to the encrypted bytes (Save would flatten the pages): the insert fails, saying why
       src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => { throw new Error(`${f.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was added.`); });
-    for (const p of pages) p.source.bytes = src;
-    sources.push({ key, bytes: src, pdf, path: f.path });
+    // (pdf.js has the file: sourceBytes asks it; only an unlocked copy is kept here)
+    noteFile(pdf, bytes, f.kind === 'pdf' && !f.convertedFrom ? f.path : null);
+    const own = src === bytes ? null : src;
+    for (const p of pages) p.source.bytes = own;
+    sources.push({ key, bytes: own, pdf, path: f.path });
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);
@@ -1815,9 +1818,11 @@ async function loadDocument(f) {
   doc.kind = f.kind;
   doc.convertedFrom = f.convertedFrom || null;
   doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
-  // (the pages have their own copy; closures made below keep this scope, and
-  // with it the file's bytes as read, alive for as long as the tab is open)
+  // (pdf.js has the file; closures made below keep this scope, and with it the
+  // bytes as read, alive for as long as the tab is open: let go, the memory too, at once)
+  const read = f.bytes;
   f.bytes = null;
+  if (f.kind === 'pdf' && read?.buffer?.transfer && doc.sources.every((s) => !s.bytes)) read.buffer.transfer(0);
   // Save writes back to the opened file if it's a format we can write
   if (!f.convertedFrom && /\.(pdf|png|jpe?g)$/i.test(f.path || '')) doc.savePath = f.path;
   const history = new History(doc, onHistory);
@@ -4634,7 +4639,7 @@ async function cantHold(path, doc) {
 // Overwriting a PDF this document was opened from copies its pages. pdf-lib
 // can't copy encrypted or broken files (they'd be flattened), so those ask.
 async function pdfRewritable(src) {
-  src.rewritable ??= PDFDocument.load(src.bytes, { ignoreEncryption: true, updateMetadata: false }).then((x) => !x.isEncrypted, () => false);
+  src.rewritable ??= sourceBytes(src).then((b) => PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false })).then((x) => !x.isEncrypted, () => false);
   return src.rewritable;
 }
 // The document as it was in history snapshot `snap`, detached from later edits

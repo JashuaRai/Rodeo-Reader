@@ -11,7 +11,7 @@
 //   words whose ink they cover (stillShows). Results live while some state the undo
 //   history can still reach has their pixels.
 import { Page } from './model.js';
-import { renderRegion, textContent, baseViewport, textOpBoxes } from './pdfengine.js';
+import { renderRegion, textContent, baseViewport, textOpBoxes, sourceBytes } from './pdfengine.js';
 import { drawLayers, paintBounds } from './render.js';
 import { editedArea, paperInk, scanInk, inkGone, GONE_OCR, hiddenGlyphs, glyphBoxes, glyphWords } from './exporter.js';
 import { makeCanvas } from './raster.js';
@@ -368,7 +368,7 @@ async function openSource(page) {
     opened.set(key, (async () => {
       opening++;
       try {
-        const src = page.source.bytes, copy = new Uint8Array(src.length);
+        const src = await sourceBytes(page.source), copy = new Uint8Array(src.length);
         for (let i = 0; i < src.length; i += 8 << 20) {
           copy.set(src.subarray(i, i + (8 << 20)), i);
           await new Promise((r) => setTimeout(r, 0));
