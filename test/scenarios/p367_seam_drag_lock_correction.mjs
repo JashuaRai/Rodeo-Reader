@@ -51,13 +51,14 @@ export default async ({ launch }) => {
     return p;
   };
   const release = async (what) => {
-    const p = await pv();
+    // (the preview's middle as a place on its page: the release selects the box, the inspector
+    // opens and the page is placed again beside it)
+    const p = await t.eval(() => { const a = window.__ls, p = window.__lsDragMove.preview(), i = window.__lsDragMove.last().page, u = i >= 0 && a.views.get(a.doc.pages[i]).toUnits(p.left + p.width / 2, p.top + p.height / 2); return u && { page: i, x: u.x, y: u.y }; });
     await t.win.mouse.up();
-    await t.idle(400);
-    const b = await boxNow();
-    // (the preview's picture has a margin around the box: the centres)
-    const d = p && b && [p.left + p.width / 2 - b.left - b.width / 2, p.top + p.height / 2 - b.top - b.height / 2].map(Math.abs);
-    check(d && Math.max(...d) < 1, `${what}: the box lies on the last preview: ${JSON.stringify([p, b])}`);
+    await t.idle(600);
+    const b = await t.eval(() => { const a = window.__ls; for (let i = 0; i < a.doc.pages.length; i++) { const o = a.doc.pages[i].objects.find((o) => o.kind === 'text'); if (o) return { page: i, x: o.x + o.w / 2, y: o.y + o.h / 2, z: a.zoom }; } });
+    const d = p && b && p.page === b.page && Math.hypot(p.x - b.x, p.y - b.y) * b.z;
+    check(typeof d === 'number' && d < 1.5, `${what}: the box lies on the last preview: ${JSON.stringify([p, b])}`);
     await t.eval(() => window.__ls.run('undo'));
     await t.idle(300);
   };

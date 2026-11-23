@@ -2,6 +2,8 @@
 // selection goes on past the text (fix/editor-selection), with i-edit2's moves (the drop is the
 // last frame, one with no page under it cancels, Shift keeps one axis) and j-nav's lock, rail and
 // sidebar. At 100% and 212%, locked and not:
+// (moves measured on the page: a release selects the box, and the inspector that opens moves the
+// page across the view.)
 // - a flick of a typed box (by the Move tool and by its outline) whose release lies past its only
 //   move, or that has no move but the release: the box moved by exactly the press-to-release
 //   vector; with Shift, along the larger axis only; released over the rail or the sidebar, with no
@@ -27,7 +29,7 @@ export default async ({ launch }) => {
   await t.type('Zebra crossing');
   await t.key('Escape');
   await t.tool('move');
-  const obj = () => t.eval(() => { const a = window.__ls, o = a.doc.pages[0].objects.find((o) => o.kind === 'text'); if (!o) return null; const p = a.toClient(0, o.x, o.y), q = a.toClient(0, o.x + o.w, o.y + o.h); return { l: p.x, t: p.y, r: q.x, b: q.y }; });
+  const obj = () => t.eval(() => { const a = window.__ls, o = a.doc.pages[0].objects.find((o) => o.kind === 'text'); if (!o) return null; const p = a.toClient(0, o.x, o.y), q = a.toClient(0, o.x + o.w, o.y + o.h); return { l: p.x, t: p.y, r: q.x, b: q.y, x: o.x * a.zoom, y: o.y * a.zoom }; });
   const mid = (sel) => t.eval((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height * 0.4)]; }, sel);
   const ids = () => t.eval(() => window.__ls.doc.pages.map((p) => p.id).join());
   const ids0 = await ids();
@@ -56,7 +58,7 @@ export default async ({ launch }) => {
         await m.done();
         await t.idle(250);
         const n = await obj(), w = mods ? [d[0], 0] : d;
-        check(n && Math.abs(n.l - o.l - w[0]) < 1 && Math.abs(n.t - o.t - w[1]) < 1, `${what}: moved ${JSON.stringify(n && [n.l - o.l, n.t - o.t].map((v) => +v.toFixed(2)))}, want ${JSON.stringify(w)}`);
+        check(n && Math.abs(n.x - o.x - w[0]) < 1 && Math.abs(n.y - o.y - w[1]) < 1, `${what}: moved ${JSON.stringify(n && [n.x - o.x, n.y - o.y].map((v) => +v.toFixed(2)))}, want ${JSON.stringify(w)}`);
         await clean(what);
         await t.eval(() => window.__ls.run('undo'));
         await t.idle(150);
@@ -71,7 +73,7 @@ export default async ({ launch }) => {
         await m.done();
         await t.idle(250);
         const n = await obj();
-        check(n && Math.abs(n.l - o.l) < 0.6 && Math.abs(n.t - o.t) < 0.6, `${what}: not moved: ${JSON.stringify([o, n])}`);
+        check(n && Math.abs(n.x - o.x) < 0.6 && Math.abs(n.y - o.y) < 0.6, `${what}: not moved: ${JSON.stringify([o, n])}`);
         await clean(what);
       }
     }

@@ -14,6 +14,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export default async ({ launch }) => {
   const two = await labeled(TMP + 'p334two.pdf', 'Twofile', 2);
   const t = await launch(await labeled(TMP + 'p334-40.pdf', 'Page', 40));
+  await t.eval(() => window.__lsGuides?.set(false)); // (exact moves: w5-i's guides would snap them, w6)
   await t.idle();
   await install(t);
   const w = t.win, m = w.mouse, k = w.keyboard, cdp = await w.context().newCDPSession(w);

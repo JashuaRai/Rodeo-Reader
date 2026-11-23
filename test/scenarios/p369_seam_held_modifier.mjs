@@ -16,7 +16,7 @@ export default async ({ launch }) => {
   await t.type('Zebra');
   await t.key('Escape');
   await t.tool('move');
-  const box = () => t.eval(() => { const a = window.__ls, o = a.doc.pages[0].objects.find((o) => o.kind === 'text'), p = a.toClient(0, o.x, o.y), q = a.toClient(0, o.x + o.w, o.y + o.h); return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; });
+  const box = () => t.eval(() => { const a = window.__ls, o = a.doc.pages[0].objects.find((o) => o.kind === 'text'), p = a.toClient(0, o.x, o.y), q = a.toClient(0, o.x + o.w, o.y + o.h); return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, u: { x: o.x + o.w / 2, y: o.y + o.h / 2 } }; });
   const pv = () => t.eval(() => { const p = window.__lsDragMove.preview(); return p && { x: p.left + p.width / 2, y: p.top + p.height / 2 }; });
   for (const held of [false, true]) {
     const what = held ? 'Shift pressed while a page was held' : 'Shift pressed in the drag';
@@ -41,14 +41,16 @@ export default async ({ launch }) => {
     await t.win.keyboard.up('Shift');
     await t.win.waitForTimeout(200);
     p = await pv();
+    const pu = p && (await t.eval(([x, y]) => { const a = window.__ls, u = a.views.get(a.doc.pages[0]).toUnits(x, y); return { x: u.x, y: u.y }; }, [p.x, p.y])), cu = c.u;
     check(p && Math.abs(p.y - Q.y) < 8 && Math.abs(p.x - Q.x) < 8, `${what}: let go with the pointer still, the box is at the pointer: ${JSON.stringify([p, Q])}`);
     await t.win.mouse.up();
     await t.idle(300);
-    const d = await box();
-    check(p && Math.hypot(d.x - p.x, d.y - p.y) < 1, `${what}: the release lands what the preview showed: ${JSON.stringify([d, p])}`);
+    // (on its page: the release selects the box, the inspector opens and the page is placed again)
+    const d = (await box()).u;
+    check(pu && Math.hypot(d.x - pu.x, d.y - pu.y) < 1, `${what}: the release lands what the preview showed: ${JSON.stringify([d, pu])}`);
     await t.eval(() => window.__ls.run('undo'));
     await t.idle(200);
-    check(Math.hypot((await box()).x - c.x, (await box()).y - c.y) < 1, `${what}: Undo`);
+    check(Math.hypot((await box()).u.x - cu.x, (await box()).u.y - cu.y) < 1, `${what}: Undo`);
   }
   if (fails.length) throw new Error(fails.join('\n'));
   console.log('p369 ok');
