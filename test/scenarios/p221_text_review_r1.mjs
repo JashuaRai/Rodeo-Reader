@@ -91,40 +91,46 @@ export default async ({ launch }) => {
   await t.key('Escape');
   assert((await diffPage(t, 0)).n === 0 && (await historyState(t)) === h1 && (await objs(t, 0)).length === 0, 'Cmd+B then Escape: page and history exactly as before');
 
+  // (the page's lists and paragraphs stack in one column: one box since the big boxes; each
+  // edit below is undone, so the next one finds the page as printed)
+  const undo = async () => { await t.key('Meta+z'); assert((await objs(t, P)).length === 0, 'undone'); };
   // --- M3: a list item with an inline marker is its own paragraph ---
   await go(t, P, Y(T.bullets[1].y));
   await t.click(P, 115, Y(T.bullets[1].y));
   let s = await shown(t);
-  assert(s && s.lines.length === 2 && s.lines[0].text.startsWith('• The first') && !s.lines.some((l) => /second bullet/.test(l.text)), 'only the first bullet item opens: ' + JSON.stringify(s?.lines));
+  const hardStart = (re) => { const k = s.lines.findIndex((l) => re.test(l.text)); return k === 0 || (k > 0 && !s.lines[k - 1].soft); };
+  assert(s && s.lines[0].text.startsWith('• The first') && s.lines[0].soft && hardStart(/^• The second/) && hardStart(/^1\. Numbered/) && hardStart(/^2\. The second/), 'each list item is a paragraph of its own: ' + JSON.stringify(s?.lines));
+  const n0 = s.lines.length;
   assert(await select(t, 'first bullet', 0), 'caret');
   await t.type('one two three four five six seven eight nine ten one two three four five six seven eight nine ten ');
   await t.idle(200);
-  assert((await shown(t)).overlap, 'it grows over the next item: tinted');
-  await commitSame(t, P, 'bullet item');
-  const second = await t.eval(([p, y]) => {
-    const m = window.__ls.doc.pages[p]._textModel, l = m.lines.find((x) => /second bullet/.test(x.text));
-    return { consumed: window.__ls.doc.pages[p].layers.some((x) => x.srcLines?.includes(l.id)), y: l.baseline };
-  }, [P, Y(T.bullets[2].y)]);
-  assert(!second.consumed && Math.abs(second.y - Y(T.bullets[2].y)) < 0.5, 'the second item was not touched: ' + JSON.stringify(second));
-  // numbered, marker inline
-  await t.click(P, 115, Y(T.numbered[1].y));
-  s = await shown(t);
-  assert(s && s.lines[0].text.startsWith('1. Numbered') && !s.lines.some((l) => /^2\./.test(l.text)), 'only item 1: ' + JSON.stringify(s?.lines));
-  await t.key('Escape');
+  const { id: bid } = await commitSame(t, P, 'bullet item');
+  const grown = await t.eval(async ([p, id]) => {
+    const { layoutText } = await import('./js/render.js');
+    const o = window.__ls.doc.pages[p].objects.find((x) => x.id === id), lay = layoutText(o);
+    return { n: o.lines.length, lines: o.lines.map((l, k) => ({ text: l.runs.map((r) => r.text).join(''), y: lay.lines[k].baseline, x: lay.lines[k].x })) };
+  }, [P, bid]);
+  const sec = grown.lines.find((l) => /^• The second/.test(l.text));
+  assert(grown.n > n0 && Math.abs(sec.x - T.bullets[2].x) < 0.5 && sec.y > Y(T.bullets[2].y) + 10, 'the item grew, the second one moved down whole: ' + JSON.stringify([grown.n, n0, sec]));
+  await undo();
 
   // --- M4: two-line justified ---
   await t.click(P, 115, Y(T.two[1].y));
   s = await shown(t);
-  assert(s && s.align === 'justify' && s.lines.length === 2 && s.lines[0].soft, 'two-line paragraph opens justified: ' + JSON.stringify(s));
+  const k2 = s.lines.findIndex((l) => l.text.startsWith(T.two[0].text.slice(0, 12)));
+  const justLine = () => t.eval((k) => { const a = window.__ls.editor.active; return a.obj.align === 'justify' || !!a.obj.lines[k].just; }, k2);
+  assert(k2 >= 0 && s.lines[k2].soft && !s.lines[k2 + 1].soft && (await justLine()), 'two-line paragraph opens justified: ' + JSON.stringify(s));
   assert(await select(t, 'first one', 0), 'caret');
   await t.type('actual ');
   const { id: two } = await commitSame(t, P, 'two-line justified');
   const e2 = await t.eval(async ([p, id]) => {
     const { layoutText } = await import('./js/render.js');
     const ob = window.__ls.doc.pages[p].objects.find((x) => x.id === id);
-    return { wrap: ob.wrap, lines: layoutText(ob).lines.map((l) => ({ right: l.x + l.width, soft: !!l.soft })) };
+    return { wrap: ob.wrap, lines: layoutText(ob).lines.map((l, k) => ({ right: l.x + l.width, soft: !!l.soft, just: ob.align === 'justify' || !!ob.lines[k].just, inset: ob.lines[k].inset || 0, text: l.runs.map((r) => r.text).join('') })) };
   }, [P, two]);
-  assert(e2.lines.filter((l) => l.soft).every((l) => Math.abs(l.right - 72 - e2.wrap) < 0.6), 'still justified: ' + JSON.stringify(e2));
+  const e2j = e2.lines.filter((l, k) => l.soft && l.just && /^Two lines|actual|justified/.test(l.text));
+  assert(e2j.length && e2j.every((l) => Math.abs(l.right - 72 - e2.wrap + l.inset) < 0.6), 'still justified: ' + JSON.stringify(e2));
+  await undo();
 
   // --- M8: a raised footnote mark ---
   await t.click(P, 115, Y(T.sup[0].y));

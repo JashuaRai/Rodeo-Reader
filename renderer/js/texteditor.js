@@ -75,7 +75,7 @@ export function keepAnchor(obj, at) {
 export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitch = 0 } = {}) {
   const lines = [];
   let cur = null;
-  const newLine = (dx = 0, jw = 0, fromBlock = null, rest = dx, inset = 0) => {
+  const newLine = (dx = 0, jw = 0, fromBlock = null, rest = dx, inset = 0, just = false) => {
     // a block nested directly inside the block that just opened reuses its
     // still-empty line (sibling empty blocks are real blank lines)
     if (fromBlock && cur && cur.fromBlock === fromBlock.parentNode && !cur.runs.length) {
@@ -83,18 +83,21 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
       cur.rest = rest;
       if (inset) cur.inset = inset;
       else delete cur.inset;
+      if (just) cur.just = true;
+      else delete cur.just;
       if (jw) cur.jw = jw;
       return;
     }
     cur = { dx, runs: [], segs: [], rest };
     if (inset) cur.inset = inset; // (a paragraph's own narrower column, textmodel.js paragraphs)
+    if (just) cur.just = true; // (a justified paragraph in a block that isn't)
     if (jw) cur.jw = jw;
     if (fromBlock) cur.fromBlock = fromBlock;
     lines.push(cur);
   };
   let afterBlock = false;
   const addText = (text, el, node, off) => {
-    if (!cur || afterBlock) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset);
+    if (!cur || afterBlock) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset, cur?.just);
     afterBlock = false;
     const style = readStyle(el);
     const last = cur.runs[cur.runs.length - 1];
@@ -114,7 +117,7 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
         // a literal newline in the text is a line break
         let off = 0;
         ch.textContent.split('\n').forEach((part, k) => {
-          if (k) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset);
+          if (k) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset, cur?.just);
           if (part) addText(part, parentEl, ch, off);
           off += part.length + 1;
         });
@@ -124,10 +127,10 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
           const isLast = endsBlock(ch);
           // (a blank line's look is its <br>'s: the line box the editor shows, r4)
           if (cur && !cur.runs.length && !cur.blank) cur.blank = readStyle(parentEl);
-          if (!isLast) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset);
+          if (!isLast) newLine(cur?.dx || 0, 0, null, cur?.rest ?? cur?.dx ?? 0, cur?.inset, cur?.just);
         } else if (isBlock(ch)) {
           const dx = parseFloat(ch.dataset.dx || '0') || 0;
-          newLine(dx, parseFloat(ch.dataset.jw || '0') || 0, ch, ch.dataset.rest != null ? parseFloat(ch.dataset.rest) || 0 : dx, parseFloat(ch.dataset.inset || '0') || 0);
+          newLine(dx, parseFloat(ch.dataset.jw || '0') || 0, ch, ch.dataset.rest != null ? parseFloat(ch.dataset.rest) || 0 : dx, parseFloat(ch.dataset.inset || '0') || 0, !!ch.dataset.just);
           const gap = parseFloat(ch.dataset.gap || '0') || 0;
           if (gap) cur.gap = gap;
           else delete cur.gap;
@@ -146,7 +149,7 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
     for (const pc of pieces) {
       delete pc.fromBlock;
       delete pc.segs;
-      if (!wrap) delete pc.rest, delete pc.inset;
+      if (!wrap) delete pc.rest, delete pc.inset, delete pc.just;
       pc.runs = pc.runs.filter((r) => r.text);
       if (!pc.runs.length) pc.runs.push({ text: '', style: pc.blank || fallbackStyle || readStyle(root) });
       delete pc.blank;
@@ -156,6 +159,14 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
   return out;
 }
 
+// what a paragraph's every line carries: its own narrower column, its own justification
+const own = (ln) => ({ ...(ln.inset ? { inset: ln.inset } : {}), ...(ln.just ? { just: true } : {}) });
+// justified lines at the width the box gives them now (a justified block's, or a justified paragraph's)
+const stretched = (lines, obj) => (!obj.wrap ? lines : lines.map((l) => {
+  if (obj.align !== 'justify' && !l.just) return l;
+  const { jw, ...rest } = l;
+  return l.soft ? { ...rest, jw: obj.wrap - (l.inset || 0) - (l.dx || 0) } : rest;
+}));
 // Cut one hard line at the browser's wraps.
 function visualLines(ln, angle, pitch) {
   const cuts = [];
@@ -179,7 +190,7 @@ function visualLines(ln, angle, pitch) {
   }
   if (!cuts.length) return [{ ...ln }];
   const pieces = [];
-  let at = 0, k = 0, piece = { dx: ln.dx, rest: ln.rest, runs: [], ...(ln.gap ? { gap: ln.gap } : {}), ...(ln.inset ? { inset: ln.inset } : {}) };
+  let at = 0, k = 0, piece = { dx: ln.dx, rest: ln.rest, runs: [], ...(ln.gap ? { gap: ln.gap } : {}), ...own(ln) };
   if (ln.jw) piece.jw = ln.jw;
   for (const r of ln.runs) {
     let text = r.text;
@@ -188,7 +199,7 @@ function visualLines(ln, angle, pitch) {
       if (n > 0) piece.runs.push({ text: text.slice(0, n), style: r.style });
       piece.soft = true;
       pieces.push(piece);
-      piece = { dx: ln.rest ?? ln.dx, runs: [], ...(ln.inset ? { inset: ln.inset } : {}) };
+      piece = { dx: ln.rest ?? ln.dx, runs: [], ...own(ln) };
       text = text.slice(n);
       at += n;
       k++;
@@ -207,14 +218,13 @@ export function greedyWrap(lines, W) {
     const toks = [];
     for (const r of ln.runs) for (const m of r.text.match(/\S+\s*|\s+/g) || []) toks.push({ text: m, style: r.style });
     const out = [];
-    const inset = ln.inset ? { inset: ln.inset } : {};
-    let cur = { dx: ln.dx, rest: ln.rest, runs: [], ...inset }, w = 0;
+    let cur = { dx: ln.dx, rest: ln.rest, runs: [], ...own(ln) }, w = 0;
     for (const t of toks) {
       const avail = W - (ln.inset || 0) - (out.length ? ln.rest ?? ln.dx : ln.dx);
       if (cur.runs.length && w + runWidth({ ...t, text: t.text.trimEnd() }) > avail) {
         cur.soft = true;
         out.push(cur);
-        cur = { dx: ln.rest ?? ln.dx, runs: [], ...inset };
+        cur = { dx: ln.rest ?? ln.dx, runs: [], ...own(ln) };
         w = 0;
       }
       const last = cur.runs.at(-1);
@@ -263,7 +273,7 @@ export function fillEditor(el, obj) {
       if (ln.gap) b.tails.add(b.runs.length);
       b.runs.push(...ln.runs);
       b.open = !!ln.soft;
-    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, inset: ln.inset || 0, soft: !!ln.soft, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(), runs: [...ln.runs], open: !!ln.soft });
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, inset: ln.inset || 0, just: !!ln.just, soft: !!ln.soft, jw: ln.jw, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(), runs: [...ln.runs], open: !!ln.soft });
   }
   for (const b of blocks) {
     const d = document.createElement('div');
@@ -273,6 +283,7 @@ export function fillEditor(el, obj) {
       d.dataset.rest = b.rest;
       // (a paragraph narrower than the box: never less than a few words wide when the box is made narrow)
       if (b.inset) d.dataset.inset = b.inset;
+      if (b.just && left) Object.assign(d.style, { textAlign: 'justify' }), (d.dataset.just = 1);
       if (left && b.inset) d.style.paddingRight = `max(0px, min(${b.inset}px, calc(100% - ${b.rest + 4 * prim.size}px)))`;
       if (left && (b.dx || b.rest)) Object.assign(d.style, { paddingLeft: b.rest + 'px', textIndent: b.dx - b.rest + 'px' });
     } else {
@@ -285,7 +296,7 @@ export function fillEditor(el, obj) {
       if (!r.text) continue;
       const s = document.createElement('span');
       // justified: the browser stretches a wrapped paragraph's spaces itself
-      s.style.cssText = styleCss(just && obj.wrap && b.soft ? { ...r.style, wordSpacing: 0 } : r.style);
+      s.style.cssText = styleCss((just || b.just) && obj.wrap && b.soft ? { ...r.style, wordSpacing: 0 } : r.style);
       s.textContent = r.text;
       into.appendChild(s);
     }
@@ -303,10 +314,9 @@ export function reflowLines(obj) {
   fillEditor(host, obj);
   host.style.width = obj.wrap + 'px';
   document.body.appendChild(host);
-  let lines = parseEditor(host, obj.style, { wrap: true, angle: 0, pitch: obj.lineHeight });
+  const lines = parseEditor(host, obj.style, { wrap: true, angle: 0, pitch: obj.lineHeight });
   host.remove();
-  if (obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: obj.wrap - (l.inset || 0) - (l.dx || 0) } : l));
-  return lines;
+  return stretched(lines, obj);
 }
 
 // Which lines of a text keep their own place after it changed (an editing session, a re-wrap):
@@ -555,7 +565,7 @@ function trackLines(el, lines, lineStarts) {
       w.style.marginTop = k.gap + 'px';
     }
     // (justified: the line before a gapped one is stretched as any wrapped line)
-    if (on.length && getComputedStyle(el).textAlign === 'justify') for (const n of new Set(on.flatMap(([w]) => [w, w.closest('.text-editor > *')]))) n.style.textAlignLast = n.querySelector('.ln-tail.gapped') ? 'justify' : 'left';
+    for (const n of new Set(on.flatMap(([w]) => [w, w.closest('.text-editor > *')]).filter((n) => getComputedStyle(n).textAlign === 'justify'))) n.style.textAlignLast = n.querySelector('.ln-tail.gapped') ? 'justify' : 'left';
   };
   tr.flat = () => flat(el);
   tr.show = () => tr.marks && showGaps(editorModel(el));
@@ -725,7 +735,8 @@ export class TextEditor {
   }
 
   insertRuns(runs) {
-    const just = this.active.obj.align === 'justify' && this.active.obj.wrap;
+    const a = this.active, at = getSelection().anchorNode, inJust = at && (at.nodeType === 1 ? at : at.parentElement).closest('[data-just]');
+    const just = a.obj.wrap && (a.obj.align === 'justify' || inJust);
     for (const r of runs) {
       if (r.text === '\n') document.execCommand('insertParagraph');
       else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(untab(r.text))}</span>`);
@@ -740,10 +751,8 @@ export class TextEditor {
     const joined = parsed.map((l, i) => l.runs.map((r) => r.text).join('') + (i < parsed.length - 1 && !l.soft ? '\n' : '')).join('');
     const tracked = tr?.marks && editorModel(a.el).text === joined ? tr.marks : null;
     this.lastMapping = tracked ? 'tracked' : 'diff'; // (tests)
-    let lines = mapLines(a.lines0 || a.obj.lines, parsed, !a.obj.wrap, tracked);
     // a justified paragraph's wrapped lines are stretched to the box
-    if (a.obj.wrap && a.obj.align === 'justify') lines = lines.map(({ jw, ...l }) => (l.soft ? { ...l, jw: a.obj.wrap - (l.inset || 0) - (l.dx || 0) } : l));
-    return lines;
+    return stretched(mapLines(a.lines0 || a.obj.lines, parsed, !a.obj.wrap, tracked), a.obj);
   }
   // (tests) each visual line's first glyph box, client px: what the editor shows now
   shownLines() {
@@ -1102,11 +1111,12 @@ export class TextEditor {
   setObjProps(props) {
     const a = this.active;
     if (!a) return;
-    const lines = this.current(); // (each line's own place kept, r4)
+    let lines = this.current(); // (each line's own place kept, r4)
     let obj = { ...a.obj, lines, ...props };
     if (props.align && props.align !== a.obj.align) {
       const lay = layoutText({ ...a.obj, lines });
       obj.ax = props.align === 'right' ? lay.x + lay.w : props.align === 'center' ? lay.x + lay.w / 2 : lay.x;
+      obj.lines = lines = lines.map(({ just, ...l }) => l); // (one alignment for the whole box now)
       // a paragraph keeps its indents (they apply when it's left or justified)
       if (!obj.wrap) {
         obj.lines = lines.map((l) => ({ ...l, dx: 0 }));

@@ -175,11 +175,20 @@ async function linesFrom(page, items, angle) {
     .map((seg) => {
       const runs = [];
       let prevEnd = null;
+      // (the line's usual gap between its pieces: words placed one by one have many)
+      const gaps = seg.items.slice(1).map((it, i) => it.x - seg.items[i].x - seg.items[i].w).filter((g, i) => g > 0.12 * seg.items[i + 1].size);
+      const usual = gaps.length >= 3 ? median(gaps) : 0;
       for (const it of seg.items) {
         let str = it.str;
-        const r = runs[runs.length - 1];
-        if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) str = ' ' + str;
-        if (r && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
+        let r = runs[runs.length - 1];
+        if (prevEnd !== null && it.x - prevEnd > 0.12 * it.size && r && !/\s$/.test(r.text) && !/^\s/.test(str)) {
+          // (a gap where the font changes, or a wide one, is a space of its own exact width, so
+          // what follows stays where it is when the line is retyped)
+          const gap = it.x - prevEnd;
+          if (r.font !== it.font || (gap > 0.5 * it.size && gap > 1.8 * usual)) runs.push((r = { text: ' ', font: it.font, size: it.size, x: prevEnd, w: gap, gap: true }));
+          else str = ' ' + str;
+        }
+        if (r && !r.gap && r.font === it.font && Math.abs(r.size - it.size) < 0.01 && (r.rise || 0) === (it.rise || 0)) {
           r.text += str;
           r.w = it.x + it.w - r.x;
         } else {
@@ -1410,22 +1419,26 @@ async function vectorEdit(page, lines, allLines, justified) {
     const pd = ctxOf(pristine).getImageData(r.x - U.x, r.y - U.y, r.w, r.h).data;
     const cd = cctx.getImageData(0, 0, r.w, r.h).data;
     // patch pixels in the line's own frame (x along the baseline)
-    const fx = new Float32Array(r.w * r.h), inLine = new Uint8Array(r.w * r.h);
+    const fx = new Float32Array(r.w * r.h), fyOf = new Float32Array(r.w * r.h), inLine = new Uint8Array(r.w * r.h);
     const cos = Math.cos(ln.angle), sin = Math.sin(ln.angle);
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
       const px = (r.x + x + 0.5) / ws, py = (r.y + y + 0.5) / ws, fy = -px * sin + py * cos;
       fx[y * r.w + x] = px * cos + py * sin;
+      fyOf[y * r.w + x] = fy;
       inLine[y * r.w + x] = fy >= top && fy <= bottom ? 1 : 0;
     }
-    // sample the color where the glyphs between x0 and x1 were
-    const colorOf = (x0, x1) => {
+    // sample the color where the glyphs between x0 and x1 were: in the line's x-height band,
+    // where no neighbour's descender or mark reaches (the lines of a block may differ in
+    // colour); glyphs with no ink there (quotes, a raised mark) in the line's whole height
+    const colorOf = (x0, x1) => colorIn(x0, x1, ln.baseline - 0.5 * ln.size, ln.baseline) ?? colorIn(x0, x1, top, bottom);
+    const colorIn = (x0, x1, fy0, fy1) => {
       // a horizontal line only needs those columns
       const c0 = ln.angle ? 0 : Math.max(0, Math.floor(x0 * ws - r.x)), c1 = ln.angle ? r.w : Math.min(r.w, Math.ceil(x1 * ws - r.x));
       let maxD = 0;
       const px = [];
       for (let y = 0; y < r.h; y++) for (let x = c0; x < c1; x++) {
         const i = y * r.w + x;
-        if (!inLine[i] || fx[i] < x0 || fx[i] > x1) continue;
+        if (!inLine[i] || fx[i] < x0 || fx[i] > x1 || fyOf[i] < fy0 || fyOf[i] > fy1) continue;
         const d = Math.abs(pd[i * 4] - cd[i * 4]) + Math.abs(pd[i * 4 + 1] - cd[i * 4 + 1]) + Math.abs(pd[i * 4 + 2] - cd[i * 4 + 2]);
         if (d > 20) px.push([i * 4, d]);
         maxD = Math.max(maxD, d);
@@ -1449,7 +1462,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       const pieces = bounds.slice(0, -1).map((c, i) => ({ text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), x: c.x, w: bounds[i + 1].x - c.x, color: c.color })).filter((pc) => pc.text);
       off = end;
       for (const pc of pieces) {
-        const style = { ...base, size: run.size, color: pc.color || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
+        const style = { ...base, size: run.size, color: pc.color || (run.gap && runs.at(-1)?.style.color) || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
         // same glyph outline as the original (fill+stroke text looks heavier)
         const runOps = ops.filter((b) => {
           if (!skipAll.has(b.op)) return false;
@@ -1459,7 +1472,7 @@ async function vectorEdit(page, lines, allLines, justified) {
         });
         const stroke = Math.max(0, ...runOps.map((b) => b.stroke || 0));
         if (stroke > 0) style.stroke = stroke;
-        Object.assign(style, spacingFor(pc.text, style, pc.w, justified.has(ln)));
+        Object.assign(style, run.gap ? { spacing: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
         runs.push({ text: pc.text, style });
       }
     }
@@ -2190,9 +2203,9 @@ export function rejustify(obj) {
 // A block's paragraphs, each wrapped or not on its own (paragraphize, in its own column as if it
 // were the whole block), put together: every paragraph starts a hard line. The object's wrap
 // width is the widest line's; a paragraph whose own column is narrower, so that it would wrap
-// differently there, keeps the difference as its `inset` from the right. One alignment for
-// all: justified when a paragraph is and no other one wraps ragged (then a paragraph that
-// wraps the other way keeps its lines as they are; so does the smaller side of a mix).
+// differently there, keeps the difference as its `inset` from the right. A block whose wrapped
+// paragraphs are all justified is justified; in one that mixes them the justified paragraphs'
+// lines say so themselves (`just`).
 // groups: [{ lines: indices, just, widths }]
 export function paragraphs(obj, groups) {
   const size = obj.style.size;
@@ -2202,11 +2215,9 @@ export function paragraphs(obj, groups) {
     return { ...g, off, plain: L, p, wraps: !!p.wrap };
   });
   if (parts.length === 1 && !parts[0].off) return parts[0].p;
-  const count = (f) => parts.filter(f).reduce((n, g) => n + g.lines.length, 0);
-  const just = count((g) => g.just) >= Math.max(1, count((g) => g.wraps && !g.just));
-  for (const g of parts) if (g.wraps && just !== g.just) g.wraps = false;
-  const align = just ? 'justify' : obj.align;
-  if (!parts.some((g) => g.wraps)) return { ...obj, align, lines: parts.flatMap((g) => (just && g.just ? g.p.lines.map((l) => ({ ...l, dx: l.dx + g.off })) : g.plain)) };
+  const wrapped = parts.filter((g) => g.wraps);
+  if (!wrapped.length) return { ...obj, lines: parts.flatMap((g) => g.plain) };
+  const all = wrapped.every((g) => g.just), align = all ? 'justify' : obj.align;
   const extent = (l) => (l.dx || 0) + trimmedWidth(l.runs);
   const wrap = Math.max(...parts.map((g) => (g.wraps ? g.off + g.p.wrap : Math.max(...g.plain.map(extent)) + 0.1)));
   const hangs = parts.filter((g) => g.wraps && LIST_START.test(lineText(g.plain[0]))).map((g) => [g.off + g.p.lines[0].dx, g.off + g.p.lines[0].rest]);
@@ -2215,7 +2226,7 @@ export function paragraphs(obj, groups) {
     if (!g.wraps) return g.plain.map((l) => ({ ...l, rest: (LIST_START.test(lineText(l)) && hangs.find(([d]) => Math.abs(d - l.dx) < 0.5 * size)?.[1]) || l.dx || 0 }));
     const own = g.off + g.p.wrap, L = g.p.lines.map((l) => ({ ...l, dx: (l.dx || 0) + g.off, ...(l.rest != null ? { rest: l.rest + g.off } : {}) }));
     const inset = wrap - own > 0.05 && (g.just || L.some((l, i) => l.soft && extent(l) + firstWord(L[i + 1]) + (/[-\s]$/.test(lineText(l)) ? runWidth({ ...l.runs.at(-1), text: ' ' }) : 0) <= wrap)) ? wrap - own : 0;
-    return inset ? L.map((l) => ({ ...l, inset })) : L;
+    return L.map((l) => ({ ...l, ...(inset ? { inset } : {}), ...(g.just && !all ? { just: true } : {}) }));
   });
   return { ...obj, align, lines, wrap };
 }

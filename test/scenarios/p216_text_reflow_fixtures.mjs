@@ -74,7 +74,9 @@ export default async ({ launch }) => {
   await t.tool('text');
   await t.click(0, 130, 792 - 607);
   const s = await shown(t);
-  assert(s && !s.wrap && s.lines.length >= 4 && s.lines.every((l) => !l.soft), 'address block stays lines: ' + JSON.stringify(s));
+  // (one box with the letter's body since the big boxes: its lines are hard lines of it)
+  const a0 = s?.lines.findIndex((l) => /^Ms\. Eleanor/.test(l.text)) ?? -1;
+  assert(a0 >= 0 && s.lines.slice(a0, a0 + 5).length === 5 && s.lines.slice(Math.max(0, a0 - 1), a0 + 5).every((l) => !l.soft), 'address block stays lines: ' + JSON.stringify(s));
   await t.key('Escape');
   console.log(t.errors().join('\n'));
   await t.close();
