@@ -64,7 +64,19 @@ export default async ({ launch, OUT }) => {
   const a0 = await look(4), z = await t.eval(() => window.__ls.zoom);
   const held = () => t.eval(async () => { const { pageHeld } = await import('./js/pdfengine.js'); return window.__ls.doc.pages.filter((p) => pageHeld(p.pdfPage)).length; });
   assert((await held()) > 0, 'the shown pages are not held');
-  await t.win.waitForFunction(async () => { const { pageHeld } = await import('./js/pdfengine.js'); return !window.__ls.doc.pages.some((p) => pageHeld(p.pdfPage)); }, null, { polling: 500, timeout: 40000 });
+  const onlyHeld = async (none) => {
+    for (let i = 0; ; i++) {
+      const n = await t.eval(async (none) => { const { pageHeld } = await import('./js/pdfengine.js'), a = window.__ls; return a.doc.pages.filter((p) => pageHeld(p.pdfPage) && (none || p !== a.current)).length; }, none);
+      if (!n) return;
+      if (i > 80) throw new Error(`${n} pages still held`);
+      await t.win.waitForTimeout(500);
+    }
+  };
+  await onlyHeld(false); // (in front: the current page keeps its own)
+  assert((await held()) === 1, 'the current page was let go in front: ' + JSON.stringify(await t.eval(() => ({ focus: document.hasFocus(), hidden: document.hidden, cur: window.__ls.doc.pages.indexOf(window.__ls.current) }))));
+  await t.eval(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); });
+  await onlyHeld(true);
+  await t.eval(() => { delete document.hasFocus; });
   assert((await look(4)) === a0, 'the picture changed at rest');
   await t.eval((z) => window.__ls.setZoom(z * 1.3), z);
   await painted(4);
@@ -118,7 +130,10 @@ export default async ({ launch, OUT }) => {
   await editText(' FIRSTEDIT');
   assert(await copyOpen(), 'no edit copy after a text edit');
   await t.tool('move');
-  await t.win.waitForFunction(async () => !(await import('./js/pdfengine.js')).hasEditDoc(window.__ls.doc.sources[0].pdf), null, { polling: 1000, timeout: 90000 });
+  for (let i = 0; await copyOpen(); i++) {
+    if (i > 90) throw new Error('the edit copy does not close');
+    await t.win.waitForTimeout(1000);
+  }
   await editText(' SECONDEDIT');
   const out = OUT + 'p404_edited.pdf';
   await t.save(out);

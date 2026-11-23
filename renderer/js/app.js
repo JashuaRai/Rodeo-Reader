@@ -613,13 +613,16 @@ async function pumpRender() {
 }
 // Nothing painted for a while: the shown pages' decoded pictures go (a 300 dpi scan page's is
 // 33 MB, several are on screen). The view keeps its own bitmap; the next paint of the page (a
-// zoom) decodes it again, ~0.1 s. One timer, armed by a paint.
+// zoom) decodes it again, ~0.1 s. The current page keeps its picture while the user is in the
+// window (a tool's first edit on it doesn't wait). One timer, armed by a paint.
 const REST_MS = 10000;
 let restTimer = 0;
 function releaseAtRest() {
   if (renderBusy || idleBusy || app.drag) return void (restTimer = setTimeout(releaseAtRest, REST_MS));
-  for (const v of shown) v.unhold?.(), (v.unhold = null);
+  const here = !document.hidden && document.hasFocus();
+  for (const v of shown) if (!here || v.page !== app.current) v.unhold?.(), (v.unhold = null);
 }
+window.addEventListener('blur', () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS))));
 
 // After the renders: the raster analysis of shown pages (work scale, scan or
 // not; tools need it, painting doesn't), then thumbnails. One step at a time.
