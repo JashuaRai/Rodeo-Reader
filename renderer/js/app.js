@@ -14,7 +14,7 @@ import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
 import { applyIcons } from './icons.js';
-import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
 import { moveDrag } from './features/dragmove.js';
@@ -1344,6 +1344,7 @@ function pageMenu(e, page) {
     m.appendChild(b);
   }
   document.body.appendChild(m);
+  clampMenu(m);
   setTimeout(() => window.addEventListener('pointerdown', closeMenu, { once: true }), 0);
 }
 function closeMenu(e) {
@@ -5044,6 +5045,7 @@ function runCommand(cmd, arg) {
     return;
   }
   emit('stage', cmd); // (a page drag in the sidebar or the Organize grid is over, pagedrag.js)
+  if (app.pageHold?.() && cmd !== 'save-and-close') return; // (a page of a list is held down: a command only cancels that; the close prompt's save goes on)
   // the same shortcut can arrive from the menu and from keydown; run it once
   const now = performance.now();
   if ((cmd === 'undo' || cmd === 'redo') && lastCmd.cmd === cmd && now - lastCmd.at < 60) return;

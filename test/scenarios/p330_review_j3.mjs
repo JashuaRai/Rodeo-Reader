@@ -101,18 +101,23 @@ export default async ({ launch }) => {
     await t.idle(300);
     await t.eval(() => window.__o.close());
     await t.idle(300);
-    // the sidebar: a file held at its bottom edge while the list scrolls
-    await t.eval(() => (document.getElementById('thumbs').scrollTop = 0));
-    const sat = await t.eval(() => { const r = document.getElementById('thumbs').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 12 }; });
-    const sr = await fileDragScrolled(t, [two], sat, '#thumbs', 1200);
-    await t.win.waitForFunction(() => window.__ls.doc.pages.length === 102, null, { timeout: 15000 }).catch(() => {});
-    await t.idle(300);
-    // (inserted exactly at the gap its marker showed; with no marker on screen there, review r4,
-    // nothing inserted)
-    const sIdx = await firstNew();
-    check(sr.marker ? sIdx === sr.shown : sIdx === -1, 'M1 sidebar, a file held at the bottom while the list scrolled: inserted at the marker, or nowhere without one: ' + JSON.stringify({ sr, idx: sIdx }));
-    if (sIdx !== -1) await t.eval(() => window.__ls.run('undo'));
-    await t.idle(300);
+    // the sidebar: a file held 12 px above its bottom edge while the list scrolls to a place that
+    // decides the outcome: 30 px under page 13's top, its upper half: gap 12, its marker 7 px above
+    // the picture and in view, so it goes in at 12; or 100 px under it, its lower half: gap 13, its
+    // marker below the list's edge, so no marker and nothing inserted
+    for (const [into, want] of [[30, 12], [100, null]]) {
+      await t.eval(() => (document.getElementById('thumbs').scrollTop = 0));
+      await t.idle(100);
+      const sat = await t.eval((into) => { const th = document.getElementById('thumbs'), r = th.getBoundingClientRect(), y = r.bottom - 12; return { x: r.left + r.width / 2, y, dy: window.__ls.thumbLayout().tops[12] + into - (y - r.top - th.clientTop) }; }, into);
+      const sr = await fileDragScrolled(t, [two], sat, '#thumbs', sat.dy);
+      if (want != null) await t.win.waitForFunction(() => window.__ls.doc.pages.length === 102, null, { timeout: 15000 }).catch(() => {});
+      else await sleep(1200);
+      await t.idle(300);
+      const sIdx = await firstNew();
+      check(Math.abs(sr.scrolled - sat.dy) < 5 && sr.shown === want && sr.marker === (want != null) && sIdx === (want ?? -1), `M1 sidebar, a file held at the bottom while the list scrolled, ${into} px into page 13: ${want == null ? 'no marker, nothing inserted' : 'inserted at gap ' + want}: ` + JSON.stringify({ sat, sr, idx: sIdx }));
+      if (sIdx !== -1) await t.eval(() => window.__ls.run('undo'));
+      await t.idle(300);
+    }
     const e = t.errors();
     await t.close();
     assert(!e.length, 'console errors: ' + e.join('\n'));

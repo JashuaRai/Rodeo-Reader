@@ -110,6 +110,7 @@ export default async ({ launch }) => {
     await t.idle(300);
     check(fb.onGrid && mk && (await t.eval(() => window.__ls.doc.pages.map((p) => p.id).join())) === ids0, 'M2: a release on the Find bar over the grid: no marker, nothing moved');
     await t.eval(() => window.__ls.run('search.close'));
+    await t.eval(() => window.__o.setAcross(6)); // (remembered: the default back for later scenarios)
     // ---------- older: closing Organize without a choice leaves the view where it was ----------
     await t.eval(() => window.__o.close());
     await t.idle(200);
@@ -196,11 +197,13 @@ export default async ({ launch }) => {
     await t.win.keyboard.type('needleReview');
     await t.idle(1200);
     const hitIn = async (page, x) => t.eval(([page, x]) => { const a = window.__ls, c = a.toClient(page, x, 0), v = document.getElementById('viewport'), r = v.getBoundingClientRect(); return { inX: c.x >= r.left + v.clientLeft && c.x <= r.left + v.clientLeft + v.clientWidth, cur: a.doc.pages.indexOf(a.current) + 1 }; }, [page, x]);
-    for (const [cmd, page, x] of [['search.next', 2, 875 + 30], ['search.next', 6, 40 + 30], ['search.prev', 2, 875 + 30]]) {
-      await t.eval((c) => window.__ls.run(c), cmd);
+    // (typing lands on the first match, page 3; Next goes to page 7, Next wraps to 3, Previous back to 7)
+    for (const [cmd, page, x] of [[null, 2, 875 + 30], ['search.next', 6, 40 + 30], ['search.next', 2, 875 + 30], ['search.prev', 6, 40 + 30]]) {
+      if (cmd) await t.eval((c) => window.__ls.run(c), cmd);
       await t.idle(500);
       const h = await hitIn(page, x);
-      if (h.cur === page + 1) check(h.inX, `M3 Find ${cmd} to page ${page + 1}: the hit is in view across: ` + JSON.stringify(h));
+      check(h.cur === page + 1, `M3 Find ${cmd || 'typed'}: its match's page ${page + 1} is current: ` + JSON.stringify(h));
+      check(h.inX, `M3 Find ${cmd || 'typed'} to page ${page + 1}: the hit is in view across: ` + JSON.stringify(h));
     }
     await t.eval(() => window.__ls.run('search.close'));
     // minor: a locked Shift-wheel (diagonal) moves nothing

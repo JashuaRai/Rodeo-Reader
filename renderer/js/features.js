@@ -197,6 +197,15 @@ function showSidebarTab(id) {
   emit('sidebar-tab', id);
 }
 
+// a context menu, once mounted, wholly inside the window (and scrolling if it is taller)
+export function clampMenu(m) {
+  m.style.maxHeight = innerHeight - 8 + 'px';
+  m.style.overflowY = 'auto';
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(r.left, innerWidth - r.width - 4)) + 'px';
+  m.style.top = Math.max(4, Math.min(r.top, innerHeight - r.height - 4)) + 'px';
+}
+
 // ---------- dialogs ----------
 // One dialog at a time in #modal-root. Every dialog goes through showDialog: askText, note
 // (app.js), modal (below), the signature dialog. Opening one settles the one before it as
