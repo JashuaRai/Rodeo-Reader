@@ -9,7 +9,7 @@ import { PAPER } from '../papercolors.js';
 import { settleFindLines, current as currentOcr } from '../ocrpage.js';
 import { geomStats, hitBox, positionsOf, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
-const ROW = 22; // results list row height (px)
+const ROW = 28; // results list row height (px)
 const DEBOUNCE = 90; // ms after the last keystroke
 const indexes = new WeakMap(); // doc -> DocIndex
 let ctx = null;
@@ -931,7 +931,7 @@ function drawRows() {
     div.style.top = r * ROW + 'px';
     if (j < 0) {
       div.className = 'sr-page';
-      div.textContent = `Page ${pi + 1} · ${n}`;
+      div.append(`Page ${pi + 1}`, Object.assign(document.createElement('span'), { textContent: n }));
     } else if (m && entry && j * 2 < m.length) {
       div.className = 'sr-row' + (S.cur?.page === page && S.cur.s === m[j * 2] ? ' cur' : '');
       div.dataset.p = pi;
@@ -974,6 +974,7 @@ registerFeature({
     b.onclick = () => ctx.runCommand(S.open ? 'search.close' : 'search.find');
     document.getElementById('tb-doc').append(b);
     ctx.on('sidebar-layout', place);
+    ctx.on('sidebar-tab', (id) => S.ui.bar?.querySelector('[data-f=list]').classList.toggle('on', id === 'search'));
     window.addEventListener('resize', place);
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     ctx.on('page-edited', (page, doc) => indexes.get(doc) && scheduleSweep(doc));

@@ -257,8 +257,11 @@ async function hfDialog(ctx, chosen) {
 
 // ---------- the Remove Page Numbers dialog ----------
 const progressText = (label) => (i, n) => {
-  const b = document.getElementById('busy-text');
-  if (b && (i % 10 === 0 || i === n)) b.textContent = `${label} ${i} of ${n}…`;
+  const b = document.getElementById('busy-text'), bar = document.getElementById('busy-bar');
+  if (!b || (i % 10 && i !== n)) return;
+  b.textContent = `${label} ${i} of ${n}…`;
+  bar.hidden = false;
+  bar.firstChild.style.width = (100 * i) / n + '%';
 };
 
 // The search behind the dialog. `searchDone`: the quick search (text

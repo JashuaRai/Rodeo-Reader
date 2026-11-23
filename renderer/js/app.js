@@ -83,6 +83,7 @@ const busyShown = [];
 const showBusy = () => {
   const top = busyShown[busyShown.length - 1];
   if (top) $('#busy-text').textContent = top.text;
+  $('#busy-bar').hidden = true; // (whoever knows the total shows it: pagenumbers.js)
   $('#busy').hidden = !top;
 };
 async function busy(text, fn) {
@@ -5177,7 +5178,8 @@ function runCommand(cmd, arg) {
 }
 app.run = runCommand;
 host.onMenu((cmd) => (sealPendingText(), runCommand(cmd))); // (a menu command leaves the page: sealPendingText)
-host.onOpenPath((p) => guard(() => external(() => openPath(p)))());
+app.openExternal = (p) => external(() => openPath(p)); // (a file opened from outside the page: Finder, the start screen)
+host.onOpenPath((p) => guard(() => app.openExternal(p))());
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-cmd]');
   if (b && !b.closest('#panel')) runCommand(b.dataset.cmd);
@@ -5338,19 +5340,20 @@ function panelKind() {
   if (!app.doc) return null;
   if (editor.isOpen) return 'text';
   if (getObj()) return 'object';
-  return { lasso: 'selection', marquee: 'selection', wand: 'selection', heal: 'heal', sign: 'sign', text: 'text', addtext: 'text' }[app.tool] || null;
+  return { wand: 'wand', heal: 'heal', sign: 'sign', text: 'text', addtext: 'text' }[app.tool] || null;
 }
 function renderPanel() {
   const kind = panelKind();
   if (!app.doc) panel.innerHTML = '';
   else if (editor.isOpen) textPanel();
   else if (kind === 'object') objectPanel(getObj());
-  else if (kind === 'selection') selectionPanel();
+  else if (kind === 'wand') wandPanel();
   else if (kind === 'heal') healPanel();
   else if (kind === 'sign') signPanel();
   else if (kind === 'text') idleTextPanel();
   else docPanel();
   app.inspector?.update(kind);
+  app.selBar?.(); // (the commands under a lasso, marquee or wand selection: features/selbar.js)
 }
 app.renderPanel = renderPanel;
 
@@ -5375,6 +5378,7 @@ function bindPanel() {
     });
   }
 }
+app.panelCmd = panelCmd; // (selbar.js)
 function panelCmd(cmd, b) {
   if (app.drag || waitingDrag || dialogOpen()) return; // same guard as runCommand
   const fn = panelActions[cmd] || commands[cmd];
@@ -5397,19 +5401,9 @@ function docPanel() {
   bindPanel();
 }
 
-function selectionPanel() {
-  const has = !!app.sel, off = has ? '' : 'disabled';
-  panel.innerHTML = inHead({ lasso: 'Lasso', marquee: 'Rectangle select', wand: 'Magic wand' }[app.tool])
-    + (app.tool === 'wand' ? inSec(inRow('Tolerance', inSlider('data-opt="wandTol"', { min: 1, max: 120, value: app.opts.wandTol }))
-      + `<label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}>Contiguous only</label>`) : '')
-    + inSec(`<div class="btn-grid">
-      <button class="btn" data-pcmd="liftMove" ${off}>Float to move</button>
-      <button class="btn" data-pcmd="duplicate" ${off}>Duplicate</button>
-      <button class="btn" data-pcmd="copy" ${off}>Copy</button>
-      <button class="btn" data-pcmd="cut" ${off}>Cut</button>
-      <button class="btn wide" data-pcmd="delete" ${off}>Erase (fill with background)</button>
-      <button class="btn wide" data-pcmd="selectAll">Select whole page</button>
-    </div>`);
+function wandPanel() {
+  panel.innerHTML = inHead('Magic wand') + inSec(inRow('Tolerance', inSlider('data-opt="wandTol"', { min: 1, max: 120, value: app.opts.wandTol }))
+    + `<label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}>Contiguous only</label>`);
   for (const inp of panel.querySelectorAll('[data-opt]')) inp.oninput = () => (app.opts[inp.dataset.opt] = inp.type === 'checkbox' ? inp.checked : +inp.value);
   bindPanel();
 }

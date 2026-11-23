@@ -111,7 +111,7 @@ export default async ({ launch }) => {
   await C(() => window.__ls.showTab(0));
   await t.idle(300);
   await open(t);
-  await t.win.click('.org-bar .btn:text-is("Combine Files…")');
+  await t.win.click('.org-bar [aria-label="Combine Files…"]');
   await t.win.waitForSelector('.modal.combine');
   await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fb, fc]);
   await t.win.click('.combine [data-a="combine"]');

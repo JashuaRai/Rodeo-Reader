@@ -176,7 +176,7 @@ export default async ({ launch }) => {
   await t2.idle(300);
   await t2.eval(() => { document.getElementById('viewport').scrollTop -= 420; });
   await t2.idle(300);
-  const anchor = await t2.eval(() => { const b = window.__ls.pageRect(24); return { x: b.left + 200, y: b.top + 156 }; });
+  const anchor = await t2.eval(() => { const b = window.__ls.pageRect(24); return { x: b.left + 300, y: b.top + 156 }; }); // (near the middle: the zoomed page has 73 px of sideways range with the inspector closed)
   await t2.win.mouse.move(anchor.x, anchor.y);
   const u0 = await t2.eval(([x, y]) => window.__ls.views.get(window.__ls.doc.pages[24]).toUnits(x, y), [anchor.x, anchor.y]);
   await t2.win.keyboard.down('Control');

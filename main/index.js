@@ -4,6 +4,7 @@ module.exports = [
   require('./fonts.js'),
   require('./ocr.js'),
   require('./ping.js'),
+  require('./recent.js'),
   require('./savefile.js'),
   require('./spelling.js'),
 ];

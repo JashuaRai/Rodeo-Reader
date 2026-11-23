@@ -17,7 +17,7 @@ export default async ({ launch }) => {
   const ids = () => t.eval(() => window.__ids());
   const undo = async () => { await t.eval(() => window.__ls.run('undo')); await t.idle(200); };
   const redo = async () => { await t.eval(() => window.__ls.run('redo')); await t.idle(200); };
-  const strip = async (label) => { await t.win.click(`.org-bar .btn:text-is("${label}")`); await t.idle(300); };
+  const strip = async (label) => { await t.win.click(`.org-bar [aria-label="${label}"]`); await t.idle(300); };
   const cellsShown = () => t.eval(() => window.__o.sync(), [...document.querySelectorAll('.org-cell span')].length);
   const ids0 = await ids();
 

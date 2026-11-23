@@ -358,7 +358,7 @@ export default async ({ launch }) => {
     const t = await launch(fp);
     await t.idle();
     for (const how of ['hand', 'space']) {
-      await t.eval(() => { const a = window.__ls; a.setZoom(2); a.goToPage(1); });
+      await t.eval(() => { const a = window.__ls; a.setZoom(2.2); a.goToPage(1); }); // (220%: the view is wider with the inspector closed, and the narrow page must still not show whole)
       await t.idle(300);
       // page 2's top 300 px under the anchor height; scrolled 100 px from the left, so the narrow
       // pages lie almost wholly to the right of the view (the rule would move to show them)

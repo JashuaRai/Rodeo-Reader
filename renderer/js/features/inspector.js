@@ -30,34 +30,50 @@ function moves() {
 }
 function show(on, opener = null) {
   panel.hidden = !on;
-  held = on && opener === 'object' && app.tool === 'move' && !pinned;
+  held = on && opener === 'object' && !pinned;
   shift();
   if (!on) return;
   panel.classList.add('opening');
 }
-function apply() {
+// (the views are the document's pages': an edit that adds or removes pages is through)
+const settled = () => !app.doc || (app.views.size === app.doc.pages.length && app.doc.pages.every((p) => app.views.has(p)));
+// (a wait counts as pending: a test that waits for quiet sees the layout it leaves)
+function later(ms) {
+  unwait();
+  app.pending++;
+  timer = setTimeout(apply, ms);
+}
+function unwait() {
+  if (timer) app.pending--;
   clearTimeout(timer);
   timer = 0;
+}
+function apply() {
+  unwait();
   if (pressed || app.drag || wanted() === !panel.hidden) return;
+  if (!settled()) return later(50);
   app.relayoutSide(() => show(wanted(), kind));
 }
 function soon() {
-  clearTimeout(timer);
-  timer = 0;
+  unwait();
   if (wanted() === !panel.hidden || pressed) return;
   const wait = lastUp + DOUBLE - performance.now();
-  if (wait > 0 && moves()) timer = setTimeout(apply, wait);
+  if (wait > 0 && moves()) later(wait);
   else apply();
 }
+// (after the code that asked: an edit redraws the inspector between changing the pages and laying
+// them out)
+let asked = false;
 function update(k) {
   kind = k;
   if (!k) dismissed = false;
-  soon();
+  if (asked) return;
+  asked = true;
+  queueMicrotask(() => ((asked = false), soon()));
 }
 // a tab coming forward: before its pages are laid out, so nothing has to move
 function settle(k) {
-  clearTimeout(timer);
-  timer = 0;
+  unwait();
   kind = k;
   if (wanted() !== !panel.hidden) show(wanted(), null);
   else if (held) (held = false), shift();
@@ -117,8 +133,7 @@ registerFeature({
     const down = (e) => {
       pressed = true;
       pressInView = vp.contains(e.target);
-      clearTimeout(timer); // (a second press: whatever waits for it, waits for its end)
-      timer = 0;
+      unwait(); // (a second press: whatever waits for it, waits for its end)
     };
     const up = () => {
       if (!pressed) return;

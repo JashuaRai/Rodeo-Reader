@@ -445,6 +445,21 @@ whether anyone holds it.
 - Extract to New Tab has no Undo step, by design: the original is unchanged and the new
   tab is the result; closing that tab takes it back.
 
+## The interface's look
+
+- `renderer/tokens.css` is the one place for colours, radii, spacing, type sizes and shadows. No other
+  CSS names a colour or a radius of its own (grep for `#` and `rgba` to check); a light set would be one
+  more block there. Canvas colours on the paper are `js/papercolors.js`. Icons are `js/icons.js`
+  (Phosphor, `vendor/phosphor/LICENSE`); their size is the CSS's.
+- The title bar has slots: `#tb-side`, `#tb-edit`, `#tb-doc` (features append here), `#tb-file`. Save has
+  `.unsaved` (solid blue) while there is something to save (`renderTabs`).
+- The rail (navigator.js) is `#main`'s last column on every layout, and the only page box, zoom, Fit
+  Width and lock.
+- `#panel` is the inspector (features/inspector.js): `renderPanel` fills it and says what it shows
+  (`panelKind`, null for nothing); inspector.js opens and closes it through `app.relayoutSide`, after the
+  code that asked, never during a press or a drag, and pinned (`inspectorPinned`) always.
+- The commands of a pixel selection are on the bar under it (features/selbar.js, `app.panelCmd`).
+
 ## Text objects
 
 Text objects are laid out, drawn and saved with kerning and optional ligatures

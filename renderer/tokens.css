@@ -54,8 +54,8 @@
   --gap-icon: 6px; /* a control and its icon or unit */
   --inset: 10px; /* a worded button's sides */
   --inset-2: 14px; /* a wider one's: Save, a dialog's buttons, a group in the inspector */
-  /* radius: paper, small (inside a tray), control, 40 px target, group and menu, window */
-  --r-paper: 0; --r-s: 4px; --r-c: 6px; --r-t: 8px; --r-g: 10px; --r-w: 12px;
+  /* radius: paper, a handle on it, small (inside a tray), control, 40 px target, group and menu, window */
+  --r-paper: 0; --r-h: 3px; --r-s: 4px; --r-c: 6px; --r-t: 8px; --r-g: 10px; --r-w: 12px;
   /* type, size / line */
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   --fs-1: 11px; --lh-1: 14px;
@@ -76,7 +76,7 @@
   --ink: #1f66d6;
   --ink-fill: rgba(31, 102, 214, .07);
   --ink-band: rgba(31, 102, 214, .16);
-  --ink-line: rgba(31, 102, 214, .55);
+  --ink-light: rgba(255, 255, 255, .4); /* beside a resting line: what holds it on a dark part of a page */
   --object-rest: rgba(72, 98, 142, .5);
   --caret: #e0245e;
   --warn-paper: rgba(184, 104, 0, .85);

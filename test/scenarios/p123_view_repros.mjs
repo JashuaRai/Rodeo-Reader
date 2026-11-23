@@ -217,6 +217,7 @@ export default async ({ launch }) => {
   writeFileSync(wfile, await wpdf.save());
   const t8 = await launch(wfile);
   await t8.eval(() => window.__lsNav.setLock(false, false)); // (these repros are of the unlocked view: the lock's own rule is p320/p328's)
+  await t8.win.setViewportSize({ width: 1211, height: 900 }); // (the ~550 px view these steps are written for, the inspector closed)
   await t8.idle();
   await t8.eval(LOOK);
   const across = (p) => t8.eval((p) => { const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect(), b = window.__ls.pageRect(p - 1); return { l: Math.round(b.left - r.left - vp.clientLeft), r: Math.round(r.left + vp.clientLeft + vp.clientWidth - b.right), w: vp.clientWidth, pw: Math.round(b.width) }; }, p);

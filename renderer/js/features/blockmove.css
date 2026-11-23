@@ -1,9 +1,14 @@
 /* a selected text block (blockmove.js): a stronger outline, side handles on a text object */
 .page .bm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid var(--ink); pointer-events: none; }
-.bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: var(--paper); border: 1.5px solid var(--ink); border-radius: var(--s1); pointer-events: auto; cursor: ew-resize; }
+/* (the element is what a press hits; the pill is drawn on it) */
+.bm-sel > .bm-h { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; pointer-events: auto; cursor: ew-resize; }
+.bm-sel > .bm-h::after { content: ''; position: absolute; left: 50%; top: 50%; width: 10px; height: 22px; margin: -11px 0 0 -5px; border-radius: var(--r-c); background: var(--paper); box-shadow: 0 0 0 1.5px var(--ink), var(--sh-ink); pointer-events: none; }
+.bm-sel > .bm-h:hover::after { background: var(--ink); }
 .bm-sel > .bm-h.w { left: -6px; }
 .bm-sel > .bm-h.e { right: -6px; }
 #viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
-/* the block being dragged: its place covered with paper (its picture: dragmove.js) */
-.page .bm-cover { position: absolute; pointer-events: none; } /* (under .objs: no z-index) */
+/* the pointer is where a press would move this block: its band is drawn, 8 px out and 4 in */
+.page .bm-hover { position: absolute; box-sizing: border-box; box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 8px var(--ink-band), inset 0 0 0 4px var(--ink-band); pointer-events: none; z-index: 5; }
+/* the block being dragged: its place covered with paper (its picture: dragmove.js) and dashed */
+.page .bm-cover { position: absolute; pointer-events: none; outline: 1.5px dashed var(--ink-rest); outline-offset: 2px; } /* (under .objs: no z-index) */
