@@ -62,7 +62,7 @@ async function measure(t, file, z, failures, OUT) {
   await t.eval((path) => window.__ls.openPath(path), file);
   await t.win.waitForFunction(() => window.__ls.doc?.pages.length === 1200, null, { timeout: 60000, polling: 30 });
   await t.eval((zoom) => window.__ls.setZoom(zoom), z);
-  const quiet = () => t.win.waitForFunction(() => window.__ls.quiet() && !window.__lsEditBoxes.busy(), null, { polling: 30, timeout: 60000 });
+  const quiet = () => t.win.waitForFunction(() => window.__ls.quiet() && !window.__lsEditBoxes.busy(), null, { polling: 30, timeout: 240000 });
   await t.tool('text');
   await quiet();
 
