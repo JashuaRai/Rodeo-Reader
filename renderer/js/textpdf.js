@@ -34,7 +34,7 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { copiesOf, drawnRun, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
+import { copiesOf, drawnRun, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId, underlineOf } from './render.js';
 import { appFamilies, BUNDLED, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
@@ -586,8 +586,8 @@ export function textWriter(out, tick = null) {
         }
         if (body) ops += `${col} rg ${line} RG\n${body}`;
         if (st.underline) {
-          const t = Math.max(0.5, size * 0.06), y = base + size * 0.12;
-          ops += `${col} rg ${num(x0)} ${num(-(y + t))} ${num(r.w)} ${num(t)} re f\n`;
+          const u = underlineOf(st), t = u.t, y = base + u.y;
+          ops += `${rgb(u.color).map(num).join(' ')} rg ${num(x0)} ${num(-(y + t))} ${num(r.w)} ${num(t)} re f\n`;
         }
       }
     }

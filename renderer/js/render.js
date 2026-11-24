@@ -775,6 +775,8 @@ export function drawnRun(r) {
   const n = r.style.wordSpacing ? r.text.match(/^ */)[0].length : 0;
   return n ? { text: r.text.slice(n), dx: runWidth({ ...r, text: r.text.slice(0, n) }) } : { text: r.text, dx: 0 };
 }
+// A run's underline: from y under its baseline, t thick (the page's own, as it was read: ulY, ulT, ulColor)
+export const underlineOf = (st) => ({ y: st.ulY ?? st.size * 0.12, t: st.ulT ?? Math.max(0.5, st.size * 0.06), color: st.ulColor || st.color || '#000' });
 // Where a run's text is drawn: in its place, and for a double strike (style.strike) its copies' offsets
 export const copiesOf = (style) => [[0, 0], ...(style.strike || [])];
 export function primaryStyle(o) {
@@ -916,7 +918,11 @@ export function drawObject(ctx, o, scale, raw = false) {
           ctx.miterLimit = 10;
           ctx.strokeText(dr.text, ln.x + r.x + dx, base + dy);
         }
-        if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
+        if (r.style.underline) {
+          const u = underlineOf(r.style);
+          ctx.fillStyle = u.color;
+          ctx.fillRect(ln.x + r.x, base + u.y, r.w, u.t);
+        }
       }
     }
   }
@@ -936,7 +942,7 @@ export function textInkBounds(o) {
     const extra = (st.spacing || 0) * Math.max(0, [...text].length - 1) + (st.wordSpacing || 0) * countSpaces(text);
     const pad = (st.stroke || 0) / 2;
     const t = base - m.actualBoundingBoxAscent / 10 - pad;
-    const b = Math.max(base + m.actualBoundingBoxDescent / 10 + pad, st.underline ? base + st.size * 0.12 + Math.max(0.5, st.size * 0.06) : -Infinity);
+    const b = Math.max(base + m.actualBoundingBoxDescent / 10 + pad, st.underline ? base + underlineOf(st).y + underlineOf(st).t : -Infinity);
     const l = x - m.actualBoundingBoxLeft / 10 - pad + Math.min(0, extra), h = Math.max(x + m.actualBoundingBoxRight / 10 + pad + Math.max(0, extra), st.underline ? x + r.w : -Infinity);
     for (const [dx, dy] of copiesOf(st)) for (const px of [l, h]) for (const py of [t, b]) {
       const u = px + dx - cx, v = py + dy - cy, X = cx + c * u - s * v, Y = cy + s * u + c * v;

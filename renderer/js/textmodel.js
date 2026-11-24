@@ -1508,15 +1508,15 @@ function spread(text, style, xs, pen, end) {
   });
   return out;
 }
-// Where each character of a line (by index into its text; null for spaces) is drawn, from its ops'
-// glyphs; null when they don't read as the line does.
-function charXs(ln, lineOps) {
+// Where each character of a line (by index into its text; null for spaces) is drawn, { x, w }, from
+// its ops' glyphs; null when they don't read as the line does.
+function charSpans(ln, lineOps) {
   const at = lineOps.flatMap((o) => o.glyphs || [{ u: o.text, x: NaN, w: 0 }]).flatMap(({ u, x, w }) => {
     const c = [...u].filter((k) => /\S/.test(k));
-    return c.map((k, i) => ({ k, x: x + (w * i) / c.length }));
+    return c.map((k, i) => ({ k, x: x + (w * i) / c.length, w: w / c.length }));
   });
   let n = 0;
-  const xs = [...ln.text].map((c) => (/\s/.test(c) ? null : at[n]?.k === c && Number.isFinite(at[n].x) ? at[n++].x : (n = Infinity)));
+  const xs = [...ln.text].map((c) => (/\s/.test(c) ? null : at[n]?.k === c && Number.isFinite(at[n].x) ? at[n++] : (n = Infinity)));
   return n === at.length ? xs : null;
 }
 
@@ -1676,12 +1676,12 @@ function paintCuts(ln, lineOps, colorOf, styles) {
   // outlined one's fill is hard to see, so its own word counts)
   const ownColor = (o) => {
     const seen = colorOf(ln.angle ? ln.x : o.x0, ln.angle ? ln.x + ln.w : o.x1);
-    if (o.fill && (o.stroke || !seen || colorDist(o.fill, seen) < 60)) return o.fill;
-    return ln.angle ? null : seen;
+    if (o.fill && (o.stroke || !seen || colorDist(o.fill, seen) < 60)) return [o.fill, true];
+    return [ln.angle ? null : seen, false];
   };
   for (const o of shows) {
-    const color = ownColor(o), last = segs.at(-1);
-    if (!last || (color && last.color && colorDist(color, last.color) >= 60) || !same(o, last)) segs.push({ o, color, stroke: o.stroke, hollow: o.hollow, line: o.line, strike: o.strike, before });
+    const [color, exact] = ownColor(o), last = segs.at(-1);
+    if (!last || (color && last.color && colorDist(color, last.color) >= (exact && last.exact ? 1 : 60)) || !same(o, last)) segs.push({ o, color, exact, stroke: o.stroke, hollow: o.hollow, line: o.line, strike: o.strike, before });
     else last.color ||= color;
     before += o.text.replace(/\s/g, '').length;
   }
@@ -1710,6 +1710,73 @@ function paintCuts(ln, lineOps, colorOf, styles) {
   });
 }
 
+// Runs with the style of the characters c0 to c1 changed by fn.
+function styled(runs, c0, c1, fn) {
+  const out = [];
+  let n = 0;
+  for (const r of runs) {
+    const ch = [...r.text], a = Math.min(ch.length, Math.max(0, c0 - n)), b = Math.min(ch.length, Math.max(0, c1 - n));
+    n += ch.length;
+    for (const [s, e, on] of [[0, a, false], [a, b, true], [b, ch.length, false]]) if (e > s) out.push({ ...r, text: ch.slice(s, e).join(''), style: on ? fn(r.style) : r.style });
+  }
+  return out;
+}
+
+// The underlines of a line, read off the page without its text (canvas c, at px U.x, U.y): a thin
+// rule just under the baseline that starts where one of its words starts and ends where one ends,
+// touching nothing else. [{ c0, c1 (the characters over it), top, thick (units from the baseline),
+// color, x0, x1, y0, y1 (its pixels in c), from (the row of paper over it) }]. A cell's rule or a
+// line to write on starts or ends elsewhere, or goes on.
+// ponytail: upright lines only
+function underlines(c, U, ws, ln, spans) {
+  if (ln.angle) return [];
+  const size = ln.size, W = c.width, H = c.height, px = (v) => Math.round(v * ws);
+  const T = Math.max(2, px(0.13 * size)) + 1, pad = px(0.6 * size);
+  const X0 = Math.max(0, px(ln.x) - U.x - pad), X1 = Math.min(W, px(ln.x + ln.w) - U.x + pad);
+  const Y0 = Math.max(T, px(ln.baseline + 0.03 * size) - U.y), Y1 = Math.min(H - T - 1, px(ln.baseline + 0.32 * size) - U.y);
+  if (X1 - X0 < 4 || Y1 <= Y0) return [];
+  const oy = Math.max(0, Y0 - px(0.4 * size) - T), h = Math.min(H, Y1 + px(0.4 * size) + T) - oy;
+  const d = ctxOf(c).getImageData(X0, oy, X1 - X0, h).data, w = X1 - X0;
+  const lum = (x, y) => { const i = ((y - oy) * w + x) * 4; return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; };
+  // (a pixel of a thin mark: unlike what lies over it and under it, the same way)
+  const thin = (x, y) => { const v = lum(x, y), a = v - lum(x, y - T), b = v - lum(x, y + T); return (a < -24 && b < -24) || (a > 24 && b > 24); };
+  const cols = new Uint8Array(w);
+  for (let y = Y0; y <= Y1; y++) for (let x = 0; x < w; x++) if (thin(x, y)) cols[x] = 1;
+  const out = [];
+  for (let x = 0; x < w; x++) {
+    if (!cols[x]) continue;
+    let e = x;
+    while (e < w && cols[e]) e++;
+    const s = x;
+    x = e;
+    if (e - s < 0.5 * size * ws || s === 0 || e === w) continue;
+    // its rows, each by how much of the rule's full darkness it has
+    const rows = [];
+    for (let y = Y0 - 1; y <= Y1 + 1; y++) {
+      let n = 0;
+      for (let k = s + 1; k < e - 1; k++) n += Math.abs(lum(k, y) - lum(k, Math.max(oy, Y0 - T)));
+      rows.push({ y, v: n / Math.max(1, e - s - 2) });
+    }
+    const full = Math.max(...rows.map((q) => q.v)), on = rows.filter((q) => q.v > 0.08 * full);
+    if (full < 24 || on.length !== on.at(-1).y - on[0].y + 1 || on.length > T) continue;
+    const sum = on.reduce((n, q) => n + q.v / full, 0), mid = on.reduce((n, q) => n + ((q.y + 0.5) * q.v) / full, 0) / sum;
+    // (a vertical rule at either end: a cell's or a box's)
+    const tall = (k) => { let n = 0, m = 0; for (let y = on[0].y - px(0.3 * size); y <= on.at(-1).y + px(0.3 * size); y++) if (y >= oy && y < oy + h && (m++, Math.abs(lum(k, y) - lum(Math.max(0, s - 3), on[0].y - 2 < oy ? oy : on[0].y - 2)) > 24)) n++; return n > 0.5 * m; };
+    if ([s - 2, s - 1, s, s + 1, e - 2, e - 1, e, e + 1].some((k) => k >= 0 && k < w && tall(k))) continue;
+    // the words over it
+    const u0 = (X0 + s + U.x) / ws, u1 = (X0 + e + U.x) / ws, tol = 0.2 * size;
+    const starts = spans.map((q, i) => q && !spans[i - 1] && i), ends = spans.map((q, i) => q && !spans[i + 1] && i);
+    const a = starts.filter((i) => Number.isInteger(i)).find((i) => Math.abs(spans[i].x - u0) <= tol), b = ends.filter((i) => Number.isInteger(i)).find((i) => Math.abs(spans[i].x + spans[i].w - u1) <= tol || (spans[i + 1] === null && u1 > spans[i].x + spans[i].w && u1 - spans[i].x - spans[i].w < 0.5 * size && !(spans[i + 2] && u1 > spans[i + 2].x + 0.1 * size)));
+    if (a == null || b == null || b < a) continue;
+    const at = ((on.find((q) => q.v === full).y - oy) * w + ((s + e) >> 1)) * 4;
+    out.push({
+      c0: a, c1: b + 1, top: (mid - sum / 2 + U.y) / ws - ln.baseline, thick: sum / ws, color: hex(d[at], d[at + 1], d[at + 2]),
+      x0: X0 + s - 1, x1: X0 + e + 1, y0: on[0].y - 1, y1: on.at(-1).y + 2, from: on[0].y - 2,
+    });
+  }
+  return out;
+}
+
 // justified: the lines (a Set) of justified paragraphs
 async function vectorEdit(page, lines, allLines, justified) {
   const ws = page.workScale;
@@ -1725,14 +1792,18 @@ async function vectorEdit(page, lines, allLines, justified) {
   });
   // the page with and without the edited lines' glyphs (all of them, or
   // overlapping patches would paint the other edited lines back in), one
-  // render each for the whole paragraph
+  // render each for the whole paragraph (the one without a little further down: underlines)
   const U = { x: Math.min(...geo.map((g) => g.r.x)), y: Math.min(...geo.map((g) => g.r.y)) };
   U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
   U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
   const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
-  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: blanked(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
+  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: { ...urect, h: Math.min(H - U.y, U.h + Math.ceil(0.4 * Math.max(...lines.map((l) => l.size)) * ws)) / ws }, skip: blanked(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
   const patches = [];
   const outLines = [];
+  // (the words' own underlines, out of the background before any line's patch is cut from it)
+  const opsOf = lines.map((ln) => opsOfLine(ops.filter((b) => skipAll.get(b) === ln), ln)), spansOf = lines.map((ln, i) => charSpans(ln, opsOf[i]));
+  const under = lines.map((ln, i) => (spansOf[i] ? underlines(cleanAll, U, ws, ln, spansOf[i]).filter((u) => u.y1 + U.y <= geo[i].r.y + geo[i].r.h) : []));
+  for (const u of under.flat()) for (let y = u.y0; y < u.y1; y++) ctxOf(cleanAll).drawImage(cleanAll, u.x0, u.from, u.x1 - u.x0, 1, u.x0, y, u.x1 - u.x0, 1);
   for (const [li, ln] of lines.entries()) {
     const { top, bottom, r } = geo[li];
     const clean = makeCanvas(r.w, r.h);
@@ -1769,10 +1840,10 @@ async function vectorEdit(page, lines, allLines, justified) {
       for (const [i, d] of px) if (d >= maxD * 0.8) { sr += pd[i]; sg += pd[i + 1]; sb += pd[i + 2]; n++; }
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
-    const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b) === ln), ln);
+    const lineOps = opsOf[li], spans = spansOf[li];
     const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = paintCuts(ln, lineOps, colorOf, bases);
-    const runs = [], xs = justified.has(ln) ? null : charXs(ln, lineOps);
+    const runs = [], xs = justified.has(ln) ? null : spans?.map((s) => s && s.x) || null;
     let off = 0, pen = ln.x;
     const push = (text, style) => (runs.push({ text, style }), (pen += runWidth(runs.at(-1))));
     for (const [ri, run] of ln.runs.entries()) {
@@ -1803,6 +1874,10 @@ async function vectorEdit(page, lines, allLines, justified) {
         else if (px?.some((x) => x != null)) for (const q of spread(pc.text, style, px, pen, pc.last ? (next && !next.gap ? next.x : null) : pc.end)) push(q.text, { ...style, ...(q.spacing ? { spacing: q.spacing } : {}), ...(q.wordSpacing ? { wordSpacing: q.wordSpacing } : {}) });
         else push(pc.text, { ...style, ...spacingFor(pc.text, style, pc.w, justified.has(ln)) });
       }
+    }
+    // (its underlines go with the words)
+    for (const u of under[li]) {
+      runs.splice(0, runs.length, ...styled(runs, u.c0, u.c1, (s) => ({ ...s, underline: true, ulY: u.top, ulT: u.thick, ...(colorDist(u.color, s.color) < 90 ? {} : { ulColor: u.color }) })));
     }
     // earlier edits in this area still apply on top of the cleaned background
     cctx.save();

@@ -18,7 +18,7 @@ function styleCss(st) {
     `color:${st.color || '#000'}`,
     `letter-spacing:${st.spacing || 0}px`,
     `word-spacing:${st.wordSpacing || 0}px`,
-    st.underline ? 'text-decoration:underline' : '',
+    st.underline ? `text-decoration:underline${st.ulColor ? ' ' + st.ulColor : ''};text-underline-offset:${st.ulY != null ? st.ulY + 'px' : 'auto'};text-decoration-thickness:${st.ulT != null ? st.ulT + 'px' : 'auto'};text-decoration-skip-ink:${st.ulY != null ? 'none' : 'auto'}` : '',
     // (always said: both are inherited, and the box's own style is its first run's)
     `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px ${st.strokeColor || 'currentColor'}`,
     `-webkit-text-fill-color:${st.hollow ? 'transparent' : 'currentColor'}`,
@@ -39,6 +39,12 @@ function readStyle(el) {
     spacing: n(cs.letterSpacing),
     wordSpacing: n(cs.wordSpacing),
     underline: cs.textDecorationLine.includes('underline'),
+    // (an underline as the page drew it: its own place, thickness and colour)
+    ...(cs.textDecorationLine.includes('underline') && /px$/.test(cs.textUnderlineOffset) && /px$/.test(cs.textDecorationThickness) ? {
+      ulY: parseFloat(cs.textUnderlineOffset),
+      ulT: parseFloat(cs.textDecorationThickness),
+      ...(cs.textDecorationColor !== cs.color ? { ulColor: rgbToHex(cs.textDecorationColor) } : {}),
+    } : {}),
     ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? {
       stroke: parseFloat(cs.webkitTextStrokeWidth),
       ...(cs.webkitTextStrokeColor !== cs.color ? { strokeColor: rgbToHex(cs.webkitTextStrokeColor) } : {}),
@@ -305,7 +311,7 @@ export function fillEditor(el, obj) {
   const just = obj.align === 'justify', left = just || obj.align === 'left';
   // (an underline, an outline, its colours and a double strike reach every run inside: the box's own only where all its runs have it)
   const runs = obj.lines.flatMap((l) => l.runs).filter((r) => r.text), all = (k) => runs.every((r) => String(r.style[k] || 0) === String(prim[k] || 0));
-  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') ? {} : { underline: false }), ...(all('stroke') && all('strokeColor') && all('hollow') ? {} : { stroke: 0, strokeColor: null, hollow: false }), ...(all('strike') ? {} : { strike: null }) });
+  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') && all('ulY') && all('ulColor') ? {} : { underline: false }), ...(all('stroke') && all('strokeColor') && all('hollow') ? {} : { stroke: 0, strokeColor: null, hollow: false }), ...(all('strike') ? {} : { strike: null }) });
   el.style.lineHeight = obj.lineHeight + 'px';
   el.style.textAlign = obj.align;
   el.style.textAlignLast = just ? 'left' : '';
