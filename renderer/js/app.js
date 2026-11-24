@@ -353,18 +353,17 @@ class PageView {
     if (!so || so.page !== this.page || editor.active?.obj.id === so.id) return;
     const o = this.page.objects.find((x) => x.id === so.id);
     if (!o) return;
-    const z = app.zoom;
+    const z = app.zoom, set = groupOf(this.page, o), b = set.length > 1 ? { ...boundsOf(set), rot: 0 } : o; // (lifted together: one box round them, its corners scale them all)
     // (a box too small to hold its handles has them outside it: it is grabbed from anywhere inside)
-    const box = el('div', 'sel-box' + (Math.min(o.w, o.h) * z < 32 ? ' small' : ''));
-    Object.assign(box.style, { left: o.x * z + 'px', top: o.y * z + 'px', width: o.w * z + 'px', height: o.h * z + 'px', transform: o.rot ? `rotate(${o.rot}deg)` : '' });
-    for (const h of ['nw', 'ne', 'sw', 'se', 'rot', ...(o.kind === 'text' ? ['w', 'e'] : [])]) {
+    const box = el('div', 'sel-box' + (Math.min(b.w, b.h) * z < 32 ? ' small' : ''));
+    Object.assign(box.style, { left: b.x * z + 'px', top: b.y * z + 'px', width: b.w * z + 'px', height: b.h * z + 'px', transform: b.rot ? `rotate(${b.rot}deg)` : '' });
+    for (const h of ['nw', 'ne', 'sw', 'se', ...(b === o ? ['rot', ...(o.kind === 'text' ? ['w', 'e'] : [])] : [])]) {
       const d = el('div', 'h ' + h);
       d.dataset.h = h;
       box.appendChild(d);
     }
-    if (app.group?.page === this.page) for (const x of this.page.objects) {
-      if (x.id === o.id || !app.group.ids.has(x.id)) continue; // (what moves with it)
-      const g = el('div', 'grp-box');
+    if (set.length > 1) for (const x of set) {
+      const g = el('div', 'grp-box'); // (each of them)
       Object.assign(g.style, { left: x.x * z + 'px', top: x.y * z + 'px', width: x.w * z + 'px', height: x.h * z + 'px', transform: x.rot ? `rotate(${x.rot}deg)` : '', visibility: this.dragHidden === so.id ? 'hidden' : '' });
       this.handles.appendChild(g);
     }
@@ -2694,7 +2693,9 @@ function replaceObj(page, o) {
 // travel does what a click there does anyway.
 function selGrab(page, u) {
   const so = app.selObj?.page === page && getObj();
-  return so && boxDist(so, objLocal(so, u), app.zoom) <= GRAB.out ? so : null;
+  if (!so) return null;
+  const set = groupOf(page, so);
+  return (set.length > 1 ? boxDist(boundsOf(set), u, app.zoom) : boxDist(so, objLocal(so, u), app.zoom)) <= GRAB.out ? so : null;
 }
 // A pixel selection, the same (the wand's: its own pixels only, its box can be the whole page and
 // a click beside them selects elsewhere).
@@ -2820,21 +2821,27 @@ function scaleText(o, k, x, y) {
   return { ...out, ax, y };
 }
 
+// object x scaled by k about point F of its page
+function scaledAbout(x, k, F) {
+  const px = F.x + (x.x - F.x) * k, py = F.y + (x.y - F.y) * k;
+  return x.kind === 'text' ? withBox({ ...scaleText(x, k, px, py), rot: x.rot }) : { ...x, x: px, y: py, w: x.w * k, h: x.h * k };
+}
 function startHandleDrag(e, hit, handle) {
   if ((handle === 'e' || handle === 'w') && getObj()?.kind === 'text') return startWrapDrag(e, hit, handle, app.selObj);
-  const page = app.selObj.page;
-  const o = getObj();
-  if (!o) return;
+  const page = app.selObj.page, main = getObj();
+  if (!main) return;
+  const set = groupOf(page, main), group = set.length > 1, o = group ? { ...boundsOf(set), kind: 'group', rot: 0 } : main;
   const v = app.views.get(page);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const fixed = () => ({ x: handle.includes('w') ? o.x + o.w : o.x, y: handle.includes('n') ? o.y + o.h : o.y }); // (an unturned box's corner that stays)
   // (the corner keeps its distance from the pointer: a small box's handles are outside it)
   const p0 = objLocal(o, v.toUnits(e.clientX, e.clientY));
   const off = { x: p0.x - (handle.includes('w') ? o.x : o.x + o.w), y: p0.y - (handle.includes('n') ? o.y : o.y + o.h) };
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
-  const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null;
+  const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set(set.map((x) => x.id))) : null;
   // how much of a resize from v0..v0+w0 to v1..v1+w1 stays on the page (0..1; a side that hung over already: no further out)
-  const B0 = objectBounds(o), edge = edgeOf(o);
+  const B0 = objectBounds(o), edge = edgeOfAll(set);
   const growth = (v0, w0, v1, w1, W) => {
     const lo = Math.min(edge, v0), hi = Math.max(W - edge, v0 + w0), end0 = v0 + w0, end1 = v1 + w1;
     return Math.min(1, v1 < lo ? (v0 - lo) / (v0 - v1) : 1, end1 > hi ? (hi - end0) / (end1 - end0) : 1);
@@ -2853,7 +2860,7 @@ function startHandleDrag(e, hit, handle) {
         // scale about the opposite corner, in the object's local frame
         const q = objLocal(o, u), p = { x: q.x - off.x, y: q.y - off.y };
         const fx = handle.includes('w') ? o.x + o.w : o.x, fy = handle.includes('n') ? o.y + o.h : o.y;
-        const keep = !ev.shiftKey || o.kind === 'text', min = 4 / app.zoom;
+        const keep = !ev.shiftKey || o.kind === 'text' || group, min = 4 / app.zoom;
         const size = (px, py) => {
           let w = Math.max(min, Math.abs(px - fx)), h = Math.max(min, Math.abs(py - fy));
           if (keep) {
@@ -2898,7 +2905,13 @@ function startHandleDrag(e, hit, handle) {
         lines.place(v, b, g?.hits(b, ev, [handle.includes('w') ? 'l' : 'r', handle.includes('n') ? 't' : 'b']), true);
       }
       const z = app.zoom, r = result;
-      const rec = v.objEls.get(o.id);
+      const F = fixed();
+      if (group) for (const x of set) {
+        const rec = v.objEls.get(x.id);
+        if (rec) Object.assign(rec.el.style, { transformOrigin: `${(F.x - rec.rect.x) * z}px ${(F.y - rec.rect.y) * z}px`, transform: `scale(${r.w / o.w})` });
+      }
+      for (const g of group ? v.handles.querySelectorAll('.grp-box') : []) g.style.visibility = 'hidden';
+      const rec = !group && v.objEls.get(o.id);
       if (rec) {
         const sx = r.w / o.w, sy = r.h / o.h;
         const b0 = rec.rect;
@@ -2913,13 +2926,18 @@ function startHandleDrag(e, hit, handle) {
     up: () => {
       g?.end();
       lines?.end();
-      const rec = v.objEls.get(o.id);
-      if (rec) {
-        rec.el.style.transform = '';
-        rec.el.style.transformOrigin = '';
+      for (const x of set) {
+        const rec = v.objEls.get(x.id);
+        if (rec) rec.el.style.transform = rec.el.style.transformOrigin = '';
       }
       if (!result) return;
       app.history.push();
+      if (group) {
+        const n = set.map((x) => keepObj(page, scaledAbout(x, result.w / o.w, fixed()), objectBounds(x)));
+        for (const x of n) replaceObj(page, x);
+        refresh(page);
+        return selectGroup(page, n, n[set.indexOf(main)]);
+      }
       let n = result;
       if (o.kind === 'text' && handle !== 'rot') {
         n = keepObj(page, withBox({ ...scaleText(o, result.w / o.w, result.x, result.y), rot: o.rot }), B0);
@@ -3465,10 +3483,11 @@ function startSelectionMove(e, hit, copy, click = null) {
     },
     up: async (ev, h, over) => {
       // what the last frame showed is what lands (r3)
+      const shown = !lift && mv.now?.hold(); // (dropped before the lift was in)
       const L = lifting ? carryDrop(mv, carry, r0, ev, over) : null;
       mv.end();
       if (!lifting) return void click?.();
-      const { objs, state } = lifts.get(await lifting);
+      const { objs, state } = lifts.get(await lifting.finally(() => shown && shown()));
       hideEls(view(), objs, false);
       if (!objs.every((o) => page.objects.some((x) => x.id === o.id))) return; // undone mid-drag
       // released where no page is (the gutter, outside the view): cancelled, the lift goes back (r4)
@@ -5899,7 +5918,8 @@ function objectPanel(o) {
       else if (f === 'w' || f === 'h') {
         if (v <= 0) return;
         const B = objectBounds(cur), k = Math.min(f === 'w' ? v / cur.w : v / cur.h, Math.max(1, Math.min(page.width / B.w, page.height / B.h)));
-        n = cur.kind === 'text' ? withBox({ ...scaleText(cur, k, cur.x, cur.y), rot: cur.rot }) : { ...cur, w: cur.w * k, h: cur.h * k };
+        n = scaledAbout(cur, k, cur);
+        for (const x of groupOf(page, cur)) if (x !== cur) replaceObj(page, keepObj(page, scaledAbout(x, k, cur), objectBounds(x)));
       } else if (f === 'rot') n = { ...cur, rot: (v + 360) % 360 };
       else n = { ...cur, [f]: v };
       n = keepObj(page, n, objectBounds(cur));

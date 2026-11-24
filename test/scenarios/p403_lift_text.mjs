@@ -172,6 +172,34 @@ export default async ({ launch }) => {
         ok((await texts(0)).every((x, i) => near(x.x - o2[i].x, 1, 0.01)), `three, ${tool}: an arrow too`);
       }
     },
+    // what was lifted together: one box round it, a corner scales all of it; by the Move tool too;
+    // deselected, each is on its own again
+    async group() {
+      await reset('marquee');
+      await select('marquee', 0, ONE);
+      await move(0, [200, 140], [0, 60]);
+      const o = await texts(0), hs = () => t.eval(() => [...document.querySelectorAll('.sel-box [data-h]')].map((h) => h.dataset.h).join());
+      ok((await hs()) === 'nw,ne,sw,se', 'group: its handles: ' + (await hs()));
+      const h = await t.eval(() => { const r = document.querySelector('.sel-box [data-h="se"]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+      await m.ev('mouseMoved', h, 0);
+      await m.ev('mousePressed', h, 1);
+      await m.ev('mouseMoved', [h[0] - 100, h[1] - 5], 1);
+      await t.win.waitForTimeout(40);
+      await m.ev('mouseMoved', [h[0] - 229, h[1] - 11], 1);
+      await t.win.waitForTimeout(40);
+      await m.ev('mouseReleased', [h[0] - 229, h[1] - 11], 0);
+      await m.done();
+      await t.idle(150);
+      const o2 = await texts(0), k = o2[0].w / o[0].w;
+      ok(near(k, 0.5, 0.03) && o2.every((x, i) => near(x.w / o[i].w, k, 0.03) && near(x.x - o2[0].x, (o[i].x - o[0].x) * k, 0.6) && near(x.y - o2[0].y, (o[i].y - o[0].y) * k, 0.6)), 'group: scaled together: ' + JSON.stringify([o, o2]));
+      await t.eval(() => window.__ls.run('undo'));
+      await t.idle(150);
+      await t.eval(() => { const a = window.__ls; a.setTool('move'); a.selectObject(null); });
+      const r = o.find((x) => x.text === 'Room:');
+      await move(0, [r.x + r.w / 2, r.y + r.h / 2], [0, 100]);
+      const o3 = await texts(0);
+      ok(o3.filter((x, i) => Math.abs(x.y - o[i].y) > 1).length === 1, 'group: deselected, one moves alone: ' + JSON.stringify([o, o3].map((q) => q.map((x) => [x.kind, Math.round(x.y)]))));
+    },
     async half() {
       for (const tool of ['marquee', 'lasso']) {
         await reset(tool);

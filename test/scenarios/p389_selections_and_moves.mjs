@@ -450,6 +450,19 @@ export default async ({ launch }) => {
       await t.idle(60);
     },
   };
+  // the selection's bar near the page's and the view's edge: every command can be pressed
+  sections[12] = async () => {
+    for (const z of [0.3, 1.02, 1.8]) for (const [x0, x1] of [[560, 600], [480, 560], [10, 50]]) {
+      await reset('marquee', z);
+      await t.eval((x) => { const a = window.__ls, v = document.getElementById('viewport'), c = a.toClient(0, x, 90), r = v.getBoundingClientRect(); if (c.x > r.right - 80) v.scrollLeft += c.x - r.right + 80; const d = a.toClient(0, x - 40, 90); if (d.x < r.left + 20) v.scrollLeft -= r.left - d.x + 60; }, x1);
+      await t.idle(100);
+      await m.drag(await m.client(0, x0, 90), await m.client(0, x1, 150));
+      await m.done();
+      await t.idle(200);
+      const r = await t.eval(() => [...document.querySelectorAll('.sel-bar button')].map((b) => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [b.textContent || 'more', Math.round(r.left), Math.round(r.right), !!e && b.contains(e)]; }));
+      ok(r.length === 5 && r.every((b) => b[3]), `12 at ${z}, ${x0}: ` + JSON.stringify(r));
+    }
+  };
   for (const [n, run] of Object.entries(sections)) {
     if (ONLY && !ONLY.includes(+n)) continue;
     const was = bad.length;

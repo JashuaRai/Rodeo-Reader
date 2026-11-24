@@ -85,7 +85,7 @@ function ownPicture(p) {
 }
 export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false, text = false }) {
   const fx = box.w ? (grab.x - box.x) / box.w : 0, fy = box.h ? (grab.y - box.y) / box.h : 0;
-  let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false;
+  let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false, held = false;
   const away = !app.doc.pages.includes(page); // (carried to another tab: the page in front there is the frame off every page)
   // Control's state: the latest event's (a pointer event's own, or Control pressed or let go),
   // read by every frame, the ones a scroll or zoom runs too (r4: a guide session or not)
@@ -244,7 +244,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     done = true;
     g?.end();
     lines.end();
-    el?.remove();
+    if (!held) el?.remove();
     hide(false);
     vp.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onResize);
@@ -252,6 +252,8 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     window.removeEventListener('keyup', onKey, true);
     if (live === md) live = null;
   };
+  // the picture stays where it is after the end, till the function this gives is called (what lands is still being made)
+  md.hold = () => ((held = true), () => el?.remove());
   md.again = again;
   live?.end();
   live = md;
