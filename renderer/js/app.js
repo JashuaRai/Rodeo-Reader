@@ -1668,6 +1668,26 @@ function lockAcross(program) {
   const left = acrossLeft(modelRect(app.views.get(p)), viewportRect(), was);
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg(), (uiOf(app.doc).panned = false);
 }
+// Locked, with the text editor open: nothing done in it moves the view sideways (the browser's own
+// scrolling while a selection drag is past the view's edge, or to bring the end of a selection or the
+// caret into view); its vertical part stays. Put back in the scroll event, before anything is painted.
+// The one exception: typing with the caret itself out of view, by the least that shows it.
+const CARET_CLEAR = 16;
+let typed = false; // (the last thing done was typing)
+viewport.addEventListener('input', (e) => (typed = !!e.target.closest?.('.text-editor')), true);
+for (const ev of ['keydown', 'pointerdown']) window.addEventListener(ev, () => (typed = false), true);
+function editorStays() {
+  if (!app.lockX || !editor.isOpen || app.drag?.pan || barHeld || Math.abs(viewport.scrollLeft - leftAt) < 0.5) return;
+  let to = leftAt;
+  const sel = getSelection(), c = typed && sel.rangeCount && sel.isCollapsed && sel.getRangeAt(0).getClientRects()[0];
+  if (c) {
+    const vr = viewportRect(), x = c.left + (viewport.scrollLeft - leftAt) - vr.left;
+    if (x < 0) to += x - CARET_CLEAR;
+    else if (x + 2 > vr.width) to += x - vr.width + CARET_CLEAR;
+  }
+  viewport.scrollLeft = to;
+  markProg();
+}
 // The keyboard goes to the page view after a jump a click outside it asked for (a thumbnail, the
 // step buttons, Organize), so ↑/↓ scroll at once; not from a text field or the text editor, nor
 // from Find's bar, nor under a dialog.
@@ -1748,6 +1768,7 @@ viewport.addEventListener('scroll', () => {
   const prog = progAt && viewport.scrollTop === progAt.t && viewport.scrollLeft === progAt.l;
   settledAt = progAt = null;
   if (!own && !prog) {
+    editorStays();
     jumpPage = null; // (the user's scroll, whatever made it: a jump's page is no longer held)
     if (app.doc && Math.abs(viewport.scrollLeft - leftAt) >= 1) uiOf(app.doc).panned = true;
   }
