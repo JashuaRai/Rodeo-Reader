@@ -294,8 +294,16 @@ this file took 20.5 s at 100 objects a pause and 2.9 s at 1,500; the work is 1.7
 
 ### Long Edit Text sessions
 
-200 rests of the Text tool on the mixed packet. The renderer footprint grew by about 1.5 GB on
-the tip before the 150-page bound, 1.2 GB on `ec6985c` (heap 181 and 125 MB at the end).
+200 rests of the Text tool on the mixed packet, each three pages on; after a forced collection, MB:
+
+| Build | JavaScript heap at 50 / 200 | Renderer footprint at 50 / 200 |
+| --- | ---: | ---: |
+| `ec6985c` | 57 / 125 | 808 / 1253 |
+| tip before the 150-page bound (`c03b5c7`) | 69 / 181 | 814 / 1526 |
+| tip (`f1aa8c9`) | 70 / 164 | 896 / 1402 |
+
+Past the bound the tip grows 0.34 MB of heap and 3 MB of footprint a rest (350 rests: 214, 1841), the
+base 0.4 and 2 to 3: what is left grows on both (fonts, by their size; not traced).
 
 ### Interleaved p406 on the merged tip
 
@@ -307,3 +315,12 @@ not a clock). Median boxes / click to caret / key, ms, and app CPU-seconds.
 | `5fb6981` | 817 / 1839 / 0.5 | 52 / 467 / 0.5 | 106 / 30 | 1 |
 | `ec6985c` | 153 / 975 / 0.6 | 50 / 477 / 0.6 | 79 / 32 | 1 |
 | tip | 181 / 248 / 0.6 | 38 / 59 / 0.6 | 67 / 21 | 0 |
+
+The same three builds one after the other with no other test of ours running; load 7 to 8 for the tip,
+8 to 14 for `5fb6981`, 14 for the base (above the limit of 12 at its end):
+
+| Build | First | Return | after "15s" | after "120s" | after "away" |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `5fb6981` | 810 / 1884 / 0.5 | 40 / 459 / 0.5 | 38 / 191 | 33 / 464 | 33 / 407 |
+| `ec6985c` | 256 / 1012 / 0.5 | 56 / 541 / 0.6 | 44 / 202 | 41 / 442 | 41 / 469 |
+| tip | 150 / 230 / 0.5 | 38 / 66 / 0.6 | 36 / 46 | 38 / 58 | 39 / 69 |
