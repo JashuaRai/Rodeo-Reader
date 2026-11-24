@@ -43,15 +43,15 @@ export const contextClick = (e) => e.button === 2 || (MAC && e.button === 0 && e
 // the pointer leaves the list and comes back. Set up once, for every PageDrag.
 const all = new Set();
 const stage = () => all.forEach((d) => d.stage());
-// From a pointer-down on a page of a list until that pointer comes up (`held`, also once the press
-// or drag was cancelled) the keyboard is the list's: every key down is consumed here, before any
-// other listener (this one is on the window, in the capture phase, from the module's start), the
-// first one cancels, and commands only cancel (app.pageHold, app.js runCommand). A key that went
+// From a pointer-down on a page of a list until that pointer comes up, or its release is known not to
+// come (`held`, also once the press or drag was cancelled), the keyboard is the list's: every key
+// down is consumed here, before any other listener (this one is on the window, in the capture phase,
+// from the module's start), the first one cancels, and commands only cancel (app.pageHold, app.js runCommand). A key that went
 // down meanwhile stays consumed, its repeats and its release, until it is up; a key that was down
 // before keeps its release. The modifiers (Shift, Control, Option, Command) are never touched: they
 // cancel nothing, and whoever reads them at once (a block drag) must hear both ends; a shortcut with
 // them stays blocked: its other key is consumed, and runCommand refuses.
-let held = null; // the pointer's id
+let held = null; // { pointerId }, its own for every press
 const eaten = new Map(); // e.code -> 'all', or 'repeats' for a key that was down before
 const MODIFIER = /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/;
 window.addEventListener('keydown', (e) => {
@@ -72,10 +72,13 @@ window.addEventListener('keyup', (e) => {
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);
-const letGo = (e) => e.pointerId === held && (held = null);
+const letGo = (e) => e.pointerId === held?.pointerId && (held = null);
 window.addEventListener('pointerup', letGo, true);
 window.addEventListener('pointercancel', letGo, true);
-window.addEventListener('pointermove', (e) => !e.buttons && letGo(e), { capture: true, passive: true }); // (a release the window never saw)
+window.addEventListener('pointermove', (e) => { // (a release the window never saw, or right behind)
+  const h = held;
+  if (!e.buttons && h && e.pointerId === h.pointerId) lostRelease(e, h, () => held === h && (held = null));
+}, { capture: true, passive: true });
 let wired = false;
 function wire(ctx) {
   if (wired) return;
@@ -119,8 +122,9 @@ export class PageDrag {
     o.layer.appendChild(this.marker);
     // One gap for the marker and the drop: aim() works it out from the pointer's last screen
     // point (a page drag's or a Finder file drag's) on every pointer move, every dragover and
-    // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel);
-    // the release commits the gap the marker shows (`shown`), nothing is worked out again then.
+    // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel).
+    // A page drag's release is its last point (its last move can have been one with no button down):
+    // aimed once more there. Both commit the gap the marker then shows (`shown`).
     this.point = null; // { x, y } of the pointer, while a page or file drag is over the list
     this.shown = null; // the gap the marker shows (null: none)
     o.scroller.addEventListener('scroll', () => this.point && this.aim(), { passive: true });
@@ -195,7 +199,7 @@ export class PageDrag {
   down(e, page) {
     if (this.drag) return;
     this.press = page && e.button === 0 && !contextClick(e) && !activation.now ? { page, x: e.clientX, y: e.clientY, pointerId: e.pointerId } : null;
-    if (this.press) held = e.pointerId;
+    if (this.press) held = { pointerId: e.pointerId };
   }
   // true when the move belongs to a press or drag of ours
   move(e) {
@@ -216,13 +220,15 @@ export class PageDrag {
   // a release we never saw, if none is right behind
   lost(e) {
     const d = this.drag;
-    if (d && e.pointerId === d.pointerId) lostRelease(e, d, () => this.drag === d && this.end());
+    if (d && e.pointerId === d.pointerId) lostRelease(e, d, () => this.drag === d && (letGo(d), this.end()));
   }
   // true when it ended a drag (the release is ours: the move is queued)
   up(e) {
     this.press = null;
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
+    d.client = { clientX: e.clientX, clientY: e.clientY };
+    this.track();
     const gap = this.committed(e);
     this.end();
     if (gap != null) this.o.drop(d.pages, gap);
