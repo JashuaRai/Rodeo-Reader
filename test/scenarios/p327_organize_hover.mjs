@@ -158,7 +158,7 @@ export default async ({ launch }) => {
 
   // the strip: the page count and the page box (scrolls the grid there and selects it)
   const strip = await o(() => ({ count: document.querySelector('.org-count').textContent, of: document.querySelector('.org-go span')?.textContent, box: !!document.getElementById('org-page-box') }));
-  assert(strip.box && strip.of === 'of 1300', 'the strip has the page box and the count: ' + JSON.stringify(strip));
+  assert(strip.box && strip.of === '1300', 'the strip has the page box and the count: ' + JSON.stringify(strip));
   await o(() => { const e = document.getElementById('org-page-box'); e.focus(); e.select(); });
   await t.win.keyboard.type('1250');
   await t.win.keyboard.press('Enter');

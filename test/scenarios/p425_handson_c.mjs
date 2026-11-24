@@ -87,8 +87,10 @@ export default async ({ launch, OUT }) => {
   // 4
   await t.eval(() => window.__o.setSel([3]));
   await t.eval(() => window.__orgQuiet());
-  const rings = await t.eval(() => [getComputedStyle(document.querySelector('.org-cell.current canvas')).boxShadow, getComputedStyle(document.querySelector('.org-cell.focus')).boxShadow].map((x) => x.match(/rgba?\([^)]*\)/)[0]));
-  assert(rings[0] !== rings[1], 'the current page\'s outline is not the cursor\'s: ' + rings);
+  await t.eval(() => { const c = [...document.querySelectorAll('.org-cell')].find((e) => e._page === window.__ls.doc.pages[3]); c.classList.remove('selected'); }); // (as ⌘-click leaves it: the cursor, not selected)
+  const rings = await t.eval(() => [getComputedStyle(document.querySelector('.org-cell.current u')).boxShadow, getComputedStyle(document.querySelector('.org-cell.focus')).boxShadow].map((x) => x.match(/rgba?\([^)]*\)/)?.[0]));
+  assert(rings[0] && rings[1] && rings[0] !== rings[1], 'the current page\'s mark (round its number) is not the cursor\'s: ' + rings);
+  await t.eval(() => window.__o.setSel([3]));
   await t.win.screenshot({ path: OUT + 'p425_organize.png' });
   await t.eval(() => window.__ls.run('view.light'));
   await t.idle(300);

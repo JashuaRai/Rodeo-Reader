@@ -35,7 +35,7 @@ export default async ({ launch }) => {
   assert((await sel(t)).join() === '2,3,5,6', 'cmd-click toggles off: ' + (await sel(t)));
   await clickCell(t, 10, ['Meta']);
   assert((await sel(t)).join() === '2,3,5,6,10', 'cmd-click toggles on: ' + (await sel(t)));
-  assert((await count()) === '5 of 40 pages selected', 'count: ' + (await count()));
+  assert((await count()) === '5 of 40 selected', 'count: ' + (await count()));
   assert((await sidebar()).join() === '2,3,5,6,10', 'the sidebar selection follows: ' + (await sidebar()));
   assert(await t.eval(() => [...document.querySelectorAll('.org-cell.selected span')].map((s) => s.textContent).join() === '3,4,6,7,11'), 'selected cells marked');
 

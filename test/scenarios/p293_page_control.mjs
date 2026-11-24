@@ -13,7 +13,7 @@ const state = (t) => t.eval(() => {
   const a = window.__ls, tb = document.getElementById('nav-page-box');
   return {
     cur: a.doc ? a.doc.pages.indexOf(a.current) + 1 : 0, tb: tb.value,
-    of: document.getElementById('nav-page-count').textContent, old: document.querySelectorAll('#titlebar input, #status input, #titlebar .pg-step, #titlebar [data-cmd^=zoom], #titlebar .lock-btn').length,
+    of: document.getElementById('nav-page-count').textContent, old: document.querySelectorAll('#titlebar input:not(#find-q), #status input, #titlebar .pg-step, #titlebar [data-cmd^=zoom], #titlebar .lock-btn').length,
     hidden: document.getElementById('page-nav').hidden,
     focus: document.activeElement?.id || document.activeElement?.tagName, toast: document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent,
   };

@@ -103,8 +103,9 @@ async function busy(text, fn) {
 }
 // messages and progress stand in the middle of the page view (of the window, with no page in it)
 const midView = () => { const r = viewport.getBoundingClientRect(); document.body.style.setProperty('--view-mid', app.doc && r.width && !document.querySelector('#organize:not([hidden])') ? r.left + r.width / 2 + 'px' : '50%'); };
-let toastTimer;
+let toastTimer, toastAt = 0;
 function toast(msg, ms = 2600) {
+  toastAt = performance.now();
   const t = $('#toast');
   t.textContent = msg;
   midView();
@@ -113,6 +114,14 @@ function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 app.toast = toast;
+// a message stays with the tab it came up in (one about the switch itself comes with it), and over
+// the middle of the page view as that moves
+function moveToast(tab) {
+  const t = $('#toast');
+  if (t.hidden) return;
+  if (tab && performance.now() - toastAt > 400) t.hidden = true;
+  else midView();
+}
 function fail(e) {
   console.error(e);
   toast('Something went wrong: ' + (e?.message || e), 5000);
@@ -2248,7 +2257,7 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
   $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
-  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #tb-edit .tb, #tb-doc .tb:not([data-nodoc])')) b.disabled = !app.doc;
+  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb:not([data-nodoc])')) b.disabled = !app.doc;
   $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
   $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
@@ -6041,6 +6050,8 @@ function flushEdits() {
 startFeatures(featureCtx);
 // (every registry event may change what lies under a resting pointer: its hover is cleared)
 for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'ocr-page', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, () => clearTextHover());
+featureCtx.on('tab-switch', () => moveToast(true));
+featureCtx.on('sidebar-layout', () => moveToast(false));
 featureCtx.on('pages-changed', (doc) => {
   // a page back in the document (undo of a delete) may hold arrays it got while it was
   // out: every page that has ever changed is checked again, per subscriber

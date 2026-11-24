@@ -29,9 +29,9 @@
 .nav-btn.on:active { background: var(--fill-on-press); }
 .nav-btn:disabled { color: var(--text-3); background: none; }
 /* the page box reads as a field at once: lighter than the rail, with a line round it */
-#nav-page-box { flex: none; width: 52px; height: 38px; border-radius: var(--r-c); padding: 0; text-align: center; font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 500; letter-spacing: -.01em; background: var(--box); color: var(--box-text); box-shadow: inset 0 0 0 1px var(--box-line); }
-#nav-page-box:hover { box-shadow: inset 0 0 0 1px var(--text-2); }
-#nav-page-box:focus { box-shadow: 0 0 0 2px var(--focus); }
+:is(#nav-page-box, #org-page-box) { flex: none; width: 52px; height: 38px; border-radius: var(--r-c); padding: 0; text-align: center; font-size: var(--fs-5); line-height: var(--lh-5); font-weight: 500; letter-spacing: -.01em; background: var(--box); color: var(--box-text); box-shadow: inset 0 0 0 1px var(--box-line); }
+:is(#nav-page-box, #org-page-box):hover { box-shadow: inset 0 0 0 1px var(--text-2); }
+:is(#nav-page-box, #org-page-box):focus { box-shadow: 0 0 0 2px var(--focus); }
 #nav-page-count { height: 22px; line-height: 22px; font-size: var(--fs-3); color: var(--text); white-space: nowrap; }
 /* a short window: less space between things first; below that the rail scrolls */
 @media (max-height: 640px) {

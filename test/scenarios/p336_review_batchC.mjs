@@ -193,11 +193,15 @@ export default async ({ launch }) => {
     check((await isOpen()) && (await n()) === 7, 'Enter on Insert Blank Page inserts: ' + (await n()));
     await t.eval(async () => { const a = window.__ls; for (let q = 0; q < 3; q++) await a.commands.undo(); });
     await t.idle(300);
-    // the slider and the hover controls
-    await t.eval(() => document.querySelector('.org-size input').focus());
-    await k.press('Enter');
-    await t.idle(200);
-    check(await isOpen(), 'Enter on the size slider opens nothing');
+    // the size and the hover controls
+    const wide = () => t.eval(() => [window.__o.geo().cols, document.querySelector('.org-size span').textContent].join());
+    const w0 = await t.eval(() => window.__o.geo().cols);
+    for (const [label, d] of [['Bigger pages', -1], ['Smaller pages', 0]]) {
+      await t.eval((l) => document.querySelector(`.org-size [aria-label="${l}"]`).focus(), label);
+      await k.press('Enter');
+      await t.idle(200);
+      check((await isOpen()) && (await wide()) === `${w0 + d},${w0 + d} wide`, `Enter on ${label}: ` + (await wide()));
+    }
     for (const key of ['Enter', 'Space']) {
       const c = await t.eval(() => window.__o.cellPoint(2));
       await w.mouse.move(20, 70);

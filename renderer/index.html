@@ -68,10 +68,14 @@
       <div id="pages"></div>
       <div id="empty">
         <div class="empty-card">
-          <h1>Lasso Pro</h1>
-          <button class="big" data-cmd="open">Open a file…</button>
+          <h1>Open a document</h1>
+          <div class="empty-go">
+            <button class="btn primary" data-cmd="open"><i data-icon="open"></i>Open a file</button>
+            <button class="btn" data-cmd="combine.open"><i data-icon="stackPlus"></i>Combine files</button>
+            <span class="note">or drop a PDF, image, Word, PowerPoint or text file anywhere</span>
+          </div>
           <div id="recent" hidden><h2>Recent</h2><div id="recent-list"></div></div>
-          <p>Or drop a PDF, image, Word, PowerPoint, or text file anywhere in this window. <button class="link" data-cmd="tutorial">Show the tutorial</button></p>
+          <p class="empty-links"><button class="link" data-cmd="help.shortcuts">Keyboard shortcuts</button><button class="link" data-cmd="tutorial">Tutorial</button></p>
         </div>
       </div>
     </section>

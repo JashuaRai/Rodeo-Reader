@@ -1,49 +1,69 @@
-/* Organize Pages: the grid over the page view (below the title bar; under dialogs, Find, toasts) */
-#organize { position: fixed; top: var(--h-bar); left: 0; right: 0; bottom: 0; z-index: 20; background: var(--canvas); display: flex; flex-direction: column; }
+/* Organize Pages: over the tools, the page view and the rail (below the command bar; under dialogs,
+   menus, messages). Its commands at the left, the grid, the page box and the size at the right */
+#organize { position: fixed; top: var(--h-bar); left: 0; right: 0; bottom: 0; z-index: 20; background: var(--canvas); display: flex; }
 #organize[hidden] { display: none; }
-.org-bar { flex: none; min-height: var(--h-bar); padding: var(--s2) var(--s4); display: flex; align-items: center; gap: var(--s1); background: var(--chrome); border-bottom: 1px solid var(--line); }
-.org-bar .tb.text { padding: 0 var(--inset) 0 var(--s3); }
-.org-bar .tb.primary { padding: 0 var(--inset-2); margin-left: var(--s4); }
-@media (max-width: 1180px) { .org-bar .tb.text:has(svg) { padding: 0 7px; } .org-bar .tb.text:has(svg) span { display: none; } }
-.org-count { flex: 1; min-width: 0; text-align: right; color: var(--text-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.org-size { display: flex; align-items: center; gap: var(--s3); color: var(--text-2); }
-.org-size input { width: 112px; }
-.org-bar .tb-sep.wide { margin: 0 var(--inset-2); }
-.org-size svg { width: 18px; height: 18px; }
-.org-size svg:first-child { width: 14px; height: 14px; }
-.org-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; scrollbar-gutter: stable; } /* (a scrollbar that comes and goes would change the width the grid is laid out for, back and forth) */
+.org-bar { flex: none; width: var(--w-left); display: flex; flex-direction: column; min-height: 0; overflow: hidden auto; background: var(--pane); border-right: 1px solid var(--line); }
+.org-title { flex: none; margin: 0; padding: var(--s5) var(--s5) var(--s2); font-size: var(--fs-4); line-height: var(--lh-4); font-weight: 600; }
+.org-bar .in-sec { flex: none; }
+.org-title + .in-sec { border-top: 0; padding-top: var(--inset); }
+.org-bar .in-sec:has(> .acts) { padding: 14px var(--s5) var(--s3); border-top: 1px solid var(--line); }
+.org-label { display: block; margin-bottom: var(--gap-icon); font-size: var(--fs-l); line-height: var(--lh-3); color: var(--text-2); }
+.org-which { display: grid; grid-template-columns: 1fr 96px; gap: var(--s3); }
+.org-info { display: flex; justify-content: space-between; gap: var(--s3); margin-top: var(--inset); font-variant-numeric: tabular-nums; }
+.org-error { color: var(--danger-ink); }
+.org-info .link { flex: none; align-self: flex-start; }
+.org-bar .ac kbd { color: inherit; }
+.org-foot { flex: none; margin-top: auto; padding: 14px var(--s5); }
+.org-foot .btn { height: 38px; }
+.org-hint { flex: none; min-height: 56px; padding: 11px var(--s5) var(--s4); border-top: 1px solid var(--line); font-size: var(--fs-2); line-height: var(--lh-2); color: var(--text-2); }
+/* (the rail's own sizes, navigator.css: the page box is exactly where it was) */
+.org-rail { flex: none; width: var(--w-rail); display: flex; flex-direction: column; align-items: center; padding: var(--s3) 0 var(--inset); overflow: hidden auto; background: var(--chrome); border-left: 1px solid var(--line); }
+.org-rail::-webkit-scrollbar { width: 6px; }
+.org-nav { flex: none; margin-top: auto; padding-top: var(--s3); display: flex; flex-direction: column; align-items: center; font-variant-numeric: tabular-nums; }
+.org-go > span { height: 22px; line-height: 22px; font-size: var(--fs-3); color: var(--text); white-space: nowrap; }
+.org-size > span { height: 32px; line-height: 32px; font-size: var(--fs-3); white-space: nowrap; }
+@media (max-height: 640px) { .org-rail { padding: var(--s2) 0; } .org-rail .nav-btn { height: 34px; } .org-hint { display: none; } }
+.org-scroll { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; outline: none; position: relative; scrollbar-gutter: stable; } /* (a scrollbar that comes and goes would change the width the grid is laid out for, back and forth) */
 .org-grid { position: relative; }
-.org-cell { position: absolute; box-sizing: border-box; border: 2px solid transparent; background-clip: padding-box; padding: 12px 12px 0; text-align: center; color: var(--text-2); font-size: var(--fs-2); border-radius: var(--r-g); } /* (2 px of a 4 px gap between two plates; the plate's own corner is 8) */
+.org-cell { position: absolute; box-sizing: border-box; border: 4px solid transparent; background-clip: padding-box; padding: 12px 12px 0; text-align: center; color: var(--text-2); font-size: var(--fs-3); border-radius: 14px; } /* (4 px of an 8 px gap between two plates; the plate's own corner is 10) */
 .org-box { display: flex; align-items: center; justify-content: center; margin: 0 auto; }
 .org-box canvas { display: block; background: var(--paper); box-shadow: var(--sh-thumb); max-width: 100%; max-height: 100%; }
-.org-cell span { display: block; height: 40px; line-height: 40px; font-variant-numeric: tabular-nums; }
-.org-grid.tight .org-cell span { line-height: 18px; }
+.org-cell span { display: block; height: 42px; line-height: 42px; font-variant-numeric: tabular-nums; }
+.org-cell span u { display: inline-block; height: 22px; line-height: 22px; padding: 0 9px; border-radius: 11px; text-decoration: none; }
+.org-grid.tight .org-cell span { line-height: 20px; }
+.org-grid.tight .org-cell span u { height: 18px; line-height: 18px; padding: 0 var(--gap-icon); }
 .org-cell:hover { background-color: var(--fill); }
-/* a plate round the whole cell: it shows however the page fills its box */
+/* a plate round the whole cell, its picture ringed and its check on: it shows however the page fills its box */
 .org-cell.selected, .org-cell.selected:hover { background-color: var(--accent-soft); }
-.org-cell.selected span { color: var(--text); }
-.org-cell.current canvas { box-shadow: 0 0 0 2px var(--edge); } /* (neutral: the accent is the selection's and the cursor's) */
-.org-cell.current span { color: var(--text); font-weight: 600; }
-.org-cell.focus { box-shadow: inset 0 0 0 2px var(--accent-ink); }
+.org-cell.selected canvas { box-shadow: 0 0 0 2.5px var(--accent-ink); }
+.org-cell.selected span { color: var(--text); font-weight: 600; }
+/* the current page: its number in a ring (neutral: the accent is the selection's) */
+.org-cell.current span { color: var(--text); }
+.org-cell.current span u { box-shadow: inset 0 0 0 1.5px var(--text-2); }
+.org-cell.focus:not(.selected) { box-shadow: inset 0 0 0 2px var(--accent-ink); }
 .org-cell.moving { opacity: .45; }
+.org-check { position: absolute; width: 24px; height: 24px; border-radius: 6px; display: none; place-items: center; background: var(--paper); box-shadow: 0 0 0 1.5px #8b9396, var(--sh-h); color: transparent; }
+.org-check svg { width: 15px; height: 15px; }
+.org-cell:hover .org-check, .org-cell.selected .org-check { display: grid; }
+.org-cell.selected .org-check { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 1.5px var(--paper), 0 1px 3px rgba(0, 0, 0, .3); }
+.org-grid.tight .org-check { width: 18px; height: 18px; margin: 4px 0 0 4px; }
 #organize.dragging .org-scroll { cursor: grabbing; }
+#organize.dragging .org-cell:not(.selected) .org-check { display: none; }
 .org-hover { position: absolute; z-index: 3; display: flex; align-items: center; height: var(--b, 32px); pointer-events: none; }
 .org-hover[hidden] { display: none; }
 .org-hover .mid { width: 36px; }
 .org-hover.small .mid { display: none; }
 .org-hover .ib { width: var(--b, 32px); height: var(--b, 32px); color: var(--text); pointer-events: auto; }
 .org-hover .ib[data-act="del"]:hover { color: var(--danger-ink); }
-.org-go { display: flex; align-items: center; gap: var(--gap-icon); color: var(--text-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-#org-page-box { width: 56px; text-align: center; font-size: var(--fs-3); }
-.org-plus { position: absolute; z-index: 3; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; box-shadow: var(--sh-pop); }
-.org-plus svg { width: 14px; height: 14px; }
-.org-plus::before, .org-plus::after { content: ''; position: absolute; left: 11px; width: 2px; height: var(--arm, 0); background: var(--accent-ink); pointer-events: none; }
+.org-plus { position: absolute; z-index: 3; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.org-plus svg { width: 16px; height: 16px; }
+.org-plus::before, .org-plus::after { content: ''; position: absolute; left: 12.5px; width: 3px; border-radius: 2px; height: var(--arm, 0); background: var(--accent-ink); pointer-events: none; }
 .org-plus::before { bottom: 100%; }
 .org-plus::after { top: 100%; }
 .org-plus:hover { background: var(--accent-hover); }
 .org-plus:active { background: var(--accent-press); }
 .org-plus[hidden] { display: none; }
 /* the page drag's marker and badge (pagedrag.js; the sidebar's too) */
-.pd-marker { position: absolute; border-radius: var(--r-s); background: var(--accent-ink); pointer-events: none; z-index: 2; }
+.pd-marker { position: absolute; border-radius: var(--s1); background: var(--accent-ink); pointer-events: none; z-index: 2; }
 .pd-marker[hidden] { display: none; }
 .pd-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent); color: var(--on-accent); font-size: var(--fs-2); line-height: var(--lh-3); padding: 2px var(--s3); border-radius: var(--r-c); }

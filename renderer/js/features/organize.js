@@ -1,5 +1,6 @@
-// Organize Pages (View > Organize Pages, ⇧⌘O): a full-window grid of the front document's
-// pages over the page view. It adds no page operation: every action runs one of app.js's
+// Organize Pages (View > Organize Pages, ⇧⌘O): a grid of the front document's pages over the page
+// view, its commands at the left where the tools are, the page box and the size at the right where the
+// rail is. Its Pages field selects by typing (3-9, 14). It adds no page operation: every action runs one of app.js's
 // (ctx.pageOps) on the grid's selection, which is the sidebar's page selection, so each is
 // one Undo step and goes through the edit queue like the sidebar's. See
 // docs/briefs/W3-G-organize-combine.md.
@@ -7,12 +8,13 @@ import { registerFeature, dialogOpen, pageMenu as openMenu, closeMenus } from '.
 import { renderComposite } from '../render.js';
 import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
+import { parseRange } from './combine.js';
 import { ICONS } from '../icons.js';
 
-const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 14, LABEL = 40, BOT = 2; // (a cell: 14 px around the picture, its 40 px foot, the 2 px of the space between two plates)
+const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 16, LABEL = 42, BOT = 4; // (a cell: 16 px around the picture, its 42 px foot, 4 px of the space between two plates)
 const dpr = () => window.devicePixelRatio || 1;
 let ctx, app, ops, origScroll, origGoTo;
-let root, scroller, grid, countEl, slider, plus, dnd, hover, field;
+let root, scroller, grid, countEl, plus, dnd, hover, field, rangeBox, rangeKind, rangeErr, clearBtn, words, sizeEl, smaller, bigger, prevBtn, nextBtn;
 let doc = null; // the document shown (null: closed)
 let across = 6;
 let sel = new Set(), anchor = null, focus = null;
@@ -138,12 +140,15 @@ function pageAt(x, y) {
 
 // ---------- cells (only rows within a screen of the viewport are in the DOM) ----------
 function makeCell(p) {
-  const c = { page: p, el: document.createElement('div'), box: document.createElement('div'), canvas: document.createElement('canvas'), label: document.createElement('span'), sig: null, failed: null };
+  const c = { page: p, el: document.createElement('div'), box: document.createElement('div'), canvas: document.createElement('canvas'), label: document.createElement('span'), num: document.createElement('u'), check: document.createElement('i'), sig: null, failed: null };
   c.el.className = 'org-cell';
   c.box.className = 'org-box';
   c.canvas.width = c.canvas.height = 1;
+  c.check.className = 'org-check';
+  c.check.innerHTML = ICONS.check;
   c.box.appendChild(c.canvas);
-  c.el.append(c.box, c.label);
+  c.label.append(c.num);
+  c.el.append(c.box, c.label, c.check);
   c.el._page = p;
   grid.appendChild(c.el);
   cells.set(p, c);
@@ -171,7 +176,8 @@ function windowCells() {
     c.i = i;
     c.el.style.cssText = `left:${colLeft(i % cols)}px;top:${rowTop(i)}px;width:${geo.cellW}px;height:${rowH}px`;
     c.box.style.cssText = `width:${geo.boxW}px;height:${geo.boxH}px`;
-    if (c.label.textContent !== String(i + 1)) c.label.textContent = String(i + 1);
+    placeCheck(c);
+    if (c.num.textContent !== String(i + 1)) c.num.textContent = String(i + 1);
     markCell(c);
   }
   pump();
@@ -212,6 +218,12 @@ function pump() {
     });
   }
 }
+// the check, at its picture's top left corner
+function placeCheck(c) {
+  const p = c.page, rot = p.userRotation % 180 !== 0, w = rot ? p.height : p.width, h = rot ? p.width : p.height, k = Math.min(geo.boxW / w, geo.boxH / h);
+  c.check.style.left = Math.round((geo.cellW - w * k) / 2) - 13 + 'px';
+  c.check.style.top = GAP + Math.round((geo.boxH - h * k) / 2) - 13 + 'px';
+}
 async function renderCell(c) {
   const p = c.page, sig = sigOf(p), rot = p.userRotation % 180 !== 0;
   const pw = rot ? p.height : p.width, ph = rot ? p.width : p.height;
@@ -250,15 +262,77 @@ function setSel(pages, a = anchor, f = focus) {
   markAll();
   updateCount();
 }
-const needSel = []; // the bar's buttons that act on the selection
+const needSel = []; // the buttons that act on the selection
+const plural = (n) => `${n} page${n === 1 ? '' : 's'}`;
 function updateCount() {
   field?.f?.show();
   if (!doc) return;
-  const n = ordered().length;
+  const n = ordered().length, N = doc.pages.length;
   for (const b of needSel) b.disabled = !n;
-  countEl.textContent = n ? `${n} of ${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''} selected` : `${doc.pages.length} page${doc.pages.length > 1 ? 's' : ''}`;
+  words.extract.textContent = n ? `Extract ${plural(n)}` : 'Extract';
+  words.delete.textContent = n ? `Delete ${plural(n)}` : 'Delete';
+  countEl.textContent = n ? `${n} of ${N} selected` : plural(N);
+  clearBtn.hidden = !n;
+  const i = field.f ? Number(field.f.num()) : 0;
+  prevBtn.disabled = i <= 1;
+  nextBtn.disabled = i >= N;
+  if (document.activeElement !== rangeBox) showRange();
+}
+// ---------- the Pages field ----------
+// Typing selects: what is a list of pages and ranges of this document is the selection at once, anything
+// else changes nothing, and Return on it says why, in place. Out of it, it says what is selected.
+const rangeText = (list) => {
+  const out = [];
+  for (let k = 0; k < list.length; k++) {
+    const a = list[k];
+    while (list[k + 1] === list[k] + 1) k++;
+    out.push(a === list[k] ? String(a) : `${a}-${list[k]}`);
+  }
+  return out.join(', ');
+};
+function showRange() {
+  const at = new Map(doc.pages.map((p, i) => [p, i + 1]));
+  rangeBox.value = rangeText(ordered().map((p) => at.get(p)));
+  rangeError('');
+  const n = sel.size, N = doc.pages.length, odd = ordered().filter((p) => at.get(p) % 2).length;
+  rangeKind.value = n && n === N ? 'all' : n && odd === n && n === Math.ceil(N / 2) ? 'odd' : n && !odd && n === Math.floor(N / 2) ? 'even' : 'range';
+}
+function rangeError(text) {
+  rangeErr.textContent = text;
+  rangeErr.hidden = !text;
+  countEl.hidden = !!text;
+  rangeBox.classList.toggle('bad', !!text);
+}
+// (empty or complete: the pages; else why not)
+function typedPages() {
+  const t = rangeBox.value.trim();
+  return t ? parseRange(t, doc.pages.length) : { pages: [] };
+}
+function typeRange() {
+  const r = typedPages();
+  if (r.error) return;
+  rangeError('');
+  pick([...new Set(r.pages)]);
+}
+function pick(list) {
+  const pages = list.map((i) => doc.pages[i]);
+  setSel(pages, pages[0] || null, pages.at(-1) || null);
+}
+function endRange() {
+  if (!doc) return;
+  const r = typedPages();
+  if (r.error) return rangeError(r.error.replace(/ \(use forms.*/, '. Use forms like 3-9, 14.'));
+  showRange();
+  scroller.focus({ preventScroll: true });
+  if (r.pages.length) revealIndex(Math.min(...r.pages)), windowCells();
 }
 function clickPage(e, p) {
+  if (e.target.closest?.('.org-check')) {
+    // (its check: this page in or out, the others as they are)
+    const s = new Set(sel);
+    s.has(p) ? s.delete(p) : s.add(p);
+    return setSel(s, p, p);
+  }
   if (e.shiftKey && inDoc(anchor)) {
     const i = doc.pages.indexOf(anchor), j = doc.pages.indexOf(p);
     setSel(doc.pages.slice(Math.min(i, j), Math.max(i, j) + 1), anchor, p);
@@ -493,6 +567,7 @@ for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click',
     e.stopImmediatePropagation();
   }, true);
 }
+const pageOfCheck = (e) => e.target.closest('.org-check')?.parentElement._page || null; // (a little of it is outside the picture)
 function pictureAt(x, y) {
   const p = pageAt(x, y);
   if (!p) return null;
@@ -502,7 +577,7 @@ function pictureAt(x, y) {
 function onDown(e) {
   if (e.button !== 0 || contextClick(e) || !doc || dnd.dragging || e.target.closest('.org-plus, .org-hover') || e.offsetX >= scroller.clientWidth) return void (lastTap = null); // (a control, the scrollbar)
   closeMenu();
-  const { x, y } = gridPoint(e), p = pageAt(x, y), pic = pictureAt(x, y), t = performance.now();
+  const { x, y } = gridPoint(e), p = pageAt(x, y) || pageOfCheck(e), pic = e.target.closest('.org-check') ? null : pictureAt(x, y), t = performance.now();
   const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey; // (a modified press is the selection's alone)
   const second = plain && !!pic && lastTap?.page === pic && t - lastTap.t < 500 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 4;
   lastTap = null;
@@ -572,21 +647,20 @@ function hoverPlus(e) {
   const pos = gapPos(g, col >= geo.cols);
   plus.dataset.gap = String(g);
   plus.hidden = false;
-  plus.style.left = pos.x - 12 + 'px'; // (24 px wide: inside the 28 px gap between two pictures)
-  plus.style.top = pos.y + GAP + geo.boxH / 2 - 12 + 'px';
-  plus.style.setProperty('--arm', geo.boxH / 2 - 12 + 'px'); // (its line, the height of the pictures)
+  plus.style.left = pos.x - 14 + 'px'; // (28 px wide: inside the 32 px gap between two pictures)
+  plus.style.top = pos.y + GAP + geo.boxH / 2 - 14 + 'px';
+  plus.style.setProperty('--arm', geo.boxH / 2 - 14 + 'px'); // (its line, the height of the pictures)
 }
 
 // ---------- keys (while open; a dialog owns the keyboard, a field keeps its own keys) ----------
 function onKey(e) {
   if (!doc || dialogOpen() || e.isComposing) return;
-  const typing = e.target.closest?.('input, textarea, select, [contenteditable]') && e.target !== slider;
+  const typing = e.target.closest?.('input, textarea, select, [contenteditable]');
   if (typing) return;
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
   if (document.querySelector('.org-menu') && !mod) return; // (its keys: features.js menuKeys)
   if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : close();
-  if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
   if ((k === 'Backspace' || k === 'Delete') && !mod) return stop(), ctx.guard(act.delete)();
@@ -606,59 +680,104 @@ function build() {
   root = document.createElement('div');
   root.id = 'organize';
   root.hidden = true;
-  const bar = document.createElement('div');
+  const bar = document.createElement('aside');
   bar.className = 'org-bar';
-  // a glyph, a glyph and its word, or a word
-  const btn = (label, fn, title = '', icon = null, word = true) => {
-    const b = document.createElement('button');
-    b.className = 'tb' + (word ? ' text' : '');
-    b.innerHTML = icon ? ICONS[icon] : '';
-    if (word) b.append(Object.assign(document.createElement('span'), { textContent: label }));
+  const el = (tag, cls, parent = bar) => parent.appendChild(Object.assign(document.createElement(tag), { className: cls }));
+  const h = el('h3', 'org-title');
+  h.textContent = 'Organize pages';
+  // which pages: typed, or one of the usual sets
+  const which = el('div', 'in-sec');
+  const lab = el('label', 'org-label', which);
+  lab.textContent = 'Pages';
+  lab.htmlFor = 'org-range';
+  const two = el('div', 'org-which', which);
+  rangeBox = el('input', '', two);
+  Object.assign(rangeBox, { id: 'org-range', type: 'text', placeholder: '3-9, 14', spellcheck: false, autocomplete: 'off', title: 'Type pages and ranges to select them, like 3-9, 14' });
+  rangeKind = el('select', '', two);
+  rangeKind.innerHTML = '<option value="range">Range</option><option value="all">All</option><option value="odd">Odd</option><option value="even">Even</option>';
+  rangeKind.setAttribute('aria-label', 'Which pages');
+  const row = el('div', 'note org-info', which);
+  countEl = el('span', 'org-count', row);
+  rangeErr = el('span', 'org-error', row);
+  rangeErr.setAttribute('role', 'alert');
+  rangeErr.hidden = true;
+  clearBtn = el('button', 'link', row);
+  clearBtn.textContent = 'Clear';
+  clearBtn.onclick = () => (setSel([], null, null), showRange(), scroller.focus({ preventScroll: true }));
+  rangeBox.addEventListener('input', typeRange);
+  rangeBox.addEventListener('blur', () => doc && showRange());
+  rangeBox.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') e.preventDefault(), endRange();
+    else if (e.key === 'Escape') e.preventDefault(), showRange(), scroller.focus({ preventScroll: true });
+  });
+  rangeKind.addEventListener('change', () => {
+    const N = doc.pages.length, k = rangeKind.value;
+    if (k === 'range') return rangeBox.focus(), rangeBox.select();
+    pick([...Array(N).keys()].filter((i) => k === 'all' || (i % 2 === 0) === (k === 'odd')));
+    showRange();
+  });
+  // its commands, with what they will act on
+  words = {};
+  const btn = (parent, label, text, fn, title, icon, cls = '', key = '') => {
+    const b = el('button', 'ac ' + cls, parent);
+    b.innerHTML = ICONS[icon];
+    const word = el('span', '', b);
+    word.textContent = text;
+    if (key) el('kbd', '', b).innerHTML = key;
     b.setAttribute('aria-label', label);
-    b.title = title || label;
+    b.title = title;
     b.onclick = () => ctx.guard(fn)();
-    bar.appendChild(b);
+    return [b, word];
+  };
+  const section = () => el('div', 'acts one', el('div', 'in-sec', bar));
+  const a1 = section(), a2 = section();
+  const add = (k, [b, word]) => (needSel.push(b), (words[k] = word));
+  add('left', btn(a1, 'Rotate Left', 'Rotate left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft'));
+  add('right', btn(a1, 'Rotate Right', 'Rotate right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight'));
+  add('extract', btn(a1, 'Extract', 'Extract', () => act.extract(), 'The selected pages to a new tab', 'extract'));
+  add('delete', btn(a1, 'Delete', 'Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', 'danger', ICONS.backspace));
+  btn(a2, 'Insert Blank Page', 'Insert blank page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus');
+  btn(a2, 'Insert from File…', 'Insert from file', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown');
+  btn(a2, 'Combine Files…', 'Combine files', () => ctx.runCommand('combine.open', { fromOrganize: true }), 'Combine files into one PDF', 'stackPlus');
+  const foot = el('div', 'org-foot');
+  const done = el('button', 'btn full', foot);
+  done.textContent = 'Done';
+  done.title = 'Back to the page view (Esc)';
+  done.onclick = () => ctx.guard(() => close())();
+  el('div', 'org-hint').textContent = 'Drag pages to move them. Shift-click selects a range.';
+  // go to a page and the size, where the rail has them: the same page box (PageField), here it scrolls
+  // the grid there and selects it; the zoom is how many pages are across
+  const side = document.createElement('aside');
+  side.className = 'org-rail';
+  const nav = el('div', 'org-nav', side);
+  const group = (cls) => el('div', 'nav-group' + cls, nav);
+  const nb = (parent, html, title, fn) => {
+    const b = el('button', 'nav-btn', parent);
+    b.innerHTML = html;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    if (fn) b.onclick = fn;
+    else b.disabled = true;
     return b;
   };
-  const sep = () => bar.appendChild(Object.assign(document.createElement('i'), { className: 'tb-sep' }));
-  needSel.push(
-    btn('Rotate Left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft', false),
-    btn('Rotate Right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight', false),
-    btn('Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', false));
-  sep();
-  btn('Insert Blank Page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus');
-  btn('Insert from File…', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown');
-  sep();
-  needSel.push(btn('Extract', () => act.extract(), 'The selected pages to a new tab', 'extract'));
-  btn('Combine Files…', () => ctx.runCommand('combine.open', { fromOrganize: true }), '', 'stackPlus');
-  countEl = document.createElement('span');
-  countEl.className = 'org-count';
-  bar.appendChild(countEl);
-  sep().classList.add('wide');
-  // go to a page: the same page box (PageField), here it scrolls the grid there and selects it
-  const go = document.createElement('label');
-  go.className = 'org-go';
-  const input = document.createElement('input');
+  const go = group(' org-go');
+  const input = el('input', '', go);
   Object.assign(input, { id: 'org-page-box', type: 'text', inputMode: 'numeric', spellcheck: false, autocomplete: 'off', title: 'Go to page: type a number, Enter' });
-  const of = document.createElement('span');
-  go.append('Page', input, of);
-  bar.appendChild(go);
-  sep().classList.add('wide');
+  const of = el('span', '', go);
+  const stepTo = (d) => doc && gridGo(Math.max(1, Math.min(doc.pages.length, field.f.num() + d)));
+  prevBtn = nb(go, ICONS.up, 'Previous page', () => stepTo(-1));
+  nextBtn = nb(go, ICONS.down, 'Next page', () => stepTo(1));
   field = { input, of, go };
-  const size = document.createElement('label');
-  size.className = 'org-size';
-  size.title = 'Thumbnail size';
-  slider = document.createElement('input');
-  slider.type = 'range';
-  slider.min = '0';
-  slider.max = String(MAX_ACROSS - MIN_ACROSS);
+  const size = group(' org-size');
+  nb(size, ICONS.fitWidth, 'Fit width');
+  bigger = nb(size, ICONS.plus, 'Bigger pages', () => setAcross(across - 1));
+  sizeEl = el('span', '', size);
+  smaller = nb(size, ICONS.minus, 'Smaller pages', () => setAcross(across + 1));
+  nb(group(''), ICONS.lockOn, 'Lock sideways scrolling');
+  // (a press on a button leaves the focus where it is, in the Pages field or the page box)
+  for (const x of [bar, side]) x.addEventListener('mousedown', (e) => !e.target.closest('input, select') && e.preventDefault());
   try { across = Math.max(MIN_ACROSS, Math.min(MAX_ACROSS, +localStorage.getItem('organizeAcross') || across)); } catch {}
-  slider.value = String(MAX_ACROSS - across); // right: bigger thumbnails, fewer across
-  slider.oninput = () => setAcross(MAX_ACROSS - +slider.value);
-  const pic = () => document.createRange().createContextualFragment(ICONS.image);
-  size.append(pic(), slider, pic());
-  bar.appendChild(size);
-  btn('Done', () => close(), 'Back to the page view (Esc)').classList.add('primary');
   scroller = document.createElement('div');
   scroller.className = 'org-scroll';
   scroller.tabIndex = -1;
@@ -677,7 +796,8 @@ function build() {
   grid.append(plus);
   buildHover();
   scroller.appendChild(grid);
-  root.append(bar, scroller);
+  root.append(bar, scroller, side);
+  showAcross();
   document.body.appendChild(root);
   // (a menu stays through it: whatever the user scrolls with, the wheel, a key, a press on the bar, has
   // closed it; a scroll of the program's own may be reported after the menu came up)
@@ -712,9 +832,15 @@ function relayoutKeepingTop() {
   scroller.scrollTop = i ? rowTop(i) - PAD : 0;
   windowCells();
 }
+function showAcross() {
+  sizeEl.textContent = `${across} wide`;
+  bigger.disabled = across <= MIN_ACROSS;
+  smaller.disabled = across >= MAX_ACROSS;
+}
 function setAcross(n) {
-  across = n;
-  try { localStorage.setItem('organizeAcross', String(n)); } catch {}
+  across = Math.max(MIN_ACROSS, Math.min(MAX_ACROSS, n));
+  showAcross();
+  try { localStorage.setItem('organizeAcross', String(across)); } catch {}
   if (doc) relayoutKeepingTop();
 }
 
@@ -728,7 +854,7 @@ registerFeature({
     app = c.app;
     ops = c.pageOps;
     build();
-    field.f = pageField(field.input, field.of, field.go, (n) => `of ${n}`, {
+    field.f = pageField(field.input, field.of, field.go, (n) => String(n), {
       num: () => (doc && inDoc(focus) ? doc.pages.indexOf(focus) + 1 : app.doc ? app.doc.pages.indexOf(app.current) + 1 : 0),
       go: (i) => gridGo(i),
       // (↑/↓ in it: the previous or next page in the grid, which stays open)
@@ -759,6 +885,8 @@ registerFeature({
     over('addPages', () => need().length && act.files(act.afterSel()));
     over('extractPages', () => act.extract());
     // (Undo / Redo during a move drag only end it: pagedrag.js, the sidebar's too)
+    const combine = t['combine.open'];
+    t['combine.open'] = (arg) => combine(doc ? { ...arg, fromOrganize: true } : arg);
     for (const name of ['undo', 'redo']) {
       const orig = t[name];
       t[name] = (arg) => ((lastCtl = null), orig(arg));
