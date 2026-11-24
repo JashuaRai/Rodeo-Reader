@@ -64,6 +64,16 @@ keep integ's version of it if a merge conflicts there.
 - The text edit copy (a second pdf.js parse of the file) is warmed at open only
   when the Text tool is already chosen; choosing the Text tool warms it.
 
+- Fleet merge of 2026-11-24 (c-nav, perf/ready, d-ocr, a-text, b-moves):
+  - Edit Text on a page with text of its own asks for recognition only when that text could not be
+    read, twice; a click on its pictures, marks or logos never does (perf's rule; d-ocr recognized
+    for ink of a picture under the click). A scan's click recognizes as before.
+  - A close or quit while the open editor's text runs past its page stops with that warning before any
+    question (`offPage`, main.js and waitIdleForClose; p411). One close prompt, c-nav's.
+  - A model line's glyph ink is read only on pages with pixel edits (perf); the lift (lifttext.js) reads
+    it itself.
+  - A scan line's kept words count as its ink when a selection takes placed text (p413).
+
 ## Save with every page stamped: where the time goes (2026-11-21)
 
 Profiled with timers around the exporter's phases (not committed), every page given a
