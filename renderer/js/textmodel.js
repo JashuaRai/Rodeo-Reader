@@ -101,13 +101,13 @@ async function joinStrikes(page, band) {
       const b = band.items[k], end = a.x + a.w, tol = STRIKE * a.size;
       if (b.x > end - 0.1 * a.size) break;
       if (!b.str.trim() || b.font !== a.font || Math.abs(b.size - a.size) > 0.01 * a.size || Math.abs(b.base - (b.rise || 0) - a.base + (a.rise || 0)) > tol) continue;
-      const st = { ...(await pdfFontStyle(page, a.font)), size: a.size }, wa = a.w / (measure(a.str, st) || 1);
+      const st = { ...(await pdfFontStyle(page, a.font)), size: a.size }, wa = a.w / (textWidth(a.str, st) || 1);
       const bs = b.str.replace(/\s+$/, '');
       // (b where a's own characters stand: at index n, measured as a's are)
       let n = -1;
       for (let p = a.str.indexOf(bs[0]); p >= 0 && n < 0; p = a.str.indexOf(bs[0], p + 1)) {
         const len = Math.min(a.str.trimEnd().length - p, bs.length);
-        if (len > 0 && a.str.slice(p, p + len) === bs.slice(0, len) && Math.abs(a.x + measure(a.str.slice(0, p), st) * wa - b.x) <= tol) n = p;
+        if (len > 0 && a.str.slice(p, p + len) === bs.slice(0, len) && Math.abs(a.x + textWidth(a.str.slice(0, p), st) * wa - b.x) <= tol) n = p;
       }
       if (n < 0) continue;
       const rest = b.str.slice(a.str.trimEnd().length - n);
@@ -302,8 +302,8 @@ async function findColumns(page, bands) {
     if (its.length < 2) continue;
     const typed = [];
     for (const it of its) {
-      const st = await styleOf(it), n = (it.str.match(/ /g) || []).length, sp = measure(' ', st);
-      typed.push(n ? sp + Math.max(0, (it.w - measure(it.str, st)) / n) : sp);
+      const st = await styleOf(it), n = (it.str.match(/ /g) || []).length, sp = textWidth(' ', st);
+      typed.push(n ? sp + Math.max(0, (it.w - textWidth(it.str, st)) / n) : sp);
     }
     const space = median(typed);
     const gaps = its.slice(1).map((it, i) => it.x - (its[i].x + its[i].w)).filter((g) => g > 0 && g < its[0].size);
@@ -385,8 +385,8 @@ async function splitAtOps(page, band, minGap = 0.4) {
         if (op.x0 <= it.x + 0.3 * it.size || op.x0 >= it.x + it.w - 0.3 * it.size) continue;
         for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
           // op boxes are approximate; the cut's x is measured
-          const x = it.x + it.w - measure(it.str.slice(k + 1), style), d = Math.abs(x - op.x0);
-          const gap = x - it.x - measure(it.str.slice(0, k).replace(/\s+$/, ''), style);
+          const x = it.x + it.w - textWidth(it.str.slice(k + 1), style), d = Math.abs(x - op.x0);
+          const gap = x - it.x - textWidth(it.str.slice(0, k).replace(/\s+$/, ''), style);
           if (d < 0.3 * it.size && gap >= minGap * it.size && (!cut || d < cut.d)) cut = { k, d, x };
         }
         if (cut) break;
@@ -398,7 +398,7 @@ async function splitAtOps(page, band, minGap = 0.4) {
       continue;
     }
     const left = it.str.slice(0, cut.k).replace(/\s+$/, '');
-    out.push({ ...it, str: left, w: measure(left, cut.style) });
+    out.push({ ...it, str: left, w: textWidth(left, cut.style) });
     queue.unshift({ ...it, str: it.str.slice(cut.k), x: cut.x, w: it.x + it.w - cut.x }); // keeps its space if they join up again
   }
   return out;
@@ -1466,10 +1466,11 @@ function spacingFor(text, style, targetW, justified = false) {
 // from `pen` on, in a face drawn at its own widths: [{ text, spacing, wordSpacing }]. The letters'
 // own spacing (Tc) and the spaces' (Tw) are told apart, one of each for the whole text; a word or a
 // space set otherwise (a TJ displacement, kerned pairs) has its own, so no word starts or ends more
-// than `tol` from its place. end: where what follows starts, when nothing lies between (else null).
-function spread(text, style, xs, pen, end) {
+// than `tol` from its place. end: where what follows starts, when nothing lies between (else null);
+// last: where the line ends, at its last piece (letters placed one by one have no spacing after the last).
+function spread(text, style, xs, pen, end, last = null) {
   const ch = [...text], adv = ch.map((c) => textWidth(c, style)), tol = Math.max(0.05, 0.006 * style.size);
-  const median = (v) => v.sort((a, b) => a - b)[v.length >> 1] ?? 0, near0 = (v) => (Math.abs(v) < 0.002 * style.size ? 0 : v);
+  const median = (v) => v.sort((a, b) => a - b)[(v.length - 1) >> 1] ?? 0, near0 = (v) => (Math.abs(v) < 0.002 * style.size ? 0 : v);
   const toks = [];
   ch.forEach((c, i) => (toks.length && toks.at(-1).sp === (xs[i] == null) ? (toks.at(-1).e = i + 1) : toks.push({ sp: xs[i] == null, s: i, e: i + 1 })));
   for (const t of toks) {
@@ -1499,11 +1500,12 @@ function spread(text, style, xs, pen, end) {
     }
     emit(t, t.tc == null || Math.abs((t.tc - tc) * (t.n - 1)) <= tol ? tc : t.tc, 0);
     // (what follows with no space between: the last letter's own spacing reaches it)
-    if (k === toks.length - 1 && end != null && Math.abs(end - pen) > tol) {
-      const last = out.at(-1), c = [...last.text], l = c.pop();
-      if (c.length) last.text = c.join('');
+    const to = end ?? last;
+    if (k === toks.length - 1 && to != null && Math.abs(to - pen) > (end == null ? Math.max(0.3, tol) : tol)) {
+      const r = out.at(-1), c = [...r.text], l = c.pop();
+      if (c.length) r.text = c.join('');
       else out.pop();
-      out.push({ text: l, spacing: last.spacing + end - pen, wordSpacing: tw });
+      out.push({ text: l, spacing: r.spacing + to - pen, wordSpacing: tw });
     }
   });
   return out;
@@ -1699,8 +1701,8 @@ function paintCuts(ln, lineOps, colorOf, styles) {
     const xs = [];
     ln.runs.forEach((r, ri) => {
       const rc = [...r.text], st = { ...styles[ri], size: r.size };
-      const extra = (r.w - measure(r.text, st)) / Math.max(1, rc.length);
-      rc.forEach((_, k) => xs.push(r.x + measure(rc.slice(0, k).join(''), st) + k * extra));
+      const extra = (r.w - textWidth(r.text, st)) / Math.max(1, rc.length);
+      rc.forEach((_, k) => xs.push(r.x + textWidth(rc.slice(0, k).join(''), st) + k * extra));
     });
     at = (g) => xs.reduce((best, x, k) => (Math.abs(x - g.o.x0) < Math.abs(xs[best] - g.o.x0) ? k : best), 0);
   }
@@ -1871,7 +1873,7 @@ async function vectorEdit(page, lines, allLines, justified) {
         // line's word spacing is its stretch)
         const next = ln.runs[ri + 1], px = xs?.slice(pc.at, pc.at + [...pc.text].length);
         if (run.gap) push(pc.text, { ...style, ...(justified.has(ln) ? { spacing: pc.w - textWidth(' ', style) } : { wordSpacing: (xs ? pc.end - pen : pc.w) - textWidth(' ', style) }) });
-        else if (px?.some((x) => x != null)) for (const q of spread(pc.text, style, px, pen, pc.last ? (next && !next.gap ? next.x : null) : pc.end)) push(q.text, { ...style, ...(q.spacing ? { spacing: q.spacing } : {}), ...(q.wordSpacing ? { wordSpacing: q.wordSpacing } : {}) });
+        else if (px?.some((x) => x != null)) for (const q of spread(pc.text, style, px, pen, pc.last ? (next && !next.gap ? next.x : null) : pc.end, pc.last && !next ? Math.max(ln.x + ln.w, spans.at(-1).x + spans.at(-1).w) : null)) push(q.text, { ...style, ...(q.spacing ? { spacing: q.spacing } : {}), ...(q.wordSpacing ? { wordSpacing: q.wordSpacing } : {}) });
         else push(pc.text, { ...style, ...spacingFor(pc.text, style, pc.w, justified.has(ln)) });
       }
     }
