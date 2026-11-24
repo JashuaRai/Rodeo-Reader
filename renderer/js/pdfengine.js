@@ -267,11 +267,11 @@ export async function editPage(page) {
   release();
   return p2;
 }
-// The copy keeps what it has read of every page (text boxes, operator lists): a click, or coming back
-// to a page, reads nothing again. Only decoded pictures are bounded (a scan page's is 33 MB, and one
-// stayed for every page visited): past 400 MB the pages used longest ago let theirs go, and their
-// lists with them; a page without a picture never does.
-const EDIT_PICTURES = 400e6;
+// The copy keeps what it has read (text boxes, operator lists) of the last EDIT_PAGES pages used: a
+// click, or coming back to a page, reads nothing again. Not of every page: a dense page's is megabytes,
+// and the page's JavaScript heap ends at 4 GB (p338, p407). Decoded pictures are bounded too (a scan
+// page's is 33 MB): past 400 MB the pages used longest ago let theirs go, and their lists with them.
+const EDIT_PICTURES = 400e6, EDIT_PAGES = 150;
 export const pictureBytes = (pp) => {
   let n = 0;
   for (const [, d] of pp.objs) if (d?.bitmap) n += d.bitmap.width * d.bitmap.height * 4;
@@ -280,7 +280,14 @@ export const pictureBytes = (pp) => {
 function trimEdit(e, p2) {
   e.recent = [p2, ...e.recent.filter((x) => x !== p2)];
   let sum = 0;
-  for (const p of e.recent) if ((sum += pictureBytes(p)) > EDIT_PICTURES && p !== p2 && pictureBytes(p)) serial(async () => { e.pages.get(p) || p.destroyed || p.cleanup(); });
+  e.recent.forEach((p, i) => {
+    const pics = pictureBytes(p), over = (sum += pics) > EDIT_PICTURES && pics, old = i >= EDIT_PAGES;
+    if (p !== p2 && (over || old)) serial(async () => {
+      if (e.pages.get(p) || p.destroyed || !p.cleanup() || !old) return;
+      delete p._lsTextOps;
+      e.recent = e.recent.filter((x) => x !== p);
+    });
+  });
 }
 // A copy nobody has used for a good while is closed (it is a second parse of the file, its bytes
 // included), unless the app wants it warm (keepEditDocs: the Text tools' own document); whenever
