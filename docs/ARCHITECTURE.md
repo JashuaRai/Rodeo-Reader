@@ -902,6 +902,33 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
 
 `main/**/*` is in the electron-builder `files` list.
 
+## Crash recovery
+
+`main/recovery.js` (what is on disk), `renderer/js/features/recovery.js` (what it holds),
+`renderer/js/recovery-worker.js` (pixels to PNG). p430 to p432.
+
+- Each document with unsaved changes has a journal, `userData/Recovery/<random id>/` (0700, no
+  document names): `state.json` (the page list, document settings, sources, fonts, a version;
+  written whole to a temporary file, fsynced, renamed) and the parts it names by SHA-256, each
+  stored once: page contents (one part per write, of the pages that changed), canvases as PNG,
+  recognized text, image files, fonts rebuilt from the file. `src-<n>` is a file the pages come
+  from: an APFS clone if the file on disk is still the one opened (size and the hashes of its first
+  and last megabyte), else the bytes the renderer holds. It stays while the document is open, also
+  after a Save: the pages still come from it, and the file on disk is then another one.
+- Written 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
+  drag (2 s at most), and every 20 s. The edit queue's slot only takes references (the pages'
+  arrays); encoding follows in slices of 6 ms. The history is not read, but for
+  `undoStack.length` (the count of changes shown). An open text box is written as a commit would
+  leave it, once something was typed in it. A failing write is said once and tried again.
+- Gone after Save, Undo to the saved state, closing, and Discard.
+- `render-process-gone`: main loads the window again and the renderer asks (`recovery-startup`)
+  what it showed: files are reopened, journals restored, the page kept, and a message says so
+  (the third time in two minutes only the sheet is shown). A normal launch shows the sheet if
+  journals are left (hidden test runs only with `LS_RECOVERY`).
+- A restored document is a tab never saved: Edited, with an empty history, writing on into the
+  same journal. If its file changed or went, or a part is damaged, it is not restored, that is
+  said, and the journal stays. A password is asked for again, never stored.
+
 ## Scenarios
 
 `test/scenarios/p<NN>_<topic>.mjs` (your brief gives the range) exports

@@ -176,12 +176,12 @@ async function write(doc, force) {
   if (j.packs.size > PACKS) (j.cache = new WeakMap()), j.packs.clear(); // (all page contents into one part again)
   const out = { fams: new Set(), parts: [] }, fresh = [], entries = [];
   for (const [p, layers, objects, , ocr] of snap.pages) {
-    const R = ocr && ocrOf(p, layers);
+    const R = (ocr && ocrOf(p, layers)) || null;
     if (!layers.length && !objects.length && !R) { entries.push(null); continue; }
     let e = j.cache.get(p);
     if (!e || e.layers !== layers || e.objects !== objects || e.R !== R) {
       const mine = { fams: new Set(), parts: [] };
-      e = { layers, objects, R: R || null, refs: new Set(), v: encode({ l: layers, o: objects }, mine) };
+      e = { layers, objects, R, refs: new Set(), v: encode({ l: layers, o: objects }, mine) };
       if (R) {
         e.v.r = { raw: null, base: layers.flatMap((l, i) => (R.base.has(l) ? [i] : [])), redo: R.redo, replaces: R.replaces, shows: R.shows, drop: R.drop };
         mine.parts.push([e.v.r, 'raw', R.raw, async () => bytesOf(encode(R.raw, { fams: new Set(), parts: [] }))]);
@@ -209,7 +209,7 @@ async function write(doc, force) {
     fresh.forEach(([p, e], i) => (Object.assign(e, { pack, i }), j.cache.set(p, e)));
   }
   sliceAt = performance.now();
-  const live = new Set(), fams = new Set(), packs = new Set(), srcs = [], at = new Map(), pages = [];
+  const live = new Set(), fams = new Set(), packs = new Map(), srcs = [], at = new Map(), pages = [];
   for (let k = 0; k < snap.pages.length; k++) {
     const [p, , , rot] = snap.pages[k], e = entries[k], s = p.source;
     let from;
@@ -221,15 +221,15 @@ async function write(doc, force) {
       live.add(ref);
       from = ['image', ref, s.bytes ? s.mime : 'image/png', p.width, p.height, p.ptPerUnit];
     } else from = ['blank', p.width, p.height];
-    pages.push(e ? [...from, rot, e.pack, e.i] : [...from, rot]);
+    if (e && !packs.has(e.pack)) packs.set(e.pack, packs.size);
+    pages.push(e ? [...from, rot, packs.get(e.pack), e.i] : [...from, rot]);
     if (e) {
-      packs.add(e.pack);
       for (const r of e.refs) live.add(r);
       for (const f of e.fams) fams.add(f);
     }
     await breathe();
   }
-  for (const p of packs) live.add(p);
+  for (const p of packs.keys()) live.add(p);
   const fonts = {};
   for (const f of fams) {
     const r = await fontRecord(j, gen, f);
@@ -242,14 +242,14 @@ async function write(doc, force) {
     const own = srcs.find((s) => s.path && s.path === snap.doc.path);
     j.disk = own ? { size: own.size, head: own.head, tail: own.tail } : snap.doc.path ? await host.feat('recovery-print', snap.doc.path) : null;
   }
-  const state = { format: 1, doc: encode(snap.doc, out), disk: j.disk, changes: Math.max(1, j.base + Math.abs(snap.depth - j.depth0)), current: snap.current, zoom: snap.zoom, sources: srcs, fonts, pages, blobs: [...live] };
+  const state = { format: 1, doc: encode(snap.doc, out), disk: j.disk, changes: Math.max(1, j.base + Math.abs(snap.depth - j.depth0)), current: snap.current, zoom: snap.zoom, sources: srcs, fonts, packs: [...packs.keys()], pages, blobs: [...live] };
   const text = JSON.stringify(state);
   if (text === j.last) return;
   await send(j, gen, 'write', { ...state, version: ++j.version, uid: uid() });
   j.last = text;
   j.written = true;
   j.have = new Set(live);
-  j.packs = packs;
+  j.packs = new Set(packs.keys());
   stats.writes++;
   stats.totalMs = performance.now() - t0;
   stats.bytes += text.length;
@@ -371,8 +371,8 @@ async function build(id, m, view) {
       pages.push([page, pack, i]);
     }
     for (const [page, pack, i] of pages) {
-      if (!pack) continue;
-      if (!packs.has(pack)) packs.set(pack, JSON.parse(text(await get(pack))));
+      if (pack == null) continue;
+      if (!packs.has(pack)) packs.set(pack, JSON.parse(text(await get(m.packs[pack]))));
       const v = packs.get(pack)[i], refs = new Set();
       JSON.stringify(v, (k, x) => ((k === '$c' || k === '$b') && refs.add(`${k}${x}`), x));
       for (const r of refs) {
