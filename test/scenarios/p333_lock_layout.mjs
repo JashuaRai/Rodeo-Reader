@@ -1,6 +1,6 @@
 // The user's report on 04553b6: with the lock on, showing the sidebar left the page's left part cut
 // off and out of reach. When the view's width or left edge changes (the sidebar shown, hidden,
-// resized, moved; the right panel; Find's results; the window; coming back to a tab), the current
+// resized, moved; the left panel narrowed; Find's results; the window; coming back to a tab), the current
 // page is placed across again: centred if it fits, else its left edge stays in view (the same page
 // point at the view's left edge if the user had moved sideways), the right part cut off; the same
 // page, the same height, and no snap at the next wheel. Lock on and off, 1440 x 900 and 2000 px
@@ -77,8 +77,8 @@ export default async ({ launch }) => {
           'sidebar 132 again': () => ev(() => window.__ls.setSideWidth(132)),
           'Find\'s results list': () => run('search.results'),
           'the thumbnails again': () => ev(() => window.__ls.features.showSidebarTab('thumbs')),
-          'right panel closed': () => ev(() => (document.getElementById('panel').hidden = true)),
-          'right panel open': () => ev(() => (document.getElementById('panel').hidden = false)),
+          'left panel narrowed': () => run('view.inspector'),
+          'left panel wide again': () => run('view.inspector'),
           'window 150 px narrower': () => t.win.setViewportSize({ width: W - 150, height: H }),
           'window 150 px wider': () => t.win.setViewportSize({ width: W, height: H }),
           'sidebar hidden': () => run('sidebar.toggle'),
@@ -92,7 +92,7 @@ export default async ({ launch }) => {
           const s1 = await read(t.win), what = `${W} px, lock ${lock ? 'on' : 'off'}, ${at}: ${name}`;
           judge(what, s0, s1);
           if (s1.w > s1.vw) cut++;
-          if (['sidebar shown on the left', 'sidebar moved to the right', 'right panel open', 'window 150 px narrower', 'sidebar hidden'].includes(name)) await wheelStays(what);
+          if (['sidebar shown on the left', 'sidebar moved to the right', 'left panel wide again', 'window 150 px narrower', 'sidebar hidden'].includes(name)) await wheelStays(what);
           s0 = await read(t.win);
         }
         check(cut > 5, '(setup) the page did not fit in most steps: ' + cut);

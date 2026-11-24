@@ -14,7 +14,7 @@ export default async ({ launch }) => {
   await t0.win.waitForSelector('.recent-row');
   const rows = await t0.eval(() => [...document.querySelectorAll('.recent-row')].map((r) => r.querySelector('.name').textContent));
   assert(rows.join() === 'invoice.pdf,Gone.pdf', 'recent files: ' + rows);
-  assert(await t0.eval(() => getComputedStyle(document.getElementById('sidebar')).display === 'none' && document.getElementById('panel').hidden), 'no sidebar, no inspector with no document');
+  assert(await t0.eval(() => getComputedStyle(document.getElementById('sidebar')).display === 'none' && getComputedStyle(document.getElementById('left')).display === 'none'), 'no page list, no left panel with no document');
   await t0.win.click('.recent-row');
   await t0.win.waitForFunction(() => window.__ls.doc?.name === 'invoice.pdf', null, { timeout: 20000, polling: 50 });
   const e0 = t0.errors();
@@ -40,7 +40,7 @@ export default async ({ launch }) => {
     await t.idle(300);
     const x = await bar();
     assert(x && clear(x) && inView(x) && x.t > x.sb && Math.abs(x.l - x.sl) <= 2, `${tool}: under the selection: ` + JSON.stringify(x));
-    assert(await t.eval(() => document.getElementById('panel').hidden), `${tool}: the inspector stays closed`);
+    assert(await t.eval(() => document.querySelector('#panel h3').textContent === 'Selection' && !document.querySelector('.sel-bar .more').getClientRects().length), `${tool}: the rest of its commands in the left panel, no dots`);
     await t.key('Escape');
     assert(!(await bar()) && !(await t.eval(() => document.querySelector('.sel-bar'))), `${tool}: gone with the selection`);
   }
@@ -81,7 +81,9 @@ export default async ({ launch }) => {
   await t.win.keyboard.press('Escape');
   await t.win.mouse.up();
   await t.idle(400);
-  // its commands: the menu behind the dots, Duplicate
+  // its commands: the menu behind the dots (the left panel narrowed), Duplicate
+  await t.eval(() => window.__ls.run('view.inspector'));
+  await t.idle(300);
   await t.eval(() => window.__ls.run('deselect'));
   await t.drag(0, [[100, 120], [300, 180]]);
   await t.idle(300);
@@ -153,6 +155,8 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(300);
 
+  await t.eval(() => window.__ls.run('view.inspector'));
+  await t.idle(300);
   // Organize Pages: a selected page's plate is round the paper, not behind it
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(800);

@@ -28,8 +28,8 @@ export default async ({ launch }) => {
   console.log('menu', JSON.stringify(items));
   const acc = Object.fromEntries(items);
   assert(acc['Find…'] === 'CmdOrCtrl+F' && acc['Find Next'] === 'CmdOrCtrl+G' && acc['Find Previous'] === 'CmdOrCtrl+Shift+G', 'menu accelerators');
-  // the sidebar keeps its plain look until Find is used
-  assert(await t.eval(() => !document.getElementById('side-strip')), 'search tab added before Find was used');
+  // the rail's switch has Results from the start, the pages shown; the field is there, its buttons not
+  assert(await t.eval(() => [...document.querySelectorAll('#page-rail #side-strip .side-tab')].map((b) => b.dataset.side + b.classList.contains('active')).join() === 'thumbstrue,searchfalse' && document.getElementById('find-bar').hidden && document.getElementById('find-q').getClientRects().length), 'Pages and Results in the rail, the Find field shown');
 
   // 2. Find… opens the bar with the field focused
   await menu('Find…');

@@ -1,5 +1,6 @@
 // Find (⌘F): search the whole document as you type, step through matches,
-// highlight them on the visible pages, list them in a sidebar tab.
+// highlight them on the visible pages, list them in a sidebar tab. The field is always there, at the
+// right of the command bar: typing in it is Find, its buttons show while Find is open.
 // The index (search-index.js) is built in the background, nearest pages first.
 // (Replace is parked on branch parked/search-replace: it comes back inside
 // the text editor's own commit path.)
@@ -9,7 +10,7 @@ import { PAPER } from '../papercolors.js';
 import { settleFindLines, findLines, current as currentOcr } from '../ocrpage.js';
 import { geomStats, hitBox, positionsOf, pdfText, savedText, buildEntry, isStale, normalizeQuery, foldKey, compileQuery, matchEntry, snippet, matchGeometry, pagePositions, cachedPositions, dropPositions, entryBytes, wholeSpans, uniqueMatches, glyphKey, hitKey, sourceText } from './search-index.js';
 
-const ROW = 28; // results list row height (px)
+const ROW = 49, HEAD = 34; // the results list's rows (two lines) and page headings, px
 const DEBOUNCE = 90; // ms after the last keystroke
 const indexes = new WeakMap(); // doc -> DocIndex
 let ctx = null;
@@ -808,35 +809,37 @@ function paint(g, page, view) {
   g.fill(cur);
 }
 
-// ---------- find bar ----------
+// ---------- the field and its bar ----------
 function buildBar() {
-  const bar = document.createElement('div');
-  bar.id = 'find-bar';
-  bar.hidden = true;
-  bar.innerHTML = `
-    <div class="find-row">
-      <div class="find-field">${ICONS.search}<input id="find-q" type="text" placeholder="Find in document" spellcheck="false" autocomplete="off"><span id="find-status" hidden></span><span id="find-count"></span></div>
+  const box = document.getElementById('find');
+  box.innerHTML = `
+    <label class="find-field">${ICONS.search}<input id="find-q" type="text" placeholder="Find" title="Find (⌘F)" aria-label="Find" spellcheck="false" autocomplete="off"><kbd>⌘F</kbd></label>
+    <div id="find-bar" hidden>
+      <span id="find-status" hidden></span><span id="find-count"></span>
       <button class="fb" data-f="prev" title="Previous (⇧⌘G)" aria-label="Previous">${ICONS.up}</button>
       <button class="fb" data-f="next" title="Next (⌘G)" aria-label="Next">${ICONS.down}</button>
       <i class="find-sep"></i>
       <button class="fb opt" data-f="case" title="Match case">Aa</button>
       <button class="fb opt" data-f="word" title="Whole words"><u>ab</u></button>
-      <button class="fb" data-f="list" title="Results list" aria-label="Results list">${ICONS.list}</button>
-      <i class="find-sep"></i>
       <button class="fb" data-f="close" title="Close (Esc)" aria-label="Close">${ICONS.x}</button>
-    </div>
-`;
-  (document.getElementById('main') || document.body).appendChild(bar);
-  const input = bar.querySelector('#find-q');
-  Object.assign(S.ui, { bar, input, count: bar.querySelector('#find-count'), status: bar.querySelector('#find-status') });
-  // the status bar says the field's keys while it has them
-  input.addEventListener('focus', () => ctx.app.hint('Return goes to the next match, Shift Return to the previous one.'));
-  input.addEventListener('blur', () => ctx.app.hint());
+    </div>`;
+  const bar = box.querySelector('#find-bar'), input = box.querySelector('#find-q');
+  Object.assign(S.ui, { box, bar, input, count: bar.querySelector('#find-count'), status: bar.querySelector('#find-status') });
+  // a click in the field is Find (the keyboard goes back where it was when Find closes)
+  input.addEventListener('focus', (e) => {
+    if (!S.open) openBar(e.relatedTarget);
+    ctx.app.hint('Return goes to the next match, Shift Return to the one before.'); // (the field's keys, while it has them)
+  });
+  // (left with nothing typed: closed, as it was)
+  input.addEventListener('blur', (e) => {
+    ctx.app.hint(null);
+    if (S.open && !typed().trim() && document.hasFocus() && !box.contains(e.relatedTarget)) closeBar(false);
+  });
   input.addEventListener('input', () => {
     clearTimeout(inputTimer);
     inputTimer = setTimeout(runSearch, DEBOUNCE);
   });
-  bar.addEventListener('keydown', (e) => {
+  box.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return; // the IME's Enter / Escape
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -852,7 +855,6 @@ function buildBar() {
     const f = b.dataset.f;
     if (f === 'prev' || f === 'next') ctx.runCommand(f === 'next' ? 'search.next' : 'search.prev');
     else if (f === 'close') closeBar();
-    else if (f === 'list') ctx.runCommand('search.results');
     else if (f === 'case' || f === 'word') {
       const k = f === 'case' ? 'matchCase' : 'wholeWord';
       S.opts[k] = !S.opts[k];
@@ -861,36 +863,27 @@ function buildBar() {
     }
   });
 }
-// (16 px in from the view's right edge, whatever lies beside the view)
-function place() {
-  if (!S.ui.bar) return;
-  S.ui.bar.style.right = document.getElementById('main').getBoundingClientRect().right - document.getElementById('viewport').getBoundingClientRect().right + 16 + 'px';
-}
 let removePainter = null;
-function openBar() {
+// (`from`: where the keyboard was, when a click in the field is what opened it)
+function openBar(from = document.activeElement) {
   if (!ctx.app.doc || dialogOpen()) return;
-  if (!S.ui.bar) buildBar();
-  place();
-  ensureTab();
   const wasOpen = S.open;
-  if (!wasOpen) {
-    const a = document.activeElement;
-    S.prevFocus = a && a !== document.body && !S.ui.bar.contains(a) ? a : null;
-  }
+  if (!wasOpen) S.prevFocus = from && from !== document.body && !S.ui.box.contains(from) ? from : null;
   S.open = true;
   // only while the bar is open: with any painter registered, every visible page keeps an overlay canvas
   removePainter ||= ctx.addOverlayPainter(paint);
   S.ui.bar.hidden = false;
-  document.getElementById('find-btn').classList.add('on');
+  S.ui.box.classList.add('open');
   const input = S.ui.input;
-  input.focus({ preventScroll: true });
+  if (document.activeElement !== input) input.focus({ preventScroll: true });
   input.select();
   const idx = indexFor(ctx.app.doc);
   idx.build(Math.max(0, ctx.app.doc.pages.indexOf(ctx.app.current)));
   if (S.doc !== ctx.app.doc || !wasOpen) runSearch();
   else sweepNow();
 }
-function closeBar() {
+// (`back`: the keyboard goes back where it was)
+function closeBar(back = true) {
   if (!S.open) return;
   S.open = false;
   cancelReveal();
@@ -899,7 +892,7 @@ function closeBar() {
   inputTimer = 0;
   S.pick = false;
   S.ui.bar.hidden = true;
-  document.getElementById('find-btn').classList.remove('on');
+  S.ui.box.classList.remove('open');
   removePainter?.(); // redraws the overlays without the highlights
   removePainter = null;
   // nothing is highlighted now: placed glyphs (and the PDF data behind them) go
@@ -909,6 +902,7 @@ function closeBar() {
   // focus goes back where it was (if that's still there and usable)
   const p = S.prevFocus;
   S.prevFocus = null;
+  if (!back) return;
   if (p?.isConnected && !p.closest('[inert]') && !p.disabled) p.focus({ preventScroll: true });
   else document.getElementById('viewport')?.focus({ preventScroll: true });
 }
@@ -916,11 +910,8 @@ function closeBar() {
 // ---------- results list (sidebar tab) ----------
 // Rows are counted per page (one heading + one row per match), so nothing is
 // built per match: the visible rows are found by bisecting page offsets.
-let tabAdded = false;
-function ensureTab() {
-  if (tabAdded) return;
-  tabAdded = true;
-  const pane = ctx.addSidebarTab({ id: 'search', title: 'Results', icon: 'search', minWidth: 280, render: () => renderList() });
+function buildTab() {
+  const pane = ctx.addSidebarTab({ id: 'search', title: 'Results', icon: 'results', minWidth: 308, render: () => renderList() });
   pane.innerHTML = '<div class="sr-head"></div><div class="sr-space"></div>';
   S.ui.list = pane;
   pane.addEventListener('scroll', () => drawRows());
@@ -939,22 +930,25 @@ function ensureTab() {
     setCur({ page, s: m[j], e: m[j + 1] }, true);
   });
 }
-function showList() {
-  ensureTab();
-  ctx.showSidebarTab('search');
-}
-let L = { pages: [], start: new Int32Array(1), rows: 0 }; // pages with results, their first row
+const showList = () => ctx.showSidebarTab('search');
+// (`y`: where each page with results begins, px)
+const noRows = () => ({ pages: [], y: new Int32Array(1), rows: 0 });
+let L = noRows();
 function renderList() {
   const pane = S.ui.list;
   if (!pane || pane.hidden) return;
   listDirty = false;
   const pages = [];
   if (S.q && S.doc) S.doc.pages.forEach((p, i) => S.res.has(p) && pages.push({ p, i, n: S.res.get(p).length / 2 }));
-  const start = new Int32Array(pages.length + 1);
-  pages.forEach((x, k) => (start[k + 1] = start[k] + 1 + x.n));
-  L = { pages, start, rows: start[pages.length] };
-  pane.querySelector('.sr-head').textContent = !S.q ? 'Type in the find bar (⌘F) to search.' : S.total ? `${S.total} match${S.total === 1 ? '' : 'es'} on ${pages.length} page${pages.length === 1 ? '' : 's'}` : 'No results';
-  pane.querySelector('.sr-space').style.height = L.rows * ROW + 'px';
+  const y = new Int32Array(pages.length + 1);
+  pages.forEach((x, k) => (y[k + 1] = y[k] + HEAD + x.n * ROW));
+  L = { pages, y, rows: pages.reduce((n, x) => n + 1 + x.n, 0) };
+  // (what it found: in the head beside the title; the pane's own line says it when there are none)
+  const head = pane.querySelector('.sr-head'), note = document.querySelector('#side-head small');
+  head.textContent = !S.q ? 'Type in Find (⌘F) to search.' : S.total ? `${S.total} match${S.total === 1 ? '' : 'es'} on ${pages.length} page${pages.length === 1 ? '' : 's'}` : 'No results';
+  head.classList.toggle('in-title', !!(S.q && S.total));
+  if (note) note.textContent = S.q && S.total ? `${S.total} on ${pages.length} page${pages.length === 1 ? '' : 's'}` : '';
+  pane.querySelector('.sr-space').style.height = y[pages.length] + 'px';
   drawRows();
 }
 function drawRows() {
@@ -962,38 +956,39 @@ function drawRows() {
   if (!pane || pane.hidden) return;
   const space = pane.querySelector('.sr-space');
   if (!S.doc) return space.replaceChildren();
-  const top = Math.max(0, pane.scrollTop - space.offsetTop);
-  const first = Math.max(0, Math.floor(top / ROW) - 4), last = Math.min(L.rows, first + Math.ceil(pane.clientHeight / ROW) + 8);
+  const top = Math.max(0, pane.scrollTop - space.offsetTop) - 4 * ROW, end = top + pane.clientHeight + 8 * ROW;
   const frag = document.createDocumentFragment();
   const idx = indexes.get(S.doc);
-  // the page holding row `first`
+  // the page at `top`
   let lo = 0, hi = L.pages.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (L.start[mid] <= first) lo = mid;
+    if (L.y[mid] <= top) lo = mid;
     else hi = mid - 1;
   }
-  for (let r = first, k = lo; r < last && k < L.pages.length; r++) {
-    while (k < L.pages.length - 1 && r >= L.start[k + 1]) k++;
-    const { p: page, i: pi, n } = L.pages[k];
-    const j = r - L.start[k] - 1; // -1: the page heading
+  for (let k = lo; k < L.pages.length && L.y[k] < end; k++) {
+    const { p: page, i: pi, n } = L.pages[k], y0 = L.y[k];
     const m = S.res.get(page), entry = idx?.entries.get(page);
-    const div = document.createElement('div');
-    div.style.top = r * ROW + 'px';
-    if (j < 0) {
-      div.className = 'sr-page';
-      div.append(`Page ${pi + 1}`, Object.assign(document.createElement('span'), { textContent: n }));
-    } else if (m && entry && j * 2 < m.length) {
-      div.className = 'sr-row' + (S.cur?.page === page && S.cur.s === m[j * 2] ? ' cur' : '');
-      div.dataset.p = pi;
-      div.dataset.k = j;
-      div.hit = { page, entry, s: m[j * 2], e: m[j * 2 + 1] };
-      const [a, b, c] = snippet(entry, m[j * 2], m[j * 2 + 1]);
-      const mark = document.createElement('mark');
-      mark.textContent = b;
-      div.append(a, mark, c);
-    } else continue;
-    frag.appendChild(div);
+    for (let j = Math.max(-1, Math.floor((top - y0 - HEAD) / ROW)); j < n; j++) { // (-1: the page's heading)
+      const y = j < 0 ? y0 : y0 + HEAD + j * ROW;
+      if (y >= end) break;
+      const div = document.createElement('div');
+      div.style.top = y + 'px';
+      if (j < 0) {
+        div.className = 'sr-page';
+        div.append(`Page ${pi + 1}`, Object.assign(document.createElement('span'), { textContent: n }));
+      } else if (m && entry && j * 2 < m.length) {
+        div.className = 'sr-row' + (S.cur?.page === page && S.cur.s === m[j * 2] ? ' cur' : '');
+        div.dataset.p = pi;
+        div.dataset.k = j;
+        div.hit = { page, entry, s: m[j * 2], e: m[j * 2 + 1] };
+        const [a, b, c] = snippet(entry, m[j * 2], m[j * 2 + 1], 44);
+        const mark = document.createElement('mark');
+        mark.textContent = b;
+        div.append(a, mark, c);
+      } else continue;
+      frag.appendChild(div);
+    }
   }
   space.replaceChildren(frag);
 }
@@ -1016,18 +1011,8 @@ registerFeature({
   },
   init(c) {
     ctx = c;
-    // the title-bar button: on while the bar is open, and closes it then
-    const b = document.createElement('button');
-    b.className = 'tb';
-    b.id = 'find-btn';
-    b.title = 'Find (⌘F)';
-    b.setAttribute('aria-label', 'Find');
-    b.innerHTML = ICONS.search;
-    b.onclick = () => ctx.runCommand(S.open ? 'search.close' : 'search.find');
-    document.getElementById('tb-doc').append(b);
-    for (const ev of ['sidebar-layout', 'panel-layout']) ctx.on(ev, place);
-    ctx.on('sidebar-tab', (id) => S.ui.bar?.querySelector('[data-f=list]').classList.toggle('on', id === 'search'));
-    window.addEventListener('resize', place);
+    buildBar();
+    buildTab();
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     ctx.on('ocr-page', (page) => indexes.get(ctx.app.doc)?.drop(page));
     ctx.on('page-edited', (page, doc) => {
@@ -1053,7 +1038,7 @@ registerFeature({
     ctx.on('tab-switch', () => {
       if (ctx.app.doc && indexes.get(ctx.app.doc)) indexes.get(ctx.app.doc).sweep();
       if (S.open && ctx.app.doc) return runSearch(true); // (the view stays where the tab left it)
-      if (!ctx.app.doc && S.ui.bar) closeBar();
+      if (!ctx.app.doc) closeBar();
       if (S.doc && S.doc !== ctx.app.doc) {
         S.doc = null;
         S.pages = null;
@@ -1079,7 +1064,7 @@ registerFeature({
         lastMove = null;
         S.gen++;
         clearState();
-        L = { pages: [], start: new Int32Array(1), rows: 0 };
+        L = noRows();
         S.ui.list?.querySelector('.sr-space')?.replaceChildren();
       }
     });
@@ -1088,7 +1073,7 @@ registerFeature({
     window.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !S.open || e.isComposing || e.keyCode === 229 || dialogOpen()) return;
       const t = e.target;
-      if (S.ui.bar.contains(t) || t?.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName)) return;
+      if (S.ui.box.contains(t) || t?.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName)) return;
       const a = ctx.app;
       if (a.drag || a.sel || a.selObj || a.editor?.isOpen || a.tool === 'sign') return;
       closeBar();
@@ -1141,7 +1126,7 @@ registerFeature({
         g.restore();
         return ms;
       },
-      setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar?.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
+      setOptions: (o) => (Object.assign(S.opts, o), S.ui.bar.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', S.opts[b.dataset.f === 'case' ? 'matchCase' : 'wholeWord'])), runSearch()),
       sweep: () => sweepNow(),
       // matches placed without their glyphs since the last call: { share, whole } (scenarios)
       geomStats: () => { const v = { ...geomStats }; for (const k in geomStats) geomStats[k] = 0; return v; },

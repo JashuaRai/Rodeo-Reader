@@ -1,8 +1,8 @@
 // Getting around a long document (docs/briefs/W5-J-nav.md): the rail, the outermost column at the
 // right edge and the one place for the page box (a PageField, gotopage.js), the steps, Fit Width, zoom
-// and the sideways lock, in Acrobat's order at its lower end: the box, the total, ▲, ▼, then those (View ▸ Lock Sideways Scrolling, ⌥⌘L). The view and the inspector
-// end where it begins, so no page is ever under it and the page box never moves. The switches of
-// the inspector and the shortcut sheet are at its top (inspector.js).
+// and the sideways lock, in Acrobat's order at its lower end: the box, the total, ▲, ▼, then those (View ▸ Lock Sideways Scrolling, ⌥⌘L). The view and the page
+// list end where it begins, so no page is ever under it and the page box never moves. At its top the
+// switch of the column beside it: the pages, or Find's results (the sidebar's tabs, features.js).
 import { registerFeature } from '../features.js';
 import { pageField, stepPage } from './gotopage.js';
 import { ICONS } from '../icons.js';
@@ -125,9 +125,6 @@ function build() {
     group(input, count, btn(ICONS.up, 'Previous page', null, -1), btn(ICONS.down, 'Next page', null, 1)),
     group(fit, btn(ICONS.plus, 'Zoom in (⌘+)', 'zoomIn'), zoom, btn(ICONS.minus, 'Zoom out (⌘−)', 'zoomOut')),
     group(lockButton('nav-btn')));
-  top.append(btn(ICONS.sidebar, 'Inspector (⌥⌘I)', 'view.inspector'), btn(ICONS.help, 'Keyboard shortcuts (⌘/)', 'help.shortcuts'));
-  top.firstChild.classList.add('inspector-btn');
-  top.firstChild.dataset.keep = '';
   document.getElementById('main').append(rail); // (the last of #main: shown with a document, app.js has-doc)
   // (Acrobat's: the total is a plain number; the box says the whole of it to a pointer or a reader)
   pageField(input, count, nav, (n) => String(n), { name: (i, n) => `Page ${i} of ${n}` });

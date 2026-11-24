@@ -123,7 +123,7 @@
   --fs-5: 17px; --lh-5: 22px;
   --fs-6: 24px; --lh-6: 30px;
   /* the frame */
-  --h-bar: 48px; --h-status: 24px; --w-tools: 56px; --w-rail: 68px; --w-panel: 272px;
+  --h-bar: 92px; --w-left: 256px; --w-tools: 56px; --w-rail: 80px;
   /* what lies on the paper is the same in every appearance: paper is white (the colours drawn on
      canvases are js/papercolors.js) */
   --paper: #fff;

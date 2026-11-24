@@ -1,165 +1,102 @@
-// The inspector (#panel): the properties of something, closed when there is nothing to show
-// (app.js renderPanel says what, `kind`). ⌥⌘I, View ▸ Inspector and the rail's switch pin it open
-// (remembered). It sits between the view and the rail and takes its width from the view's right
-// side. The paper does not move when it opens or closes (the user clicks boxes all day): the pages
-// are held where they were on screen (hold), what lies under it is cut off on the right, and closing
-// leaves them there too. One exception: what it opened for is brought 16 px clear of it, by the
-// least move. Whatever next places a page across the view (a jump, a page change under the lock, a
-// zoom, the sidebar, the window) ends the hold (release) and applies its own rule. Never while a
-// press is down; a move waits until a double-click's second press can't follow. Also the shortcut
-// sheet (⌘/, Help, the rail's ?).
+// The left panel (#left): the tools with their names, under them the properties of the tool in hand or
+// of what is selected (#panel: app.js renderPanel fills it; here the two it has nothing else for: the
+// page and its document, a lasso, marquee or wand selection), and the hint line. It is always there, so
+// nothing opens beside the page and the page stays where it is whatever is chosen. ⌥⌘I, View ▸ Tools and
+// Properties and the button at the far left of the command bar narrow it to a column of icons and back
+// (remembered), by the rule every change of the view's width follows (app.relayoutSide). Also the
+// shortcut sheet (⌘/, Help, the keyboard at the right of the tab row).
 import { registerFeature } from '../features.js';
+import { ICONS } from '../icons.js';
 
-const KEY = 'inspectorPinned', DOUBLE = 350;
-let pinned = false;
-try { pinned = localStorage.getItem(KEY) === '1'; } catch {}
-let ctx, app, vp, panel, pagesEl;
-let kind = null, dismissed = false; // (`dismissed`: closed with its ×, until the tool changes or there is nothing to show)
-let pressed = false, pressInView = false, lastUp = -1e9, timer = 0;
+const KEY = 'leftNarrow';
+let narrow = false;
+try { narrow = localStorage.getItem(KEY) === '1'; } catch {}
+let ctx, app, mainEl, panel;
 
-const CLEAR = 16, PAD2 = 64; // (#pages' 32 px on both sides)
-const wanted = () => !!app.doc && (pinned || (!!kind && !dismissed));
-
-// ---------- the pages held where they are ----------
-// `hold(x, t)` lays the column of pages out so that its middle is x px from the view's left edge and
-// the view is scrolled down to t, whatever the view's width: by nothing where the layout does that
-// itself, else by the column's own left margin and width, a sideways scroll, and where the scroll
-// range is too short for it one pixel beyond (::after, inspector.css).
-let heldFor = null; // { mw }: the widest page it was laid out for
-function release() {
-  if (!heldFor) return;
-  heldFor = null;
-  pagesEl.classList.remove('held');
-  for (const k of ['margin-left', 'width', '--hx', '--hy']) pagesEl.style.removeProperty(k);
+function setNarrow(on, remember = true) {
+  narrow = !!on;
+  if (remember) try { localStorage.setItem(KEY, narrow ? '1' : '0'); } catch {}
+  app.relayoutSide(() => mainEl.classList.toggle('left-narrow', narrow));
+  for (const b of document.querySelectorAll('.inspector-btn')) b.setAttribute('aria-pressed', String(!narrow));
+  ctx.setMenuChecked('view.inspector', !narrow);
 }
-const axis = () => {
-  const r = pagesEl.getBoundingClientRect(), v = vp.getBoundingClientRect();
-  return r.left + r.width / 2 - v.left - vp.clientLeft;
+
+// ---------- the hint line ----------
+// what can be done now, before the tool's own hint (app.js HINTS)
+function hint() {
+  if (!app.doc) return null;
+  if (app.drag) return 'carry' in app.drag ? 'Shift keeps it on one line. Option leaves a copy.' : null;
+  if (app.editor.isOpen) return 'Esc finishes. Drag an edge to move.';
+  if (app.sel && selTool()) return 'Drag inside to move it, or onto another page or tab to copy it.';
+  return null;
+}
+
+// ---------- a selection's own page ----------
+const selTool = () => ['lasso', 'marquee', 'wand'].includes(app.tool);
+const row = (cmd, icon, name, key = '', cls = '', title = '') => `<button class="ac ${cls}" data-pcmd="${cmd}" ${title ? `title="${title}"` : ''}>${ICONS[icon]}<span>${name}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+// (`extra`: the wand's settings, above its selection's commands)
+function selection(extra = '') {
+  const { page, mask } = app.sel, k = page.source.type === 'image' ? 1 : page.ptPerUnit, ws = page.workScale;
+  panel.innerHTML = app.panelKit.head('Selection', `${Math.round((mask.w / ws) * k)} × ${Math.round((mask.h / ws) * k)} ${page.source.type === 'image' ? 'px' : 'pt'}`)
+    + `<div class="in-sec"><div class="acts one">${row('sel.cut', 'cut', 'Cut', '⌘X')}${row('sel.all', 'selectAll', 'Select whole page', '⌘A')}${row('deselect', 'x', 'Clear selection', 'esc')}</div></div>`
+    + extra + '<div class="in-sec"><div class="note keyed"><kbd class="kbd">⇧</kbd> drag adds to it<br><kbd class="kbd">⌥</kbd> drag takes away</div></div>';
+}
+
+// ---------- the page and its document ----------
+// The commands are for the page the page box names, or for the pages selected in the list when there
+// are several; the heading says which. Only its texts change as the pages go by.
+let sizes = new WeakMap(); // doc -> { path, bytes } (the file's own size, asked for once)
+const pagesFor = () => {
+  const sel = app.selectedPages();
+  return sel.length > 1 ? sel : app.current ? [app.current] : [];
 };
-function hold(x, t) {
-  release();
-  const w = vp.clientWidth, mw = app.widestPage() + PAD2, half = mw / 2;
-  let s = 0;
-  if (mw <= w ? Math.abs(x - w / 2) >= 0.5 : half - x < -0.5 || half - x > mw - w + 0.5) {
-    let m = 0, p = mw;
-    if (x < half) s = half - x;
-    else {
-      (m = 2 * x - w), (p = 2 * (w - x)); // (right up to the view's edge: no empty range to scroll)
-      if (m < 0) (m = 0), (p = 2 * x);
-      if (p < mw) (p = mw), (m = x - half);
-    }
-    heldFor = { mw };
-    pagesEl.style.marginLeft = m + 'px';
-    pagesEl.style.width = p + 'px';
-    if (s + w > m + p) pagesEl.style.setProperty('--hx', s + w - 1 + 'px'), pagesEl.classList.add('held');
-  } else if (mw > w) s = Math.max(0, half - x);
-  vp.scrollLeft = s;
-  if (Math.abs(vp.scrollTop - t) >= 0.5) vp.scrollTop = t;
-  // (a sideways scrollbar that went made the view taller: the last pages would come down by it)
-  if (Math.abs(vp.scrollTop - t) >= 0.5) {
-    heldFor ||= { mw };
-    pagesEl.style.setProperty('--hy', t + vp.clientHeight - 1 + 'px');
-    pagesEl.classList.add('held');
-    vp.scrollTop = t;
+const bytesText = (n) => (n == null ? '' : n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+function fileSize(doc) {
+  const path = doc.savePath || doc.path;
+  const s = sizes.get(doc);
+  if (!path) return '';
+  if (s?.path === path && !s.stale) return bytesText(s.bytes);
+  sizes.set(doc, { path, bytes: s?.path === path ? s.bytes : null });
+  ctx.host.feat('file-size', path).then((bytes) => {
+    sizes.set(doc, { path, bytes });
+    if (app.doc === doc) refreshPage();
+  }, () => {});
+  return bytesText(s?.path === path ? s.bytes : null);
+}
+function values() {
+  const doc = app.doc, n = doc.pages.length, p = app.current, list = pagesFor();
+  const [w, h] = !p ? [] : p.userRotation % 180 ? [p.height, p.width] : [p.width, p.height]; // (as it shows)
+  const path = doc.path || '', dirs = path.split('/').slice(1, -1);
+  return {
+    title: list.length > 1 ? `${list.length} pages` : p ? `Page ${doc.pages.indexOf(p) + 1}` : 'Page',
+    pages: n.toLocaleString('en-US'),
+    size: !p ? '' : p.source.type === 'image' ? `${Math.round(w)} × ${Math.round(h)} px` : `${+((w * p.ptPerUnit) / 72).toFixed(2)} × ${+((h * p.ptPerUnit) / 72).toFixed(2)} in`,
+    bytes: fileSize(doc) || '–',
+    folder: dirs.slice(-2).join(' / ') || 'Not saved yet',
+    path,
+  };
+}
+const shows = () => !!panel.querySelector('[data-d=title]');
+function page() {
+  const v = values(), dd = (k, t) => `<dt>${t}</dt><dd data-d="${k}"></dd>`;
+  panel.innerHTML = `<div class="in-head"><h3 data-d="title"></h3></div><div class="in-sec"><div class="acts">${row('props.left', 'rotateLeft', 'Rotate left')}${row('props.right', 'rotateRight', 'Rotate right')}${row('props.insert', 'filePlus', 'Insert page', '', '', 'A blank page after this one')}${row('props.delete', 'trash', 'Delete', '', 'danger')}</div></div>`
+    + `<div class="in-sec"><h4>Document</h4><dl>${dd('pages', 'Pages')}${dd('size', 'This page')}${dd('bytes', 'Size')}${dd('folder', 'Folder')}</dl></div>`;
+  fill(v);
+}
+function fill(v) {
+  for (const e of panel.querySelectorAll('[data-d]')) {
+    const t = v[e.dataset.d];
+    if (e.textContent !== t) e.textContent = t;
   }
+  const f = panel.querySelector('[data-d=folder]');
+  if (f.title !== v.path) f.title = v.path;
 }
-// the widest page changed under a hold (a page turned, inserted, deleted): the layout's own rule
-const relaid = () => heldFor && Math.abs(app.widestPage() + PAD2 - heldFor.mw) >= 0.5 && release();
-
-// ---------- what it opened for ----------
-function thing() {
-  const e = kind === 'object' ? vp.querySelector('.sel-box') : app.editor.isOpen ? app.editor.active.box : vp.querySelector('.bm-sel');
-  const r = e?.getBoundingClientRect(), v = vp.getBoundingClientRect();
-  return r && r.bottom > v.top && r.top < v.bottom ? r : null; // (none of it in the view's rows: nothing to bring clear)
-}
-// how far left the pages go for it to be clear of the right edge of a view `w` wide
-function need(r, w) {
-  if (!r) return 0;
-  const left = vp.getBoundingClientRect().left + vp.clientLeft, over = r.right - (left + w - CLEAR);
-  if (over <= 0) return 0;
-  return Math.max(0, r.width > w - 2 * CLEAR ? r.left - left - CLEAR : over);
-}
-// A box opened for editing while it is open already for the tool (Edit Text, nothing open before):
-// the same exception, for a box it covers and that fits beside it. Once for each time a box opens.
-let seen = null;
-function covered() {
-  const a = !panel.hidden && !pinned && app.editor.isOpen ? app.editor.active : null;
-  if (!a || a === seen) return 0;
-  const r = thing(), w = vp.clientWidth, left = vp.getBoundingClientRect().left + vp.clientLeft;
-  return !r || r.width > w - 2 * CLEAR || r.right > left + w + panel.offsetWidth ? 0 : need(r, w);
-}
-
-function show(on) {
-  panel.hidden = !on;
-  if (on) panel.classList.add('opening');
-}
-// (the views are the document's pages: an edit that adds or removes pages is through)
-const settled = () => !app.doc || (app.views.size === app.doc.pages.length && app.doc.pages.every((p) => app.views.has(p)));
-// (a wait counts as pending: a test that waits for quiet sees the layout it leaves)
-function later(ms) {
-  unwait();
-  app.pending++;
-  timer = setTimeout(apply, ms);
-}
-function unwait() {
-  if (timer) app.pending--;
-  clearTimeout(timer);
-  timer = 0;
-}
-function apply() {
-  unwait();
-  if (pressed || app.drag) return;
-  const on = wanted(), change = on !== !panel.hidden, by = change ? 0 : covered();
-  if (!change && !by) return void (seen = app.editor.active);
-  if (!settled()) return later(50);
-  if (!app.doc) return release(), show(on);
-  const x = axis(), t = vp.scrollTop, r = change && on ? thing() : null;
-  app.relayoutHeld(() => change && show(on), () => hold(x - (change ? need(r, vp.clientWidth) : by), t));
-  seen = app.editor.active;
-}
-function soon() {
-  unwait();
-  if (!app.doc) release();
-  if (pressed) return;
-  const change = wanted() !== !panel.hidden, moves = change ? panel.hidden && need(thing(), vp.clientWidth - 272) : covered();
-  const wait = lastUp + DOUBLE - performance.now();
-  if (moves && wait > 0) later(wait);
-  else apply();
-}
-// (after the code that asked: an edit redraws the inspector between changing the pages and laying
-// them out)
-let asked = false;
-function update(k) {
-  kind = k;
-  if (!k) dismissed = false;
-  if (asked) return;
-  asked = true;
-  queueMicrotask(() => ((asked = false), soon()));
-}
-// a tab coming forward: before its pages are laid out, so nothing has to move
-function settle(k) {
-  unwait();
-  release();
-  kind = k;
-  if (wanted() !== !panel.hidden) show(wanted());
-}
-function setPinned(on, remember = true) {
-  pinned = !!on;
-  if (pinned) dismissed = false;
-  if (remember) try { localStorage.setItem(KEY, pinned ? '1' : '0'); } catch {}
-  for (const b of document.querySelectorAll('.inspector-btn')) {
-    b.classList.toggle('on', pinned);
-    b.setAttribute('aria-pressed', String(pinned));
-  }
-  ctx.setMenuChecked('view.inspector', pinned);
-  app.renderPanel(); // (pinned with nothing selected: the document's own page)
-  apply();
-}
-function close() {
-  dismissed = true;
-  if (pinned) setPinned(false);
-  apply();
-}
+// (nothing is asked of the layout: the texts only, and only those that changed)
+const refreshPage = () => app.doc && shows() && fill(values());
+const onPages = (fn) => () => {
+  const pages = pagesFor();
+  return pages.length ? fn(pages) : undefined;
+};
 
 // ---------- the shortcut sheet ----------
 const keys = (s) => s.split(' ').map((k) => `<kbd class="kbd">${k}</kbd>`).join('');
@@ -170,46 +107,61 @@ const SHEET = `<div class="keys"><div>${part('Tools', [
   ['T', 'Click text to edit the paragraph'], ['⇧ T', 'Add a new text box'], ['S', 'Stamp your signature'], ['H', 'Hand (or hold Space)'],
 ])}${part('Editing', [['⌘ C', 'Copy'], ['⌘ V', 'Paste'], ['⌫', 'Erase or delete'], ['⇧', 'Free aspect while resizing an image']])}</div><div>${part('Pages and view', [
   ['⌥ ⌘ G', 'Type a page number'], ['⌥ ⌘ L', 'Lock sideways scrolling'], ['⌘ 2', 'Fit Width'], ['⌘ 0', 'Fit Page'],
-  ['⌥ ⌘ S', 'Page sidebar'], ['⌥ ⌘ I', 'Inspector'], ['⇧ ⌘ O', 'Organize pages'],
+  ['⌥ ⌘ S', 'Page list'], ['⌥ ⌘ I', 'Tools and properties'], ['⇧ ⌘ O', 'Organize pages'],
 ])}${part('Document', [['⌘ F', 'Find'], ['⌥ ⌘ R', 'Recognize text (OCR)'], ['File ▸ Combine Files', 'Join files'], ['Document ▸ Header &amp; Footer', 'Page numbers']])}</div></div>`;
 async function shortcuts() {
   const r = await ctx.modal({ title: 'Keyboard shortcuts', body: SHEET, width: 660, buttons: [{ label: 'Open tutorial', value: 'tutorial', left: true }, { label: 'Done', value: null, primary: true }] });
   if (r === 'tutorial') ctx.runCommand('tutorial');
 }
 
+function button(host, cls, icon, title, cmd) {
+  const b = document.createElement('button');
+  b.className = cls;
+  b.innerHTML = ICONS[icon];
+  b.title = title;
+  b.setAttribute('aria-label', title.replace(/ \(.*/, ''));
+  b.dataset.cmd = cmd;
+  host.append(b);
+  return b;
+}
+
 registerFeature({
   id: 'inspector',
   css: true,
   menu: [
-    { menu: 'View', label: 'Inspector', accelerator: 'CmdOrCtrl+Alt+I', cmd: 'view.inspector', checked: pinned },
+    { menu: 'View', label: 'Tools and Properties', accelerator: 'CmdOrCtrl+Alt+I', cmd: 'view.inspector', checked: !narrow },
     { menu: 'Help', label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', cmd: 'help.shortcuts' },
   ],
-  commands: { 'view.inspector': () => setPinned(!pinned), 'help.shortcuts': () => shortcuts() },
+  commands: {
+    'view.inspector': () => setNarrow(!narrow),
+    'help.shortcuts': () => shortcuts(),
+    'props.left': onPages((p) => ctx.pageOps.rotatePages(p, 270)),
+    'props.right': onPages((p) => ctx.pageOps.rotatePages(p, 90)),
+    'props.insert': onPages((p) => ctx.pageOps.insertBlank(p.at(-1))),
+    'props.delete': onPages((p) => ctx.pageOps.deletePages(p)),
+    'sel.cut': () => app.selCmd('cut', app.sel),
+    'sel.all': () => app.selCmd('selectAll', app.sel),
+  },
   noDoc: ['view.inspector', 'help.shortcuts'],
   init(c) {
     ctx = c;
     app = c.app;
-    vp = document.getElementById('viewport');
-    pagesEl = document.getElementById('pages');
+    mainEl = document.getElementById('main');
     panel = document.getElementById('panel');
-    app.inspector = { update, settle, release, relaid, close, pinned: () => pinned, held: () => !!heldFor }; // (app.js; tests)
-    panel.addEventListener('animationend', () => panel.classList.remove('opening'));
-    c.on('tool', () => (dismissed = false));
-    const down = (e) => {
-      pressed = true;
-      pressInView = vp.contains(e.target);
-      unwait(); // (a second press: whatever waits for it, waits for its end)
-    };
-    const up = () => {
-      if (!pressed) return;
-      pressed = false;
-      if (pressInView) lastUp = performance.now();
-      setTimeout(soon); // (after the release's own handlers)
-    };
-    window.addEventListener('pointerdown', down, true);
-    for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, up, true);
-    window.addEventListener('blur', up);
-    window.addEventListener('storage', (e) => e.key === KEY && setPinned(e.newValue === '1', false));
-    setPinned(pinned, false);
+    button(document.getElementById('tb-side'), 'tb inspector-btn', 'sidebar', 'Tools and properties: show their names or only the icons (⌥⌘I)', 'view.inspector').dataset.keep = '';
+    button(document.getElementById('tb-end'), 'ib keys-btn', 'keyboard', 'Keyboard shortcuts (⌘/)', 'help.shortcuts');
+    app.inspector = { page, selection, hint, pinned: () => !narrow }; // (app.js renderPanel; tests)
+    for (const ev of ['page-current', 'pages-changed', 'page-selection', 'history']) c.on(ev, refreshPage);
+    c.on('saved', (doc) => {
+      const s = sizes.get(doc);
+      if (s) s.stale = true;
+      refreshPage();
+    });
+    c.on('drag', () => app.hint());
+    window.addEventListener('storage', (e) => e.key === KEY && setNarrow(e.newValue === '1', false));
+    // (while the Organize grid covers the page view its own commands are there)
+    const cover = app.coverPages;
+    app.coverPages = (on) => (document.getElementById('left').classList.toggle('covered', !!on), cover(on));
+    setNarrow(narrow, false);
   },
 });

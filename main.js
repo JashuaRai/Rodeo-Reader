@@ -124,7 +124,7 @@ function createWindow(paths = []) {
     minWidth: 900,
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 18, y: 18 },
+    trafficLightPosition: { x: 20, y: 17 },
     backgroundColor: theme.background(),
     show: false,
     // a drag started from another app's window reaches the page; what a press that activates the

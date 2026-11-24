@@ -140,7 +140,7 @@ export function startFeatures(c) {
 }
 
 // ---------- sidebar tabs ----------
-// #thumbs is the default tab. The strip appears once a second tab is added.
+// #thumbs is the default tab. The strip, at the top of the rail (navigator.js), comes with the second.
 const sideTabs = [];
 let activeSide = 'thumbs';
 // #sidebar wraps #thumbs (made once, by the first tab or the sidebar feature's head); the strip
@@ -157,13 +157,11 @@ export function sidebarBox() {
 }
 function addSidebarTab({ id, title, icon, render, minWidth = 0 }) {
   if (!sideTabs.length) {
-    const thumbs = sidebarBox().querySelector('#thumbs');
+    sidebarBox();
     const strip = document.createElement('div');
     strip.id = 'side-strip';
-    const head = document.getElementById('side-head');
-    if (head) head.prepend(strip);
-    else thumbs.before(strip);
-    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: 'pages', el: document.getElementById('thumbs'), render: null });
+    document.querySelector('.rail-top').prepend(strip);
+    sideTabs.push({ id: 'thumbs', title: 'Pages', icon: 'pages', fill: 'pagesFill', el: document.getElementById('thumbs'), render: null });
     tabButton(sideTabs[0]);
   }
   if (sideTabs.some((t) => t.id === id)) throw new Error(`sidebar tab ${id} already exists`);
@@ -182,8 +180,7 @@ function tabButton(t) {
   b.className = 'side-tab' + (t.id === activeSide ? ' active' : '');
   b.dataset.side = t.id;
   b.title = t.title || t.id;
-  // its title, or its icon where the sidebar is too narrow for two titles (features.css)
-  if (t.icon && ICONS[t.icon]) b.innerHTML = ICONS[t.icon];
+  if (t.icon && ICONS[t.icon]) b.innerHTML = ICONS[t.icon] + (t.fill ? ICONS[t.fill].replace('class="i"', 'class="i fill"') : '');
   else if (t.icon?.startsWith('<svg')) b.innerHTML = t.icon;
   const name = document.createElement('span');
   name.textContent = t.title || t.id;

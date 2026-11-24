@@ -1,19 +1,19 @@
 // The commands of a lasso, marquee or wand selection, on a small bar under it (above it where the
-// view or the page ends): Float to move, Duplicate, Copy, Erase, and behind the dots Cut and Select
-// whole page. It lies in the page (placed in percent of it), so it scrolls and zooms with the
+// view or the page ends): Move (floats it), Duplicate, Copy, Erase; Cut and Select whole page are in the
+// left panel, and behind the bar's dots while that panel is narrowed. It lies in the page (placed in percent of it), so it scrolls and zooms with the
 // selection by itself; every command in it is for that selection and its page, whatever page is current; which side it is on is worked out when the selection, the zoom or the layout
 // changes and when a scroll has ended. 12 px off the selection: never over its grab area (8 px
 // round it). Hidden while anything is dragged.
 import { registerFeature, clampMenu, menuKeys } from '../features.js';
 import { ICONS } from '../icons.js';
 
-const TOOLS = ['lasso', 'marquee', 'wand'], OFF = 12, H = 40, EDGE = 8;
+const TOOLS = ['lasso', 'marquee', 'wand'], OFF = 12, H = 44, EDGE = 8;
 let ctx, app, vp, bar, dragging = false, at = null;
 
 function build() {
   bar = document.createElement('div');
   bar.className = 'sel-bar';
-  bar.innerHTML = [['liftMove', 'Float to move'], ['duplicate', 'Duplicate'], ['copy', 'Copy'], ['delete', 'Erase']].map(([c, t]) => `<button class="btn" data-pcmd="${c}">${t}</button>`).join('')
+  bar.innerHTML = [['liftMove', 'Move', 'float'], ['duplicate', 'Duplicate', 'copy'], ['copy', 'Copy', 'paste'], ['delete', 'Erase', 'heal']].map(([c, t, i]) => `${c === 'delete' ? '<i class="tb-sep"></i>' : ''}<button class="btn" data-pcmd="${c}">${ICONS[i]}${t}</button>`).join('')
     + `<button class="btn more" title="More" aria-label="More">${ICONS.more}</button>`;
   // (a press on it is its own: no new lasso, the keyboard stays with the page)
   for (const ev of ['pointerdown', 'dblclick', 'contextmenu']) bar.addEventListener(ev, (e) => e.stopPropagation());
@@ -92,7 +92,7 @@ registerFeature({
     vp = document.getElementById('viewport');
     app.selBar = update; // (app.js renderPanel: every change of the selection or the tool)
     c.on('drag', (d) => ((dragging = !!d), update()));
-    for (const ev of ['zoom', 'sidebar-layout', 'panel-layout']) c.on(ev, () => at && requestAnimationFrame(place));
+    for (const ev of ['zoom', 'sidebar-layout']) c.on(ev, () => at && requestAnimationFrame(place));
     for (const ev of ['pages-changed', 'tab-switch', 'view-hidden', 'view-visible', 'doc-close']) c.on(ev, () => app.sel || at ? update() : 0);
     vp.addEventListener('scrollend', place, { passive: true });
   },

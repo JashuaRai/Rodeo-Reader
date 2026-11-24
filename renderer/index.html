@@ -10,39 +10,56 @@
 </head>
 <body>
   <header id="titlebar">
-    <div class="tb-group" id="tb-side"></div>
-    <div id="doc-title">Lasso Pro</div>
-    <div id="tabs" hidden></div>
-    <div class="spacer"></div>
-    <div class="tb-group" id="tb-edit">
-      <button class="tb" data-cmd="undo" title="Undo (⌘Z)" aria-label="Undo" data-icon="undo"></button>
-      <button class="tb" data-cmd="redo" title="Redo (⇧⌘Z)" aria-label="Redo" data-icon="redo"></button>
-      <button class="tb" data-cmd="paste" title="Paste (⌘V): puts what you copied in the middle of the page you're looking at" aria-label="Paste" data-icon="paste"></button>
+    <div id="tab-row">
+      <div id="doc-title">Lasso Pro</div>
+      <div id="tabs" hidden></div>
+      <div class="spacer"></div>
+      <div class="tb-group" id="tb-end"></div>
     </div>
-    <i class="tb-sep"></i>
-    <div class="tb-group" id="tb-doc"></div>
-    <i class="tb-sep"></i>
-    <div class="tb-group" id="tb-file">
-      <button class="tb text" data-cmd="open" title="Open (⌘O)">Open</button>
-      <button class="tb text primary" data-cmd="save" title="Save (⌘S)">Save</button>
+    <div id="cmd-row">
+      <div class="tb-group" id="tb-side"></div>
+      <div class="tb-group" id="tb-file">
+        <button class="tb text icon" data-cmd="open" title="Open (⌘O)"><i data-icon="open"></i><span>Open</span></button>
+        <button class="tb text icon primary" data-cmd="save" title="Save (⌘S)"><i data-icon="save"></i><span>Save</span></button>
+      </div>
+      <i class="tb-sep"></i>
+      <div class="tb-group" id="tb-edit">
+        <button class="tb" data-cmd="undo" title="Undo (⌘Z)" aria-label="Undo" data-icon="undo"></button>
+        <button class="tb" data-cmd="redo" title="Redo (⇧⌘Z)" aria-label="Redo" data-icon="redo"></button>
+        <button class="tb" data-cmd="paste" title="Paste (⌘V): puts what you copied in the middle of the page you're looking at" aria-label="Paste" data-icon="paste"></button>
+      </div>
+      <i class="tb-sep"></i>
+      <div class="tb-group" id="tb-doc">
+        <button class="tb text icon" data-cmd="combine.open" data-nodoc title="Combine files into one PDF"><i data-icon="stackPlus"></i><span>Combine</span></button>
+        <button class="tb text icon" data-cmd="hf.dialog" title="Page numbers, headers and footers"><i data-icon="hash"></i><span>Header and footer</span></button>
+      </div>
+      <div class="spacer"></div>
+      <div id="find"></div>
     </div>
   </header>
 
   <div id="main">
-    <nav id="tools">
-      <button class="tool" data-tool="move" title="Select (V)" aria-label="Select" data-icon="move"></button>
-      <button class="tool" data-tool="lasso" title="Lasso (L)" aria-label="Lasso" data-icon="lasso"></button>
-      <button class="tool" data-tool="marquee" title="Rectangle select (M)" aria-label="Rectangle select" data-icon="marquee"></button>
-      <button class="tool" data-tool="wand" title="Magic wand (W)" aria-label="Magic wand" data-icon="wand"></button>
-      <button class="tool" data-tool="heal" title="Remove brush (B)" aria-label="Remove brush" data-icon="heal"></button>
-      <div class="tool-sep"></div>
-      <button class="tool" data-tool="text" title="Edit Text (T)" aria-label="Edit Text" data-icon="text"></button>
-      <button class="tool" data-tool="addtext" title="Add Text (⇧T)" aria-label="Add Text" data-icon="addtext"></button>
-      <button class="tool" data-tool="sign" title="Signatures (S)" aria-label="Signatures" data-icon="sign"></button>
-      <button class="tool" data-cmd="insertImage" title="Insert image (⇧⌘I)" aria-label="Insert image" data-icon="image"></button>
-      <div class="tool-sep"></div>
-      <button class="tool" data-tool="hand" title="Hand (H, or hold Space)" aria-label="Hand" data-icon="hand"></button>
-    </nav>
+    <aside id="left">
+      <nav id="tools">
+        <button class="tool" data-tool="move" title="Select (V)" aria-label="Select"><i data-icon="move"></i><i class="fill" data-icon="moveFill"></i><span>Select</span></button>
+        <button class="tool" data-tool="hand" title="Hand (H, or hold Space)" aria-label="Hand"><i data-icon="hand"></i><i class="fill" data-icon="handFill"></i><span>Hand</span></button>
+        <i class="tool-sep"></i>
+        <button class="tool" data-tool="lasso" title="Lasso (L)" aria-label="Lasso"><i data-icon="lasso"></i><span>Lasso</span></button>
+        <button class="tool" data-tool="marquee" title="Rectangle select (M)" aria-label="Rectangle select"><i data-icon="marquee"></i><span>Rectangle</span></button>
+        <button class="tool" data-tool="wand" title="Magic wand (W)" aria-label="Magic wand"><i data-icon="wand"></i><i class="fill" data-icon="wandFill"></i><span>Wand</span></button>
+        <button class="tool" data-tool="heal" title="Remove brush (B)" aria-label="Remove brush"><i data-icon="heal"></i><i class="fill" data-icon="healFill"></i><span>Remove</span></button>
+        <i class="tool-sep"></i>
+        <button class="tool" data-tool="text" title="Edit Text (T)" aria-label="Edit Text"><i data-icon="text"></i><span>Edit text</span></button>
+        <button class="tool" data-tool="addtext" title="Add Text (⇧T)" aria-label="Add Text"><i data-icon="addtext"></i><span>Add text</span></button>
+        <button class="tool" data-tool="sign" title="Signatures (S)" aria-label="Signatures"><i data-icon="sign"></i><span>Sign</span></button>
+        <button class="tool" data-cmd="insertImage" title="Insert image (⇧⌘I)" aria-label="Insert image"><i data-icon="image"></i><span>Image</span></button>
+      </nav>
+      <div id="panel"></div>
+      <footer id="status">
+        <span id="status-hint"></span>
+        <span id="status-pos"></span>
+      </footer>
+    </aside>
 
     <aside id="thumbs"></aside>
     <div id="side-grip" title="Drag to resize the sidebar (double-click: default width)"></div>
@@ -59,14 +76,7 @@
       </div>
     </section>
 
-    <aside id="panel" hidden></aside>
   </div>
-
-  <footer id="status">
-    <span id="status-hint"></span>
-    <span class="spacer"></span>
-    <span id="status-pos"></span>
-  </footer>
 
   <div id="busy" hidden><div class="spinner"></div><span id="busy-text">Working…</span><span id="busy-bar" class="bar" hidden><i></i></span></div>
   <div id="toast" hidden></div>

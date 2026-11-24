@@ -744,7 +744,7 @@ function buildViews() {
 // Every group, spacer or not, gets its exact height here (in the gap and padding geometry
 // of styles.css) as an explicit height: a skipped group otherwise keeps the size Chrome
 // last laid it out at (a zoom that skips it on the way left it at the old zoom's height).
-const PAGE_GAP = 28, THUMB_EXTRA = 30; // .page-chunk gap; .thumb's padding, label and margin
+const PAGE_GAP = 28, THUMB_EXTRA = 37; // .page-chunk gap; .thumb's padding, label and margin
 // Groups far from what is on screen are not in the DOM at all: a spacer of the
 // same size stands in (windowChunks). Even skipped, 1000 page and thumbnail
 // boxes cost every real pointer event ~1 ms in the browser's own work (hit
@@ -1129,7 +1129,6 @@ function refreshAll() {
       for (const p of app.doc.pages) sizeThumb(thumbOf(p));
       sizeChunks();
     }
-    app.inspector?.relaid();
   });
   for (const v of shown) {
     v.compose();
@@ -1144,7 +1143,7 @@ function refreshAll() {
 // One small box per page; only the thumbnails near the visible part of the
 // sidebar hold pixels. A view already on screen is downscaled instead of
 // rendering the page again.
-const THUMB_PX = 192, THUMB_W = 96;
+const THUMB_PX = 224, THUMB_W = 112;
 const thumbState = new WeakMap(); // page -> thumb; entries go away with closed files
 const thumbWant = new Set();
 const tio = new IntersectionObserver(
@@ -1242,10 +1241,10 @@ async function renderThumb(t) {
 // Drag the sidebar's right edge; the width is remembered. A sidebar tab can ask
 // for more room while it shows (addSidebarTab minWidth sets --side-min).
 const mainEl = $('#main'), sideGrip = $('#side-grip');
-const SIDE_MIN = 100, SIDE_MAX = 520;
+const SIDE_MIN = 100, SIDE_MAX = 560;
 // Thumbnails in 1, 2 or 4 columns as the sidebar widens (counts that divide the groups of 8,
 // so every group fills whole rows; THUMB_CELL is a thumbnail and its side margins)
-const THUMB_CELL = 108;
+const THUMB_CELL = 128;
 let thumbCols = 1;
 const colsFor = (w) => (w >= 4 * THUMB_CELL + 24 ? 4 : w >= 2 * THUMB_CELL + 16 ? 2 : 1);
 // (never narrower than a thumbnail, its margins and the list's own scrollbar: no picture lies
@@ -1264,24 +1263,18 @@ function setSideWidth(w, remember = false) {
     mainEl.dataset.thumbCols = String(cols);
     sizeChunks();
   };
-  if (app.doc) relayout(() => (app.inspector?.release(), set())); // (the anchor rule)
+  if (app.doc) relayout(set); // (the anchor rule)
   else set();
   if (remember) try { localStorage.setItem('sideWidth', String(w)); } catch {}
   emit('sidebar-layout');
   return w;
 }
-// a change to the sidebar's place (features/sidebar.js: its side, shown or hidden), through
-// the anchor rule
+// a change to the sidebar's place (features/sidebar.js: its side, shown or hidden) or the left
+// panel's width (features/inspector.js), through the anchor rule
 app.relayoutSide = (fn) => {
-  if (app.doc) relayout(() => (app.inspector?.release(), fn()));
+  if (app.doc) relayout(fn);
   else fn();
   emit('sidebar-layout');
-};
-// the inspector opening or closing (features/inspector.js): the anchor rule up and down; across,
-// `place` puts the pages where they were on screen, recorded as the program's own scroll
-app.relayoutHeld = (fn, place) => {
-  relayout(fn, null, captureAnchor(), () => (place(), windowChunks(), markProg(), noteLocked()));
-  emit('panel-layout');
 };
 // The thumbnails' rows from the layout model (groups stacked under #thumbs' padding, rows of
 // thumbCols in a group): { tops, hs, first (page index of each row's first thumbnail), rowOf
@@ -1307,7 +1300,6 @@ function thumbLayout(u) {
   }
   return (u.tlay = { tops, hs, first, rowOf, cols: thumbCols, cell: THUMB_CELL, n });
 }
-app.widestPage = () => { let w = 0; for (const v of app.views.values()) w = Math.max(w, v.bw || 0); return w; }; // (inspector.js; from the views themselves: the layout model may be asked while an edit's pages have none yet)
 app.thumbLayout = () => (app.doc && uiOf(app.doc).tchunks ? thumbLayout(uiOf(app.doc)) : null);
 // Scroll the sidebar so page's thumbnail is in view (a step: just enough; a jump: a third of
 // the way down). Returns the scroll position it left, for the follower to know its own scroll.
@@ -1343,7 +1335,7 @@ sideGrip.addEventListener('pointerdown', (e) => {
   sideGrip.addEventListener('pointermove', move);
   sideGrip.addEventListener('pointerup', up);
 });
-sideGrip.addEventListener('dblclick', () => setSideWidth(132, true));
+sideGrip.addEventListener('dblclick', () => setSideWidth(152, true));
 // (the grip lies over the sidebar's edge: a wheel there scrolls the sidebar's shown pane)
 sideGrip.addEventListener('wheel', (e) => {
   const pane = [...(sideGrip.previousElementSibling?.children || [])].find((c) => !c.hidden && c.scrollHeight > c.clientHeight);
@@ -1368,6 +1360,7 @@ function setPageSel(pages, anchor) {
   u.sel = new Set(pages);
   for (const p of u.sel) thumbState.get(p)?.el.classList.add('selected');
   if (anchor !== undefined) u.anchor = anchor;
+  emit('page-selection');
 }
 app.setPageSelection = (pages) => setPageSel(pages, pages.at(-1) || null);
 app.selectedPages = () => (app.doc ? app.doc.pages.filter((p) => uiOf(app.doc).sel.has(p)) : []); // the sidebar's selection itself (none: [])
@@ -1425,8 +1418,8 @@ function placeAcross(page) {
   const left = b.width <= vr.width ? x0 - (vr.width - b.width) / 2 : x0;
   viewport.scrollLeft = clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
 }
-// The view's own width or left edge changed (the sidebar shown, hidden, resized or moved, Find's
-// results, the window; not the inspector, which holds the pages where they are: relayoutHeld): the anchor rule keeps the middle of the view, which cuts a
+// The view's own width or left edge changed (the left panel narrowed or widened, the sidebar shown,
+// hidden, resized or moved, Find's results, the window): the anchor rule keeps the middle of the view, which cuts a
 // page that no longer fits on both sides, and with the lock on its left part is then out of reach.
 // So the page is placed across again (`a`: the anchor from before): centred if it fits; else its
 // left edge where it was from the view's left edge (at most the usual margin if it fit before), or,
@@ -1453,7 +1446,6 @@ function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
   const changed = z !== shownZoom;
   shownZoom = z;
   const apply = () => {
-    app.inspector?.release();
     app.zoom = z;
     for (const v of app.views.values()) v.layout();
     sizeChunks();
@@ -1546,7 +1538,6 @@ let scrollGen = 0; // bumped by whoever sets the scroll position: a delayed corr
 function scrollToPage(p, smooth = false, at = null) {
   const v = app.views.get(p);
   if (!v) return;
-  app.inspector?.release(); // (a jump places its page across itself)
   const aim = () => {
     const g = layoutOf(uiOf(app.doc)), i = g.index.get(p), b = modelRect(v), vr = viewportRect();
     let top = g.tops[i] - 24, left = viewport.scrollLeft;
@@ -1728,7 +1719,6 @@ function lockAcross(program) {
   const was = lockedPage;
   lockedPage = p;
   if (app.drag?.pan || barHeld) return;
-  app.inspector?.release();
   const left = acrossLeft(modelRect(app.views.get(p)), viewportRect(), was);
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg(), (uiOf(app.doc).panned = false);
 }
@@ -1850,7 +1840,7 @@ viewport.addEventListener('scroll', () => {
 });
 // a window resize (or anything else that resizes the viewport): the view as it was after
 // the last scroll or layout change, put back by the anchor rule
-new ResizeObserver(() => app.doc && lastAnchor && relayout(() => lastAnchor.ow !== viewport.offsetWidth && app.inspector?.release(), null, lastAnchor)).observe(viewport);
+new ResizeObserver(() => app.doc && lastAnchor && relayout(() => {}, null, lastAnchor)).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -2045,7 +2035,6 @@ function showTab(t) {
       renderPanel();
     } else {
       if (app.selObj && !getObj()) app.selObj = null;
-      app.inspector?.settle(panelKind()); // (the inspector takes its room before the views are laid out)
       attachDoc();
       setZoom(t.zoom || fitZoom(), null, true, true); // (lays out every box whatever the zoom)
       if (t.anchor) {
@@ -2259,7 +2248,7 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
   $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
-  for (const b of document.querySelectorAll('[data-cmd=save], #tb-edit .tb, #tb-doc .tb:not([data-keep])')) b.disabled = !app.doc;
+  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #tb-edit .tb, #tb-doc .tb:not([data-nodoc])')) b.disabled = !app.doc;
   $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
   $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
@@ -2430,14 +2419,14 @@ const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt
 
 // ---------- tools ----------
 const HINTS = {
-  move: 'Click an object to select it. Drag to move, corners to resize, top handle to rotate. Double-click text to edit.',
-  lasso: 'Drag around anything. Drag it to move it, or onto another page or tab to copy it there (⌥ drag duplicates). ⌫ erases it. ⇧ adds, ⌥ subtracts.',
-  marquee: 'Drag a rectangle. Drag inside it to move, onto another page or tab to copy, ⌥ drag to duplicate, ⌫ to erase. ⇧ adds, ⌥ subtracts.',
-  wand: 'Click a color to select similar pixels. ⇧ adds, ⌥ subtracts. Then move, copy or erase.',
-  heal: 'Paint over anything you want gone. It is replaced with the surrounding background.',
-  text: 'Click text to edit it. Drag a box\u2019s edge to move it. Use Add Text (⇧T) to make a new box. ⌥ click edits a single line.',
-  addtext: 'Click to place a new text box, or drag to draw one. Click a text box you made to edit it. Esc goes back to Edit Text.',
-  sign: 'Pick a signature, then click anywhere to stamp it. Keep clicking to stamp more copies.',
+  move: 'Click an object to select it. Double-click text to edit it.',
+  lasso: 'Drag around anything to select it. ⇧ adds to it, ⌥ takes away.',
+  marquee: 'Drag a rectangle to select what is in it. ⇧ adds to it, ⌥ takes away.',
+  wand: 'Click a color to select what is like it. ⇧ adds to it, ⌥ takes away.',
+  heal: 'Paint over anything you want gone. The background takes its place.',
+  text: 'Click text to edit it. Drag a box\u2019s edge to move it. Add Text (⇧T) makes a new box, ⌥ click edits one line.',
+  addtext: 'Click to place a new text box, or drag to draw one. Esc goes back to Edit Text.',
+  sign: 'Pick a signature, then click anywhere to stamp it.',
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
 // Edit Text (`text`, T) and Add Text (`addtext`, ⇧T): both show the boxes, both open text objects (w5-i)
@@ -2455,7 +2444,6 @@ function setTool(t) {
   if (t !== was) emit('tool', t);
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
-  $('#status-hint').textContent = HINTS[t] || '';
   if (t !== 'sign') removeGhost();
   if (t === 'sign' && !app.activeSig && app.signatures.length) app.activeSig = app.signatures[0];
   for (const v of shown) {
@@ -2465,7 +2453,13 @@ function setTool(t) {
   renderPanel();
 }
 app.setTool = setTool;
-app.hint = (text) => ($('#status-hint').textContent = text ?? HINTS[app.tool] ?? ''); // (a field's own keys while it has the focus; none: the tool's)
+// (a field's own keys while it has the focus; else what is under way, features/inspector.js; else the tool's)
+let fieldHint = null;
+app.hint = (text) => {
+  if (text !== undefined) fieldHint = text;
+  const t = fieldHint ?? app.inspector?.hint() ?? HINTS[app.tool] ?? '', e = $('#status-hint');
+  if (e.textContent !== t) e.textContent = t;
+};
 
 // ---------- pointer handling ----------
 // The presses that go on when they also activate the window (activation.js): those that start
@@ -2612,7 +2606,7 @@ function onPointerMove(e) {
   if (hit) {
     const prevPage = app.pointer?.page;
     app.pointer = { page: hit.page, x: hit.u.x, y: hit.u.y };
-    $('#status-pos').textContent = `${Math.round(hit.u.x)}, ${Math.round(hit.u.y)} ${hit.page.source.type === 'image' ? 'px' : 'pt'}`;
+    $('#status-pos').textContent = `${Math.round(hit.u.x)}, ${Math.round(hit.u.y)}`;
     if (app.tool === 'heal' && !app.drag) {
       if (prevPage && prevPage !== hit.page) app.views.get(prevPage)?.drawOverlay();
       hit.v.drawOverlay();
@@ -5454,12 +5448,12 @@ document.addEventListener('click', (e) => {
   if (t) setTool(t.dataset.tool);
 });
 
-// A press on the title bar, the rail, Find's bar or the inspector's head (its fields apart; a disabled
+// A press on the title bar (Find in it), the rail or the left panel's heading (fields apart; a disabled
 // button lets the press through to its bar, styles.css) leaves the focus
 // where it is (the editor, Find, a page box: typing goes on); by the keyboard they take it as ever.
 // From a field of the inspector it moves, so a value typed there is taken (but for the switches).
 document.addEventListener('mousedown', (e) => {
-  const bar = e.target.closest?.('#titlebar, #page-rail, #find-bar, .in-head');
+  const bar = e.target.closest?.('#titlebar, #page-rail, .in-head');
   if (bar && !e.target.closest('input, [contenteditable]') && (e.target.closest('[data-keep]') || !document.activeElement?.closest('#panel'))) e.preventDefault();
 });
 
@@ -5612,31 +5606,29 @@ viewport.addEventListener('drop', guard(async (e) => {
   });
 }));
 
-// ---------- the inspector's contents (#panel; features/inspector.js opens and closes it) ----------
+// ---------- the properties in the left panel (#panel; features/inspector.js has the rest of the panel) ----------
 const panel = $('#panel');
-// what it has to show now, or null
-function panelKind() {
-  if (!app.doc) return null;
-  if (editor.isOpen) return 'text';
-  if (getObj()) return 'object';
-  return { wand: 'wand', heal: 'heal', sign: 'sign', text: 'text', addtext: 'text' }[app.tool] || null;
-}
 function renderPanel() {
-  const kind = panelKind();
+  const o = !editor.isOpen && app.doc && getObj();
   if (!app.doc) panel.innerHTML = '';
   else if (editor.isOpen) textPanel();
-  else if (kind === 'object') objectPanel(getObj());
-  else if (kind === 'wand') wandPanel();
-  else if (kind === 'heal') healPanel();
-  else if (kind === 'sign') signPanel();
-  else if (kind === 'text') idleTextPanel();
-  else docPanel();
-  app.inspector?.update(kind);
+  else if (o) objectPanel(o);
+  else if (app.tool === 'wand') wandPanel();
+  else if (app.tool === 'heal') healPanel();
+  else if (app.tool === 'sign') signPanel();
+  else if (isTextTool()) idleTextPanel();
+  else {
+    if (app.sel && (app.tool === 'lasso' || app.tool === 'marquee')) app.inspector?.selection();
+    else app.inspector?.page();
+    bindPanel();
+  }
+  app.hint();
   app.selBar?.(); // (the commands under a lasso, marquee or wand selection: features/selbar.js)
 }
 app.renderPanel = renderPanel;
 
-const inHead = (title) => `<div class="in-head"><h3>${title}</h3><button class="ib" data-pcmd="panelClose" title="Close the inspector" aria-label="Close the inspector">${ICONS.x}</button></div>`;
+const inHead = (title, note = '') => `<div class="in-head"><h3>${title}</h3>${note ? `<span>${note}</span>` : ''}</div>`;
+app.panelKit = { head: inHead };
 const inSec = (html) => `<div class="in-sec">${html}</div>`;
 const inRow = (label, html) => `<div class="row"><label>${label}</label>${html}</div>`;
 // a slider and the number it stands for (`k`: shown = value × k); the range carries the attribute
@@ -5714,23 +5706,15 @@ function editSelected(fn) {
   }, here(page));
 }
 
-// nothing selected (it shows only when the user pinned it open): the document
-function docPanel() {
-  const n = app.doc.pages.length, p = app.current;
-  const [w, h] = !p ? [] : p.userRotation % 180 ? [p.height, p.width] : [p.width, p.height]; // (as it shows)
-  const size = !p ? '' : (n > 1 ? `page ${app.doc.pages.indexOf(p) + 1}: ` : '') + (p.source.type === 'image' ? `${Math.round(w)} x ${Math.round(h)} px` : `${+((w * p.ptPerUnit) / 72).toFixed(2)} x ${+((h * p.ptPerUnit) / 72).toFixed(2)} in`);
-  panel.innerHTML = inHead('Document') + inSec(`<div class="in-name">${escapeHtml(app.doc.name)}</div><div class="note">${n} page${n > 1 ? 's' : ''}${size ? `, ${size}` : ''}</div>`);
-  bindPanel();
-}
-
 function wandPanel() {
-  panel.innerHTML = inHead('Magic wand') + inSec(inRow('Tolerance', inSlider('data-opt="wandTol"', { min: 1, max: 120, value: app.opts.wandTol }))
+  const own = inSec(inRow('Tolerance', inSlider('data-opt="wandTol"', { min: 1, max: 120, value: app.opts.wandTol }))
     + `<label class="check"><input type="checkbox" data-opt="wandContig" ${app.opts.wandContig ? 'checked' : ''}>Contiguous only</label>`);
+  if (app.sel) app.inspector?.selection(own);
+  else panel.innerHTML = inHead('Magic wand') + own;
   for (const inp of panel.querySelectorAll('[data-opt]')) inp.oninput = () => (app.opts[inp.dataset.opt] = inp.type === 'checkbox' ? inp.checked : +inp.value);
   bindPanel();
 }
 const panelActions = {
-  panelClose: () => app.inspector.close(),
   liftMove: () => floatSelection(app.sel),
   copy: () => copySelection(false),
   cut: () => copySelection(true),
@@ -5774,28 +5758,29 @@ const panelActions = {
   },
 };
 
+const act = (cmd, icon, name, title = '', cls = '') => `<button class="ac ${cls}" data-pcmd="${cmd}" ${title ? `title="${title}"` : ''}>${ICONS[icon]}<span>${name}</span></button>`;
 function objectPanel(o) {
   const page = app.selObj.page;
   const unit = page.source.type === 'image' ? 'px' : 'pt';
   const r1 = (v) => Math.round(v * 10) / 10;
-  const num = (f, lead, v) => `<span class="field"><span class="lead">${lead}</span><input type="number" step="1" data-f="${f}" value="${r1(v)}" title="In ${unit}"></span>`;
+  const num = (f, lead, v) => `<input class="plain" type="number" step="1" data-f="${f}" value="${r1(v)}" title="${lead}, in ${unit}" aria-label="${lead}">`;
   panel.innerHTML = inHead(o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image')
-    + inSec(inRow('Position', `<div class="pair">${num('x', 'X', o.x)}${num('y', 'Y', o.y)}</div>`)
-      + inRow('Size', `<div class="pair">${num('w', 'W', o.w)}${num('h', 'H', o.h)}</div>`)
+    + inSec(inRow('Position', `<div class="pair">${num('x', 'Left', o.x)}${num('y', 'Top', o.y)}</div>`)
+      + inRow('Size', `<div class="pair">${num('w', 'Width', o.w)}${num('h', 'Height', o.h)}</div>`)
       + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0), unit: '°' }))
       + inRow('Opacity', inSlider('data-f="opacity"', { min: 0.05, max: 1, step: 0.05, value: o.opacity ?? 1, unit: '%', k: 100 })))
-    + (o.kind === 'image' ? inSec(`<label class="check"><input type="checkbox" data-pcmd="objKnockout" ${o.knock ? 'checked' : ''}>Remove background</label>`
-      + inRow('Tolerance', inSlider('data-k="knockTol"', { min: 5, max: 120, value: app.opts.knockTol }))) : '')
-    + inSec(`<div class="btn-grid">
-      ${o.kind === 'text' ? '<button class="btn wide" data-pcmd="objEdit">Edit text</button>' : ''}
-      <button class="btn" data-pcmd="duplicate">Duplicate</button>
-      <button class="btn" data-pcmd="copy">Copy</button>
-      <button class="btn" data-pcmd="objFront">Bring to front</button>
-      <button class="btn" data-pcmd="objBack">Send to back</button>
-      <button class="btn wide" data-pcmd="objAllPages">Copy to all pages</button>
-      <button class="btn wide" data-pcmd="objFlatten" title="Bake into the page so it moves with lasso">Merge into page</button>
+    + inSec(`<div class="acts">
+      ${o.kind === 'text' ? act('objEdit', 'text', 'Edit text') : ''}
+      ${act('duplicate', 'copy', 'Duplicate')}
+      ${act('copy', 'paste', 'Copy')}
+      ${act('objAllPages', 'pages', 'All pages', 'Copy to all pages')}
+      ${act('objFront', 'front', 'To front', 'Bring to front')}
+      ${act('objBack', 'back', 'To back', 'Send to back')}
+      ${act('objFlatten', 'merge', 'Merge', 'Bake into the page so it moves with lasso')}
+      ${act('objDelete', 'trash', 'Delete', '', 'danger')}
     </div>`)
-    + inSec(`<button class="btn danger full" data-pcmd="objDelete">${ICONS.trash}Delete</button>`);
+    + (o.kind === 'image' ? inSec(`<label class="check"><input type="checkbox" data-pcmd="objKnockout" ${o.knock ? 'checked' : ''}>Remove background</label>`
+      + inRow('Tolerance', inSlider('data-k="knockTol"', { min: 5, max: 120, value: app.opts.knockTol }))) : '');
   for (const inp of panel.querySelectorAll('[data-f]')) {
     const live = inp.type === 'range';
     inp.addEventListener(live ? 'input' : 'change', () => {
@@ -5869,16 +5854,16 @@ function signPanel() {
 
 // the text controls: `t`/`al`/`ind` give each its attribute (none in the idle form, nothing open)
 const segBtn = (icon, title, attr, on, off) => `<button class="btn ${on === 'mixed' ? 'mixed' : on ? 'on' : ''}" ${on === 'mixed' ? 'aria-pressed="mixed"' : ''} ${attr} title="${title}" aria-label="${title.replace(/ \(.*/, '')}" ${off ? 'disabled' : ''}>${ICONS[icon]}</button>`;
-function textForm({ options, size, color, bold, italic, underline, align, lh, lhX = '', sb = 0, sbOff = false, spacing, soft, unit, off = false }) {
+function textForm({ options, size, color, bold, italic, underline, align, lh, lhX = '', sb = 0, sbOff = false, spacing, soft, unit, off = false, fontTitle = '' }) {
   const t = (k) => (off ? 'disabled' : `data-t="${k}"`), step = (k, v) => `<span class="field"><input type="number" min="1" step="0.5" value="${v}" ${t(k)}><span class="unit">${unit}</span></span>`;
-  return inSec(`<div class="row full"><select ${t('family')} aria-label="Font">${options}</select></div>`
-      + inRow('Size', `<div class="pair">${step('size', size)}<input type="color" value="${color}" ${t('color')} title="Text color"></div>`)
+  return inSec(`<div class="row full"><select ${t('family')} aria-label="Font" ${fontTitle ? `title="${fontTitle}"` : ''}>${options}</select></div>`
+      + inRow('Size', `<div class="pair swatch-pair">${step('size', size)}<input type="color" value="${color}" ${t('color')} title="Text color"></div>`)
       + inRow('Style', `<div class="seg toggles">${segBtn('bold', 'Bold (⌘B)', t('bold'), bold, off)}${segBtn('italic', 'Italic (⌘I)', t('italic'), italic, off)}${segBtn('underline', 'Underline (⌘U)', t('underline'), underline, off)}</div>`))
     + inSec(inRow('Align', `<div class="seg">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, name]) => segBtn('align' + name, name, off ? '' : `data-align="${al}"`, align === al, off)).join('')}</div>`)
       + inRow('Indent', `<div class="seg toggles">${segBtn('outdent', 'Decrease indent', off ? '' : 'data-indent="-1"', false, off)}${segBtn('indent', 'Increase indent', off ? '' : 'data-indent="1"', false, off)}</div>`)
-      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${unit}${lhX ? ` <span class="dim">${lhX}×</span>` : ''}</span></span>`)
+      + inRow('Line', `<div class="pair line-pair"><span class="field"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')} aria-label="Line spacing"><span class="unit">${unit}</span></span><span class="note">${lhX ? lhX + '×' : ''}</span></div>`)
       + inRow('Space before', `<span class="field"><input type="number" min="0" step="0.5" value="${sb ?? ''}" placeholder="Mixed" ${sbOff ? 'disabled' : ''} ${t('sb')}><span class="unit">${unit}</span></span>`)
-      + inRow('Spacing', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
+      + inRow('Letters', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
       + inRow('Scan blur', inSlider(t('soft'), { min: 0, max: 1.5, step: 0.05, value: soft, off })));
 }
 // Edit Text or Add Text with no box open: the same controls, off, and one line
@@ -5886,7 +5871,7 @@ function idleTextPanel() {
   const add = app.tool === 'addtext';
   panel.innerHTML = inHead(add ? 'Add text' : 'Edit text')
     + textForm({ options: '<option>Helvetica</option>', size: 12, color: '#000000', align: 'left', lh: 14, spacing: 0, soft: 0, unit: 'pt', off: true })
-    + inSec(`<div class="note">${add ? 'Click to place a text box, or drag to draw one. The font and size follow the text you typed last.' : 'Click text to edit it. Drag a box’s edge to move it.'}</div>`);
+    + inSec(`<div class="btn-grid"><button class="btn" disabled>Cancel</button><button class="btn" disabled>Done</button></div><div class="note">${add ? 'Click to place a text box, or drag to draw one. The font and size follow the text you typed last.' : 'Click text to edit it. Drag a box’s edge to move it.'}</div>`);
   bindPanel();
 }
 
@@ -5907,6 +5892,7 @@ function textPanel() {
   const unit = a.page.source.type === 'image' ? 'px' : 'pt';
   panel.innerHTML = inHead('Text')
     + textForm({
+      fontTitle: a.obj.matched ? `Matched ${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))} at ${Math.round(a.obj.style.size * 10) / 10} ${unit}` : '',
       options: (!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : '')
         + families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join(''),
       size: Math.round(st.size * 10) / 10, color: st.color,
@@ -5914,8 +5900,7 @@ function textPanel() {
       align: a.obj.align, ...spacingFields(editor.spacingState()), spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
     })
     + inSec(`<div class="btn-grid"><button class="btn" data-pcmd="textCancel">Cancel</button><button class="btn" data-pcmd="textDone">Done</button></div>
-    ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
-    <div class="note">${a.obj.matched ? `Matched <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${unit}. ` : ''}Select some of the text to style only that part.</div>`);
+    ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}`);
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
   panel.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
@@ -6056,8 +6041,6 @@ function flushEdits() {
 startFeatures(featureCtx);
 // (every registry event may change what lies under a resting pointer: its hover is cleared)
 for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'ocr-page', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, () => clearTextHover());
-// (the pinned inspector's document page says the size of the page you are on)
-for (const ev of ['page-current', 'pages-changed', 'history']) featureCtx.on(ev, () => app.doc && !editor.isOpen && panelKind() == null && panel.querySelector('.in-name') && docPanel());
 featureCtx.on('pages-changed', (doc) => {
   // a page back in the document (undo of a delete) may hold arrays it got while it was
   // out: every page that has ever changed is checked again, per subscriber

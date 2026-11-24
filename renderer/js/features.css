@@ -1,23 +1,6 @@
-/* feature registry: the sidebar and its tabs (only there once a second tab is registered; a
-   segmented choice in the head row, features/sidebar.js) */
-#sidebar { width: 132px; background: var(--pane); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+/* feature registry: the sidebar (its tabs' strip, there once a second tab is registered, is at the top
+   of the rail: features/navigator.css) */
+#sidebar { width: 152px; background: var(--pane); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 #sidebar > #thumbs, #sidebar > .side-pane { flex: 1; min-height: 0; width: auto; border-right: 0; overflow-y: auto; }
 #sidebar > .side-pane { padding: var(--s3); }
 #sidebar > [hidden] { display: none; }
-#side-strip { display: flex; gap: 1px; flex: 0 1 150px; min-width: 0; height: 28px; padding: var(--s1); border-radius: var(--r-c); background: var(--fill); }
-.side-tab { flex: 1; min-width: 0; height: 24px; padding: 0 var(--gap-icon); border-radius: var(--r-s); color: var(--text-2); font-size: var(--fs-2); display: grid; place-items: center; overflow: hidden; }
-.side-tab svg { width: 16px; height: 16px; }
-.side-tab:hover { color: var(--text); background: var(--fill); }
-.side-tab.active, .side-tab.active:hover { background: var(--thumb-on); color: var(--text); box-shadow: var(--sh-seg); }
-/* each tab its title; where the sidebar is narrow, its icon */
-#sidebar { container-type: inline-size; }
-.side-tab svg { display: none; }
-@container (max-width: 219px) {
-  #side-strip { flex: none; }
-  .side-tab { flex: 0 0 24px; padding: 0; }
-  .side-tab svg { display: block; }
-  .side-tab span { display: none; }
-  #side-head:has(#side-strip) { gap: 1px; padding: 0 var(--s2); }
-  #side-head:has(#side-strip) .side-move { flex: 1 0 4px; }
-  #side-head:has(#side-strip) .ib { width: 24px; }
-}

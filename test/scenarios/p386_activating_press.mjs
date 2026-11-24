@@ -67,7 +67,7 @@ export default async ({ launch }) => {
       undo: a.history.undoStack.length, redo: a.history.redoStack.length, tool: a.tool, zoom: +a.zoom.toFixed(3), tab: a.tabs.findIndex((t) => t.doc === a.doc), tabs: a.tabs.length,
       sel: a.sel && [a.sel.mask.x, a.sel.mask.y, a.sel.mask.w, a.sel.mask.h].join(), selObj: a.selObj?.id || null, editor: a.editor.isOpen, text: a.editor.isOpen ? document.querySelector('.text-editor').textContent : null,
       width: a.editor.isOpen ? Math.round(document.querySelector('.text-box').getBoundingClientRect().width) : null,
-      panel: document.getElementById('panel').hidden, block: !!document.querySelector('.bm-sel'), organize: window.__lsOrganize.isOpen(), orgSel: window.__lsOrganize.isOpen() ? window.__lsOrganize.sel().join() : '', menu: !!document.querySelector('.ctx-menu, .org-menu'), dialog: !!document.querySelector('.modal-bg'),
+      narrow: !a.inspector.pinned(), block: !!document.querySelector('.bm-sel'), organize: window.__lsOrganize.isOpen(), orgSel: window.__lsOrganize.isOpen() ? window.__lsOrganize.sel().join() : '', menu: !!document.querySelector('.ctx-menu, .org-menu'), dialog: !!document.querySelector('.modal-bg'),
       side: Math.round(document.getElementById('thumbs').getBoundingClientRect().width), sideSel: a.pageSelection?.() ? 1 : 0, lock: !!a.lockX, scroll: [Math.round(vp.scrollLeft), Math.round(vp.scrollTop)].join(), current: a.doc.pages.indexOf(a.current),
       active: document.activeElement?.id + '/' + document.activeElement?.className, drag: !!a.drag,
     };
@@ -160,7 +160,7 @@ export default async ({ launch }) => {
     'a handle': async () => { await reset('move', { obj: true }); await t.eval(() => { const p = window.__ls.doc.pages[0]; window.__ls.selectObject(p, p.objects[0]); }); await t.idle(80); const h = await mid('.sel-box [data-h="se"]'); return go(h, [h[0] + 60, h[1] + 60]); },
     'a toolbar button': async () => { await reset('move'); return [await mid('[data-cmd="zoomIn"]')]; },
     'a tool button': async () => { await reset('move'); return [await mid('.tool[data-tool="heal"]')]; },
-    'a button of the inspector': async () => { await reset('move'); await reset('sign'); await t.idle(700); return [await mid('#panel [data-pcmd="panelClose"]')]; }, // (the Sign tool opens the inspector: its close button, w6)
+    'a button of the properties': async () => { await reset('move'); await reset('sign'); await t.idle(300); return [await mid('#panel [data-pcmd="newSig"]')]; },
     'the rail': async () => { await reset('move'); return [await mid('.nav-btn:not(.pg-step)')]; },
     'the rail, next page': async () => { await reset('move'); return [await t.eval(() => { const r = [...document.querySelectorAll('.nav-btn.pg-step')].at(-1).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })]; },
     'the page box': async () => { await reset('move'); return [await mid('#nav-page-box')]; },

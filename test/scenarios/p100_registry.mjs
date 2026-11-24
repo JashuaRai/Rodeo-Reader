@@ -343,10 +343,9 @@ export default async ({ launch, OUT }) => {
   await t.eval(() => window.__ls.run('zoomFit'));
   await t.idle();
 
-  // 7. sidebar: no strip with only thumbnails; a second tab brings the strip and switches panes
-  assert(await t.eval(() => !document.getElementById('side-strip')), 'strip shown with one tab');
+  // 7. sidebar: a feature's tab joins the strip (in the rail) and switches panes
   await t.eval(() => window.__ls.features.addSidebarTab({ id: 'test', title: 'Test', render: (el) => (el.textContent = 'hello ' + window.__ls.doc.pages.length) }));
-  same(await t.eval(() => [...document.querySelectorAll('#side-strip .side-tab')].map((b) => b.dataset.side)), ['thumbs', 'test'], 'strip');
+  same(await t.eval(() => [...document.querySelectorAll('#side-strip .side-tab')].map((b) => b.dataset.side)), ['thumbs', 'search', 'test'], 'strip');
   await t.win.click('#side-strip [data-side=test]');
   const panes = await t.eval(() => ({ thumbs: document.getElementById('thumbs').hidden, text: document.querySelector('.side-pane[data-side=test]').textContent, shown: !document.querySelector('.side-pane[data-side=test]').hidden }));
   assert(panes.thumbs && panes.shown && panes.text === 'hello 3', 'sidebar switch: ' + JSON.stringify(panes));

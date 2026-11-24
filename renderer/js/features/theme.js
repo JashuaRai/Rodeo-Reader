@@ -19,11 +19,11 @@ registerFeature({
   noDoc: ['view.light'],
   init(ctx) {
     const b = document.createElement('button');
-    b.className = 'tb';
+    b.className = 'ib';
     b.id = 'theme-btn';
     b.dataset.cmd = 'view.light';
     b.dataset.keep = '';
-    document.getElementById('tb-doc').append(b);
+    document.getElementById('tb-end').append(b);
     window.addEventListener('appearance', () => shown(ctx, b));
     shown(ctx, b);
   },

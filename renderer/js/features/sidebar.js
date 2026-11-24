@@ -1,6 +1,6 @@
-// The page sidebar (docs/briefs/W5-J-nav.md): a head at its top (its title, the grip that drags it
-// to the other side; Organize pages; hide), View ▸ Page Sidebar ▸ Show (⌥⌘S) / Left / Right and a title-bar
-// toggle, all through the anchor rule (app.relayoutSide) and remembered; it follows the current
+// The page list (docs/briefs/W5-J-nav.md), beside the rail unless docked left: a head at its top (the
+// shown tab's title, the grip that drags it to the other side; hide), View ▸ Page Sidebar ▸ Show (⌥⌘S) /
+// Left / Right and the rail's switch, all through the anchor rule (app.relayoutSide) and remembered; it follows the current
 // page; thumbnails are dragged and Finder files dropped between them with the page drag shared
 // with Organize Pages (pagedrag.js). The width and the 1/2/4 columns are app.js's
 // (setSideWidth, its edge grip).
@@ -9,9 +9,9 @@ import { ICONS } from '../icons.js';
 import { PageDrag, gapRef, moveToGap, filesToGap } from './pagedrag.js';
 
 let ctx, app, ops, mainEl, thumbs, head, dnd;
-let side = 'left', shown = true;
+let side = 'right', shown = true;
 try {
-  side = localStorage.getItem('sideSide') === 'right' ? 'right' : 'left';
+  side = localStorage.getItem('sideSide') === 'left' ? 'left' : 'right';
   shown = localStorage.getItem('sideHidden') !== '1';
 } catch {}
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -32,7 +32,6 @@ function apply() {
   ctx.setMenuChecked('sidebar.right', side === 'right');
   const hb = head.querySelector('.side-hide');
   hb.innerHTML = side === 'right' ? ICONS.right : ICONS.left;
-  for (const b of document.querySelectorAll('.side-toggle')) b.setAttribute('aria-pressed', String(visible()));
   if (visible()) requestAnimationFrame(() => follow(true));
 }
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
@@ -86,7 +85,7 @@ function gapAt(cx, cy) {
   const L = app.thumbLayout();
   if (!L || !L.n) return null;
   const { x, y } = local(cx, cy), k = rowAt(L, y), i0 = L.first[k];
-  if (L.cols === 1) return Math.min(L.n, i0 + (y > L.tops[k] + 6 + (L.hs[k] - 30) / 2 + 2 ? 1 : 0)); // (over a thumbnail's lower half: after it; the picture starts 6 px down its box)
+  if (L.cols === 1) return Math.min(L.n, i0 + (y > L.tops[k] + 7 + (L.hs[k] - 37) / 2 + 2 ? 1 : 0)); // (over a thumbnail's lower half: after it; the picture starts 7 px down its box)
   return i0 + clamp(Math.round((x - rowX0(L, k)) / L.cell), 0, rowCount(L, k));
 }
 function markerAt(g) {
@@ -94,11 +93,11 @@ function markerAt(g) {
   if (!L) return null;
   const end = g >= L.n, k = L.rowOf[end ? L.n - 1 : g];
   if (L.cols === 1) {
-    const top = end ? L.tops[k] + L.hs[k] - 2 : L.tops[k] - 2; // (in the 2 px between two plates)
-    return { left: (thumbs.clientWidth - 96) / 2, top, width: 96, height: 2 };
+    const top = end ? L.tops[k] + L.hs[k] - 3 : L.tops[k] - 3; // (in the 4 px between two plates)
+    return { left: (thumbs.clientWidth - 112) / 2, top, width: 112, height: 2 };
   }
   const col = (end ? L.n : g) - L.first[k];
-  return { left: rowX0(L, k) + col * L.cell - 1, top: L.tops[k] + 6, width: 2, height: L.hs[k] - 12 };
+  return { left: rowX0(L, k) + col * L.cell - 1, top: L.tops[k] + 7, width: 2, height: L.hs[k] - 16 };
 }
 function makeDrag() {
   dnd = new PageDrag({
@@ -132,16 +131,14 @@ function makeDrag() {
   thumbs.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && dnd.end());
 }
 
-// ---------- the head, its grip (move to the other side), the title-bar toggle ----------
+// ---------- the head, its grip (move to the other side) ----------
 function build() {
   head = document.createElement('div');
   head.id = 'side-head';
-  head.innerHTML = '<span class="side-move" title="Drag to the other side of the window to move the sidebar"><span class="side-title">Pages</span></span>'
-    + `<button class="ib side-org" title="Organize pages (⇧⌘O)" aria-label="Organize pages">${ICONS.organize}</button>`
-    + '<button class="ib side-hide" title="Hide the page sidebar (⌥⌘S)" aria-label="Hide the page sidebar"></button>';
+  head.innerHTML = '<span class="side-move" title="Drag to the other side of the window to move it"><span class="side-title">Pages</span><small></small></span>'
+    + '<button class="ib side-hide" title="Hide (⌥⌘S)" aria-label="Hide the page sidebar"></button>';
   const box = sidebarBox();
   box.prepend(head);
-  head.querySelector('.side-org').onclick = () => ctx.runCommand('organize.toggle');
   head.querySelector('.side-hide').onclick = () => ctx.runCommand('sidebar.hide'); // (hides, also when only Find showed it)
   // drag the grip past the middle of the window: docked on that side
   const grip = head.querySelector('.side-move');
@@ -163,7 +160,7 @@ function build() {
     const move = (ev) => {
       const s = to(ev), r = mainEl.getBoundingClientRect();
       hint.hidden = s === side || !inMain(ev);
-      Object.assign(hint.style, { top: r.top + 'px', height: r.height + 'px', left: s === 'left' ? r.left + 56 + 'px' : '', right: s === 'right' ? innerWidth - r.right + 68 + 'px' : '' });
+      Object.assign(hint.style, { top: r.top + 'px', height: r.height + 'px', left: s === 'left' ? r.left + document.getElementById('left').offsetWidth + 'px' : '', right: s === 'right' ? innerWidth - r.right + document.getElementById('page-rail').offsetWidth + 'px' : '' });
     };
     const done = (ev, ok) => {
       grip.removeEventListener('pointermove', move);
@@ -179,17 +176,8 @@ function build() {
   });
   box.addEventListener('pointerenter', () => (over = true));
   box.addEventListener('pointerleave', () => (over = false));
-  // the title-bar toggle, before the tabs
-  const b = document.createElement('button');
-  b.className = 'tb side-toggle';
-  b.id = 'side-toggle-btn';
-  b.title = 'Show or hide the page sidebar (⌥⌘S)';
-  b.setAttribute('aria-label', 'Page sidebar');
-  b.innerHTML = ICONS.sidebar;
-  // (it acts on what this window shows: a sidebar on screen, also one only Find's results showed,
-  // is hidden, as the head's button does; the View menu's item is the shared setting)
-  b.onclick = () => ctx.runCommand(visible() ? 'sidebar.hide' : 'sidebar.toggle');
-  document.getElementById('tb-side').append(b);
+  // (the rail's switch: a tab of a hidden list shows the list; the tab itself is features.js's)
+  document.querySelector('.rail-top').addEventListener('click', (e) => e.target.closest('.side-tab') && !visible() && setShown(true));
 }
 
 registerFeature({
@@ -224,7 +212,7 @@ registerFeature({
     window.addEventListener('pointerdown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
     window.addEventListener('keydown', (e) => !e.target.closest?.('#sidebar') && docBack(), true);
     window.addEventListener('storage', (e) => {
-      if (e.key === 'sideSide') (side = e.newValue === 'right' ? 'right' : 'left'), apply();
+      if (e.key === 'sideSide') (side = e.newValue === 'left' ? 'left' : 'right'), apply();
       else if (e.key === 'sideHidden') (shown = e.newValue !== '1'), (temp = false), apply();
       else if (e.key === 'sideWidth' && +e.newValue) app.setSideWidth(+e.newValue);
     });
@@ -241,6 +229,8 @@ registerFeature({
     });
     c.on('sidebar-layout', () => requestAnimationFrame(() => follow(true))); // (columns or width changed: keep the current one in view)
     c.on('sidebar-tab', (id) => {
+      head.querySelector('.side-title').textContent = document.querySelector(`.side-tab[data-side="${id}"] span`)?.textContent || 'Pages';
+      head.classList.toggle('pages', id === 'thumbs');
       if (id === 'thumbs') {
         if (temp) (temp = false), apply(); // (back to the pages: the user's "hidden" again)
         else requestAnimationFrame(() => follow(true));

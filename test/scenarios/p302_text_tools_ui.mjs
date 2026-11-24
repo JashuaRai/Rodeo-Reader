@@ -1,6 +1,6 @@
 // W5-I Part 1: the two tools in the UI. The Add Text button sits right under the Text button
 // with its own icon and tooltip; T picks Edit Text, ⇧T Add Text; the Tools menu has both;
-// the status bar, the panel and the shortcut sheet say what each does; the tutorial and README
+// the hint line, the panel and the shortcut sheet say what each does; the tutorial and README
 // follow.
 import { readFileSync } from 'node:fs';
 import { assert } from './lib_blocks.mjs';

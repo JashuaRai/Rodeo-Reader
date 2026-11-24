@@ -1,9 +1,14 @@
-/* Recognize Text: status bar progress and the range dialog */
-#ocr-status { display: flex; align-items: center; gap: var(--s3); font-variant-numeric: tabular-nums; }
+/* Recognize Text: progress above the hint line (the bar and Stop alone while the left
+   panel is narrowed) and the range dialog */
+#ocr-status { flex: none; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--gap-icon) var(--s3); padding: var(--inset) var(--s5); border-top: 1px solid var(--line); font-size: var(--fs-2); line-height: var(--lh-2); font-variant-numeric: tabular-nums; }
 #ocr-status[hidden] { display: none; }
-#ocr-status .ocr-stop { height: 18px; padding: 0 var(--s3); border-radius: var(--r-s); background: var(--fill); color: var(--text); }
+#ocr-status .bar { grid-column: 1 / -1; width: 100%; }
+#ocr-status .ocr-stop { height: 24px; padding: 0 var(--inset); border-radius: var(--r-s); background: var(--fill); color: var(--text); }
 #ocr-status .ocr-stop:hover { background: var(--fill-hover); }
 #ocr-status .ocr-stop:active { background: var(--fill-on); }
+.left-narrow #ocr-status { padding: var(--s3) var(--s2); grid-template-columns: 1fr; justify-items: center; }
+.left-narrow #ocr-status .ocr-text { display: none; }
+.left-narrow #ocr-status .ocr-stop { padding: 0 var(--s2); }
 .ocr-dialog { display: flex; flex-direction: column; }
 .ocr-dialog label { display: flex; align-items: center; gap: var(--s3); min-height: 32px; }
 .ocr-dialog input[type=number] { width: 64px; }

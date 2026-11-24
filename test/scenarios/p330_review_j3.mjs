@@ -325,7 +325,7 @@ export default async ({ launch }) => {
       await t.win.mouse.dblclick(pt.x, pt.y);
       await t.idle(200);
       const w = await t.eval(() => Math.round(document.getElementById('sidebar').getBoundingClientRect().width));
-      check(pt.inThumb && st.cur === 2 && st.sel === '2' && w === w0 && w0 <= 132, `M5 docked ${side}, at its narrowest (${w0} px: a thumbnail beside the list's scrollbar): 2 px inside page 2's picture edge: selected, current, the width unchanged: ` + JSON.stringify({ pt, st, w, w0 }));
+      check(pt.inThumb && st.cur === 2 && st.sel === '2' && w === w0 && w0 <= 152, `M5 docked ${side}, at its narrowest (${w0} px: a thumbnail beside the list's scrollbar): 2 px inside page 2's picture edge: selected, current, the width unchanged: ` + JSON.stringify({ pt, st, w, w0 }));
     }
     await t.eval(() => { window.__ls.run('sidebar.left'); window.__ls.setSideWidth(132, true); });
     // minor: two windows, the sidebar hidden, Find's results in one: its title-bar button hides them; the other stays hidden
@@ -337,7 +337,7 @@ export default async ({ launch }) => {
     await w2.waitForFunction(() => !!window.__ls?.features, null, { timeout: 15000 });
     await t.eval(() => window.__ls.run('search.results'));
     await sleep(400);
-    await t.eval(() => document.getElementById('side-toggle-btn').click());
+    await t.eval(() => window.__ls.run('sidebar.toggle'));
     await sleep(400);
     const m = await t.eval(() => ({ hidden: document.getElementById('main').classList.contains('side-hidden'), stored: localStorage.getItem('sideHidden') }));
     const w2h = await w2.evaluate(() => document.getElementById('main').classList.contains('side-hidden'));

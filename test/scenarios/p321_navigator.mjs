@@ -1,7 +1,7 @@
 // The right-edge navigator, Acrobat's order: [n], N, ▲, ▼, Fit Width, zoom in, the percentage (Fit
 // Page), zoom out, the lock, at the lower end of its own rail, the window's outermost column at the right (the view
 // ends where it begins: no page under it at any zoom, a wheel over it scrolls the document, and it
-// stays where it is when the inspector opens). Its page box is the page view's one PageField.
+// stays where it is when the left panel narrows). Its page box is the page view's one PageField.
 // It follows a fast scroll through 1,300 pages at once, is hidden while the Organize grid is
 // open, and gone with no document.
 import { makeBig } from '../gen/make_big.mjs';
@@ -36,15 +36,20 @@ export default async ({ launch }) => {
   // (no page is ever under it), full height, the controls at its lower end, off the panel
   const geo = await t.eval(() => {
     const v = document.getElementById('viewport'), r = v.getBoundingClientRect(), rail = document.getElementById('page-rail').getBoundingClientRect(), n = document.getElementById('page-nav').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
-    return { vRight: r.right, vTop: r.top, vBottom: r.bottom, rail: { l: rail.left, r: rail.right, t: rail.top, b: rail.bottom, w: rail.width }, n: { t: n.top, b: n.bottom }, panelShown: p.width > 0, right: innerWidth, last: document.getElementById('main').lastElementChild.id };
+    return { vRight: r.right, vTop: r.top, vBottom: r.bottom, rail: { l: rail.left, r: rail.right, t: rail.top, b: rail.bottom, w: rail.width }, n: { t: n.top, b: n.bottom }, panelRight: p.right, side: document.getElementById('sidebar').getBoundingClientRect().right, right: innerWidth, last: document.getElementById('main').lastElementChild.id };
   });
-  assert(Math.abs(geo.rail.l - geo.vRight) <= 0.5 && geo.rail.w === 68 && geo.rail.r === geo.right && !geo.panelShown, 'the rail right after the view, 68 px, at the window\'s edge, the inspector closed: ' + JSON.stringify(geo));
-  // the inspector opens to its left: the rail, and the page box with it, stays where it is
-  await t.eval(() => window.__ls.run('view.inspector'));
-  await t.idle(300);
-  const open = await t.eval(() => { const b = (id) => document.getElementById(id).getBoundingClientRect(); return { v: b('viewport').right, pl: b('panel').left, pr: b('panel').right, w: b('panel').width, rail: b('page-rail').left }; });
-  assert(open.w === 272 && Math.abs(open.v - open.pl) <= 0.5 && Math.abs(open.pr - open.rail) <= 0.5 && open.rail === geo.rail.l, 'the inspector between the view and the rail: ' + JSON.stringify(open));
-  await t.eval(() => window.__ls.run('view.inspector'));
+  assert(Math.abs(geo.rail.l - geo.side) <= 0.5 && geo.vRight < geo.rail.l && geo.rail.w === 80 && geo.rail.r === geo.right && geo.panelRight < geo.vRight, 'the rail the outermost column, 80 px, the page list beside it, the properties left of the view: ' + JSON.stringify(geo));
+  // the left panel narrowed, the page list hidden: the rail, and the page box with it, stays where it is
+  const boxAt = () => t.eval(() => { const r = document.getElementById('nav-page-box').getBoundingClientRect(), p = document.getElementById('page-rail').getBoundingClientRect(); return [r.left, r.top, p.left, p.right].join(); });
+  const at0 = await boxAt();
+  for (const cmd of ['view.inspector', 'sidebar.toggle', 'search.results']) {
+    for (let k = 0; k < (cmd === 'search.results' ? 1 : 2); k++) {
+      await t.eval((c) => window.__ls.run(c), cmd);
+      await t.idle(300);
+      assert((await boxAt()) === at0, `${cmd}: the page box and the rail stay where they are: ` + [at0, await boxAt()]);
+    }
+  }
+  await t.eval(() => { window.__ls.run('search.close'); document.querySelector('.side-tab[data-side=thumbs]').click(); });
   await t.idle(300);
   assert(Math.abs(geo.rail.t - geo.vTop) <= 1 && Math.abs(geo.rail.b - geo.vBottom) <= 1 && geo.n.b <= geo.rail.b - 6 && geo.n.b >= geo.rail.b - 30 && geo.n.t > geo.rail.t + 200, 'full height, the controls at the lower end: ' + JSON.stringify(geo));
   const parts = await t.eval(() => [...document.getElementById('page-nav').children].map((g) => [...g.children].map((e) => e.dataset.cmd || e.dataset.step || e.id || e.className).join()).join('|'));

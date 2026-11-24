@@ -1,9 +1,9 @@
-// A press on a button of the title bar, the rail, Find's bar or the inspector's head leaves the
+// A press on a button of the title bar, the rail, Find's bar or the left panel's heading leaves the
 // keyboard where it is: typing goes on in the open editor, in Find, in the rail's page box and in
 // Organize's page field, and Space types a space (no second press of the button). By the keyboard
-// they work as ever. The appearance and inspector switches end nothing: a selected text block, an
+// they work as ever. The appearance and left panel switches end nothing: a selected text block, an
 // open editor, a pixel selection, a lifted piece, Find and the Organize selection stay. The title
-// bar's Undo is the document's whatever field has the focus; a value typed in an inspector field is
+// bar's Undo is the document's whatever field has the focus; a value typed in a properties field is
 // taken by a press on the bar. With no document the bar's buttons are disabled.
 import { rmSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
@@ -17,7 +17,7 @@ export default async ({ launch }) => {
   const t = await launch('test/fixtures/invoice.pdf', { userData });
   const active = () => t.eval(() => { const a = document.activeElement; return a?.closest('.text-editor') ? 'editor' : a?.id || a?.tagName; });
   const press = async (sel) => { const c = await t.eval((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel); await t.win.mouse.click(c.x, c.y); await t.win.waitForTimeout(120); };
-  const PLAIN = ['#theme-btn', '.inspector-btn', '#side-toggle-btn', '#page-nav [data-cmd=zoomIn]', '#page-nav [data-cmd=zoomOut]', '#fit-width-btn', '#page-nav .lock-btn', '#zoom-label'];
+  const PLAIN = ['#theme-btn', '.inspector-btn', '.side-tab[data-side=thumbs]', '#page-nav [data-cmd=zoomIn]', '#page-nav [data-cmd=zoomOut]', '#fit-width-btn', '#page-nav .lock-btn', '#zoom-label'];
 
   // the open editor
   await t.tool('text');
@@ -28,7 +28,7 @@ export default async ({ launch }) => {
   await t.idle(500);
   await t.win.keyboard.press('End');
   const text = () => t.eval(() => document.querySelector('.text-editor')?.textContent ?? null);
-  for (const b of [...PLAIN, '.in-head [data-pcmd=panelClose]', '.inspector-btn', '.inspector-btn']) {
+  for (const b of [...PLAIN, '.inspector-btn', '.in-head h3']) {
     const a = await text(), th = await t.eval(() => [document.documentElement.dataset.theme, window.__ls.inspector.pinned()].join());
     await press(b);
     const mid = await t.eval(() => [document.documentElement.dataset.theme, window.__ls.inspector.pinned()].join());
@@ -56,7 +56,7 @@ export default async ({ launch }) => {
     await t.idle(200);
     assert((await sel()) === s0 && (await t.eval(() => !!document.querySelector('.bm-sel'))), `${b}: the selected block stays`);
   }
-  for (const label of ['Light Appearance', 'Inspector', 'Light Appearance', 'Inspector']) {
+  for (const label of ['Light Appearance', 'Tools and Properties', 'Light Appearance', 'Tools and Properties']) {
     await t.app.evaluate(({ Menu, BrowserWindow }, label) => Menu.getApplicationMenu().items.find((i) => i.label === 'View').submenu.items.find((i) => i.label === label).click(undefined, BrowserWindow.getAllWindows()[0]), label);
     await t.idle(200);
     assert((await sel()) === s0, `View ▸ ${label}: the selected block stays`);
@@ -74,7 +74,7 @@ export default async ({ launch }) => {
   const id = await t.eval(() => window.__ls.selObj?.id);
   for (const b of ['#theme-btn', '.inspector-btn', '.inspector-btn']) await press(b);
   assert(id && (await t.eval(() => window.__ls.selObj?.id)) === id, 'the lifted piece stays selected');
-  // a value typed in an inspector field is taken by a press on the bar
+  // a value typed in a properties field is taken by a press on the bar
   await t.idle(400);
   await t.eval(() => { const f = document.querySelector('#panel [data-f=x]'); f.focus(); f.select(); });
   await t.win.keyboard.type('33');
@@ -89,7 +89,7 @@ export default async ({ launch }) => {
   await t.win.waitForSelector('#find-q');
   await t.win.keyboard.type('Pack');
   let want = 'Pack';
-  assert(/Return goes to the next match/.test(await t.eval(() => document.getElementById('status-hint').textContent)), 'the status bar says Find\'s keys');
+  assert(/Return goes to the next match/.test(await t.eval(() => document.getElementById('status-hint').textContent)), 'the hint line says Find\'s keys');
   for (const b of [...PLAIN, '#page-nav .pg-step[data-step="1"]', '.fb[data-f=case]', '.fb[data-f=word]', '.fb[data-f=next]']) {
     await press(b);
     await t.win.keyboard.type('e');
@@ -179,7 +179,7 @@ export default async ({ launch }) => {
   // no document: the bar's buttons are off
   await u.eval(() => window.__ls.run('newTab'));
   await u.idle(300);
-  const off = await u.eval(() => ['#organize-btn', '[data-cmd="ocr.recognize"]', '#find-btn', '[data-cmd=save]', '#theme-btn', '[data-cmd=open]'].map((q) => document.querySelector('#titlebar ' + q).disabled).join());
+  const off = await u.eval(() => ['#organize-btn', '[data-cmd="ocr.recognize"]', '#find-q', '[data-cmd=save]', '#theme-btn', '[data-cmd=open]'].map((q) => document.querySelector('#titlebar ' + q).disabled).join());
   assert(off === 'true,true,true,true,false,false', 'no document: Organize, OCR, Find and Save off, the switch and Open on: ' + off);
   const e2 = u.errors();
   await u.close();

@@ -3,7 +3,7 @@
 //   external open, by Extract); each tab keeps its own place
 // 2 the close prompt names the documents with unsaved changes (one, several, from a clean tab in front)
 // 3 Organize after deleting 100 pages: the title bar's Undo and Redo, over the grid, follow the history
-// 4 the grid's current page and its cursor have different outlines; the pinned inspector says the size of
+// 4 the grid's current page and its cursor have different outlines; the left panel says the size of
 //   the page you are on
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync, copyFileSync, rmSync } from 'node:fs';
@@ -22,10 +22,10 @@ export default async ({ launch, OUT }) => {
   const st = () => t.eval(() => { const a = window.__ls, v = document.getElementById('viewport'); return { cur: a.doc.pages.indexOf(a.current) + 1, t: v.scrollTop, name: a.doc.name, box: document.getElementById('nav-page-box').value }; });
   const pick = async (n) => { await t.eval((n) => void window.__ls.showTab(n), n); await t.idle(400); };
   // 1
-  await t.eval(() => { window.__ls.run('view.inspector'); window.__ls.goToPage(62); });
+  await t.eval(() => { window.__ls.goToPage(62); });
   await t.idle(600);
-  const size62 = await t.eval(() => document.querySelector('#panel .note').textContent);
-  assert(/300 pages, page 62: 11 x 8.5 in/.test(size62), 'the document page says this page\'s size: ' + size62);
+  const size62 = await t.eval(() => ['title', 'pages', 'size'].map((k) => document.querySelector(`#panel [data-d=${k}]`).textContent).join());
+  assert(size62 === 'Page 62,300,11 × 8.5 in', 'the left panel says this page\'s size: ' + size62);
   const p62 = await st();
   for (const how of ['openPath', 'openExternal']) {
     const file = files[how === 'openPath' ? 1 : 2];

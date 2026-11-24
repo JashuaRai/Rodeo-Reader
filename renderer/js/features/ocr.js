@@ -423,21 +423,22 @@ function cancel(ctx) {
   ctx.host.feat('ocr-cancel', { session: SESSION, job: job.id });
 }
 
-// ---------- status bar ----------
+// ---------- how far it is: above the hint line, in the left panel ----------
 let statusEl = null;
 function showStatus(ctx) {
   if (!statusEl) {
-    statusEl = document.createElement('span');
+    statusEl = document.createElement('div');
     statusEl.id = 'ocr-status';
-    statusEl.innerHTML = '<span class="ocr-text"></span><button class="ocr-stop" title="Stop recognizing text">Stop</button>';
+    statusEl.innerHTML = '<span class="ocr-text"></span><button class="ocr-stop" title="Stop recognizing text">Stop</button><span class="bar"><i></i></span>';
     statusEl.querySelector('button').onclick = () => cancel(ctx);
-    document.getElementById('status-pos').before(statusEl);
+    document.getElementById('status').before(statusEl);
   }
   const j = job;
   statusEl.hidden = !j || j.doc !== ctx.app.doc;
   if (!j) return;
   const left = j.done ? ((performance.now() - j.t0) / j.done) * (j.total - j.done) : 0;
   const eta = !j.done ? '' : left < 45000 ? ', under a minute left' : `, about ${Math.round(left / 60000)} min left`;
+  statusEl.querySelector('.bar i').style.width = (100 * j.done) / j.total + '%';
   statusEl.querySelector('.ocr-text').textContent = `OCR ${j.done} / ${j.total}${eta}`;
 }
 
@@ -507,7 +508,7 @@ registerFeature({
     tb.dataset.cmd = 'ocr.recognize';
     tb.title = 'Recognize text on scans (⌥⌘R): makes them searchable and editable';
     tb.innerHTML = ICONS.ocr + '<span>OCR</span>';
-    document.getElementById('tb-doc').append(tb);
+    document.getElementById('tb-doc').prepend(tb);
     ctx.on('tab-switch', () => showStatus(ctx));
     // a close stops the run on its document as it starts: results stop arriving, so a Save
     // at its prompt saves what's in and the close goes through (cancelling the prompt

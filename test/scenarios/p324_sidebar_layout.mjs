@@ -1,7 +1,7 @@
 // The page sidebar: resized by its visible edge grip (and setSideWidth), thumbnails in 1, 2 or
-// 4 columns as it widens (the layout model matches the boxes), moved to the right and back
+// 4 columns as it widens (the layout model matches the boxes), on the right to start, moved left and back
 // (View ▸ Page Sidebar ▸ Left / Right, dragging the head's grip), hidden and shown (the head's
-// button, the title-bar toggle, ⌥⌘S), each keeping the document's place (the anchor rule,
+// button, the rail's switch, ⌥⌘S), each keeping the document's place (the anchor rule,
 // page-current at most once), all remembered across a relaunch.
 import { rmSync } from 'node:fs';
 import { makeBig } from '../gen/make_big.mjs';
@@ -44,14 +44,19 @@ export default async ({ launch }) => {
   const t = await launch(file, { userData });
   await t.idle();
   await t.eval(() => { window.__pc = []; window.__ls.features.on('page-current', (p) => window.__pc.push(p)); });
-  // the head: its title (the grip), Organize pages, hide; the title-bar toggle; the edge, a line along all of it
+  // the head: its title (the grip), hide; the rail's switch; the edge, a line along all of it
   const head = await t.eval(() => {
     const h = document.getElementById('side-head');
-    return { first: h?.parentElement.firstElementChild === h, org: h.querySelector('.side-org').getAttribute('aria-label'), grip: !!h.querySelector('.side-move'), hide: !!h.querySelector('.side-hide'), toggle: !!document.getElementById('side-toggle-btn'), edge: parseFloat(getComputedStyle(document.getElementById('side-grip'), '::after').height) === document.getElementById('side-grip').offsetHeight, cursor: getComputedStyle(document.getElementById('side-grip')).cursor };
+    return { first: h?.parentElement.firstElementChild === h, title: h.querySelector('.side-title').textContent, grip: !!h.querySelector('.side-move'), hide: !!h.querySelector('.side-hide'), toggle: !!document.querySelector('#page-rail .side-tab[data-side=thumbs]'), edge: parseFloat(getComputedStyle(document.getElementById('side-grip'), '::after').height) === document.getElementById('side-grip').offsetHeight, cursor: getComputedStyle(document.getElementById('side-grip')).cursor };
   });
-  assert(head.first && head.org === 'Organize pages' && head.grip && head.hide && head.toggle && head.edge && head.cursor === 'col-resize', 'the head and the edge grip: ' + JSON.stringify(head));
+  assert(head.first && head.title === 'Pages' && head.grip && head.hide && head.toggle && head.edge && head.cursor === 'col-resize', 'the head and the edge grip: ' + JSON.stringify(head));
   let ms = await menuState(t);
-  assert(JSON.stringify(ms) === JSON.stringify([['Show Page Sidebar', true, 'CmdOrCtrl+Alt+S'], ['Left', true, ''], ['Right', false, '']]), 'View ▸ Page Sidebar: ' + JSON.stringify(ms));
+  assert(JSON.stringify(ms) === JSON.stringify([['Show Page Sidebar', true, 'CmdOrCtrl+Alt+S'], ['Left', false, ''], ['Right', true, '']]), 'View ▸ Page Sidebar: ' + JSON.stringify(ms));
+  // on the right to start, between the view and the rail; moved left for what follows
+  const first = await t.eval(() => { const b = (q) => document.querySelector(q).getBoundingClientRect(); return { s: [b('#sidebar').left, b('#sidebar').right], v: b('#viewport').right, rail: b('#page-rail').left, w: b('#sidebar').width }; });
+  assert(first.w === 152 && first.s[0] >= first.v - 0.5 && Math.abs(first.s[1] - first.rail) <= 0.5, 'on the right to start, 152 px: ' + JSON.stringify(first));
+  await menuClick(t, 'Left');
+  await t.idle(300);
   await t.eval(() => window.__ls.goToPage(120));
   await t.idle(300);
   await t.eval(() => document.getElementById('viewport').scrollBy(0, 150));
@@ -72,15 +77,15 @@ export default async ({ launch }) => {
   await t.idle(300);
   let w = await t.eval(() => document.getElementById('sidebar').getBoundingClientRect().width);
   let p1 = await place(t);
-  assert(Math.abs(w - 272) <= 2, 'dragged 140 px wider: ' + w);
+  assert(Math.abs(w - 292) <= 2, 'dragged 140 px wider: ' + w);
   same(p0, p1, 'wider by the grip');
   let mm = await modelMatches(t);
   assert(mm.model === 2 && mm.cols === 2 && !mm.bad.length && mm.checked > 8, 'two columns, the model matches the boxes: ' + JSON.stringify(mm));
   await t.eval(() => (window.__pc.length = 0));
-  await t.eval(() => window.__ls.setSideWidth(470, true));
+  await t.eval(() => window.__ls.setSideWidth(540, true));
   await t.idle(300);
   mm = await modelMatches(t);
-  same(p1, (p1 = await place(t)), '470 px');
+  same(p1, (p1 = await place(t)), '540 px');
   assert(mm.model === 4 && mm.cols === 4 && !mm.bad.length, 'four columns: ' + JSON.stringify(mm));
   // the current page's thumbnail stays in view as the columns change
   const curIn = () => t.eval(() => { const a = window.__ls, th = document.getElementById('thumbs'), L = a.thumbLayout(), k = L.rowOf[a.doc.pages.indexOf(a.current)]; return L.tops[k] >= th.scrollTop - 1 && L.tops[k] + L.hs[k] <= th.scrollTop + th.clientHeight + 1; });
@@ -129,7 +134,7 @@ export default async ({ launch }) => {
   await t.idle(300);
   lay = await t.eval(() => { const s = document.getElementById('sidebar').getBoundingClientRect(), v = document.getElementById('viewport').getBoundingClientRect(); return { s: s.right, v: v.left, side: window.__lsSidebar.side() }; });
   assert(lay.side === 'left' && lay.s <= lay.v + 1, 'the head dragged to the left half: docked left: ' + JSON.stringify(lay));
-  assert(!hints.right && !hints.title && hints.left && JSON.stringify(hints.left) === JSON.stringify({ l: 56, t: 0, h: 0 }) && hints.leftAgain, 'the dock hint: on the left side beside the tools, full height, only over the main area\'s left half: ' + JSON.stringify(hints));
+  assert(!hints.right && !hints.title && hints.left && JSON.stringify(hints.left) === JSON.stringify({ l: 256, t: 0, h: 0 }) && hints.leftAgain, 'the dock hint: on the left side beside the tools, full height, only over the main area\'s left half: ' + JSON.stringify(hints));
   assert(!(await t.eval(() => document.querySelector('.side-dock-hint'))), 'the dock hint is gone after the release');
   same(p1, (p1 = await place(t)), 'dragged back left');
 
@@ -137,21 +142,21 @@ export default async ({ launch }) => {
   await t.eval(() => (window.__pc.length = 0));
   await t.eval(() => document.querySelector('#side-head .side-hide').click());
   await t.idle(300);
-  let hid = await t.eval(() => ({ s: getComputedStyle(document.getElementById('sidebar')).display, g: getComputedStyle(document.getElementById('side-grip')).display, shown: window.__lsSidebar.shown(), on: document.getElementById('side-toggle-btn').classList.contains('on') }));
+  let hid = await t.eval(() => ({ s: getComputedStyle(document.getElementById('sidebar')).display, g: getComputedStyle(document.getElementById('side-grip')).display, shown: window.__lsSidebar.shown(), on: getComputedStyle(document.querySelector('.side-tab[data-side=thumbs]')).backgroundColor !== 'rgba(0, 0, 0, 0)' }));
   const p2 = await place(t);
   assert(hid.s === 'none' && hid.g === 'none' && !hid.shown && !hid.on && p2.vw > p1.vw + 200, 'hidden: the document view takes the room: ' + JSON.stringify([hid, p1, p2]));
   same(p1, p2, 'hidden');
-  await t.eval(() => document.getElementById('side-toggle-btn').click());
+  await t.eval(() => document.querySelector('.side-tab[data-side=thumbs]').click());
   await t.idle(300);
-  same(p2, (p1 = await place(t)), 'shown again (title-bar toggle)');
+  same(p2, (p1 = await place(t)), 'shown again (the rail's switch)');
   await menuClick(t, 'Show Page Sidebar');
   await t.idle(300);
   assert(!(await t.eval(() => window.__lsSidebar.shown())) && (await menuState(t))[0][1] === false, 'the menu item hides it, unchecked');
   same(p1, (p1 = await place(t)), 'hidden from the menu');
-  // remembered: right, hidden, 260 wide
+  // remembered: right, hidden, 300 wide
   await menuClick(t, 'Right');
   await t.idle(200);
-  await t.eval(() => window.__ls.setSideWidth(260, true));
+  await t.eval(() => window.__ls.setSideWidth(300, true));
   const errs = t.errors();
   await t.close();
   assert(!errs.length, 'console errors: ' + errs.join('\n'));
@@ -163,8 +168,8 @@ export default async ({ launch }) => {
   await t2.idle(300);
   const w2 = await t2.eval(() => document.getElementById('sidebar').getBoundingClientRect().width);
   const mm2 = await modelMatches(t2);
-  assert(Math.abs(w2 - 260) <= 2 && mm2.model === 2 && !mm2.bad.length, 'remembered: 260 px, two columns: ' + JSON.stringify([w2, mm2]));
-  await t2.eval(() => { window.__ls.run('sidebar.left'); window.__ls.setSideWidth(132, true); });
+  assert(Math.abs(w2 - 300) <= 2 && mm2.model === 2 && !mm2.bad.length, 'remembered: 300 px, two columns: ' + JSON.stringify([w2, mm2]));
+  await t2.eval(() => { window.__ls.run('sidebar.left'); window.__ls.setSideWidth(152, true); });
   const e2 = t2.errors();
   await t2.close();
   assert(!e2.length, 'console errors: ' + e2.join('\n'));

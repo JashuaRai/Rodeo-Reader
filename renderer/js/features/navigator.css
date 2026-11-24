@@ -1,15 +1,25 @@
 /* the rail (navigator.js): where you are in the document, the outermost column at the right edge,
-   its controls at its lower end; the view and the inspector end where it begins */
-#page-rail { flex: none; width: var(--w-rail); display: flex; flex-direction: column; align-items: center; padding: var(--s3) 0; overflow: hidden auto; background: var(--chrome); border-left: 1px solid var(--line); order: 9; }
+   its controls at its lower end; the view and the page list end where it begins */
+#page-rail { flex: none; width: var(--w-rail); display: flex; flex-direction: column; align-items: center; padding: var(--s3) 0 var(--inset); overflow: hidden auto; background: var(--chrome); border-left: 1px solid var(--line); order: 9; }
 #page-rail::-webkit-scrollbar { width: 6px; } /* (only in a window too short for the column) */
 #main:not(.has-doc) > #page-rail { display: none; }
 #page-rail.covered { visibility: hidden; }
-.rail-top { flex: none; display: flex; flex-direction: column; gap: var(--s1); }
-#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: var(--s6); font-variant-numeric: tabular-nums; } /* (three groups: the page, the zoom, the lock; margin-top: at the lower end, and from the top when the rail has to scroll) */
+/* the switch of the column beside it: glyph and word */
+#side-strip { flex: none; display: flex; flex-direction: column; gap: var(--s1); }
+.side-tab { width: 62px; height: 52px; border-radius: var(--r-t); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11.5px; line-height: var(--lh-1); color: var(--text-2); }
+.side-tab svg { width: 21px; height: 21px; }
+.side-tab > .fill, .side-tab.active > svg:has(+ .fill) { display: none; }
+.side-tab.active > .fill { display: block; }
+.side-tab:hover { background: var(--fill-hover); color: var(--text); }
+.side-tab:active { background: var(--fill-on); }
+.side-tab.active { background: var(--accent-soft); color: var(--accent-ink); }
+.side-hidden .side-tab.active { background: none; color: var(--text-2); }
+.side-hidden .side-tab.active:hover { background: var(--fill-hover); color: var(--text); }
+#page-nav { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; padding-top: var(--s3); font-variant-numeric: tabular-nums; } /* (three groups: the page, the zoom, the lock; margin-top: at the lower end, and from the top when the rail has to scroll) */
 #page-nav[hidden] { display: none; }
 .nav-group { display: flex; flex-direction: column; align-items: center; }
+.nav-group + .nav-group::before { content: ''; width: 40px; height: 1px; margin: var(--s3) 0; background: var(--line-2); }
 .nav-btn { flex: none; width: 52px; height: 42px; border-radius: var(--r-t); display: grid; place-items: center; color: var(--text); }
-.inspector-btn svg { transform: scaleX(-1); }
 .nav-btn svg { width: 22px; height: 22px; }
 .nav-btn.small { height: 32px; font-size: var(--fs-3); }
 .nav-btn:hover { background: var(--fill-hover); }
@@ -24,8 +34,9 @@
 #nav-page-box:focus { box-shadow: 0 0 0 2px var(--focus); }
 #nav-page-count { height: 22px; line-height: 22px; font-size: var(--fs-3); color: var(--text); white-space: nowrap; }
 /* a short window: less space between things first; below that the rail scrolls */
-@media (max-height: 560px) {
+@media (max-height: 640px) {
   #page-rail { padding: var(--s2) 0; }
-  #page-nav { gap: var(--s2); }
-  .rail-top .nav-btn, #page-nav .nav-btn { height: 34px; }
+  .nav-group + .nav-group::before { margin: 3px 0; }
+  .side-tab { height: 40px; gap: 1px; }
+  #page-nav .nav-btn { height: 34px; }
 }

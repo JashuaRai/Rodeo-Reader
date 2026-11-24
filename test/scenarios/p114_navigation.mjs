@@ -55,10 +55,10 @@ export default async ({ launch }) => {
   await t.idle(400);
   assert((await box()) === '40 40', 'box after scrolling to the end: ' + (await box()));
 
-  // sidebar width: drag the edge from 132 to ~250
+  // sidebar width: drag the edge from 152 to ~270
   const sideW = () => t.eval(() => Math.round(document.getElementById('side-grip').previousElementSibling.getBoundingClientRect().width));
   const w0 = await sideW();
-  assert(w0 === 132, 'default sidebar width ' + w0);
+  assert(w0 === 152, 'default sidebar width ' + w0);
   const g = await t.eval(() => { const r = document.getElementById('side-grip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; });
   await t.win.mouse.move(g.x, g.y);
   await t.win.mouse.down();
