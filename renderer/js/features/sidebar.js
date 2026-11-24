@@ -176,8 +176,15 @@ function build() {
   });
   box.addEventListener('pointerenter', () => (over = true));
   box.addEventListener('pointerleave', () => (over = false));
-  // (the rail's switch: a tab of a hidden list shows the list; the tab itself is features.js's)
-  document.querySelector('.rail-top').addEventListener('click', (e) => e.target.closest('.side-tab') && !visible() && setShown(true));
+  // (the rail's buttons are toggles: the one whose panel is open closes it, as the head's button does;
+  // a button of a hidden panel shows it; the tab itself is features.js's, after the first of these)
+  const rail = document.querySelector('.rail-top');
+  rail.addEventListener('click', (e) => {
+    if (!visible() || !e.target.closest('.side-tab.active')) return;
+    e.stopPropagation();
+    ctx.runCommand('sidebar.hide');
+  }, true);
+  rail.addEventListener('click', (e) => e.target.closest('.side-tab') && !visible() && setShown(true));
 }
 
 registerFeature({
