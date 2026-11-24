@@ -1,6 +1,6 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { activation } from './activation.js';
-import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
+import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -262,12 +262,14 @@ class PageView {
     const s = this.displayScale();
     if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
     const t = ++this.token;
+    this.unhold ||= holdPage(this.page.pdfPage); // (let go while the view rested: releaseAtRest)
     const pr = await renderFresh(this.page, s);
     if (t !== this.token || !this.visible) return void (pr.width = pr.height = 0);
-    if (this.pristine) this.pristine.width = this.pristine.height = 0;
+    const old = this.pristine;
     this.pristine = pr;
     this.renderedScale = s;
     this.compose();
+    if (old && old !== this.base) old.width = old.height = 0;
     this.syncObjects();
     // analysis for every page as it shows (idle slices, nearest first), so a tool
     // almost never meets a page without it
@@ -277,23 +279,46 @@ class PageView {
   release() {
     this.token++;
     // its own canvas (renderFresh): freed now, not at the next garbage collection
-    if (this.pristine) this.pristine.width = this.pristine.height = 0;
-    this.pristine = null;
+    this.dropPristine();
     this.renderedScale = 0;
     this.paintedAt = 0;
-    this.base.width = this.base.height = 1;
+    // (a new canvas: the painted one's drawing context keeps the page's shaped text, ~0.1 MB)
+    if (this.base.width > 1) {
+      const c = el('canvas');
+      c.width = c.height = 1;
+      this.setBase(c);
+    }
     this.overlay.width = this.overlay.height = 1;
   }
+  // pristine: the untouched page. With no layers over it that canvas itself is the base shown (one
+  // bitmap, not two, and nothing copied: copied, each page stayed in the GPU's image cache);
+  // with layers, base is a canvas of its own, drawn from it.
+  dropPristine() {
+    if (this.pristine && this.pristine !== this.base) this.pristine.width = this.pristine.height = 0;
+    this.pristine = null;
+  }
+  setBase(c) {
+    if (c === this.base) return;
+    c.className = 'base';
+    this.base.replaceWith(c);
+    if (this.base !== this.pristine) this.base.width = this.base.height = 0;
+    this.base = c;
+  }
   compose() {
-    if (!this.pristine) return;
-    const c = this.base;
-    if (c.width !== this.pristine.width || c.height !== this.pristine.height) {
-      c.width = this.pristine.width;
-      c.height = this.pristine.height;
+    const pr = this.pristine;
+    if (!pr) return;
+    if (!this.page.layers.length) this.setBase(pr);
+    else {
+      if (this.base === pr) this.setBase(el('canvas'));
+      const c = this.base;
+      if (c.width !== pr.width || c.height !== pr.height) {
+        c.width = pr.width;
+        c.height = pr.height;
+      }
+      const ctx = c.getContext('2d');
+      ctx.drawImage(pr, 0, 0);
+      drawLayers(ctx, this.page, this.renderedScale);
     }
-    const ctx = c.getContext('2d');
-    ctx.drawImage(this.pristine, 0, 0);
-    drawLayers(ctx, this.page, this.renderedScale);
     this.paintedAt = performance.now();
   }
   syncObjects() {
@@ -412,6 +437,7 @@ class PageView {
         ctx.fill();
       }
       this._dirtyOverlay = true;
+      startAnts();
     }
     if (mine) {
       d.paint(ctx, s);
@@ -458,12 +484,20 @@ function selTint(sel) {
   return sel._tint;
 }
 
-let antsPhase = 0;
-setInterval(() => {
-  if (!app.sel) return;
-  antsPhase = (antsPhase + 1) & 7;
-  app.views.get(app.sel.page)?.drawOverlay(antsPhase);
-}, 180);
+// The selection's marching ants: a timer only while one is drawn in a window the user is in
+// (drawOverlay starts it; in the back the outline stands still). perf: no timer runs at rest.
+let antsPhase = 0, antsTimer = 0;
+const antsMarch = () => !!app.sel && !document.hidden && document.hasFocus();
+function startAnts() {
+  if (antsTimer || !antsMarch()) return;
+  antsTimer = setInterval(() => {
+    if (!antsMarch()) return void (clearInterval(antsTimer), (antsTimer = 0));
+    antsPhase = (antsPhase + 1) & 7;
+    app.views.get(app.sel.page)?.drawOverlay(antsPhase);
+  }, 180);
+}
+window.addEventListener('focus', startAnts);
+document.addEventListener('visibilitychange', startAnts);
 
 const viewport = $('#viewport');
 const pagesEl = $('#pages');
@@ -498,6 +532,7 @@ function setVisible(v, on) {
   } else {
     shown.delete(v);
     renderWant.delete(v);
+    infoWant.delete(v.page);
     v.unmount();
     v.unhold?.();
     v.unhold = null;
@@ -569,13 +604,37 @@ async function pumpRender() {
     for (let v; (v = nextRender()); ) {
       // a render that never answers (its file closed) mustn't stall every other page
       // (a render pdf.js cancelled, its file closing or its view torn down, is no error; integ)
-      await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => setTimeout(r, 15000))]).catch((e) => e?.name === 'RenderingCancelledException' || fail(e));
+      let late = 0; // (cleared: the timer, and the view its closure holds, lived 15 s past every render)
+      await Promise.race([v.ensureRendered().then(() => overlayPainters.length && v.visible && v.drawOverlay()), new Promise((r) => (late = setTimeout(r, 15000)))]).catch((e) => e?.name === 'RenderingCancelledException' || fail(e));
+      clearTimeout(late);
+      // its thumbnail now, from the picture just painted: rendered by itself later it decodes the page
+      // again (a task of its own: scaling the picture is a few ms)
+      const th = thumbState.get(v.page);
+      if (th?.visible && thumbWant.has(th)) await new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = r; ch.port2.postMessage(0); });
+      if (th?.visible && v.visible && v.paintedAt && thumbWant.delete(th)) await renderThumb(th).catch(() => {});
     }
   } finally {
     renderBusy = false;
   }
+  if (!userHere()) restSoon();
   pumpIdle();
 }
+// The user has left the window (it lost the focus, or is hidden) for a while: the shown pages'
+// decoded pictures go (a 300 dpi scan page's is 33 MB, several are on screen). The views keep their
+// own bitmaps; the next paint of such a page (a zoom) decodes it again, ~0.1 s. A page without
+// pictures keeps its lists, and while the user is in the window every shown page keeps all.
+const REST_MS = 30000;
+let restTimer = 0;
+const userHere = () => !document.hidden && document.hasFocus();
+const restSoon = () => (clearTimeout(restTimer), (restTimer = setTimeout(releaseAtRest, REST_MS)));
+function releaseAtRest() {
+  if (userHere()) return;
+  if (renderBusy || idleBusy || app.drag) return void restSoon();
+  for (const v of shown) if (v.page.pdfPage && pictureBytes(v.page.pdfPage) > 4e6) v.unhold?.(), (v.unhold = null);
+}
+window.addEventListener('blur', restSoon);
+window.addEventListener('focus', () => { for (const v of shown) v.unhold ||= holdPage(v.page.pdfPage); });
+document.addEventListener('visibilitychange', () => document.hidden && restSoon());
 
 // After the renders: the raster analysis of shown pages (work scale, scan or
 // not; tools need it, painting doesn't), then thumbnails. One step at a time.
@@ -589,8 +648,8 @@ function nearestInfo() {
   const r = viewport.getBoundingClientRect(), mid = r.top + r.height / 2;
   for (const p of infoWant) {
     const v = app.views.get(p);
-    if (!v || p._infoDone) {
-      if (p._infoDone || !v) infoWant.delete(p);
+    if (!v || p._infoDone || !v.visible) {
+      infoWant.delete(p); // (scrolled past: asked for again when it shows. Analysing every page a scroll passed ran for minutes after it)
       continue;
     }
     const b = pageRect(v), d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
@@ -598,14 +657,19 @@ function nearestInfo() {
   }
   return best;
 }
-let idleBusy = false;
+let idleBusy = false, scrolledAt = -1e9; // (the view's last scroll event)
 async function pumpIdle() {
   if (idleBusy) return;
   idleBusy = true;
   try {
     while (!renderBusy && !renderWant.size) {
       const page = nearestInfo();
-      if (page) {
+      // (once the view rests: a page a scroll only passes isn't analysed at all)
+      const wait = page ? scrolledAt + 200 - performance.now() : 0;
+      if (wait > 0) {
+        clearTimeout(thumbTimer);
+        thumbTimer = setTimeout(pumpIdle, wait);
+      } else if (page) {
         infoWant.delete(page);
         await rasterInfo(page).catch(() => {});
         page._infoDone = true;
@@ -1768,6 +1832,7 @@ function updateCurrentPage(force, keepOnScreen = false) {
 // or the browser clamping a shorter document) keeps the answer it settled on
 let settledAt = null;
 viewport.addEventListener('scroll', () => {
+  scrolledAt = performance.now();
   windowSoon();
   refreshPins();
   const own = settledAt && viewport.scrollTop === settledAt.t && viewport.scrollLeft === settledAt.l;
@@ -1890,8 +1955,11 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
     if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
       // never a silent fallback to the encrypted bytes (Save would flatten the pages): the insert fails, saying why
       src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => { throw new Error(`${f.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was added.`); });
-    for (const p of pages) p.source.bytes = src;
-    sources.push({ key, bytes: src, pdf, path: f.path });
+    // (pdf.js has the file: sourceBytes asks it; only an unlocked copy is kept here)
+    noteFile(pdf, bytes, f.kind === 'pdf' && !f.convertedFrom ? f.path : null);
+    const own = src === bytes ? null : src;
+    for (const p of pages) p.source.bytes = own;
+    sources.push({ key, bytes: own, pdf, path: f.path });
     return pages;
   }
   const canvas = await imageFromBytes(bytes, f.mime);
@@ -1905,9 +1973,11 @@ async function loadDocument(f) {
   doc.kind = f.kind;
   doc.convertedFrom = f.convertedFrom || null;
   doc.pages = await busy('Opening ' + f.name + '…', () => pagesFromFile(f, doc));
-  // (the pages have their own copy; closures made below keep this scope, and
-  // with it the file's bytes as read, alive for as long as the tab is open)
+  // (pdf.js has the file; closures made below keep this scope, and with it the
+  // bytes as read, alive for as long as the tab is open: let go, the memory too, at once)
+  const read = f.bytes;
   f.bytes = null;
+  if (f.kind === 'pdf' && read?.buffer?.transfer && doc.sources.every((s) => !s.bytes)) read.buffer.transfer(0);
   // Save writes back to the opened file if it's a format we can write
   if (!f.convertedFrom && /\.(pdf|png|jpe?g)$/i.test(f.path || '')) doc.savePath = f.path;
   const history = new History(doc, onHistory);
@@ -3513,8 +3583,11 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  // (a scan's first click recognizes the page, as released; Edit Text then opens a line or nothing)
-  if (live() && !tgt && !model.ocrDone && (!model.lines.length || (await inkNear(page, u)))) {
+  // A click on a scan that no line answers recognizes the page: one that wasn't yet, or ink its text
+  // misses (a printed stamp or page number over it, words an old layer left out). A miss on a printed
+  // page, its marks and logos too, never does.
+  const unread = async () => (await rasterInfo(page).catch(() => page)).scan ? !model.lines.length || (await inkNear(page, u)) : !model.lines.length && !page.vectorText?.length;
+  if (live() && !tgt && !model.ocrDone && (await unread()) && live()) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -4901,7 +4974,7 @@ async function cantHold(path, doc) {
 // Overwriting a PDF this document was opened from copies its pages. pdf-lib
 // can't copy encrypted or broken files (they'd be flattened), so those ask.
 async function pdfRewritable(src) {
-  src.rewritable ??= PDFDocument.load(src.bytes, { ignoreEncryption: true, updateMetadata: false }).then((x) => !x.isEncrypted, () => false);
+  src.rewritable ??= sourceBytes(src).then((b) => PDFDocument.load(b, { ignoreEncryption: true, parseSpeed: 2000, updateMetadata: false })).then((x) => !x.isEncrypted, () => false);
   return src.rewritable;
 }
 // The document as it was in history snapshot `snap`, detached from later edits

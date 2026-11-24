@@ -8,10 +8,13 @@ import { TMP } from '../tmp.mjs';
 
 export const BUDGET = {
   openMs: 3000, openMsHuge: 6000, // first page painted after open (huge: files over 100 MB)
-  idleTabMB: 500, // + the file bytes the tab must hold (see fileHoldMB)
+  idleTabMB: 460, // + the file bytes the tab must hold (see fileHoldMB)
   idleGpuMB: 300,
   landVectorMs: 400, landScanMs: 800, longTaskMs: 100,
-  scrollTabMB: 1200, leakMB: 100, // median growth over three more passes (each after a forced GC)
+  // footprint (+ the file): the tab right after a scroll pass, at rest (12 s) after four and a fast
+  // scroll; every process of the app at rest then
+  scrollTabMB: 800, restTabMB: 700, restAppMB: 1200,
+  leakMB: 100, // median growth over three more passes (each after a forced GC)
   thumbsKept: 80, // thumbnail canvases alive after scrolling the sidebar end to end
   // big-doc action time <= the larger of 1.5x and +2 ms of the small-doc time
   // (sub-millisecond actions: ratios are noise); no other slack
@@ -19,13 +22,10 @@ export const BUDGET = {
   tabSwitchMs: 300, zoomMs: 200,
 };
 
-// Why 2x the file: the bytes live twice in the tab process. The app keeps one
-// copy (doc.sources[].bytes) because saving rebuilds the PDF from it with
-// pdf-lib; pdf.js gets its own copy (getDocument transfers the buffer to its
-// worker, a thread of the same process) and keeps it for the life of the
-// document. Text editing opens a second pdf.js document (pdfengine editPage) on
-// first use, a third copy, but not in these probes.
-export const fileHoldMB = (bytes) => (2 * bytes) / 2 ** 20;
+// The file's bytes live once in the tab process, in pdf.js's worker (a thread of it), for the life
+// of the document; the app asks for them when something needs them (pdfengine.js sourceBytes).
+// Text editing opens a second pdf.js document (the edit copy) while it is used, but not in these probes.
+export const fileHoldMB = (bytes) => bytes / 2 ** 20;
 
 // working set (resident) per process type, plus the tab's macOS phys_footprint
 // (what Activity Monitor calls Memory: resident minus pages already handed back)

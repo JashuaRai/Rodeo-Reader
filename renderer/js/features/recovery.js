@@ -8,6 +8,7 @@ import { Doc, Page, uid } from '../model.js';
 import { makeCanvas } from '../raster.js';
 import { appFamilies, restoreFamily, preloadFonts } from '../fonts.js';
 import { withBox } from '../render.js';
+import { sourceBytes } from '../pdfengine.js';
 import { rejustify } from '../textmodel.js';
 import { keepAnchor } from '../texteditor.js';
 import { addResult, current as ocrOf } from '../ocrpage.js';
@@ -126,7 +127,7 @@ async function fontRecord(j, gen, fam) {
 async function sourceRecord(j, gen, src) {
   const had = j.sources.get(src.key);
   if (had) return had;
-  const b = src.bytes, n = j.sources.size;
+  const b = await sourceBytes(src), n = j.sources.size;
   const rec = { n, path: src.path || null, size: b.length, head: await sha(b.slice(0, MB)), tail: await sha(b.slice(-MB)) };
   if (!(await send(j, gen, 'source', n, rec))) {
     for (let off = 0; off < b.length; off += 4 * MB) await send(j, gen, 'source-part', n, off, b.slice(off, off + 4 * MB));
@@ -214,7 +215,7 @@ async function write(doc, force) {
     const [p, , , rot] = snap.pages[k], e = entries[k], s = p.source;
     let from;
     if (s.type === 'pdf') {
-      if (!at.has(s.key)) at.set(s.key, srcs.push(await sourceRecord(j, gen, snap.sources.get(s.key) || { key: s.key, bytes: s.bytes })) - 1);
+      if (!at.has(s.key)) at.set(s.key, srcs.push(await sourceRecord(j, gen, snap.sources.get(s.key) || s)) - 1);
       from = [at.get(s.key), p.index];
     } else if (s.type === 'image') {
       const ref = await part(j, gen, s.bytes || s.canvas, async () => s.bytes || png(s.canvas));

@@ -6,7 +6,7 @@
 // or that Save can't carry out, is refused or reported.
 // Scans: only ink connected to the number's own strokes inside its box is
 // filled; a number whose strokes run into other marks is refused.
-import { renderWithout, textOpBoxes } from '../pdfengine.js';
+import { renderWithout, textOpBoxes, sourceBytes } from '../pdfengine.js';
 import { hiddenGlyphs, exportPdf, LEFT_IN_TEXT, contentOps, savedPatch } from '../exporter.js';
 import { loadShared } from '../pdfsource.js';
 import { PDFArray, PDFStream, decodePDFRawStream } from '../../vendor/pdf-lib.mjs';
@@ -527,7 +527,7 @@ async function saveDrops(page) {
 // image data Save can't read to its end (contentOps, Save's own reader)
 async function splitContent(doc, page, shared) {
   const key = page.source.key;
-  if (!shared.has(key)) shared.set(key, loadShared(doc.sources.find((x) => x.key === key).bytes).catch(() => null));
+  if (!shared.has(key)) shared.set(key, sourceBytes(doc.sources.find((x) => x.key === key)).then(loadShared).catch(() => null));
   const pdf = await shared.get(key);
   const pg = pdf?.getPages()[page.index];
   if (!pg) return true;

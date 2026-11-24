@@ -393,8 +393,12 @@ and hold bitmaps. The others are empty boxes of the right size. So:
   Recognized text is not in the undo history, so there is no step to show for it.
 - Each tab keeps its views while in the background; switching tabs re-attaches them.
 - Renders run one at a time, nearest the middle of the viewport first. The raster
-  analysis (`rasterInfo`: work scale, scan or vector) runs for the current page after
-  it paints, and on demand: tools await it on pointer down.
+  analysis (`rasterInfo`: work scale, scan or vector) runs for the pages showing once the
+  view has rested 200 ms, and on demand: tools await it on pointer down. A page a scroll
+  only passed is never analysed (perf: that work ran for minutes after a scroll).
+- `view.base` is the canvas shown. With no layers it is the rendered page itself
+  (`view.pristine === view.base`), so the element changes with every paint; with layers it is a
+  canvas of its own drawn from `pristine`. A released view gets a fresh 1 x 1 base.
 - Thumbnails exist for every page, but only those near the visible part of the
   sidebar hold pixels.
 - A page with work in progress is pinned: its view keeps its layers and bitmaps
@@ -413,6 +417,10 @@ const release = holdPage(page.pdfPage); try { /* ... */ } finally { release(); }
 await withPage(page.pdfPage, () => readSomething(page)); // the same
 ```
 
+A shown view whose page has decoded pictures lets its hold go once the user has left the window
+for 30 s (`releaseAtRest`): its bitmap stays, the pictures go, and the next paint of the page (a
+zoom) decodes them again (~0.1 s). While the user is in the window every shown page keeps its own.
+
 The page is cleaned up when the last hold is released, once pdf.js has no render
 or operator list in flight for it (otherwise it retries). Shown views, `rasterInfo`
 and thumbnail renders hold. Save/export, OCR, search text extraction and the text
@@ -420,6 +428,46 @@ model should hold a page while they wait on its objects, and must not call
 `pdfPage.cleanup()` themselves: release the hold instead, so pages read in bulk
 (OCR of a page range) are freed as soon as each is done. `pageHeld(pp)` tells
 whether anyone holds it.
+
+### A document's bytes, the edit copy, pdf.js patches (perf/cpu-ram)
+
+- The file's bytes are in memory once, in pdf.js's worker. `doc.sources[].bytes` and
+  `page.source.bytes` are null for a PDF opened from a file (an image page's bytes, and the
+  unlocked copy of a protected file inserted into another document, are there as before). What
+  needs them asks: `await sourceBytes(src)` (a source or a page's source; shared while anyone has them,
+  never written to) or `await takeBytes(src)` (the caller's own, to transfer to a
+  worker; null when the source has bytes of its own). They come from pdf.js (`getData`, the file
+  byte for byte); should its worker not answer, from the file on disk, if that is still the
+  one opened (`noteFile`). Don't keep a parse of them (`loadShared`): its streams are views into
+  them.
+- The edit copy (`acquireEdit`) keeps what it has read (text boxes, operator lists) of the last 150
+  pages used: a click, or coming back to a page, must read nothing again (p406 counts), and a session
+  over a whole packet must not fill the page's 4 GB of heap (p338, p407). Decoded pictures are bounded
+  too (400 MB; the pages used longest ago go first). It closes 15 minutes after its last user, except
+  the front document's while a Text tool is chosen (features/rest.js: `keepEditDocs`, looked at again
+  by `settleEditDocs` on a tool change and a tab switch). Hold it (`acquireEdit`) while you use one of
+  its pages. The parse of the file for its font programs (fonts.js) is one for all pages and lives 15
+  minutes too, the last two files' only: nothing but plain results and PDFRefs of it may stay anywhere.
+- Parsing (`loadShared`) and writing a file pause every 2,000 and 500 objects: each pause is a timer of
+  4 ms at least, and pdf-lib's defaults of 100 and 50 made a big packet wait for nothing else (p408).
+- `getOperatorList({ intent: 'any', isEditing: true })` is the list without the pixels of opaque
+  images (a patch of the worker in scripts/vendor.mjs): the raster analysis and OCR's layer check
+  ask for that one. The plain call decodes every image again.
+- `glyphMaps` waits for the fonts its list names to be there (`fontsOf`): `fontObject` is null until
+  the browser has made a font's face.
+- A click with Edit Text waits for the page's analysis and text model. On a scan (`page.scan`) a click
+  no line answers is recognized, also where the page has printed text over it (p409). On any other
+  page painted text prevents it: a miss on rules, logos or artwork never starts OCR (p406). The model
+  reads glyph ink for erasure checks when the page contains pixel edits.
+- JPEGs are decoded by the browser's libjpeg through `createImageBitmap` in pdf.js's worker (also
+  scripts/vendor.mjs). Each patch there is checked on its own: vendoring a pdf.js it doesn't apply
+  to fails.
+- pdf.js's workers decode into software bitmaps; `lsToGpu` (pdfengine.js, called by a patch of
+  pdf.mjs) has one worker, upload-worker.js, make GPU bitmaps of them, which is what pages are
+  drawn from. Never stop that worker: the bitmaps it made go blank with it.
+- Nothing of ours runs at rest: no interval, no animation frame. p400 counts the callbacks and the
+  CPU-seconds; p401 to p403 hold the memory, p404
+  that nothing is lost by it, p406 that editing pays nothing for it.
 
 ## Sidebar tabs
 

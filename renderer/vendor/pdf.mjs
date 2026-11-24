@@ -16694,6 +16694,17 @@ class WorkerTransport {
           this.commonObjs.resolve(id, new FontPathInfo(exportedData));
           break;
         case "Image":
+          if (globalThis.lsToGpu && exportedData?.bitmap) {
+            globalThis.lsToGpu(exportedData.bitmap).then(bitmap => {
+              exportedData.bitmap = bitmap;
+              if (this.destroyed || this.commonObjs.has(id)) {
+                bitmap?.close();
+              } else {
+                this.commonObjs.resolve(id, bitmap ? exportedData : null);
+              }
+            });
+            break;
+          }
           this.commonObjs.resolve(id, exportedData);
           break;
         case "Pattern":
@@ -16719,6 +16730,17 @@ class WorkerTransport {
       }
       switch (type) {
         case "Image":
+          if (globalThis.lsToGpu && imageData?.bitmap) {
+            globalThis.lsToGpu(imageData.bitmap).then(bitmap => {
+              imageData.bitmap = bitmap;
+              if (this.destroyed || pageProxy._intentStates.size === 0 || pageProxy.objs.has(id)) {
+                bitmap?.close();
+              } else {
+                pageProxy.objs.resolve(id, bitmap ? imageData : null);
+              }
+            });
+            break;
+          }
         case "Pattern":
           pageProxy.objs.resolve(id, imageData);
           break;
