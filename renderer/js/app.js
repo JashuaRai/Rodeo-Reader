@@ -4925,7 +4925,7 @@ async function cantHold(path, doc) {
 // Overwriting a PDF this document was opened from copies its pages. pdf-lib
 // can't copy encrypted or broken files (they'd be flattened), so those ask.
 async function pdfRewritable(src) {
-  src.rewritable ??= sourceBytes(src).then((b) => PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false })).then((x) => !x.isEncrypted, () => false);
+  src.rewritable ??= sourceBytes(src).then((b) => PDFDocument.load(b, { ignoreEncryption: true, parseSpeed: 2000, updateMetadata: false })).then((x) => !x.isEncrypted, () => false);
   return src.rewritable;
 }
 // The document as it was in history snapshot `snap`, detached from later edits

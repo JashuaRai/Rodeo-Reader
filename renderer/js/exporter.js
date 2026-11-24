@@ -3,7 +3,7 @@ import {
   PDFDocument, PDFPage, PDFObjectCopier, PDFName, PDFDict, PDFArray, PDFStream, PDFNull, PDFString, PDFHexString, StandardFonts, decodePDFRawStream, degrees,
   PDFWidgetAnnotation, createPDFAcroField, PDFAcroPushButton, PDFAcroCheckBox, PDFAcroComboBox, PDFAcroListBox, PDFAcroText, PDFAcroRadioButton,
   PDFButton, PDFCheckBox, PDFDropdown, PDFOptionList, PDFTextField, PDFRadioGroup,
-  PDFParser, PDFRawStream, ParseSpeeds, PDFWriter, PDFStreamWriter,
+  PDFParser, PDFRawStream, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { copiesOf, renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropIdleEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
@@ -3550,7 +3550,7 @@ export async function writeOut(out, sink) {
   if (out.getPageCount() === 0) out.addPage();
   out.formCache.getValue()?.updateFieldAppearances();
   await out.flush();
-  const w = PDFStreamWriter.forContext(out.context, 50);
+  const w = PDFStreamWriter.forContext(out.context, 500); // (a pause every 500 objects: each is a timer, 4 ms at least; pdfsource.js)
   const { size, header, indirectObjects, xref, trailerDict, trailer } = await w.computeBufferSize();
   try {
     await sink.begin(size);

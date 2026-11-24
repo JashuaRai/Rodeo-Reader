@@ -258,7 +258,7 @@ self.onmessage = async (e) => {
       Uint8Array.prototype.slice = Uint8Array.prototype.subarray;
       let doc;
       try {
-        doc = await PDFDocument.load(m.bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
+        doc = await PDFDocument.load(m.bytes, { ignoreEncryption: true, parseSpeed: 2000, updateMetadata: false, throwOnInvalidObject: false });
       } finally {
         Uint8Array.prototype.slice = slice;
       }
