@@ -864,6 +864,13 @@ function inpaintWorker() {
       if (e.data.error) j.reject(new Error(e.data.error));
       else j.resolve(e.data.rgba);
     };
+    // (a worker that died answers nothing: what waits for it fails, the next fill starts another)
+    worker.onerror = (e) => {
+      worker.terminate();
+      worker = null;
+      for (const j of jobs.values()) j.reject(new Error(e.message || 'the fill failed'));
+      jobs.clear();
+    };
   }
   return worker;
 }

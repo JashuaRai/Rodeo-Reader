@@ -3536,19 +3536,21 @@ async function liftSelectionNow(sel, copy, { objects = true } = {}) {
   if (!sel) throw new Error('Nothing selected');
   if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
-  app.history.push();
-  const state = app.history.stateId;
+  if (!finishEdit()) throw Object.assign(new Error('the open text edit must be finished first'), { refused: 'Finish or cancel the open text edit first.' });
+  // everything is made first, on a copy of the page's lists, and lands in one step: a part that
+  // fails (the fill, a render) leaves the page, its text included, and the history as they were
   const { picture, piece, texts, patches, taken } = await selectionParts(sel, copy, { objects });
+  const next = { ...page, layers: [...page.layers, ...(copy ? [] : patches)], objects: page.objects.filter((o) => copy || !taken.has(o)) };
   if (!copy) {
-    page.layers = [...page.layers, ...patches];
-    if (taken.size) page.objects = page.objects.filter((o) => !taken.has(o));
-    if (objects) flattenObjectsIn(page, mask);
+    if (objects) flattenObjectsIn(next, mask);
     // (only text in it: the page under it is as it is)
-    if (piece) page.layers = [...page.layers, await fillPatch(page, mask)];
+    if (piece) next.layers = [...next.layers, await fillPatch(next, mask)];
   }
   const objs = [...(piece ? [piece] : []), ...texts];
-  lifts.set(objs[0], { objs, picture, state });
-  page.objects = [...page.objects, ...objs];
+  app.history.push();
+  lifts.set(objs[0], { objs, picture, state: app.history.stateId });
+  page.layers = next.layers;
+  page.objects = [...next.objects, ...objs];
   if (app.sel === sel) clearSelection();
   refresh(page);
   return objs[0];
@@ -3654,10 +3656,13 @@ async function eraseSelection(sel = app.sel) {
   if (!sel) return;
   if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
+  if (!finishEdit()) return;
+  const next = { ...page }; // (made first, as a lift: a fill that fails changes nothing)
+  flattenObjectsIn(next, mask);
+  const layers = [...next.layers, await fillPatch(next, mask)];
   app.history.push();
-  flattenObjectsIn(page, mask);
-  const patch = await fillPatch(page, mask);
-  page.layers = [...page.layers, patch];
+  page.layers = layers;
+  page.objects = next.objects;
   if (app.sel?.page === page && app.sel.mask === mask) clearSelection();
   refresh(page);
 }
@@ -3717,10 +3722,13 @@ function healDown(e, hit) {
       const m = clipMask({ x: x0, y: y0, w, h, data }, W, H);
       if (!m) return;
       await mutate(() => busy('Removing…', async () => {
+        if (!finishEdit()) return;
+        const next = { ...page };
+        flattenObjectsIn(next, m);
+        const layers = [...next.layers, await fillPatch(next, m)];
         app.history.push();
-        flattenObjectsIn(page, m);
-        const patch = await fillPatch(page, m);
-        page.layers = [...page.layers, patch];
+        page.layers = layers;
+        page.objects = next.objects;
         refresh(page);
       }), here(page)); // dropped if the page left its document first
     },
@@ -3887,7 +3895,7 @@ function trackPress(e, hit, cancelled = () => {}) {
   const dragged = () => Math.abs(last.x - u.x) * app.zoom >= 6;
   const move = (ev) => {
     if (ev.pointerId !== id || done) return;
-    if (ev.type === 'pointermove' && !(ev.buttons & 1)) return cancel(); // (the release was missed)
+    if (ev.type === 'pointermove' && !(ev.buttons & 1)) return lost(ev); // (the release was missed, or is right behind)
     if (ev.clientX != null) last = v.toUnits(ev.clientX, ev.clientY);
     if (!showing || !dragged() || !v.inner.isConnected) return;
     if (!frame) emit('drag', { page: v.page, textBox: true });
