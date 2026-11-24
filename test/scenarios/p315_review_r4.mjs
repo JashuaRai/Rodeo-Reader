@@ -286,6 +286,7 @@ export default async ({ launch }) => {
     assert(!mid.guides, '7: guides shown with Control held');
     assert(got.length === 1 && Math.abs(got[0].c.x - P.x) < 1 && Math.abs(got[0].c.y - P.y) < 1, '7: the drop is not where the pointer is (snapped)');
     noErrors(t, '7');
+    await t.eval(() => { const a = window.__ls; a.inspector.pinned() && a.run('view.inspector'); }); // (remembered: the scenarios after this one start without it)
     await t.close();
   }
   if (on(8)) {
