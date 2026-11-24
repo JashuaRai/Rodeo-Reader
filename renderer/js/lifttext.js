@@ -1,8 +1,9 @@
 // The printed text a pixel selection holds, lifted as text (app.js selectionParts): the lines of the
 // page's text model whose glyphs' ink lies wholly inside the selection's mask leave the page as a
-// text edit takes them (textmodel.js buildTextEdit: their operators go, nothing else is touched) and
+// text edit takes them (textmodel.js buildTextEdits: their operators go, nothing else is touched) and
 // travel as text objects. A line with any of its ink outside stays with the picture, whole.
-import { freshModel, textModelFor, buildTextEdit, isConsumed, erasedPart, linesBox } from './textmodel.js';
+import { freshModel, textModelFor, buildTextEdits, isConsumed, erasedPart, linesBox } from './textmodel.js';
+import { rasterInfo } from './render.js';
 import { textContent, baseViewport, withPage, Util } from './pdfengine.js';
 
 const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -43,6 +44,8 @@ function inMask(ln, m, ws) {
 export async function maskText(app, page, mask) {
   if (page.source.type !== 'pdf') return null;
   const ws = page.workScale, r = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
+  await rasterInfo(page);
+  if (page.scan && !page.vectorText.some((b) => meets(b, r))) return null; // (a scan: what is printed on it, if anything)
   if (!freshModel(page) && !(await textNear(page, r))) return null;
   if (freshModel(page) && !freshModel(page).lines.some((l) => l.source === 'vector' && meets(linesBox([l]), r))) return null;
   const model = await textModelFor(app, page), all = model.lines;
@@ -56,11 +59,7 @@ export async function maskText(app, page, mask) {
     while (b < L.length - 1 && held.has(L[b + 1])) b++;
     runs.push(a < 0 ? [l] : L.slice(a, b + 1));
   }
-  const patches = [], objs = [];
-  for (const run of runs) {
-    const made = await buildTextEdit(page, run);
-    patches.push(...made.patches);
-    objs.push(made.obj);
-  }
-  return objs.length ? { patches, objs } : null;
+  if (!runs.length) return null;
+  const made = await buildTextEdits(page, runs);
+  return { patches: made.flatMap((m) => m.patches), objs: made.map((m) => m.obj) };
 }

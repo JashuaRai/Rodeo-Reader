@@ -1611,7 +1611,24 @@ function paintCuts(ln, lineOps, colorOf, styles) {
 }
 
 // justified: the lines (a Set) of justified paragraphs
-async function vectorEdit(page, lines, allLines, justified) {
+// The renders an edit of some lines is cut from: the page without their glyphs (`bare`, `skip`) and as
+// it is (`whole`), rectangles on ws's pixels. group: boxes taken from the page together (buildTextEdits),
+// one render of each for all of them, without any of their glyphs (a neighbour's isn't painted back in).
+async function editRenders(page, ws, bare, whole, skip, group) {
+  const without = (rect, skip) => renderWithout(page, { scale: ws, rect, skip }), asIs = (rect) => renderRegion(page.pdfPage, { scale: ws, rect });
+  if (!group) return Promise.all([without(bare, skip), asIs(whole)]);
+  const R = group.rect, within = (r) => r.x >= R.x && r.y >= R.y && r.x + r.w <= R.x + R.w && r.y + r.h <= R.y + R.h;
+  const cut = async (big, r) => {
+    const c = makeCanvas(Math.round(r.w * ws), Math.round(r.h * ws));
+    ctxOf(c).drawImage(await big, Math.round((R.x - r.x) * ws), Math.round((R.y - r.y) * ws));
+    return c;
+  };
+  return Promise.all([
+    within(bare) ? cut((group.bare ||= without(R, group.skip)), bare) : without(bare, group.skip),
+    within(whole) ? cut((group.whole ||= asIs(R)), whole) : asIs(whole),
+  ]);
+}
+async function vectorEdit(page, lines, allLines, justified, group = null) {
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const ops = splitOps(await textOpBoxes(page), allLines);
@@ -1630,7 +1647,7 @@ async function vectorEdit(page, lines, allLines, justified) {
   U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
   U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
   const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
-  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: blanked(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
+  const [cleanAll, pristine] = await editRenders(page, ws, urect, urect, blanked(skipAll.keys()), group);
   const patches = [];
   const outLines = [];
   for (const [li, ln] of lines.entries()) {
@@ -2321,7 +2338,19 @@ export async function buildTextEdit(page, lines, at = null) {
   const run = editableRun(page, at);
   return run && run.length < lines.length ? buildEdit(page, run) : made;
 }
-async function buildEdit(page, lines) {
+// Several boxes (arrays of the page's own lines) taken from the page together (a lift, lifttext.js): as
+// buildTextEdit makes each, from one render of the page.
+export async function buildTextEdits(page, runs) {
+  const ws = page.workScale, all = runs.flat(), allLines = page._textModel?.lines || all, ops = splitOps(await textOpBoxes(page), allLines);
+  const bs = all.map((l) => ({ b: pageBox(l), e: l.size })), x = Math.min(...bs.map(({ b, e }) => b.x - e)), y = Math.min(...bs.map(({ b, e }) => b.y - e));
+  const r = snapRect(x, y, Math.max(...bs.map(({ b, e }) => b.x + b.w + e)) - x, Math.max(...bs.map(({ b, e }) => b.y + b.h + e)) - y, ws, Math.round(page.width * ws), Math.round(page.height * ws));
+  const group = { rect: { x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws }, skip: blanked(opsForLines(ops, all, allLines).keys()) };
+  const out = [];
+  for (const run of runs) out.push(await buildEdit(page, run, group));
+  for (const big of [group.bare, group.whole]) if (big) (await big).width = 0;
+  return out;
+}
+async function buildEdit(page, lines, group = null) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
@@ -2329,7 +2358,7 @@ async function buildEdit(page, lines) {
   lines.forEach((l, i) => (i && (l.para ?? 0) === (lines[i - 1].para ?? 0) ? groups.at(-1).push(i) : groups.push([i])));
   const justLines = new Set();
   for (const g of groups) if (await isJustified(page, g.map((i) => lines[i]), vector)) for (const i of g) justLines.add(lines[i]);
-  const edit = vector ? await vectorEdit(page, lines, allLines, justLines) : await rasterEdit(page, lines);
+  const edit = vector ? await vectorEdit(page, lines, allLines, justLines, group) : await rasterEdit(page, lines);
   const { outLines, softness, rasterScale = null, texture = null, bilevel = null } = edit;
   const patches = vector ? edit.patches : edit.patches.map((l) => atSourceScale(page, l));
   const block = lines[0].block;

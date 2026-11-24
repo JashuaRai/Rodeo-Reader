@@ -710,7 +710,7 @@ Rules for every live drag:
   the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
 - What a selection lifts (a move, Float, Duplicate, ⌥-drag, Copy; not an erase) is worked out by
   `selectionParts`, with nothing on the page changed: the page's own lines whose glyph ink lies wholly
-  inside the mask (`lifttext.js maskText`, built by `buildTextEdit` as a block move is) and placed text
+  inside the mask (`lifttext.js maskText`, built by `buildTextEdits`, as a block move builds one) and placed text
   wholly inside it (`textsHeld`) travel as text objects; everything else (rules, pictures, scans, lines
   partly inside) as one picture, made of the page without that text, under them. A selection with only
   text in it leaves no picture and paints over nothing. Several objects lifted together are a group
