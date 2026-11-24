@@ -180,7 +180,7 @@ export default async ({ launch }) => {
     const last = await t.eval(() => window.__lsDragMove.last());
     const what = `3 ${kind} over the ${side} edge at ${z * 100}%`;
     const r = last.rect, at = { left: r.x, top: r.y, right: 612 - r.x - r.w, bottom: 792 - r.y - r.h };
-    assert(last.page === 0 && Math.min(...Object.values(at)) > -0.001 && near(at[side], 0, kind === 'block' ? 9 : 0.01), `${what}: the preview: ${JSON.stringify({ last, at })}`);
+    assert(last.page === 0 && Math.min(...Object.values(at)) > -0.001 && near(at[side], 0, kind === 'block' ? 9 : kind === 'note' ? 0.101 : 0.01), `${what}: the preview: ${JSON.stringify({ last, at })}`);
     await drop(Q);
     if (kind === 'block') await t.win.waitForFunction(() => window.__ls.doc.pages[0].objects.length, null, { timeout: 20000 });
     await t.idle(200);

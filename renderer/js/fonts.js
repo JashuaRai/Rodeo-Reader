@@ -4,7 +4,7 @@ import * as opentype from '../vendor/opentype.mjs';
 import { fontObject, glyphMaps, OPS, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
-import { loadShared } from './pdfsource.js';
+import { withParsed } from './pdfsource.js';
 
 // The embedding flags and name records of a PDF's own embedded font, read from
 // the font program in the file (pdf.js rebuilds embedded fonts and zeroes
@@ -18,12 +18,19 @@ export async function originalFontInfo(page, loadedName) {
   if (!page.source?.bytes || !loadedName) return null;
   const res = await fontResources(page);
   if (!res) return null;
-  const ref = res.byLoaded.get(loadedName);
-  if (ref) return fontFileInfo(res.doc, res.doc.context.lookup(ref));
-  const name = fontObject(page.pdfPage, loadedName)?.name;
-  const infos = res.named(name).map((f) => fontFileInfo(res.doc, f)).filter(Boolean);
-  return infos.find((i) => restrictive(i.fsType)) || infos[0] || null;
+  const bytes = page.source.bytes, ref = res.byLoaded.get(loadedName), name = ref ? null : fontObject(page.pdfPage, loadedName)?.name;
+  // (kept per file: the answers, never the parse they came from)
+  if (!fileInfos.has(bytes)) fileInfos.set(bytes, new Map());
+  const known = fileInfos.get(bytes), key = ref ? String(ref) : 'named ' + name;
+  if (!known.has(key)) known.set(key, await withParsed(bytes, (doc) => {
+    if (ref) return fontFileInfo(doc, doc.context.lookup(ref));
+    const infos = [...doc.context.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font') && baseName(o) === name)
+      .map((f) => fontFileInfo(doc, f)).filter(Boolean);
+    return infos.find((i) => restrictive(i.fsType)) || infos[0] || null;
+  }));
+  return known.get(key);
 }
+const fileInfos = new WeakMap(); // a file's bytes -> Map(font -> { fsType, names } | null)
 const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 
 // For a page: which font object each pdf.js font of it is. Every text-show
@@ -36,10 +43,9 @@ const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 // pair up; a pdf.js font paired with two objects, or never paired, isn't
 // known (originalFontInfo then takes the strictest same-named font).
 async function fontResources(page) {
-  page._fontResources ||= (async () => {
+  page._fontResources ||= withParsed(page.source.bytes, async (doc) => {
     const { contentOps } = await import('./exporter.js');
     const { FORM_DEPTH } = await import('./pdfengine.js');
-    const doc = await loadShared(page.source.bytes);
     const node = doc.getPages()[page.index]?.node;
     if (!node) return null;
     const ctx = doc.context;
@@ -134,22 +140,15 @@ async function fontResources(page) {
         });
       });
     }
-    let all = null;
-    const named = (n) => {
-      all ||= [...ctx.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
-      return all.filter((f) => baseName(f) === n);
-    };
-    return { doc, byLoaded: pairs, named };
-  })().catch(() => null);
+    return { byLoaded: pairs }; // (PDFRefs: nothing of the parse stays on the page)
+  }).catch(() => null);
   return page._fontResources;
 }
 
 // { fsType, names } of font dictionary `font`'s program (Type0: its
 // descendant's), or null without one.
-const fileInfos = new WeakMap();
 function fontFileInfo(doc, font) {
   if (!(font instanceof PDFDict)) return null;
-  if (fileInfos.has(font)) return fileInfos.get(font);
   let info = null;
   try {
     const desc = font.lookupMaybe(N('DescendantFonts'), PDFArray);
@@ -176,7 +175,6 @@ function fontFileInfo(doc, font) {
       }
     }
   } catch {}
-  fileInfos.set(font, info);
   return info;
 }
 
