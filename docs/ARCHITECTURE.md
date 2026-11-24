@@ -1197,12 +1197,21 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   quad). The second pdf.js reader this reads through closes when the run settles or its
   document closes.
   pdf.js page caches are released as each page off screen completes.
-- A scan edit redraws only what it changed (scanwords.js, p451). The edit still takes whole
+- A scan edit redraws only what it changed (scanwords.js, p451, p456). The edit still takes whole
   lines: each line's patch (`layer.canvas`, unchanged, what every rule about taken text goes by)
-  has the line's ink taken out, the text object draws the line again. A word still as it was
-  opened, in its place (`keepWords` at each commit, `obj.kept`), keeps the scan's pixels: the
-  patch painted leaves them (`layerCanvas`), the object doesn't draw it (`drawObject`). `whole` in
-  `drawLayers` asks for the unkept patch (recognition, the glyph rule; a line open or dragged).
+  has the line's ink taken out, the text object draws the line again. At each commit `keepWords`
+  finds what of the opened text is still there (the words in order, in a changed word the letters
+  before and after the change): in its place it keeps the scan's pixels (the patch painted leaves
+  them, `layerCanvas`); moved by the edit it is its own ink, moved by whole pixels (`kept.moved`,
+  `drawMoved`); only the rest is drawn in the matched face (`drawObject`), at its letters' place in
+  the scan along and down (`off`, `dy`). `lineCells` says where the words and letters are and always
+  answers: one unclear gap used to give a whole line up. `whole` in `drawLayers` asks for the unkept
+  patch (recognition, the glyph rule; a line open or dragged). What is drawn is of its scan: 1-bit
+  print (`bitPrint`: the page at twice the picture's resolution, where pdf.js draws each of its pixels
+  as a block, has two tones; at the work scale it is drawn smoothly and looks soft) is thresholded on
+  the picture's own pixel grid (`o.grid`), with the scan's amount of ink and its raggedness
+  (`likeBits`); a soft scan has its blur (`slopeBlur` where the strokes are thin) and a colour that is
+  as dark as its ink once blurred. The open editor shows its text sharp.
   Lines under two degrees off level keep level boxes and are edited in their true frame
   (textmodel.js `tilted`); the words under a picture are written level, in steps.
 - A scan this app recognized and saved has its boxes when reopened: its invisible lines

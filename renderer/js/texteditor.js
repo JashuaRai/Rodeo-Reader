@@ -318,7 +318,6 @@ export function fillEditor(el, obj) {
   el.style.textAlignLast = just ? 'left' : '';
   el.style.whiteSpace = obj.wrap ? 'pre-wrap' : '';
   el.style.overflowWrap = obj.wrap ? 'break-word' : '';
-  el.style.filter = obj.softness > 0 ? `blur(${obj.softness}px)` : '';
   el.innerHTML = '';
   // wrapped: one block per paragraph (a run of soft lines and the line ending it)
   const blocks = [];
@@ -1199,6 +1198,8 @@ export class TextEditor {
     const { el } = this.active;
     const keep = this.selOffsets();
     fillEditor(el, obj);
+    // (a scan's blur is put on what Done draws; the open text is sharp, to be read, unless its amount is being set)
+    el.style.filter = obj.softness > 0 && obj.softness !== (this.active.opened.softness || 0) ? `blur(${obj.softness}px)` : '';
     this.active.track?.show(); // (each block's own space from the markers, r4)
     if (keep) this.setSelOffsets(keep);
     this.reposition();

@@ -4478,7 +4478,7 @@ async function newTextLike(page, x, y, base) {
   const look = await scanLook(page, { x, y }, base);
   const style = look.color && base.color === '#000000' ? { ...base, color: look.color } : base;
   const obj = newTextObject(x, y, style);
-  Object.assign(obj, { rasterScale: look.rasterScale ?? null, softness: look.softness || 0, texture: look.texture ?? null, bilevel: look.bilevel ?? null });
+  Object.assign(obj, { rasterScale: look.rasterScale ?? null, softness: look.softness || 0, texture: look.texture ?? null, bilevel: look.bilevel ?? null, ...(look.grid && { grid: look.grid, rag: look.rag }) });
   return { obj, style };
 }
 

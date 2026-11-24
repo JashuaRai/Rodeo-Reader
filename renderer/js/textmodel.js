@@ -2,10 +2,10 @@
 // editable text object that matches the original font, size, color and spacing.
 import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, fontObject, isDingbats, dingbat, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
-import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
+import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth, rasterizeObject, scanCoverage, inkCell } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
-import { wordColumns, withScan } from './scanwords.js';
+import { lineCells, withScan } from './scanwords.js';
 import { keepAnchor, shownWidths } from './texteditor.js';
 
 const median = (arr) => {
@@ -1978,9 +1978,12 @@ async function vectorEdit(page, lines, allLines, justified, group = null) {
 // Scanned / image text: find the ink, match a font, inpaint the ink away.
 async function rasterEdit(page, lines) {
   await preloadFonts();
-  const ws = page.workScale;
-  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   if (lines[0].angle) lines = await refineAngle(page, lines);
+  // 1-bit print (a fax, a black-and-white scan, whatever its picture's format): redrawn on its own
+  // pixels, and read from them where the page's work scale is coarser one way (a fax's: 204 x 98 dpi)
+  const bits = await bitPrint(page, lines), own = bits && Math.max(bits.grid.sx / bits.grid.sy, bits.grid.sy / bits.grid.sx) > 1.3 && bits.scale > 1.05 * page.workScale;
+  const ws = own ? bits.scale : page.workScale;
+  const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const patches = [];
   const outLines = [], scanLines = [];
   let softSum = 0, rasterScale = null, bilevel = null;
@@ -1990,10 +1993,10 @@ async function rasterEdit(page, lines) {
     const box = { x: ln.x - 0.15 * lh, y: ln.top - 0.3 * lh, w: ln.w + 0.3 * lh, h: lh * 1.6 };
     // retyped text is drawn at the raster source's resolution (vector outlines: 450 dpi)
     const ra = rasterAt(page, box), rs = ra?.scale ?? null;
-    rasterScale = rs ? Math.max(rasterScale || 0, rs) : rasterScale;
+    rasterScale = bits ? bits.scale : rs ? Math.max(rasterScale || 0, rs) : rasterScale;
     const pb = pageRect(box.x, box.y, box.w, box.h, ln.angle);
     const reg = snapRect(pb.x, pb.y, pb.w, pb.h, ws, W, H);
-    const region = await workRegion(page, reg);
+    const region = own ? await bitRegion(page, bits, reg, ws) : await workRegion(page, reg);
     const regImg = ctxOf(region).getImageData(0, 0, reg.w, reg.h);
     // r: where the text is measured, in work px of the line's own frame;
     // rotated text gets a deskewed copy of the region
@@ -2011,7 +2014,7 @@ async function rasterEdit(page, lines) {
       hist[Math.round(lumaOf(d, (y * r.w + x) * 4))]++;
       tot++;
     }
-    const thr = otsu(hist, tot);
+    const thr = otsu(hist, tot) + (own ? 0.5 : 0); // (two tones alone: the darker one is whole)
     let below = 0;
     for (let i = 0; i <= thr; i++) below += hist[i];
     const darkInk = below < tot / 2;
@@ -2126,14 +2129,16 @@ async function rasterEdit(page, lines) {
     const core = vals.slice(0, Math.max(1, Math.round(vals.length * 0.4)));
     let cr = 0, cg = 0, cb = 0;
     for (const i of core) { cr += d[i * 4]; cg += d[i * 4 + 1]; cb += d[i * 4 + 2]; }
-    const color = core.length ? hex(cr / core.length, cg / core.length, cb / core.length) : '#000000';
+    let color = core.length ? hex(cr / core.length, cg / core.length, cb / core.length) : '#000000';
     // softness: the blur that makes our own text, drawn at its resolution and
     // seen through the same work-scale pipeline (grain included), measure
     // like the scan's ink
     const g = darkInk ? inkGrain(d, ink, r.w, bx0, bx1, by0, by1, color) : { sigma: 0, lift: 0, paper: 0 };
     grain.sigma += g.sigma / lines.length;
     grain.lift += g.lift / lines.length;
-    if (ra?.bilevel) {
+    if (bits) {
+      bilevel = 0.5; // (no gray edges, no blur or grain; the threshold that gives its ink weight: likeBits)
+    } else if (ra?.bilevel) {
       // a 1-bit text layer: no gray edges, no blur or grain; the threshold
       // that gives our glyphs the scan's ink weight
       bilevel = (bilevel || 0) + inkCut(ln.text.trim(), { ...famStyle, size }, rs, inkWeight(ink, r.w, bx0, bx1, by0, by1, (i) => !!ink[i]) / ws) / lines.length;
@@ -2144,7 +2149,17 @@ async function rasterEdit(page, lines) {
       for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) (ink[y * r.w + x] ? coreV : paperV).push(lumaOf(d, (y * r.w + x) * 4));
       const med = (v) => v.sort((a, b) => a - b)[v.length >> 1] ?? 255;
       const inkL = coreV.sort((a, b) => a - b).slice(0, Math.max(1, Math.ceil(coreV.length * 0.4))).reduce((a, b) => a + b, 0) / Math.max(1, Math.ceil(coreV.length * 0.4));
-      softSum += (rs ? shapeBlur(d, r.w, r.h, [[bx0, bx1, by0, by1]], med(paperV), inkL, g) / ws : 0);
+      const paperL = med(paperV), lost = (px) => Math.max(0.3, blurLoss(ln.text.trim(), { ...famStyle, size }, rs, px));
+      let soft = rs ? shapeBlur(d, r.w, r.h, [[bx0, bx1, by0, by1]], paperL, inkL, g) / ws : 0, full = inkL;
+      // (a blur as wide as the strokes takes their peak too: the ink is darker than the scan's darkest
+      // pixels, and shapeBlur's measure stops growing with it. How steep the strokes are for their
+      // darkness, beside the matched face's, says it then)
+      if (soft && darkInk && lost(soft * rs) < 0.9) {
+        soft = Math.min(soft, slopeBlur(d, r.w, [bx0, bx1, by0, by1], paperL, ln.text.trim(), { ...famStyle, size }, ws) / ws);
+        full = paperL - (paperL - inkL) / lost(soft * rs);
+      }
+      softSum += soft;
+      if (full < inkL) color = shade(color, full - inkL);
     }
     // erase: dilated ink, feathered
     // only this line's ink: what's connected to its cap-to-baseline rows,
@@ -2185,15 +2200,204 @@ async function rasterEdit(page, lines) {
     mctx.font = cssFont(style, size * 10);
     const bearing = mctx.measureText(text).actualBoundingBoxLeft / 10;
     fixedLn.x += bearing;
-    // the line's words in the scan (columns, then the line's own frame)
+    // the line's words and letters in the scan (columns, then the line's own frame)
     {
-      const st = match?.runs ? { ...style, italic: match.runs[0].italic } : style, k = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text) ? null : wordColumns(cols, left, right, text, (t) => runWidth({ text: t, style: st }), size * ws);
-      scanLines.push(k && { angle: ln.angle || 0, cols: k.map((q) => q.map((v) => (r.x + v) / ws)) });
+      const st = match?.runs ? { ...style, italic: match.runs[0].italic } : style, em = size * ws, n = text.match(/\S+/g)?.length;
+      const at = !ln.angle && ln.words?.length === n && page.ocr && !ln.layer ? ln.words.map((w) => [w.x * ws - r.x, (w.x + w.w) * ws - r.x]) : null;
+      const cells = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text) ? null : lineCells(cols, left, right, text, (t) => runWidth({ text: t, style: st }), em, at && at.every((b, k) => !k || b[0] >= at[k - 1][0]) ? at : null);
+      const px = (v) => (r.x + v) / ws;
+      scanLines.push(cells && {
+        angle: ln.angle || 0,
+        words: cells.map((q) => ({ x0: px(q.x0), x1: px(q.x1), ch: q.ch.map(px), ink: q.ink.map((v) => v.map(px)) })),
+        base: baseOf(text, cells, ink, r, { lo: bandLo, hi: bandHi, em, pen, ws }),
+        ink: { canvas: inkOnly(regImg, fill, color, bits ? bits.thr : null), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, angle: ln.angle || 0 },
+      });
     }
     // a line with upright and italic words keeps both
     outLines.push({ ln: fixedLn, runs: match?.runs ? match.runs.map((r) => ({ text: r.text, style: { ...style, italic: r.italic } })) : [{ text, style }] });
   }
-  return { patches, outLines, scanLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+  return { patches, outLines, scanLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, bits, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+}
+
+// Is the print of some lines 1-bit (two tones, no grey between them), as its picture has it? A
+// picture is drawn smoothed on the page near its own resolution, which makes greys of it that it
+// doesn't have; drawn at twice its resolution each of its pixels is a block of its own. { scale (the
+// picture's finer pixels per unit), grid, canvas (the page there, at twice that), x, y, w, h }, or null.
+async function bitPrint(page, lines) {
+  const bs = lines.map((l) => pageBox(l)), e = Math.max(...lines.map((l) => l.bottom - l.top));
+  const x0 = Math.max(0, Math.min(...bs.map((b) => b.x)) - e), y0 = Math.max(0, Math.min(...bs.map((b) => b.y)) - e);
+  const ra = rasterAt(page, { x: x0, y: y0, w: Math.min(page.width, Math.max(...bs.map((b) => b.x + b.w)) + e) - x0, h: Math.min(page.height, Math.max(...bs.map((b) => b.y + b.h)) + e) - y0 }), g = ra?.grid;
+  if (!g || page.source.type !== 'pdf') return null;
+  const scale = Math.min(Math.max(g.sx, g.sy), 4200 / Math.max(page.width, page.height)), k = 2 * scale;
+  const q = snapRect(x0, y0, Math.max(...bs.map((b) => b.x + b.w)) + e - x0, Math.max(...bs.map((b) => b.y + b.h)) + e - y0, scale, Math.round(page.width * scale), Math.round(page.height * scale));
+  const box = { x: q.x / scale, y: q.y / scale, w: q.w / scale, h: q.h / scale };
+  if (box.w * box.h * k * k > 60e6) return null;
+  const canvas = await renderRegion(page.pdfPage, { scale: k, rect: box }), ctx = ctxOf(canvas);
+  ctx.save();
+  ctx.translate(-box.x * k, -box.y * k);
+  drawLayers(ctx, page, k);
+  ctx.restore();
+  const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data, hist = new Uint32Array(256), n = d.length / 4;
+  for (let i = 0; i < d.length; i += 4) hist[Math.round(lumaOf(d, i))]++;
+  const thr = otsu(hist, n);
+  // the middle of each side of the threshold, and what lies between the two
+  const mid = (a, b) => { let all = 0, k = a; for (let v = a; v <= b; v++) all += hist[v]; for (let m = 0; k < b && (m += hist[k]) < all / 2; ) k++; return [k, all]; };
+  const [dark, nd] = mid(0, thr), [light, nl] = mid(thr + 1, 255), span = light - dark;
+  if (span < 80 || !nd || !nl) return null;
+  let grey = 0;
+  for (let v = Math.ceil(dark + 0.25 * span); v <= light - 0.25 * span; v++) grey += hist[v];
+  return grey <= 0.08 * Math.min(nd, nl) ? { scale, grid: g, canvas, k, box, thr: (dark + light) / 2, darkInk: nd < nl } : null;
+}
+// (the page's pixels at the work scale of 1-bit print, from that)
+async function bitRegion(page, bits, reg, ws) {
+  const c = makeCanvas(reg.w, reg.h), ctx = ctxOf(c), b = bits.box, r = { x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws };
+  if (r.x < b.x || r.y < b.y || r.x + r.w > b.x + b.w || r.y + r.h > b.y + b.h) {
+    // (past it: a rotated line's corners)
+    const big = await renderRegion(page.pdfPage, { scale: ws, rect: r });
+    ctx.drawImage(big, 0, 0);
+    ctx.translate(-reg.x, -reg.y);
+    drawLayers(ctx, page, ws);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bits.canvas, (b.x - r.x) * ws, (b.y - r.y) * ws, b.w * ws, b.h * ws);
+  return c;
+}
+// 1-bit print redrawn: the threshold at which the matched face's strokes are as thick as the scan's,
+// and how ragged its edges are there (as many steps between ink and paper for its ink). On the scan's
+// own pixels.
+function likeBits(obj, bits, patches, of) {
+  const K = scanCoverage(obj), g = bits.grid, d = ctxOf(bits.canvas).getImageData(0, 0, bits.canvas.width, bits.canvas.height).data;
+  const read = (w, h, on) => {
+    let n = 0, steps = 0, wide = 0, first = w, last = 0;
+    for (let i = 1; i < w; i++) {
+      let any = 0;
+      for (let j = 1; j < h; j++) {
+        const v = on(i, j);
+        any |= v;
+        n += v;
+        steps += (v !== on(i - 1, j)) + (v !== on(i, j - 1));
+      }
+      wide += any;
+      if (any) (first = Math.min(first, i)), (last = i);
+    }
+    return { n, wide, span: last - first + 1, weight: n / Math.max(1, wide), steps: steps / Math.max(1, n) };
+  };
+  // the ink of the lines: each one's own (its mask: not specks round it, nor its neighbours'); with
+  // `boxed` all its recognized box has
+  const scanned = (boxed) => {
+    const all = patches.map((l, k) => {
+      const b = boxed && !of[k].angle && of[k], i0 = Math.floor((l.x - g.ox) * g.sx), j0 = Math.floor((l.y - g.oy) * g.sy), w = Math.ceil(l.w * g.sx) + 1, h = Math.ceil(l.h * g.sy) + 1, scan = new Uint8Array(w * h);
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const x = g.ox + (i0 + i + 0.5) / g.sx, y = g.oy + (j0 + j + 0.5) / g.sy, p = Math.floor(((x - l.x) / l.w) * l.scan.w), q = Math.floor(((y - l.y) / l.h) * l.scan.h);
+        if (b ? x < b.x || x >= b.x + b.w || y < b.top || y >= b.bottom : p < 0 || q < 0 || p >= l.scan.w || q >= l.scan.h || !l.scan.mask[q * l.scan.w + p]) continue;
+        const u = Math.floor((x - bits.box.x) * bits.k), v = Math.floor((y - bits.box.y) * bits.k);
+        if (u < 0 || v < 0 || u >= bits.canvas.width || v >= bits.canvas.height) continue;
+        const L = lumaOf(d, (v * bits.canvas.width + u) * 4);
+        scan[j * w + i] = (bits.darkInk ? L <= bits.thr : L > bits.thr) ? 1 : 0;
+      }
+      return read(w, h, (i, j) => scan[j * w + i]);
+    });
+    const n = all.reduce((v, q) => v + q.n, 0);
+    return { n, wide: Math.max(...all.map((q) => q.wide)), span: Math.max(...all.map((q) => q.span)), steps: all.reduce((v, q) => v + q.steps * q.n, 0) / Math.max(1, n) };
+  };
+  const drawn = (cut, rag) => read(K.w, K.h, (i, j) => (inkCell(K.cov[j * K.w + i], K.i0 + i, K.j0 + j, cut, rag) ? 1 : 0));
+  // as much ink; from a face that came out another width than the line (its ink was read wrong), as
+  // much for each of its columns
+  let want = scanned(false);
+  const fits = Math.abs(drawn(0.5, 0).span / Math.max(1, want.span) - 1) < 0.1;
+  if (!fits) want = scanned(true);
+  if (!want.n) return { bilevel: 0.5, rag: 0 };
+  let cut = 0.5, rag = 0, err = Infinity;
+  for (let c = 0.04; c <= 0.95; c += 0.02) {
+    const q = drawn(c, 0), e = fits ? Math.abs(q.n - want.n) : Math.abs(q.weight - want.n / want.wide);
+    if (e < err) (err = e), (cut = c);
+  }
+  err = Infinity;
+  for (let r = 0; r <= 0.5; r += 0.05) {
+    const e = Math.abs(drawn(cut, r).steps - want.steps);
+    if (e < err) (err = e), (rag = r);
+  }
+  return { bilevel: cut, rag };
+}
+// The blur (px) at which `text` drawn in `style` is as steep for its darkness as the scan's line in a
+// box is (the sum of its squared slopes over that of its squared darkness, whatever its colour; the
+// paper's grain taken off both).
+function slopeBlur(d, w, [x0, x1, y0, y1], paper, text, style, scale) {
+  const ratio = (at, W, H, sigma) => {
+    let up = 0, down = 0;
+    for (let y = 1; y < H; y++) for (let x = 1; x < W; x++) {
+      const v = at(x, y), p = at(x - 1, y), q = at(x, y - 1);
+      if (Math.max(v, p, q) < 5 * sigma) continue;
+      up += Math.max(0, (v - p) ** 2 + (v - q) ** 2 - 4 * sigma * sigma);
+      down += Math.max(0, v * v - sigma * sigma);
+    }
+    return up / Math.max(1, down);
+  };
+  const L = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) L.push(Math.abs(paper - lumaOf(d, (y * w + x) * 4)));
+  const sigma = 1.48 * ([...L].sort((a, b) => a - b)[Math.floor(L.length * 0.25)] || 0) * 1.5, W = x1 - x0; // (of the paper alone: under half of the box)
+  const want = ratio((x, y) => Math.max(0, paper - lumaOf(d, ((y0 + y) * w + x0 + x) * 4)), W, y1 - y0, Math.min(12, sigma));
+  const drawn = (b) => {
+    const c = drawnText(text, style, scale, b), q = ctxOf(c).getImageData(0, 0, c.width, c.height).data;
+    return ratio((x, y) => 255 - q[(y * c.width + x) * 4], c.width, c.height, 1);
+  };
+  let lo = 0, hi = 4;
+  if (drawn(0) <= want) return 0;
+  for (let k = 0; k < 8; k++) {
+    const b = (lo + hi) / 2;
+    if (drawn(b) > want) lo = b;
+    else hi = b;
+  }
+  return (lo + hi) / 2;
+}
+// How dark (0-1) the darkest 40% of `text`'s ink still is, drawn at `scale` with `blur` px of blur.
+function blurLoss(text, style, scale, blur) {
+  const c = drawnText(text, style, scale, blur), d = ctxOf(c).getImageData(0, 0, c.width, c.height).data, v = [];
+  for (let i = 0; i < d.length; i += 4) if (d[i] < 128) v.push(255 - d[i]);
+  if (v.length < 10) return 1;
+  v.sort((a, b) => b - a);
+  const n = Math.max(1, Math.round(0.4 * v.length));
+  return v.slice(0, n).reduce((a, b) => a + b, 0) / n / 255;
+}
+const shade = (color, by) => { const n = parseInt(color.slice(1), 16); return hex(...[n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.max(0, Math.min(255, v + by)))); };
+// A line's ink alone, for what an edit moves of it: its pixels with the paper taken out.
+function inkOnly(img, mask, color, thr) {
+  const { width: w, height: h, data: d } = img, c = makeCanvas(w, h), ctx = ctxOf(c), im = ctx.createImageData(w, h), o = im.data;
+  const n = parseInt(color.slice(1), 16), ci = [n >> 16, (n >> 8) & 255, n & 255], hist = new Uint32Array(256);
+  let all = 0, paper = 255;
+  for (let i = 0; i < w * h; i++) if (!mask[i]) hist[Math.round(lumaOf(d, i * 4))]++, all++;
+  for (let v = 0, m = 0; v < 256; v++) if ((m += hist[v]) >= all / 2) { paper = v; break; }
+  const ink = 0.299 * ci[0] + 0.587 * ci[1] + 0.114 * ci[2], span = paper - ink;
+  for (let i = 0; i < w * h; i++) {
+    if (!mask[i] || Math.abs(span) < 10) continue;
+    const L = lumaOf(d, i * 4);
+    if (thr != null) {
+      if (span > 0 ? L > thr : L <= thr) continue;
+      for (let k = 0; k < 4; k++) o[i * 4 + k] = d[i * 4 + k];
+      continue;
+    }
+    o[i * 4] = ci[0], o[i * 4 + 1] = ci[1], o[i * 4 + 2] = ci[2];
+    o[i * 4 + 3] = 255 * Math.max(0, Math.min(1, (paper - L) / span));
+  }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+// Where a line's letters stand, by what their ink says: a line through the feet of the letters that
+// have none under the baseline. x -> how far (units) under the pen's baseline, or null.
+const FEET = /[A-PR-Za-fhiklmnorstuvwxz0-9.:!?]/;
+function baseOf(text, cells, ink, r, { lo, hi, em, pen, ws }) {
+  const pts = [], words = [...text.matchAll(/\S+/g)].map((m) => m[0]);
+  cells.forEach((q, k) => q.ink.forEach(([a, b], i) => {
+    if (!FEET.test(words[k][i])) return;
+    for (let y = hi - 1; y >= lo; y--) for (let x = a; x < b; x++) if (ink[y * r.w + x]) return void pts.push([(a + b) / 2, y + 1]);
+  }));
+  if (pts.length < 5) return null;
+  const P = pts.filter((_, i) => pts.length <= 80 || i % Math.ceil(pts.length / 80) === 0), slopes = [];
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) if (Math.abs(P[j][0] - P[i][0]) > 2 * em) slopes.push((P[j][1] - P[i][1]) / (P[j][0] - P[i][0]));
+  const s = slopes.length > 5 ? median(slopes) : 0, a = median(P.map(([x, y]) => y - s * x));
+  if (Math.abs(s) > 0.06) return null;
+  return (x) => Math.max(-0.2 * em, Math.min(0.2 * em, a + s * (x * ws - r.x) - pen)) / ws;
 }
 
 // What a scan's compression left around a line's ink (a JPEG's blocks are 8 pixels: specks a
@@ -2438,10 +2642,24 @@ function inkGrain(d, ink, w, x0, x1, y0, y1, color) {
     return { m, sd: Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) };
   };
   const pd = paper.length >= 30 ? Math.min(40, stats(paper).sd) : 0;
+  // (a soft edge's shading is no grain: what differs along a stroke is, taken from each inside pixel
+  // and its two neighbours, across or down, whichever differ less. The darkest ink of a flat stroke
+  // is lighter than its middle by its grain, never more: the rest of it is the edge's shading too)
+  const rough = () => {
+    let n = 0, sum = 0;
+    for (let y = Math.max(1, y0); y < y1 - 1; y++) for (let x = Math.max(1, x0); x < x1 - 1; x++) {
+      const i = y * w + x;
+      if (!ink[i] || !ink[i - 1] || !ink[i + 1] || !ink[i - w] || !ink[i + w]) continue;
+      const l = (k) => lumaOf(d, k * 4), v = Math.min(Math.abs(l(i - 1) + l(i + 1) - 2 * l(i)), Math.abs(l(i - w) + l(i + w) - 2 * l(i)));
+      sum += v * v;
+      n++;
+    }
+    return n ? Math.sqrt(sum / n / 6 / 0.363) : 0;
+  };
   const n = parseInt(color.slice(1), 16), cl = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
   if (inside.length >= 30) {
-    const s = stats(inside);
-    return { sigma: Math.min(40, s.sd), lift: Math.max(0, Math.min(80, s.m - cl)), paper: pd };
+    const s = stats(inside), sigma = Math.min(40, s.sd, rough(), pd ? 1 + 2.5 * pd : 40);
+    return { sigma, lift: Math.max(0, Math.min(80, s.m - cl, sigma)), paper: pd };
   }
   if (all.length < 10) return { sigma: 0, lift: 0, paper: pd };
   all.sort((a, b) => a - b);
@@ -2570,7 +2788,7 @@ export async function scanLook(page, at, style) {
   if (!ra) return {};
   const dist = (o) => Math.hypot(o.x + o.w / 2 - at.x, o.y + o.h / 2 - at.y);
   const near = page.objects.filter((o) => o.kind === 'text' && o.rasterScale).sort((a, b) => dist(a) - dist(b))[0];
-  if (near) return { rasterScale: ra.scale, softness: near.softness || 0, texture: near.texture || null, bilevel: near.bilevel || null, color: primaryStyle(near).color };
+  if (near) return { rasterScale: near.grid ? near.rasterScale : ra.scale, ...(near.grid && { grid: near.grid, rag: near.rag }), softness: near.softness || 0, texture: near.texture || null, bilevel: near.bilevel || null, color: primaryStyle(near).color };
   const t = (await scanTiles(page, rect)) || (await scanTiles(page, { x: 0, y: 0, w: page.width, h: page.height }));
   if (ra.bilevel) return { rasterScale: ra.scale, bilevel: 0.5, color: t?.color };
   if (!t) return { rasterScale: ra.scale };
@@ -2583,8 +2801,9 @@ export async function scanLook(page, at, style) {
 async function isJustified(page, lines, vector) {
   const R = lines.map((l) => l.x + l.w), Lf = lines.map((l) => l.x);
   const looks = lines.length > 2 ? R.slice(0, -1).every((r) => Math.abs(r - R[0]) < 1) && Lf.slice(1).every((l) => Math.abs(l - Lf[1]) < 1) : lines.length === 2 && R[1] < R[0] - lines[0].size;
-  // equal right edges can be a coincidence; justified text has stretched spaces
-  if (!vector || !looks) return looks;
+  // equal right edges can be a coincidence; justified text has stretched spaces (two lines of a scan
+  // say nothing: the words an edit leaves alone stay where they are)
+  if (!vector || !looks) return looks && lines.length > 2;
   const ratios = [];
   for (const ln of lines.slice(0, -1)) {
     let nat = 0, sp = 0;
@@ -2637,8 +2856,8 @@ async function buildEdit(page, lines, group = null) {
   const justLines = new Set();
   for (const g of groups) if (await isJustified(page, g.map((i) => lines[i]), vector)) for (const i of g) justLines.add(lines[i]);
   const edit = vector ? await vectorEdit(page, lines, allLines, justLines, group) : await rasterEdit(page, lines);
-  const { outLines, softness, rasterScale = null, texture = null, bilevel = null } = edit;
-  const patches = vector ? edit.patches : edit.patches.map((l) => atSourceScale(page, l));
+  const { outLines, softness, rasterScale = null, texture = null, bilevel = null, bits = null } = edit;
+  const patches = vector || bits ? edit.patches : edit.patches.map((l) => atSourceScale(page, l));
   const block = lines[0].block;
   const align = lines.length === (block?.lines.length || 1) ? block?.align || 'left' : 'left';
   const baselines = outLines.map((o) => o.ln.baseline);
@@ -2663,6 +2882,7 @@ async function buildEdit(page, lines, group = null) {
     rasterScale,
     texture,
     bilevel,
+    ...(bits && { grid: bits.grid, rag: 0 }),
     rot: (angle * 180) / Math.PI,
     opacity: 1,
     matched: true,
@@ -2691,6 +2911,7 @@ async function buildEdit(page, lines, group = null) {
   if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
   obj = withBox(obj);
+  if (bits) Object.assign(obj, likeBits(obj, bits, patches, lines));
   if (edit.scanLines) {
     for (const l of patches) l.scan = { ...l.scan, of: obj.id };
     // (drawn as vectors, no scan's resolution: redrawn whole)

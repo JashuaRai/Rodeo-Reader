@@ -417,7 +417,9 @@ async function pdfRasterOf(pp, gone) {
     const det = t[0] * t[3] - t[1] * t[2];
     const inv = [t[3] / det, -t[1] / det, -t[2] / det, t[0] / det, (t[2] * t[5] - t[3] * t[4]) / det, (t[1] * t[4] - t[0] * t[5]) / det];
     const pathClips = st.clipPaths.filter((c) => c.cover);
-    const im = { ...box, quad: q, inv, clips: st.clips, ...(pathClips.length ? { pathClips } : {}), complex: st.complex, scale: Math.min(w / ax, h / ay), vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
+    // (its pixel grid on the page, when upright or turned by a right angle: px per unit across and down, from its corner)
+    const grid = Math.abs(t[1]) + Math.abs(t[2]) < 1e-3 * (ax + ay) ? { sx: w / ax, sy: h / ay, ox: box.x, oy: box.y } : Math.abs(t[0]) + Math.abs(t[3]) < 1e-3 * (ax + ay) ? { sx: h / ay, sy: w / ax, ox: box.x, oy: box.y } : null;
+    const im = { ...box, quad: q, inv, clips: st.clips, ...(pathClips.length ? { pathClips } : {}), complex: st.complex, scale: Math.min(w / ax, h / ay), grid, vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
     if (stencil) im.bilevel = true;
     images.push(im);
     // an image hides the vector ink under it as much as it is opaque there:
@@ -709,7 +711,7 @@ export function rasterAt(page, r) {
     if (w > 0 && h > 0 && samples({ x, y, w, h }, 4).some(([px, py]) => paints(im, px, py))) under.add(im);
   }
   const best = [...under].reduce((m, im) => (im.scale > m.scale ? im : m));
-  return { scale: best.scale, bilevel: !!best.bilevel };
+  return { scale: best.scale, bilevel: !!best.bilevel, grid: best.grid };
 }
 export const rasterScaleAt = (page, r) => rasterAt(page, r)?.scale ?? null;
 
@@ -891,9 +893,10 @@ export function withBox(o) {
 // (with the scan's grain), so the screen shows what Save writes.
 export function drawObject(ctx, o, scale, raw = false) {
   if (o.kind === 'text' && o.rasterScale && !raw) {
-    const { canvas, rect } = textRaster(o);
+    const { canvas, rect } = textRaster(o), m = ctx.getTransform();
     ctx.save();
     ctx.imageSmoothingQuality = 'high';
+    if (o.bilevel && Math.hypot(m.a, m.b) > 1.4 * o.rasterScale) ctx.imageSmoothingEnabled = false; // (hard edges, as the scan's are drawn then)
     ctx.drawImage(canvas, rect.x, rect.y, rect.w, rect.h);
     return ctx.restore();
   }
@@ -923,7 +926,8 @@ export function drawObject(ctx, o, scale, raw = false) {
         ctx.textBaseline = 'alphabetic';
         const base = ln.baseline - (r.style.rise || 0);
         const dr = drawnRun(r);
-        for (const [cx, dy] of copiesOf(r.style)) {
+        for (const [cx, cy] of copiesOf(r.style)) {
+          const dy = cy + (r.dy || 0);
           const dx = cx + dr.dx;
           if (!r.style.hollow) ctx.fillText(dr.text, ln.x + r.x + dx, base + dy);
           if (!(r.style.stroke > 0)) continue;
@@ -944,9 +948,34 @@ export function drawObject(ctx, o, scale, raw = false) {
   ctx.restore();
 }
 
+// A scan's words that an edit moved without changing them: their own ink, as far as they moved
+// (scanwords.js `kept.moved`; page units).
+function drawMoved(ctx, o) {
+  const kept = keptOf(o);
+  if (!kept?.moved?.length) return;
+  const snap = (v, k) => (k ? Math.round(v * k) / k : v); // (by whole pixels of the scan)
+  for (const m of kept.moved) {
+    const K = o.scan.lines[m.line]?.[0].ink;
+    if (!K) continue;
+    const dx = snap(m.dx, o.grid?.sx || o.rasterScale), dy = snap(m.dy, o.grid?.sy || o.rasterScale);
+    const c = Math.cos(K.angle), s = Math.sin(K.angle), far = K.w + K.h + 1, mid = [K.x + K.w / 2, K.y + K.h / 2], f0 = mid[0] * c + mid[1] * s, g0 = -mid[0] * s + mid[1] * c;
+    const a = Math.max(m.x0, f0 - far), b = Math.min(m.x1, f0 + far);
+    ctx.save();
+    ctx.globalAlpha = o.opacity ?? 1;
+    ctx.translate(dx, dy);
+    ctx.beginPath();
+    for (const [f, g] of [[a, g0 - far], [b, g0 - far], [b, g0 + far], [a, g0 + far]]) ctx.lineTo(f * c - g * s, f * s + g * c);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = !o.bilevel;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(K.canvas, K.x, K.y, K.w, K.h);
+    ctx.restore();
+  }
+}
+
 // The stretches of a run that are drawn, where (scanwords.js)
-const changed = (kept, li, ri, r) => (kept.pieces[`${li}|${ri}`] || []).filter((p) => !p[2]).map(([i, j, , dx]) => {
-  const n = { ...r, text: r.text.slice(i, j) };
+const changed = (kept, li, ri, r) => (kept.pieces[`${li}|${ri}`] || []).filter((p) => !p[2]).map(([i, j, , dx, dy]) => {
+  const n = { ...r, text: r.text.slice(i, j), dy };
   return { ...n, x: r.x + (i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0) + dx, w: runWidth(n) };
 });
 
@@ -1013,21 +1042,50 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
   ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
   // 1-bit text: threshold the glyph coverage first, then apply the opacity
   drawObject(ctx, o.bilevel ? { ...o, opacity: 1 } : o, scale, raw);
-  if (o.bilevel) toBilevel(ctx, c.width, c.height, o.bilevel, o.opacity ?? 1);
+  if (o.bilevel) toBilevel(ctx, c.width, c.height, o, o.grid && cellsOf(o.grid, c.width, c.height, x0, y0, scale));
   else if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture);
+  ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
+  drawMoved(ctx, o);
   return { canvas: c, rect: r };
 }
 
+// Which pixel of a scan's grid each pixel of a w x h bitmap (its corner at x0, y0, `scale` px per
+// unit) lies in: { cx, cy (per column, per row), i0, j0, w, h }
+function cellsOf(g, w, h, x0, y0, scale) {
+  const at = (n, o, k) => Int32Array.from({ length: n }, (_, v) => Math.floor(((v + 0.5) / scale + o - (k ? g.oy : g.ox)) * (k ? g.sy : g.sx) + 1e-6));
+  const cx = at(w, x0 / scale, 0), cy = at(h, y0 / scale, 1), i0 = cx[0], j0 = cy[0];
+  return { cx: cx.map((v) => v - i0), cy: cy.map((v) => v - j0), i0, j0, w: cx[w - 1] - i0 + 1, h: cy[h - 1] - j0 + 1 };
+}
+// How much of each of those pixels an object's glyphs cover (0-1), as drawn before the threshold.
+export function scanCoverage(o) {
+  const { canvas: c, rect: r } = rasterizeObject({ ...o, kept: null, opacity: 1, bilevel: null, texture: null, softness: 0 }, o.rasterScale, 0, true);
+  const K = cellsOf(o.grid, c.width, c.height, Math.round(r.x * o.rasterScale), Math.round(r.y * o.rasterScale), o.rasterScale);
+  return { ...K, cov: cellMeans(ctxOf(c).getImageData(0, 0, c.width, c.height).data, c.width, c.height, K) };
+}
+function cellMeans(d, w, h, K) {
+  const sum = new Float32Array(K.w * K.h), n = new Uint16Array(K.w * K.h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = K.cy[y] * K.w + K.cx[x];
+    sum[k] += d[(y * w + x) * 4 + 3];
+    n[k]++;
+  }
+  for (let k = 0; k < sum.length; k++) sum[k] = n[k] ? sum[k] / n[k] / 255 : 0;
+  return sum;
+}
+// Is a scan's pixel (i, j of its grid) ink, covered `v`? `rag`: how far the scan's own edges wander
+// (noise on the threshold, the same for a pixel every time).
+export const inkCell = (v, i, j, cut, rag) => v >= cut + (rag && v > 0.02 && v < 0.98 ? rag * (2 * hash(i, j, 3) - 1) : 0);
+
+const hash = (x, y, k) => {
+  let v = Math.imul(x, 374761393) + Math.imul(y, 668265263) + k;
+  v = Math.imul(v ^ (v >>> 13), 1274126177);
+  return (((v ^ (v >>> 16)) >>> 0) + 0.5) / 4294967296;
+};
 // Scan grain on retyped ink: the scan's ink is lighter (lift) and noisier
 // (sigma, in 0-255 levels) than one flat color. Deterministic per page pixel.
 function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0 }) {
   if (sigma < 0.5 && !lift) return;
   const im = ctx.getImageData(0, 0, w, h), d = im.data;
-  const hash = (x, y, k) => {
-    let v = Math.imul(x, 374761393) + Math.imul(y, 668265263) + k;
-    v = Math.imul(v ^ (v >>> 13), 1274126177);
-    return (((v ^ (v >>> 16)) >>> 0) + 0.5) / 4294967296;
-  };
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = (y * w + x) * 4;
     if (!d[i + 3]) continue;
@@ -1038,17 +1096,26 @@ function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0 }) {
   ctx.putImageData(im, 0, 0);
 }
 
-// Text replacing a 1-bit layer is 1-bit too: ink where coverage reaches `cut`.
-function toBilevel(ctx, w, h, cut, opacity) {
-  const im = ctx.getImageData(0, 0, w, h), d = im.data;
-  for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= cut * 255 ? 255 * opacity : 0;
+// Text replacing 1-bit print is 1-bit too: ink where coverage reaches the cut, on the scan's own
+// pixels (K: cellsOf) where they are known.
+function toBilevel(ctx, w, h, o, K) {
+  const im = ctx.getImageData(0, 0, w, h), d = im.data, on = 255 * (o.opacity ?? 1);
+  if (!K) for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= o.bilevel * 255 ? on : 0;
+  else {
+    const cov = cellMeans(d, w, h, K), n = parseInt(String(primaryStyle(o).color || '#000').slice(1), 16) || 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = K.cx[x], j = K.cy[y], k = (y * w + x) * 4, ink = inkCell(cov[j * K.w + i], K.i0 + i, K.j0 + j, o.bilevel, o.rag);
+      if (ink && !d[k + 3]) (d[k] = n >> 16), (d[k + 1] = (n >> 8) & 255), (d[k + 2] = n & 255); // (a pixel of it no glyph reached)
+      d[k + 3] = ink ? on : 0;
+    }
+  }
   ctx.putImageData(im, 0, 0);
 }
 
 // The raster-source text bitmap, cached until the object changes.
 const textRasters = new WeakMap();
 function textRaster(o) {
-  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces]);
+  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces, keptOf(o)?.moved, o.rag]);
   let r = textRasters.get(o);
   if (r?.key !== key) textRasters.set(o, (r = { key, ...rasterizeObject(o, o.rasterScale, 0, true) }));
   return r;
