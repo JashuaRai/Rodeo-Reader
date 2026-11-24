@@ -18,6 +18,7 @@ import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu, menuKeys } from './features.js';
 import './features/index.js';
+import { maskText } from './lifttext.js';
 import { startGuides, edgeLines } from './features/guides.js';
 import { moveDrag, keepOn, GRAB, boxDist, boundTo, boundStep, edgeOf } from './features/dragmove.js';
 
@@ -360,6 +361,12 @@ class PageView {
       const d = el('div', 'h ' + h);
       d.dataset.h = h;
       box.appendChild(d);
+    }
+    if (app.group?.page === this.page) for (const x of this.page.objects) {
+      if (x.id === o.id || !app.group.ids.has(x.id)) continue; // (what moves with it)
+      const g = el('div', 'grp-box');
+      Object.assign(g.style, { left: x.x * z + 'px', top: x.y * z + 'px', width: x.w * z + 'px', height: x.h * z + 'px', transform: x.rot ? `rotate(${x.rot}deg)` : '', visibility: this.dragHidden === so.id ? 'hidden' : '' });
+      this.handles.appendChild(g);
     }
     if (this.dragHidden === so.id) box.style.visibility = 'hidden'; // (its drag shows it elsewhere: a redraw mid-drag, a zoom, keeps them hidden, r4)
     this.handles.appendChild(box);
@@ -2321,6 +2328,16 @@ function landed(o, r0, L) {
   const m = dx || dy ? translateObj(n, dx, dy) : n;
   return onPage(P, m) ? m : null;
 }
+const landedAll = (objs, r0, L) => {
+  const n = objs.map((o) => landed(o, r0, L));
+  return n.every(Boolean) ? n : null;
+};
+function hideEls(v, objs, on) {
+  for (const o of objs) {
+    const rec = v.objEls.get(o.id);
+    if (rec) rec.el.style.visibility = on ? 'hidden' : '';
+  }
+}
 
 function onHistory() {
   app.version++;
@@ -2653,6 +2670,7 @@ function getObj(sel = app.selObj) {
 function selectObject(page, o) {
   const prev = app.selObj?.page;
   app.selObj = o ? { page, id: o.id } : null;
+  if (app.group && !(o && app.group.page === page && app.group.ids.has(o.id))) app.group = null;
   if (prev) app.views.get(prev)?.drawHandles();
   if (page) app.views.get(page)?.drawHandles();
   renderPanel();
@@ -2699,10 +2717,10 @@ function moveToolDown(e, hit) {
   if (e.altKey) {
     // duplicate then drag the copy
     app.history.push();
-    const copy = { ...o, id: uid() };
-    hit.page.objects = [...hit.page.objects, copy];
+    const set = groupOf(hit.page, o), copies = set.map((x) => ({ ...x, id: uid() })), copy = copies[set.indexOf(o)];
+    hit.page.objects = [...hit.page.objects, ...copies];
     refresh(hit.page);
-    selectObject(hit.page, copy);
+    selectGroup(hit.page, copies, copy);
     return startObjectDrag(e, hit, copy, false);
   }
   startObjectDrag(e, hit, o, true);
@@ -2717,15 +2735,16 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
   // the move across the pages (features/dragmove.js, w5-i r3): one frame per pointer move,
   // scroll or zoom; guides and the snap on the page under the pointer; the preview in one layer
   // over the pages; the last frame is what lands. (Arrows don't snap.)
-  const r0 = objectBounds(o);
+  const set = groupOf(page, o), r0 = boundsOf(set);
   const mv = tabMove(() => moveDrag({
-    page, view: view(), box: r0, grab: u0, base: guideBaseline(o), skipIds: new Set([o.id]), text: o.kind === 'text',
-    picture: rasterizeObject(o, app.zoom * dpr()),
+    page, view: view(), box: r0, grab: u0, base: set.length > 1 ? null : guideBaseline(o), skipIds: new Set(set.map((x) => x.id)), text: set.some((x) => x.kind === 'text'),
+    picture: rasterizeAll(set, app.zoom * dpr()),
     hide: (on) => {
       const v = view();
-      if (v.objEls.get(o.id)) v.objEls.get(o.id).el.style.visibility = on ? 'hidden' : '';
+      hideEls(v, set, on);
       v.dragHidden = on ? o.id : null;
       if (v.selBox) v.selBox.style.visibility = on ? 'hidden' : '';
+      for (const b of v.handles.querySelectorAll('.grp-box')) b.style.visibility = on ? 'hidden' : '';
     },
   }));
   const drag = (app.drag = {
@@ -2745,21 +2764,21 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
       if (!moved) return void click?.();
       // released where no page is (the gutter, outside the view): cancelled, an ⌥-copy too (r4)
       if (!L) return void cancelDrag(true, drag);
-      const cur = page.objects.find((x) => x.id === o.id), to = L.page;
-      if (!cur) return;
+      const cur = set.map((s) => page.objects.find((x) => x.id === s.id)), to = L.page;
+      if (!cur.every(Boolean)) return;
       // (its place is worked out and checked before anything changes, here or in another document)
-      const away = carry.tab !== activeTab, n = landed(away ? { ...cur, id: uid() } : cur, r0, L);
+      const away = carry.tab !== activeTab, n = landedAll(away ? cur.map((x) => ({ ...x, id: uid() })) : cur, r0, L);
       if (!n) return void cancelDrag(true, drag);
       if (pushHistory) carry.tab.history.push();
-      if (to === page) replaceObj(page, n);
+      if (to === page) for (const x of n) replaceObj(page, x);
       else {
-        page.objects = page.objects.filter((x) => x.id !== o.id);
+        page.objects = page.objects.filter((x) => !cur.includes(x));
         if (away) app.history.push();
         else refresh(page);
-        to.objects = [...to.objects, n];
+        to.objects = [...to.objects, ...n];
       }
       refresh(to);
-      selectObject(to, getObjById(to, n.id));
+      selectGroup(to, n, n[set.findIndex((s) => s.id === o.id)]);
       if (away) renderTabs();
     },
     cancel: () => mv.end(),
@@ -2919,9 +2938,9 @@ function deleteObject(target) {
   return mutate(() => {
     const o = getObj(target);
     if (!o) return false;
-    const page = target.page;
+    const page = target.page, gone = groupOf(page, o);
     app.history.push();
-    page.objects = page.objects.filter((x) => x.id !== o.id);
+    page.objects = page.objects.filter((x) => !gone.includes(x));
     if (app.selObj?.id === o.id) selectObject(null);
     refresh(page);
     return true;
@@ -2961,11 +2980,11 @@ function inkAt(page) {
 // Bake the objects the mask covers into the page (any of their painted pixels; every other object
 // stays as it is, its text too). Anything underneath a baked object whose pixels overlap it is baked
 // too (first), so the stacking order looks the same.
-function flattenObjectsIn(page, mask) {
+// (`spare`: those among them that are left, unless something baked lies over them)
+function bakedBy(page, mask, spare = null) {
   const objs = page.objects;
-  if (!objs.length) return;
   const ws = page.workScale, r = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws }, { ink, meet } = inkAt(page);
-  const bake = new Set(objs.filter((o) => overlaps(paintBounds(o), r) && meet(ink(o), mask)));
+  const bake = new Set(objs.filter((o) => !spare?.has(o) && overlaps(paintBounds(o), r) && meet(ink(o), mask)));
   for (let grew = true; grew; ) {
     grew = false;
     objs.forEach((o, i) => {
@@ -2977,7 +2996,29 @@ function flattenObjectsIn(page, mask) {
       }
     });
   }
-  for (const o of objs) if (bake.has(o)) flattenObject(page, o);
+  return bake;
+}
+function flattenObjectsIn(page, mask, spare = null) {
+  if (!page.objects.length) return;
+  const bake = bakedBy(page, mask, spare);
+  for (const o of page.objects) if (bake.has(o)) flattenObject(page, o);
+}
+// the placed text whose painted pixels all lie inside the mask, and that nothing baked lies over
+function textsHeld(page, mask) {
+  const held = new Set(page.objects.filter((o) => o.kind === 'text' && (o.opacity ?? 1) > 0));
+  if (!held.size) return held;
+  const { ink } = inkAt(page);
+  for (const o of held) {
+    const k = ink(o);
+    let on = 0, off = 0;
+    for (let y = 0; y < k.h; y++) for (let x = 0; x < k.w; x++) if (k.data[y * k.w + x] > 60) {
+      const X = k.x + x - mask.x, Y = k.y + y - mask.y;
+      X >= 0 && Y >= 0 && X < mask.w && Y < mask.h && mask.data[Y * mask.w + X] > 100 ? on++ : off++;
+    }
+    if (off || !on) held.delete(o);
+  }
+  for (const o of held.size ? bakedBy(page, mask, held) : []) held.delete(o);
+  return held;
 }
 
 // ---------- pixel selection ----------
@@ -3279,7 +3320,7 @@ async function selectionPiece({ objects = true } = {}, sel = app.sel) {
   const ws = page.workScale;
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
   const s = pieceScale(page, rect, mask.w * mask.h);
-  const region = Math.abs(s - ws) > 1e-3 ? await areaRegion(page, rect, s, { objects }) : await workRegion(page, mask, { objects });
+  const region = sel.bare || Math.abs(s - ws) > 1e-3 ? await areaRegion(page, rect, s, { objects }) : await workRegion(page, mask, { objects });
   return { canvas: maskPicture(region, mask), ...rect };
 }
 
@@ -3303,45 +3344,98 @@ function paintedSelection(v, rect, mask) {
   return { canvas: maskPicture(canvas, mask), rect };
 }
 
-// Turn the pixel selection into a floating object (cutting a hole unless copy).
+// Turn the pixel selection into floating objects (cutting a hole unless copy): the text it holds as
+// text (lifttext.js; placed text too), everything else as one picture, below it.
 function liftSelection(copy, sel = app.sel) {
   return mutate(() => liftSelectionNow(sel, copy), here(sel?.page));
 }
-const liftStates = new WeakMap(); // lifted piece -> history state right after its checkpoint
-// (objects false: only the page's own picture, the scan and the pixel edits; placed objects
-// under it stay as they are: a recognized block's move, w5-i r1)
+// What was lifted, by the object that stands for it (the picture, else its first text):
+// { objs, picture (all of it, for the drag), state (the history's, right after its checkpoint) }
+const lifts = new WeakMap();
+// A picture with nothing on it: one even colour wherever it is opaque.
+function isBlank(canvas) {
+  const d = ctxOf(canvas).getImageData(0, 0, canvas.width, canvas.height).data, lo = [255, 255, 255], hi = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 250) for (let c = 0; c < 3; c++) {
+    if (d[i + c] < lo[c]) lo[c] = d[i + c];
+    if (d[i + c] > hi[c]) hi[c] = d[i + c];
+  }
+  return hi.every((v, c) => v - lo[c] <= 12);
+}
+// The parts of a selection; nothing on the page changes. { picture: all of it, as the drag shows it;
+// piece: its picture object (null: only text in it); texts; patches, taken: what a move puts over and
+// takes from the page }. (objects false: only the page's own picture, the scan and the pixel edits;
+// placed objects under it stay as they are: a recognized block's move, w5-i r1)
+async function selectionParts(sel, copy, { objects = true } = {}) {
+  if (sel.make) await selAnalyzed(sel);
+  const { page, mask } = sel;
+  // captured before objects under it are baked into the page, so they stay sharp too
+  const all = await selectionPiece({ objects }, sel);
+  // the piece leaves its background behind
+  const pieceOf = async (p) => {
+    const knocked = await cutBackground(p.canvas, page);
+    return { kind: 'image', id: uid(), x: p.x, y: p.y, w: p.w, h: p.h, rot: 0, opacity: 1, canvas: knocked || p.canvas, orig: p.canvas, knock: !!knocked, fromSelection: true };
+  };
+  const whole = pieceOf(all);
+  whole.catch(() => {});
+  const text = objects ? await maskText(app, page, mask).catch((err) => void console.debug('lifted as a picture:', err)) : null;
+  const held = objects ? textsHeld(page, mask) : new Set();
+  if (!text && !held.size) return { picture: await whole, piece: await whole, texts: [], patches: [], taken: held };
+  const patches = text?.patches || [];
+  // what is left of it without that text
+  const bare = { ...page, layers: [...page.layers, ...patches], objects: page.objects.filter((o) => !held.has(o)) };
+  const rest = await selectionPiece({ objects }, { page: bare, mask, bare: true });
+  const moved = page.objects.filter((o) => held.has(o)).map((o) => (copy ? { ...o, id: uid() } : o));
+  return { picture: await whole, piece: isBlank(rest.canvas) ? null : await pieceOf(rest), texts: [...moved, ...(text?.objs || [])], patches, taken: held };
+}
 async function liftSelectionNow(sel, copy, { objects = true } = {}) {
   if (!sel) throw new Error('Nothing selected');
   if (sel.make) await selAnalyzed(sel);
   const { page, mask } = sel;
-  const ws = page.workScale;
   app.history.push();
-  const liftState = app.history.stateId;
-  const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
-  // captured before objects under it are baked into the page, so they stay sharp too
-  const piece = await selectionPiece({ objects }, sel);
-  if (!copy && objects) flattenObjectsIn(page, mask);
-  // the piece leaves its background behind (runs while the hole is filled)
-  const cut = cutBackground(piece.canvas, page);
+  const state = app.history.stateId;
+  const { picture, piece, texts, patches, taken } = await selectionParts(sel, copy, { objects });
   if (!copy) {
-    const patch = await fillPatch(page, mask);
-    page.layers = [...page.layers, patch];
+    page.layers = [...page.layers, ...patches];
+    if (taken.size) page.objects = page.objects.filter((o) => !taken.has(o));
+    if (objects) flattenObjectsIn(page, mask);
+    // (only text in it: the page under it is as it is)
+    if (piece) page.layers = [...page.layers, await fillPatch(page, mask)];
   }
-  const knocked = await cut;
-  const obj = { kind: 'image', id: uid(), x: piece.x, y: piece.y, w: piece.w, h: piece.h, rot: 0, opacity: 1, canvas: knocked || piece.canvas, orig: piece.canvas, knock: !!knocked, fromSelection: true };
-  liftStates.set(obj, liftState);
-  page.objects = [...page.objects, obj];
+  const objs = [...(piece ? [piece] : []), ...texts];
+  lifts.set(objs[0], { objs, picture, state });
+  page.objects = [...page.objects, ...objs];
   if (app.sel === sel) clearSelection();
   refresh(page);
-  return obj;
+  return objs[0];
 }
 app.liftSelection = liftSelection;
+// What was lifted together stays together, for a move, an arrow, Duplicate, Copy and Delete, while
+// one of it is selected (app.group: { page, ids }, ended by selectObject).
+function selectGroup(page, objs, main = objs[0]) {
+  app.group = objs.length > 1 ? { page, ids: new Set(objs.map((o) => o.id)) } : null;
+  selectObject(page, main);
+}
+const groupOf = (page, o) => (app.group?.page === page && app.group.ids.has(o.id) ? page.objects.filter((x) => app.group.ids.has(x.id)) : [o]);
+function boundsOf(objs) {
+  const bs = objs.map(objectBounds), x = Math.min(...bs.map((b) => b.x)), y = Math.min(...bs.map((b) => b.y));
+  return { x, y, w: Math.max(...bs.map((b) => b.x + b.w)) - x, h: Math.max(...bs.map((b) => b.y + b.h)) - y };
+}
+const edgeOfAll = (objs) => Math.max(...objs.map(edgeOf));
+// the objects' picture at `scale`, as rasterizeObject gives one's
+function rasterizeAll(objs, scale) {
+  if (objs.length === 1) return rasterizeObject(objs[0], scale);
+  const rs = objs.map((o) => rasterizeObject(o, scale)), x = Math.min(...rs.map((r) => r.rect.x)), y = Math.min(...rs.map((r) => r.rect.y));
+  const rect = { x, y, w: Math.max(...rs.map((r) => r.rect.x + r.rect.w)) - x, h: Math.max(...rs.map((r) => r.rect.y + r.rect.h)) - y };
+  const canvas = makeCanvas(Math.max(1, Math.round(rect.w * scale)), Math.max(1, Math.round(rect.h * scale))), ctx = canvas.getContext('2d');
+  for (const r of rs) ctx.drawImage(r.canvas, (r.rect.x - x) * scale, (r.rect.y - y) * scale, r.rect.w * scale, r.rect.h * scale);
+  return { canvas, rect };
+}
 
 function startSelectionMove(e, hit, copy, click = null) {
   const { page } = hit;
   const view = () => app.views.get(page) || hit.v;
   const u0 = hit.u;
-  let lifting = null, piece = null, preview = null;
+  let lifting = null, lift = null, preview = null;
   const carry = { tab: activeTab, page, id: null, u0 };
   // the move across the pages (features/dragmove.js, w5-i r3): the selection's bounds are the box
   // that snaps (what lies inside them never counts); the lifted piece is the preview once lifted
@@ -3350,11 +3444,8 @@ function startSelectionMove(e, hit, copy, click = null) {
   const mv = tabMove(() => {
     const d = moveDrag({
       page, view: view(), box: r0, grab: u0,
-      picture: piece ? { canvas: piece.canvas, rect: piece } : (preview ||= paintedSelection(view(), r0, m)),
-      hide: (on) => {
-        const rec = piece && view().objEls.get(piece.id);
-        if (rec) rec.el.style.visibility = on ? 'hidden' : '';
-      },
+      picture: lift ? { canvas: lift.picture.canvas, rect: lift.picture } : (preview ||= paintedSelection(view(), r0, m)),
+      hide: (on) => lift && hideEls(view(), lift.objs, on),
     });
     return d;
   });
@@ -3366,8 +3457,8 @@ function startSelectionMove(e, hit, copy, click = null) {
       if (!lifting) {
         lifting = liftSelection(copy || ev.altKey);
         lifting.then((o) => {
-          (carry.id = o.id), (carry.liftState = liftStates.get(o)), (piece = o);
-          if (mv.now && app.drag === drag) mv.now.setPicture({ canvas: o.canvas, rect: { x: o.x, y: o.y, w: o.w, h: o.h } });
+          lift = lifts.get(o);
+          if (mv.now && app.drag === drag) mv.now.setPicture({ canvas: lift.picture.canvas, rect: lift.picture });
         }, () => {});
       }
       mv.get().frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
@@ -3377,38 +3468,36 @@ function startSelectionMove(e, hit, copy, click = null) {
       const L = lifting ? carryDrop(mv, carry, r0, ev, over) : null;
       mv.end();
       if (!lifting) return void click?.();
-      const o = await lifting;
-      const v = view();
-      const rec = v.objEls.get(o.id);
-      if (rec) rec.el.style.visibility = '';
-      if (!page.objects.some((x) => x.id === o.id)) return; // undone mid-drag
+      const { objs, state } = lifts.get(await lifting);
+      hideEls(view(), objs, false);
+      if (!objs.every((o) => page.objects.some((x) => x.id === o.id))) return; // undone mid-drag
       // released where no page is (the gutter, outside the view): cancelled, the lift goes back (r4)
       if (!L) return void cancelDrag(true, drag);
       // (its place is worked out and checked before anything changes, here or in another document)
-      const to = L.page, n = landed(to === page ? o : { ...o, id: uid() }, r0, L);
+      const to = L.page, n = landedAll(to === page ? objs : objs.map((o) => ({ ...o, id: uid() })), r0, L);
       if (!n) return void cancelDrag(true, drag);
       if (to !== page) {
         // landing on another page or file copies it: undo the lift so the
         // original stays where it was, then add the piece where it was dropped
-        if (carry.tab.history.stateId === carry.liftState) carry.tab.history.revertLast();
+        if (carry.tab.history.stateId === state) carry.tab.history.revertLast();
         else {
           // something else was checkpointed mid-drag; fall back to moving the piece
           carry.tab.history.push();
-          page.objects = page.objects.filter((x) => x.id !== o.id);
+          page.objects = page.objects.filter((x) => !objs.some((o) => o.id === x.id));
         }
         refresh(page);
         app.history.push();
-        to.objects = [...to.objects, n];
+        to.objects = [...to.objects, ...n];
         refresh(to);
-        selectObject(to, n);
+        selectGroup(to, n);
         return renderTabs();
       }
       // saved (or being saved) mid-drag: the move gets its own checkpoint so it
       // never counts as part of what was written
       if (app.history.stateId === app.savedTop || app.history.stateId === app.savingTop) app.history.push();
-      replaceObj(page, n);
+      for (const o of n) replaceObj(page, o);
       refresh(page);
-      selectObject(page, n);
+      selectGroup(page, n);
     },
     cancel: () => mv.end(),
   });
@@ -4428,18 +4517,18 @@ async function copySelectionNow(cut = false) {
   let item = null;
   const sel = app.sel, selObj = app.selObj && { ...app.selObj };
   if (sel) {
-    const p = await selectionPiece({ objects: true }, sel);
-    const knocked = await cutBackground(p.canvas, sel.page);
-    item = { kind: 'image', canvas: knocked || p.canvas, orig: p.canvas, knock: !!knocked, w: p.w, h: p.h, x: p.x, y: p.y, page: sel.page };
+    const { picture: p, piece, texts } = await selectionParts(sel, true);
+    item = { kind: 'image', canvas: p.canvas, orig: p.orig, knock: p.knock, w: p.w, h: p.h, x: p.x, y: p.y, page: sel.page };
+    if (texts.length) item = { ...item, kind: 'object', objs: [...(piece ? [piece] : []), ...texts] };
   } else if (getObj()) {
-    const o = getObj();
-    item = { kind: 'object', obj: o, page: app.selObj.page };
-    item.canvas = o.kind === 'image' ? o.canvas : rasterizeObject(o, 4).canvas;
+    const o = getObj(), objs = groupOf(app.selObj.page, o);
+    item = { kind: 'object', objs, page: app.selObj.page };
+    item.canvas = objs.length === 1 && o.kind === 'image' ? o.canvas : rasterizeAll(objs, 4).canvas;
   } else return false;
   // the system clipboard gets the piece at the page's work scale (its pixels
   // map back to the same size when pasted later), the sharp copy stays in app.clip
   let sys = item.canvas;
-  const pw = item.kind === 'image' ? Math.round(item.w * item.page.workScale) : item.obj.kind === 'image' ? Math.round(item.obj.w * item.page.workScale) : 0;
+  const pw = item.w || (item.objs.length === 1 && item.objs[0].kind === 'image') ? Math.round((item.w || item.objs[0].w) * item.page.workScale) : 0;
   if (pw && pw < sys.width) {
     sys = makeCanvas(pw, (sys.height * pw) / sys.width);
     const x = sys.getContext('2d');
@@ -4448,7 +4537,8 @@ async function copySelectionNow(cut = false) {
   }
   item.sig = pixelSig(sys);
   app.clip = item;
-  const text = item.kind === 'object' && item.obj.kind === 'text' ? item.obj.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n') : undefined;
+  const words = !sel && item.objs.filter((o) => o.kind === 'text');
+  const text = words?.length ? words.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n')).join('\n') : undefined;
   const data = { png: await canvasBytes(sys), text };
   if (app.hiddenMode) app.testClip = data;
   else await host.clipboardWrite(data);
@@ -4501,14 +4591,17 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
   const ours = clip && (canvas ? canvas.width === clip.clipW && canvas.height === clip.clipH && sameSig(pixelSig(canvas), clip.sig) : !text);
   if (ours) {
     if (clip.kind === 'object') {
-      const o = clip.obj;
+      const b = clip.objs.length === 1 ? clip.objs[0] : boundsOf(clip.objs);
       const k = clip.page.ptPerUnit / at.page.ptPerUnit;
-      const t = pasteTarget(o.w * k, o.h * k, at);
+      const t = pasteTarget(b.w * k, b.h * k, at);
       app.history.push();
-      const n = keepObj(t.page, o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k });
-      t.page.objects = [...t.page.objects, n];
+      const n = clip.objs.map((o) => {
+        const x = t.x + (o.x - b.x) * k, y = t.y + (o.y - b.y) * k;
+        return keepObj(t.page, o.kind === 'text' ? withBox({ ...scaleText(o, k, x, y), id: uid() }) : { ...o, id: uid(), x, y, w: o.w * k, h: o.h * k });
+      });
+      t.page.objects = [...t.page.objects, ...n];
       refresh(t.page);
-      selectObject(t.page, n);
+      selectGroup(t.page, n);
       return;
     }
     const k = clip.page.ptPerUnit / at.page.ptPerUnit;
@@ -5133,10 +5226,10 @@ const commands = {
       const o = page?.objects.find((x) => x.id === id);
       if (!o) return;
       app.history.push();
-      const d = boundStep(page, objectBounds(o), 10, 10, edgeOf(o)), n = translateObj({ ...o, id: uid() }, d.dx, d.dy);
-      page.objects = [...page.objects, n];
+      const set = groupOf(page, o), d = boundStep(page, boundsOf(set), 10, 10, edgeOfAll(set)), n = set.map((x) => translateObj({ ...x, id: uid() }, d.dx, d.dy));
+      page.objects = [...page.objects, ...n];
       refresh(page);
-      selectObject(page, n);
+      selectGroup(page, n, n[set.indexOf(o)]);
     }, here(page));
   },
   selectAll: () => app.doc && selectPage(app.current, true),
@@ -5550,10 +5643,10 @@ window.addEventListener('keydown', (e) => {
       const o = page.objects.find((x) => x.id === id);
       if (!o) return;
       // (it stops at the page's edge)
-      const d = boundStep(page, objectBounds(o), dx * step, dy * step, edgeOf(o));
+      const set = groupOf(page, o), d = boundStep(page, boundsOf(set), dx * step, dy * step, edgeOfAll(set));
       if (!d.dx && !d.dy) return;
       app.history.push();
-      replaceObj(page, translateObj(o, d.dx, d.dy));
+      for (const x of set) replaceObj(page, translateObj(x, d.dx, d.dy));
       refresh(page);
       app.views.get(page)?.drawHandles();
       renderPanel();
@@ -5669,17 +5762,17 @@ async function selectPage(page, key = false) {
 async function floatSelection(sel) {
   const o = await liftSelection(false, sel);
   const page = o && app.doc?.pages.find((p) => p.objects.some((x) => x.id === o.id));
-  if (page) selectObject(page, o); // (another tab in front by now: nothing to select here)
+  if (page) selectGroup(page, lifts.get(o).objs); // (another tab in front by now: nothing to select here)
 }
 async function duplicateSelection(sel) {
   const o = await liftSelection(true, sel);
   return mutate(() => {
     const page = app.doc.pages.find((p) => p.objects.some((x) => x.id === o.id));
     if (!page) return;
-    const d = boundStep(page, objectBounds(o), 10 / app.zoom, 10 / app.zoom, edgeOf(o)), n = translateObj(o, d.dx, d.dy);
-    replaceObj(page, n);
+    const { objs } = lifts.get(o), d = boundStep(page, boundsOf(objs), 10 / app.zoom, 10 / app.zoom, edgeOfAll(objs)), n = objs.map((x) => translateObj(x, d.dx, d.dy));
+    for (const x of n) replaceObj(page, x);
     refresh(page);
-    selectObject(page, n);
+    selectGroup(page, n);
   });
 }
 // The selection bar's commands (selbar.js): on the selection it was shown for and on that
@@ -5810,6 +5903,8 @@ function objectPanel(o) {
       } else if (f === 'rot') n = { ...cur, rot: (v + 360) % 360 };
       else n = { ...cur, [f]: v };
       n = keepObj(page, n, objectBounds(cur));
+      // (what was lifted with it goes along)
+      if (f === 'x' || f === 'y') for (const x of groupOf(page, cur)) if (x !== cur) replaceObj(page, keepObj(page, translateObj(x, n.x - cur.x, n.y - cur.y), objectBounds(x)));
       replaceObj(page, n);
       refresh(page);
       }, here(page));

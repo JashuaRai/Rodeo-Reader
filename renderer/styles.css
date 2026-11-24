@@ -169,6 +169,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 /* object selection handles */
 .sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .75px var(--ink); pointer-events: none; transform-origin: 50% 50%; }
 /* (the element is what a press hits; the white square and its ring are drawn on it) */
+.grp-box { position: absolute; border: 1px dashed var(--ink); pointer-events: none; transform-origin: 50% 50%; }
 .sel-box .h { position: absolute; width: 10px; height: 10px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: 0 0 0 1px var(--paper), 0 0 0 2.5px var(--ink), 0 1px 3px 2px var(--ink-band); pointer-events: auto; }
 .sel-box .h:hover { background: var(--ink); box-shadow: 0 0 0 1px var(--ink), 0 0 0 2.5px var(--ink); }
 /* (a press within 14 px squares gets the handle) */
