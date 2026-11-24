@@ -10,8 +10,9 @@ export const activation = {
 // A move with no button down, or a lost capture, during a drag: the release went to another app, or
 // it is just behind. macOS stamps a move with the buttons that are down when the move is handled, not
 // when it was made: a move queued right before the release arrives with none, then the release.
-// fn (cancel the drag, `key`) runs only when no release of that pointer follows: 250 ms on, or at its
-// next press.
+// fn (cancel the drag, `key`, if it is still live) runs 250 ms on or at that pointer's next press; at
+// its release, once the release has been dispatched: one the drag's owner heard ended the drag, one it
+// didn't (the capture lost, the button up over another control) must not leave it live.
 const lost = new Set();
 export function lostRelease(e, key, fn) {
   if (lost.has(key)) return;
@@ -22,7 +23,7 @@ export function lostRelease(e, key, fn) {
     window.removeEventListener('pointerup', up, true);
     window.removeEventListener('pointerdown', down, true);
   };
-  const up = (ev) => ev.pointerId === pointerId && off(), down = (ev) => ev.pointerId === pointerId && (off(), fn());
+  const up = (ev) => ev.pointerId === pointerId && (off(), setTimeout(fn)), down = (ev) => ev.pointerId === pointerId && (off(), fn());
   const timer = setTimeout(() => (off(), fn()), 250);
   window.addEventListener('pointerup', up, true);
   window.addEventListener('pointerdown', down, true);
