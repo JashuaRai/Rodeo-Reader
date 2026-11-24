@@ -2491,7 +2491,7 @@ const HINTS = {
   heal: 'Paint over anything you want gone. The background takes its place.',
   text: 'Click text to edit it. Drag a box\u2019s edge to move it. Add Text (⇧T) makes a new box, ⌥ click edits one line.',
   addtext: 'Click to place a new text box, or drag to draw one. Esc goes back to Edit Text.',
-  sign: 'Pick a signature, then click anywhere to stamp it.',
+  sign: 'Pick a signature, then click where it goes.',
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
 // Edit Text (`text`, T) and Add Text (`addtext`, ⇧T): both show the boxes, both open text objects (w5-i)
@@ -2502,7 +2502,7 @@ function setTool(t) {
   if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool())) && commitText() === false) return;
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
-  if (isTextTool(t) && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
+  if ((isTextTool(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks, or a signature's)
   if (isTextTool(t) && !isTextTool() && app.sel) clearSelection(); // (choosing a text tool ends a pixel selection, as it drops an object selection, w5-i r2)
   const was = app.tool;
   app.tool = t;
@@ -4718,13 +4718,18 @@ function signDown(e, hit) {
   if (!sig) return newSignature();
   const { w, h } = sigSize(sig, hit.page);
   const placed = keepObj(hit.page, { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id });
+  // once: the click disarms the tool (a second one, even while this waits for its turn, is Select's);
+  // the ghost stays where it is until the signature is there
+  const owner = here(hit.page), shown = ghost;
+  ghost = null;
+  setTool('move');
   return mutate(async () => {
     const o = atSource(hit.page, placed, await scanSoftness(hit.page, placed));
     app.history.push();
     hit.page.objects = [...hit.page.objects, o];
     refresh(hit.page);
-    selectObject(hit.page, o);
-  }, here(hit.page));
+    if (app.tool === 'move') selectObject(hit.page, o);
+  }, owner).finally(() => shown?.remove());
 }
 
 // ---------- copy / paste ----------
@@ -6165,7 +6170,7 @@ function signPanel() {
   panel.innerHTML = inHead('Signatures') + inSec(`<div class="sig-list">${app.signatures.map((s) => `<div class="sig-item ${s === app.activeSig ? 'active' : ''}" data-sid="${s.id}"><img src="${s.png}"><button class="x" data-del="${s.id}" title="Delete" aria-label="Delete">${ICONS.x}</button></div>`).join('')}</div>
     <button class="btn full" data-pcmd="newSig">${ICONS.plus}New signature…</button>`)
     + (app.activeSig ? inSec(inRow('Width', inSlider('data-sw', { min: 30, max: 400, value: app.activeSig.widthPt || 150, unit: 'pt' }))) : '')
-    + inSec(`<div class="note">${app.signatures.length ? 'Click the page to stamp the selected signature. Each stamp can be moved, resized, or copied to every page.' : 'Draw one, import a photo of your signature, or type it.'}</div>`);
+    + inSec(`<div class="note">${app.signatures.length ? 'Click the page where the selected signature goes. Then move, resize or rotate it, or copy it to every page.' : 'Draw one, import a photo of your signature, or type it.'}</div>`);
   for (const it of panel.querySelectorAll('[data-sid]')) {
     it.onclick = (e) => {
       if (e.target.dataset.del) return;
