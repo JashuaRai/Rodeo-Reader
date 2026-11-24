@@ -1970,7 +1970,7 @@ function showTab(t) {
       // no file, or an empty "new tab": the start screen (open or drop a file)
       app.views = new Map();
       $('#doc-title').textContent = 'Lasso Pro';
-      host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
+      host.setState({ ...dirtyState(), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
       renderTabs();
       renderPanel();
     } else {
@@ -1984,7 +1984,12 @@ function showTab(t) {
       } else if (t.scroll) {
         viewport.scrollLeft = t.scroll.l;
         viewport.scrollTop = t.scroll.t;
-      } else if (app.current) placeAcross(app.current), (lockedPage = app.current); // (first shown: against the view as laid out now, the rail and the sidebar in place; placed, for the lock's rule too)
+      } else if (app.current) {
+        const i = app.doc.pages.indexOf(app.current); // (its first page, or the one it was restored on: never where the tab before it was scrolled to)
+        viewport.scrollTop = i > 0 ? layoutOf(uiOf(app.doc)).tops[i] - 24 : 0;
+        placeAcross(app.current);
+        lockedPage = app.current;
+      } // (first shown: against the view as laid out now, the rail and the sidebar in place; placed, for the lock's rule too)
       windowChunks();
       observeDoc();
       updateCurrentPage(true);
@@ -2137,6 +2142,8 @@ function copySelection(cut, sel = null) { return withTabLock(() => (!sel || app.
 function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
 function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
 const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
+// (the names: what main's close prompt says it would save or lose)
+const dirtyState = () => { const d = tabs.filter(tabDirty); return { dirty: d.length > 0, dirtyNames: d.map((t) => t.doc?.name || 'Untitled') }; };
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
 const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)) || (s.doc?.sideChanges ?? 0) !== (s.doc?.sideSaved ?? 0));
@@ -2345,7 +2352,7 @@ function markClean(top, snap) {
 function updateTitle() {
   const d = app.doc;
   if (d) $('#doc-title').innerHTML = `${escapeHtml(d.name)}${stateDirty(app) ? ' <span class="dim">— Edited</span>' : ''}`;
-  host.setState({ dirty: tabs.some(tabDirty), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
+  host.setState({ ...dirtyState(), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
   renderTabs();
 }
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -5636,7 +5643,8 @@ function editSelected(fn) {
 // nothing selected (it shows only when the user pinned it open): the document
 function docPanel() {
   const n = app.doc.pages.length, p = app.current;
-  const size = !p ? '' : p.source.type === 'image' ? `${Math.round(p.width)} x ${Math.round(p.height)} px` : `${+((p.width * p.ptPerUnit) / 72).toFixed(2)} x ${+((p.height * p.ptPerUnit) / 72).toFixed(2)} in`;
+  const [w, h] = !p ? [] : p.userRotation % 180 ? [p.height, p.width] : [p.width, p.height]; // (as it shows)
+  const size = !p ? '' : (n > 1 ? `page ${app.doc.pages.indexOf(p) + 1}: ` : '') + (p.source.type === 'image' ? `${Math.round(w)} x ${Math.round(h)} px` : `${+((w * p.ptPerUnit) / 72).toFixed(2)} x ${+((h * p.ptPerUnit) / 72).toFixed(2)} in`);
   panel.innerHTML = inHead('Document') + inSec(`<div class="in-name">${escapeHtml(app.doc.name)}</div><div class="note">${n} page${n > 1 ? 's' : ''}${size ? `, ${size}` : ''}</div>`);
   bindPanel();
 }
@@ -5794,7 +5802,7 @@ function textForm({ options, size, color, bold, italic, underline, align, lh, lh
       + inRow('Style', `<div class="seg toggles">${segBtn('bold', 'Bold (⌘B)', t('bold'), bold, off)}${segBtn('italic', 'Italic (⌘I)', t('italic'), italic, off)}${segBtn('underline', 'Underline (⌘U)', t('underline'), underline, off)}</div>`))
     + inSec(inRow('Align', `<div class="seg">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, name]) => segBtn('align' + name, name, off ? '' : `data-align="${al}"`, align === al, off)).join('')}</div>`)
       + inRow('Indent', `<div class="seg toggles">${segBtn('outdent', 'Decrease indent', off ? '' : 'data-indent="-1"', false, off)}${segBtn('indent', 'Increase indent', off ? '' : 'data-indent="1"', false, off)}</div>`)
-      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${lhX ? `<span class="dim">${lhX}×</span> ` : ''}${unit}</span></span>`)
+      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${unit}${lhX ? ` <span class="dim">${lhX}×</span>` : ''}</span></span>`)
       + inRow('Space before', `<span class="field"><input type="number" min="0" step="0.5" value="${sb ?? ''}" placeholder="Mixed" ${sbOff ? 'disabled' : ''} ${t('sb')}><span class="unit">${unit}</span></span>`)
       + inRow('Spacing', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
       + inRow('Scan blur', inSlider(t('soft'), { min: 0, max: 1.5, step: 0.05, value: soft, off })));
@@ -5936,7 +5944,7 @@ const featureCtx = {
     doc.sideChanges = (doc.sideChanges ?? 0) + 1;
     if (app.doc) updateTitle();
     else renderTabs();
-    host.setState({ dirty: tabs.some(tabDirty) }); // the window's flag, which closing reads, for any tab
+    host.setState(dirtyState()); // the window's flag, which closing reads, for any tab
   },
   interactionBusy: (editorToo = true) => !!(app.drag || waitingDrag || dialogOpen() || (editorToo && editor.isOpen)), // a drag (live, or waiting for the edit queue), a dialog or (editorToo) the text editor owns the interaction
   redrawOverlays(page) {
@@ -5974,6 +5982,8 @@ function flushEdits() {
 startFeatures(featureCtx);
 // (every registry event may change what lies under a resting pointer: its hover is cleared)
 for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'ocr-page', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, () => clearTextHover());
+// (the pinned inspector's document page says the size of the page you are on)
+for (const ev of ['page-current', 'pages-changed', 'history']) featureCtx.on(ev, () => app.doc && !editor.isOpen && panelKind() == null && panel.querySelector('.in-name') && docPanel());
 featureCtx.on('pages-changed', (doc) => {
   // a page back in the document (undo of a delete) may hold arrays it got while it was
   // out: every page that has ever changed is checked again, per subscriber
