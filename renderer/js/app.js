@@ -2966,6 +2966,7 @@ function startHandleDrag(e, hit, handle) {
   // (the corner keeps its distance from the pointer: a small box's handles are outside it)
   const p0 = objLocal(o, v.toUnits(e.clientX, e.clientY));
   const off = { x: p0.x - (handle.includes('w') ? o.x : o.x + o.w), y: p0.y - (handle.includes('n') ? o.y : o.y + o.h) };
+  const angleAt = (u) => (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI, ang0 = angleAt(v.toUnits(e.clientX, e.clientY));
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
   const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set(set.map((x) => x.id))) : null;
@@ -2981,10 +2982,12 @@ function startHandleDrag(e, hit, handle) {
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
       if (handle === 'rot') {
-        let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
+        // (by as much as the pointer turned round the centre: a press off the handle's middle turns nothing)
+        let ang = ((((o.rot || 0) + angleAt(u) - ang0) % 360) + 360) % 360;
         if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
-        else for (const snap of [0, 90, 180, 270, 360, -90]) if (Math.abs(ang - snap) < 3) ang = snap;
-        result = keepObj(page, { ...o, rot: ((ang % 360) + 360) % 360 }, B0);
+        else for (const snap of [0, 90, 180, 270, 360]) if (Math.abs(ang - snap) < 3) ang = snap;
+        result = keepObj(page, { ...o, rot: ang % 360 }, B0);
+        showRot(result.rot);
       } else {
         // scale about the opposite corner, in the object's local frame
         const q = objLocal(o, u), p = { x: q.x - off.x, y: q.y - off.y };
@@ -3051,7 +3054,7 @@ function startHandleDrag(e, hit, handle) {
       }
       if (v.selBox) Object.assign(v.selBox.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px', transform: r.rot ? `rotate(${r.rot}deg)` : '' });
     },
-    cancel: () => (g?.end(), lines?.end()),
+    cancel: () => (g?.end(), lines?.end(), handle === 'rot' && showRot(o.rot)),
     up: () => {
       g?.end();
       lines?.end();
@@ -6098,6 +6101,12 @@ const panelActions = {
   },
 };
 
+// the panel's Rotate, as -180..180
+const rotShown = (rot = 0) => Math.round(rot > 180 ? rot - 360 : rot);
+function showRot(rot) {
+  const r = panel.querySelector('[data-f=rot]');
+  if (r) r.value = r.closest('.slide').querySelector('.val').value = rotShown(rot);
+}
 const act = (cmd, icon, name, title = '', cls = '') => `<button class="ac ${cls}" data-pcmd="${cmd}" ${title ? `title="${title}"` : ''}>${ICONS[icon]}<span>${name}</span></button>`;
 function objectPanel(o) {
   const page = app.selObj.page;
@@ -6107,7 +6116,7 @@ function objectPanel(o) {
   panel.innerHTML = inHead(o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image')
     + inSec(inRow('Position', `<div class="pair">${num('x', 'Left', o.x)}${num('y', 'Top', o.y)}</div>`)
       + inRow('Size', `<div class="pair">${num('w', 'Width', o.w)}${num('h', 'Height', o.h)}</div>`)
-      + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0), unit: '°' }))
+      + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: rotShown(o.rot), unit: '°' }))
       + inRow('Opacity', inSlider('data-f="opacity"', { min: 0.05, max: 1, step: 0.05, value: o.opacity ?? 1, unit: '%', k: 100 })))
     + inSec(`<div class="acts">
       ${o.kind === 'text' ? act('objEdit', 'text', 'Edit text') : ''}
