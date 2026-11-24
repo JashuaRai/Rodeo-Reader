@@ -174,7 +174,7 @@ exports.register = (api) => {
       if (!st) continue;
       try {
         const s = await read(id);
-        if (!alive(s.pid)) out.push({ id, name: s.doc.name, at: st.mtimeMs, changes: s.changes, problem: await check(s) });
+        if (!alive(s.pid)) out.push({ id, name: s.doc.name, path: s.doc.path, at: st.mtimeMs, changes: s.changes, problem: await check(s) });
       } catch {
         out.push({ id, name: null, at: st.mtimeMs, problem: 'unreadable' });
       }
@@ -182,6 +182,8 @@ exports.register = (api) => {
     return out.sort((a, b) => b.at - a.at);
   };
   api.handle('recovery-list', orphans);
+  // a file just opened: does a journal hold unsaved changes to it? (test runs share a profile: LS_RECOVERY)
+  api.handle('recovery-for', async (_e, p) => (!api.HIDDEN || !!process.env.LS_RECOVERY) && (await orphans()).some((x) => x.path === p));
   api.handle('recovery-open', async (e, id) => {
     claim(e, id);
     const s = await serial(id, () => read(id)); // (after a write still under way)

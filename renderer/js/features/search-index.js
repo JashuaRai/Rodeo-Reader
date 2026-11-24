@@ -170,6 +170,43 @@ function consumedTest(page) {
   };
 }
 
+// Text printed twice in one place (a double strike, a label made bold by printing it again a
+// little off) is one text: the characters of the copy are left out, item -> [from, to). A copy can
+// go on into the text after it ("Room:", then "Room: 2718"): then the shorter one is left out.
+function doubleStruck(raw) {
+  const out = new Map(), rows = new Map();
+  for (let i = 0; i < raw.n; i++) {
+    if (!raw.str[i].trim() || raw.flags[i] & 1) continue;
+    const o = i * G, g = raw.geo, size = Math.hypot(g[o + 2], g[o + 3]), a = Math.atan2(g[o + 1], g[o]), c = Math.cos(a), s = Math.sin(a);
+    const it = { i, size, x: g[o + 4] * c + g[o + 5] * s, y: g[o + 5] * c - g[o + 4] * s, w: g[o + 6], str: raw.str[i].replace(/\s+$/, '') };
+    const key = Math.round(a * 50);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push(it);
+  }
+  for (const list of rows.values()) {
+    list.sort((p, q) => p.y - q.y);
+    for (let j = 0; j < list.length; j++) for (let k = j + 1; k < list.length; k++) {
+      const p = list[j], q = list[k], size = Math.max(p.size, q.size);
+      if (q.y - p.y > 0.12 * size) break;
+      if (Math.abs(p.size - q.size) > 0.02 * size || p.x + p.w <= q.x + 0.1 * size || q.x + q.w <= p.x + 0.1 * size) continue;
+      const [a, b] = p.x < q.x - 0.15 * size || (p.x <= q.x + 0.15 * size && p.str.length <= q.str.length) ? [p, q] : [q, p]; // (a starts first, or with it and no longer)
+      if (out.has(a.i) || out.has(b.i)) continue;
+      const same = Math.abs(a.x - b.x) <= 0.15 * size;
+      // where in a b's text starts: at its start, or about where it lies along a (the same words, over each other)
+      let n = -1;
+      for (let m = a.str.indexOf(b.str[0]); m >= 0 && n < 0; m = a.str.indexOf(b.str[0], m + 1)) {
+        const len = Math.min(a.str.length - m, b.str.length);
+        if (a.str.slice(m, m + len) === b.str.slice(0, len) && (same ? m === 0 : len > 1 && Math.abs(a.x + (a.w * m) / a.str.length - b.x) < size)) n = m;
+      }
+      if (n < 0) continue;
+      const len = Math.min(a.str.length - n, b.str.length);
+      if (n === 0 && len === a.str.length) out.set(a.i, [0, len]); // (b has all of it, and may go on)
+      else out.set(b.i, [0, len]);
+    }
+  }
+  return out;
+}
+
 // Character ranges [a, b) of item i that are consumed, word by word.
 function consumedRanges(raw, i, test) {
   const s = raw.str[i];
@@ -464,12 +501,14 @@ export function buildEntry(page, raw) {
     }
     return skips.get(i);
   };
+  const struck = nItems ? (raw.struck ||= doubleStruck(raw)) : null;
+  const dropOf = (i) => { const r = struck.get(i); return r && ((k) => k >= r[0] && k < r[1]); };
   const emit = (lines) => {
     lines.forEach((line, li) => {
       if (li) b.eol();
       for (const { i, space } of line) {
         if (space) b.space(-1, 0, 0);
-        b.add(raw.str[i], i, skipOf(i));
+        b.add(raw.str[i], i, skipOf(i), dropOf(i));
       }
     });
     b.bound();
@@ -487,7 +526,8 @@ export function buildEntry(page, raw) {
     for (const { i, space } of line) {
       if (space) b.space(-1, 0, 0);
       const r = runs.get(i);
-      b.add(raw.str[i], i, skipOf(i), r && ((k) => raw.str[i][k] === ' ' && r.some((_, j) => j % 2 === 0 && k > r[j] && k < r[j + 1])));
+      const d = dropOf(i);
+      b.add(raw.str[i], i, skipOf(i), (r || d) && ((k) => d?.(k) || (r && raw.str[i][k] === ' ' && r.some((_, j) => j % 2 === 0 && k > r[j] && k < r[j + 1]))));
     }
     b.bound();
   }

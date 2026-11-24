@@ -920,7 +920,12 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   from: an APFS clone if the file on disk is still the one opened (size and the hashes of its first
   and last megabyte), else the bytes the renderer holds. It stays while the document is open, also
   after a Save: the pages still come from it, and the file on disk is then another one.
-- Written 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
+- `doc.disk` (path and print: size, hashes of the first and last megabyte) is the file as its tab
+  opened or last saved it. A Save over another file than that asks (`diskConflict`: Cancel, Replace,
+  Save As…), so two tabs of one file, or an older state restored, never replace newer work unasked.
+- A file opened by any way that a journal holds changes to brings the sheet (`offer`; not within a
+  minute of Not Now). A state whose file changed or went is offered as a copy: a document of no file.
+- Written 250 ms after the last key in an open text box (1 s at most); 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
   drag (2 s at most), and every 20 s. The edit queue's slot only takes references (the pages'
   arrays); encoding follows in slices of 6 ms. The history is not read, but for
   `undoStack.length` (the count of changes shown). An open text box is written as a commit would
@@ -932,7 +937,7 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   journals are left (hidden test runs only with `LS_RECOVERY`).
 - A restored document is a tab never saved: Edited, with an empty history, writing on into the
   same journal. If its file changed or went, or a part is damaged, it is not restored, that is
-  said, and the journal stays. A password is asked for again, never stored.
+  said, and the journal stays (restored as a copy on request). A password is asked for again, never stored.
 
 ## Scenarios
 

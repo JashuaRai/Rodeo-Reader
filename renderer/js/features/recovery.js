@@ -3,7 +3,7 @@
 // Only references are taken in the edit queue; what changed is encoded afterwards in short slices,
 // pixels in a worker. Nothing here depends on how the history stores its steps: the state is read
 // from the document itself (docs/ARCHITECTURE.md "Crash recovery").
-import { registerFeature, showDialog, emit } from '../features.js';
+import { registerFeature, showDialog, dialogOpen, emit } from '../features.js';
 import { Doc, Page, uid } from '../model.js';
 import { makeCanvas } from '../raster.js';
 import { appFamilies, restoreFamily, preloadFonts } from '../fonts.js';
@@ -328,18 +328,20 @@ const MSG = {
   changed: 'its file was changed by something else since',
   unreadable: 'they could not be read',
 };
-// opens what journal `id` holds in a tab: the tab, or throws (the journal is kept)
-async function restore(id, view = null) {
+// opens what journal `id` holds in a tab: the tab, or throws (the journal is kept). copy: its file
+// changed or went since; the journal has the pages themselves, so it opens as a document of no
+// file, and Save asks where to
+async function restore(id, view = null, copy = false) {
   const { state: m, problem } = await host.feat('recovery-open', id);
   try {
-    if (problem) throw Object.assign(new Error(MSG[problem]), { problem });
-    return await build(id, m, view);
+    if (problem && !copy) throw Object.assign(new Error(MSG[problem]), { problem });
+    return await build(id, m, view, !!problem);
   } catch (e) {
     await host.feat('recovery-release', id).catch(() => {});
     throw e;
   }
 }
-async function build(id, m, view) {
+async function build(id, m, view, copy) {
   const get = (ref) => host.feat('recovery-get', id, ref).then((b) => new Uint8Array(b));
   const doc = new Doc(), j = { ...journalOf(doc), id, base: m.changes, version: m.version, disk: m.disk, have: new Set(m.blobs), sources: new Map(), written: true };
   journals.delete(doc);
@@ -411,6 +413,7 @@ async function build(id, m, view) {
       }
     }
     Object.assign(doc, decode(m.doc, () => null));
+    if (copy) Object.assign(doc, { path: null, savePath: null, name: doc.name.replace(/(\.\w+)?$/, ' (recovered)$1') });
     doc.pages = pages.map(([p]) => p);
   } catch (e) {
     for (const s of doc.sources) s.pdf?.loadingTask?.destroy?.();
@@ -432,9 +435,9 @@ async function build(id, m, view) {
   return t;
 }
 const why = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-async function restoreOr(id, name, path, view) {
+async function restoreOr(id, name, path, view, copy = false) {
   try {
-    return await restore(id, view);
+    return await restore(id, view, copy);
   } catch (e) {
     const reason = e?.problem ? MSG[e.problem] : /password/i.test(why(e)) ? 'no password was given' : 'they could not be read back';
     app.note(`The unsaved changes to ${name || 'a document'} were not restored: ${reason}. They are kept; nothing was changed${e?.problem === 'missing' ? '.' : ' in the file.'}`);
@@ -445,9 +448,14 @@ async function restoreOr(id, name, path, view) {
 // this renderer replaces one that went
 async function comeBack({ reason, tabs, again }) {
   let front = null, kept = 0, failed = false;
+  const copies = []; // (their files changed or went meanwhile)
   for (const x of tabs) {
     const n = app.tabs.length;
-    if (x.id) (await restoreOr(x.id, x.name, x.path, x)) ? kept++ : (failed = true);
+    if (x.id) {
+      const t = await restoreOr(x.id, x.name, x.path, x, true);
+      t ? kept++ : (failed = true);
+      if (t && x.path && !t.doc.path) copies.push(t.doc.name);
+    }
     else if (x.path) {
       await app.openPath(x.path);
       if (app.tabs.length > n && x.page > 0) app.goToPage(x.page + 1);
@@ -457,9 +465,15 @@ async function comeBack({ reason, tabs, again }) {
   if (front && app.doc !== front) await app.showTab(app.tabs.findIndex((t) => t.doc === front));
   const what = reason === 'oom' ? 'Lasso Pro ran out of memory' : 'Lasso Pro stopped unexpectedly';
   if (again) return sheet();
-  if (!failed) app.note(`${what} and this window was opened again${kept ? '; your unsaved changes were restored.' : '.'}`);
+  if (!failed) app.note(`${what} and this window was opened again${kept ? '; your unsaved changes were restored.' : '.'}${copies.length ? ` ${copies.join(', ')}: the file changed on disk, so this is a copy; Save asks where to put it.` : ''}`);
 }
 
+// a file opened that a journal holds changes to: the sheet offers them (not again right after Not Now)
+let later = -Infinity, coming = false;
+async function offer(doc) {
+  if (!doc.path || coming || dialogOpen() || performance.now() - later < 60000) return;
+  if ((await host.feat('recovery-for', doc.path)) && !dialogOpen()) await sheet();
+}
 // the sheet: documents with unsaved changes from a session that did not end
 async function sheet() {
   const list = await host.feat('recovery-list');
@@ -475,8 +489,8 @@ async function sheet() {
       row.dataset.recovery = x.id;
       row.style.cssText = 'display:flex;gap:8px;align-items:center';
       say.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
-      say.append(el('div', x.name || 'A document'), el('div', `Last changed ${when}${x.changes ? `, ${x.changes} change${x.changes === 1 ? '' : 's'}` : ''}${x.problem ? `. Can't be restored now: ${MSG[x.problem]}. The changes are kept.` : ''}`, 'note'));
-      const drop = el('button', 'Discard', 'btn'), back = el('button', 'Restore', 'btn primary');
+      say.append(el('div', x.name || 'A document'), el('div', `Last changed ${when}${x.changes ? `, ${x.changes} change${x.changes === 1 ? '' : 's'}` : ''}${x.problem ? `. ${MSG[x.problem][0].toUpperCase()}${MSG[x.problem].slice(1)}. ${x.problem === 'unreadable' ? 'The changes are kept.' : 'They can be restored as a copy.'}` : ''}`, 'note'));
+      const drop = el('button', 'Discard', 'btn'), back = el('button', x.problem ? 'Restore as Copy' : 'Restore', 'btn primary');
       let sure = false;
       drop.onclick = async () => {
         if (!sure) return (sure = true), void (drop.textContent = 'Discard Changes?'); // (a second press: there is no way back)
@@ -485,13 +499,13 @@ async function sheet() {
         if (!bg.querySelector('[data-recovery]')) close(null);
       };
       back.onclick = () => close(x);
-      row.append(say, drop, ...(x.problem ? [] : [back]));
+      row.append(say, drop, ...(x.problem === 'unreadable' ? [] : [back]));
       bg.querySelector('[data-rows]').append(row);
     }
     bg.querySelector('[data-later]').onclick = () => close(null);
   }).then(async (x) => {
-    if (!x) return;
-    if (await restoreOr(x.id, x.name, null)) await sheet(); // (the next one)
+    if (!x) return void (later = performance.now());
+    if (await restoreOr(x.id, x.name, null, null, !!x.problem)) await sheet(); // (the next one)
   });
 }
 
@@ -514,14 +528,17 @@ registerFeature({
       j.disk = await doc.disk.print;
       soon();
     });
-    c.on('doc-open', (doc) => { if (doc.path) doc.disk = diskOf(doc.path); });
+    c.on('doc-open', (doc) => { if (doc.path) (doc.disk = diskOf(doc.path)), offer(doc).catch(console.error); });
     c.on('doc-close', (doc) => (clear(doc, true), tellTabs()));
     app.diskConflict = diskConflict;
     document.addEventListener('input', (e) => e.target.closest?.('.text-editor') && ((typed = app.editor.active), soon(250, 1000)), true);
     setInterval(() => flush(true), EVERY);
     setTimeout(c.guard(async () => {
       const s = await host.feat('recovery-startup');
-      if (s.back) await comeBack(s.back);
+      if (s.back) {
+        coming = true; // (the files it opens again offer nothing: what they hold is being put back)
+        await comeBack(s.back).finally(() => (coming = false));
+      }
       else if (s.sheet) await sheet();
     }));
   },

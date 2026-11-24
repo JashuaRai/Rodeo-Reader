@@ -1,7 +1,8 @@
 // More of crash recovery (batch D, the hands-on review):
 // 1. two states of one file restored side by side: the second Save doesn't replace the first's
 //    without asking (Cancel leaves the file, Save As… goes elsewhere, Replace replaces); a Save
-//    over a file nobody touched, and one right after another, never asks.
+//    over a file nobody touched, and one right after another, never asks. A state whose file
+//    has changed since is offered as a copy: no file of its own, Save asks for a name.
 // 2. the app killed 0.7 s after the last key in an open text box: its text comes back.
 // 3. a file opened while the first window is still loading (Finder, at launch): that window takes
 //    it, no second one comes up in front of the recovery sheet.
@@ -87,7 +88,26 @@ export default async ({ launch }) => {
     await button(t, 'Replace');
     await saved(t);
     assert(text(as).includes('LATER'), 'replaced');
-    await t.close();
+    await add(t, 'UNSAVED');
+    await settled(t);
+    await killApp(t);
+    execFileSync(PY, ['-I', '-c', 'import sys,pikepdf; p=pikepdf.open(sys.argv[1],allow_overwriting_input=True); p.docinfo["/X"]="z"; p.save(sys.argv[1])', as]);
+    const u = await launch(null, { userData });
+    const r = await sheet(u, 1);
+    assert(/changed by something else/.test(r[0]) && /Restore as Copy/.test(r[0]), r[0]);
+    const bytes = readFileSync(as);
+    await press(u, 0, 'Restore as Copy');
+    await until(() => u.eval(() => !!window.__ls.doc), 'restored as a copy');
+    await u.idle();
+    assert((await u.eval(() => [window.__ls.doc.name, window.__ls.doc.savePath, window.__ls.features.docDirty(window.__ls.doc)])).join() === 'p433-as (recovered).pdf,,true', 'a copy of no file: ' + (await u.eval(() => [window.__ls.doc.name, window.__ls.doc.savePath])));
+    const copy = TMP + 'p433-copy.pdf';
+    let offered = null;
+    await u.app.evaluate(({ dialog }, f) => (dialog.showSaveDialog = async (_w, o) => ((globalThis.__offered = (o || _w).defaultPath), { canceled: false, filePath: f })), copy);
+    await save(u);
+    await saved(u);
+    offered = await u.app.evaluate(() => globalThis.__offered);
+    assert(text(copy).includes('UNSAVED') && readFileSync(as).equals(bytes), 'saved elsewhere, the file as it was: ' + offered);
+    await u.close();
     console.log('1 ok');
   }
   // 2
@@ -116,6 +136,14 @@ export default async ({ launch }) => {
     let t = await launch(file, { userData });
     await add(t, 'KEPT');
     await settled(t);
+    await killApp(t);
+    // (opened later, after the sheet was left for another time: offered again with the file)
+    t = await launch(null, { userData });
+    await sheet(t, 1);
+    await button(t, 'Not Now');
+    await t.eval(() => { const real = performance.now.bind(performance); performance.now = () => real() + 120000; });
+    await t.eval((f) => window.__ls.openPath(f), file);
+    await sheet(t, 1);
     await killApp(t);
     t = await launch(null, { userData });
     await sheet(t, 1);

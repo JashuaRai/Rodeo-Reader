@@ -49,7 +49,7 @@ export default async ({ launch }) => {
     if (!ok) check(`"${q}" p${i + 1} where it was`, false, JSON.stringify({ A: A.map((r) => r.map(Math.round)), B: B.map((r) => r.map(Math.round)) }));
   }
   const hits = Q.reduce((n, q) => n + before[q][0].length + before[q][1].length, 0);
-  check('hits compared', hits > 40, hits);
+  check('hits compared', hits > 35, hits); // (a heading drawn twice is one hit: p442)
   for (const i of [0, 1]) { const w = await t.eval((i) => window.__ls.search.walk(i), i); check(`p${i + 1}'s walk`, !!w && !w.resync && !w.lost, JSON.stringify(w)); }
   await t.close();
   if (fails.length) throw new Error(fails.join('\n'));
