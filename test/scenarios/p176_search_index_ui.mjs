@@ -133,7 +133,7 @@ export default async ({ launch }) => {
     await t.idle(400);
     const r1 = await rows();
     console.log('6. after the switch', JSON.stringify(r1));
-    assert(r1.rows === 0 && /Type in the find bar/.test(r1.head), 'the list still shows the other document\'s results');
+    assert(r1.rows === 0 && /Type in Find/.test(r1.head), 'the list still shows the other document\'s results');
     // an edit in the background document, then back to it
     await t.eval(async () => {
       const { withBox } = await import('./js/render.js');

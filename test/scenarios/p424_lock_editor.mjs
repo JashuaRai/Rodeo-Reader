@@ -29,7 +29,7 @@ export default async ({ launch }) => {
   const m = t.win.mouse, kb = t.win.keyboard, wait = (ms) => t.win.waitForTimeout(ms);
   await t.eval(() => { window.__lsNav.setLock(true); if (!window.__lsSidebar.shown()) window.__ls.run('sidebar.toggle'); });
   await t.tool('text');
-  await t.eval(() => { window.__ls.setZoom(1.66); window.__ls.goToPage(1); });
+  await t.eval(() => { window.__ls.setZoom(1.706); window.__ls.goToPage(1); });
   await t.idle(600);
   await t.click(0, 200, 160);
   await t.win.waitForFunction(() => window.__ls.editor.isOpen, null, { timeout: 15000, polling: 50 });
@@ -45,7 +45,7 @@ export default async ({ launch }) => {
   };
   await put(0);
   const s0 = await st();
-  assert(s0.open && s0.panel && s0.max > 40, 'setup: the editor and the inspector open, the page wider than the view: ' + JSON.stringify(s0));
+  assert(s0.open && s0.panel && s0.max > 40, 'setup: the editor open, the page wider than the view: ' + JSON.stringify(s0));
   const line = async () => { const l = (await layout(t)).lines[4]; return { y: l.y, x0: l.x0, x1: l.x1, text: l.g.map((c) => c.c).join('') }; };
   const L = await line();
 

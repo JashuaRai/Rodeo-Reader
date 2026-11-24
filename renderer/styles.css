@@ -25,12 +25,16 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 :where(button, select, input, summary, a):focus-visible { box-shadow: 0 0 0 2px var(--focus); }
 
 /* scrollbars: a 6 px thumb, no track (the room for it is kept in the layout) */
-:is(#thumbs, .side-pane, #panel, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar { width: 9px; height: 9px; }
-:is(#thumbs, .side-pane, #panel, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar-thumb { background: var(--scroll); background-clip: padding-box; border: solid transparent; border-width: 3px 3px 3px 0; border-radius: var(--r-c); min-height: 36px; }
-:is(#thumbs, .side-pane, #panel, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
+:is(#thumbs, .side-pane, #panel, .org-bar, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar { width: 9px; height: 9px; }
+:is(#thumbs, .side-pane, #panel, .org-bar, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar-thumb { background: var(--scroll); background-clip: padding-box; border: solid transparent; border-width: 3px 3px 3px 0; border-radius: var(--r-c); min-height: 36px; }
+:is(#thumbs, .side-pane, #panel, .org-bar, #page-rail, .org-scroll, .modal, .cb-list, .pn-items, .org-menu, .ctx-menu)::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
+
+/* (the left panel's, narrower: what is in it keeps its widths) */
+:is(#panel, .org-bar)::-webkit-scrollbar { width: 6px; }
+:is(#panel, .org-bar)::-webkit-scrollbar-thumb { border-width: 2px 2px 2px 0; }
 
 /* ---------- the top: the tabs, under them the document's commands and Find ---------- */
-#titlebar { height: var(--h-bar); -webkit-app-region: drag; }
+#titlebar { height: var(--h-bar); background: var(--chrome); -webkit-app-region: drag; }
 #tab-row { height: 42px; display: flex; align-items: flex-end; padding: 0 var(--inset) 0 90px; background: var(--strip); }
 #cmd-row { height: 50px; display: flex; align-items: center; gap: var(--s1); padding: 0 var(--s4); background: var(--chrome); border-bottom: 1px solid var(--line); }
 #titlebar :is(button, select, input) { -webkit-app-region: no-drag; }
