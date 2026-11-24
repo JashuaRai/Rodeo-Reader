@@ -24,7 +24,7 @@ export default async ({ launch }) => {
       const key = `${n++} ${e.tagName}#${e.id}.${e.getAttribute('class') || ''}`;
       out[key] = [r.left, r.top, r.width, r.height].map((x) => Math.round(x * 100) / 100).join();
     }
-    const paper = [...document.querySelectorAll('#pages .eb-text, #pages .eb-object, #pages .text-box, #pages .ed-h, #pages .sel-box, #pages .sel-box .h, #pages .page')].slice(0, 400).map((e) => { const s = getComputedStyle(e), b = getComputedStyle(e, '::before'); return [e.className, parseFloat(s.borderTopWidth) ? s.borderTopColor : '', s.outlineStyle === 'none' ? '' : s.outlineColor, s.backgroundColor, b.content === 'none' ? '' : b.borderTopColor, e.classList.contains('page') ? '' : s.boxShadow].join(';'); });
+    const paper = [...document.querySelectorAll('#pages .eb-text, #pages .eb-object, #pages .text-box, #pages .ed-h, #pages .sel-box, #pages .sel-box .h, #pages .page')].slice(0, 400).map((e) => { const s = getComputedStyle(e), b = getComputedStyle(e, '::before'); return [e.className, parseFloat(s.borderTopWidth) ? s.borderTopColor : '', s.outlineStyle === 'none' ? '' : s.outlineColor, s.backgroundColor, b.content === 'none' || !parseFloat(b.borderTopWidth) ? '' : b.borderTopColor, e.classList.contains('page') ? '' : s.boxShadow].join(';'); });
     const P = window.__ls.pageRectModel(0), v = document.getElementById('viewport');
     return { boxes: out, page: [P.left, P.top, P.width, v.scrollLeft, v.scrollTop].join(), paper: paper.filter((x) => !x.startsWith('page')).join('\n'), pages: paper.filter((x) => x.startsWith('page')).join(), bg: getComputedStyle(document.getElementById('titlebar')).backgroundColor, body: getComputedStyle(document.body).backgroundColor };
   });
