@@ -532,6 +532,7 @@ async function savedScanLines(page, hidden, shown) {
     const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
     words.push({ text: t.trim(), q, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
   }
+  if (!page._textWarm && !page._textWarmed) forgetEditPage(page); // (a scan's operator list and picture aren't kept for every page passed; a warmed page's are the warm list's)
   const lines = found.map((l) => {
     const W = l.text.split(/\s+/), o = reskew(l.x, l.top, l.angle);
     let best = -1, d = l.size;
