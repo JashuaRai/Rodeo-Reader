@@ -4559,8 +4559,6 @@ function pastEdges(o, page) {
   return b ? [-b.x, -b.y, b.x + b.w - page.width, b.y + b.h - page.height] : [0, 0, 0, 0];
 }
 const OFF_PAGE = 'The text runs past the edge of the page. Drag a side handle to wrap it, or use smaller type or less text; Cancel drops the edit.';
-// Finish the open text edit. false: refused, the editor stays open (its text would land outside
-// the page, where no reader shows it); whatever asked for it stops there.
 // may object `o`, the open editor `a`'s text, be committed? (text that ran past the edge as it was
 // printed may go on doing so, no further)
 function textFits(o, a) {
@@ -4583,6 +4581,8 @@ app.openDraft = (page, obj) => {
   commitText(); // (refused again, with the warning; a page that can hold it after all has it)
   return true;
 };
+// Finish the open text edit. false: refused, the editor stays open (its text would land outside
+// the page, where no reader shows it); whatever asked for it stops there.
 function commitText() {
   let next;
   const res = editor.close(true, (obj, a) => {
@@ -5502,6 +5502,7 @@ function waitForQueue(e, hit, kind) {
   waitingDrag = w;
   viewport.classList.add('waiting');
   try { viewport.setPointerCapture(e.pointerId); } catch {} // its release reaches us and drops the wait
+  const captured = viewport.hasPointerCapture(e.pointerId);
   // the page's analysis is asked for now; its arrival wakes the waiters too
   if (!hit.page._infoDone) rasterInfo(hit.page).then(wake, wake);
   w.waiter = when(() => !editsQueued && hit.page._infoDone, () => {
@@ -5509,6 +5510,7 @@ function waitForQueue(e, hit, kind) {
     waitingDrag = null;
     viewport.classList.remove('waiting');
     queueMicrotask(wake); // whatever waited for no waiting drag (a tab switch), started or not
+    if (captured && !viewport.hasPointerCapture(e.pointerId)) return; // (its release went elsewhere)
     // the live target: the page point under the original screen point, the handle there now
     const handle = document.elementFromPoint(e.clientX, e.clientY)?.dataset?.h, h = downHit(e, handle);
     // (a tab being closed goes idle on the way: closeTab activates it first, then closes it)
@@ -5635,8 +5637,9 @@ const dragPointer = (e) => e.pointerId === (app.drag?.pointerId ?? waitingDrag?.
 window.addEventListener('pointercancel', (e) => dragPointer(e) && cancelDrag(true));
 window.addEventListener('lostpointercapture', (e) => dragPointer(e) && dragLost(e), true); // (wherever the capture was; pointerup clears app.drag first)
 function dragLost(e) {
-  const d = app.drag || waitingDrag;
-  lostRelease(e, d, () => d === (app.drag || waitingDrag) && cancelDrag(true));
+  if (waitingDrag) return cancelDrag(); // (nothing done yet, and its release would only drop it: it never starts)
+  const d = app.drag;
+  lostRelease(e, d, () => d === app.drag && cancelDrag(true));
 }
 // external opens (open-path IPC, dropped files) wait for no drag and no dialog, then run in order
 let externalChain = Promise.resolve();
