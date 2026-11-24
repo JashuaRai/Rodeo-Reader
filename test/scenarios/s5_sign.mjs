@@ -34,7 +34,9 @@ export default async ({ launch, OUT }) => {
   await t.idle(500);
   // stamp it on the signature line, and twice more
   await t.click(0, 220, Y(112));
+  await t.tool('sign'); // (each click places one)
   await t.click(0, 450, Y(150));
+  await t.tool('sign');
   await t.click(0, 450, Y(230));
   const n = await t.eval(() => window.__ls.doc.pages[0].objects.filter((o) => o.signature).length);
   console.log('stamps:', n);

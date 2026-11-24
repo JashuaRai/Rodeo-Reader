@@ -2302,7 +2302,7 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
   $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
-  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb:not([data-nodoc])')) b.disabled = !app.doc;
+  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb')) b.disabled = !app.doc;
   $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
   $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
@@ -2491,7 +2491,7 @@ const HINTS = {
   heal: 'Paint over anything you want gone. The background takes its place.',
   text: 'Click text to edit it. Drag a box\u2019s edge to move it. Add Text (⇧T) makes a new box, ⌥ click edits one line.',
   addtext: 'Click to place a new text box, or drag to draw one. Esc goes back to Edit Text.',
-  sign: 'Pick a signature, then click anywhere to stamp it.',
+  sign: 'Pick a signature, then click where it goes.',
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
 // Edit Text (`text`, T) and Add Text (`addtext`, ⇧T): both show the boxes, both open text objects (w5-i)
@@ -2502,7 +2502,7 @@ function setTool(t) {
   if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool())) && commitText() === false) return;
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
-  if (isTextTool(t) && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
+  if ((isTextTool(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks, or a signature's)
   if (isTextTool(t) && !isTextTool() && app.sel) clearSelection(); // (choosing a text tool ends a pixel selection, as it drops an object selection, w5-i r2)
   const was = app.tool;
   app.tool = t;
@@ -2966,6 +2966,7 @@ function startHandleDrag(e, hit, handle) {
   // (the corner keeps its distance from the pointer: a small box's handles are outside it)
   const p0 = objLocal(o, v.toUnits(e.clientX, e.clientY));
   const off = { x: p0.x - (handle.includes('w') ? o.x : o.x + o.w), y: p0.y - (handle.includes('n') ? o.y : o.y + o.h) };
+  const angleAt = (u) => (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI, ang0 = angleAt(v.toUnits(e.clientX, e.clientY));
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
   const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set(set.map((x) => x.id))) : null;
@@ -2981,10 +2982,12 @@ function startHandleDrag(e, hit, handle) {
     move: (ev) => {
       const u = v.toUnits(ev.clientX, ev.clientY);
       if (handle === 'rot') {
-        let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
+        // (by as much as the pointer turned round the centre: a press off the handle's middle turns nothing)
+        let ang = ((((o.rot || 0) + angleAt(u) - ang0) % 360) + 360) % 360;
         if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
-        else for (const snap of [0, 90, 180, 270, 360, -90]) if (Math.abs(ang - snap) < 3) ang = snap;
-        result = keepObj(page, { ...o, rot: ((ang % 360) + 360) % 360 }, B0);
+        else for (const snap of [0, 90, 180, 270, 360]) if (Math.abs(ang - snap) < 3) ang = snap;
+        result = keepObj(page, { ...o, rot: ang % 360 }, B0);
+        showRot(result.rot);
       } else {
         // scale about the opposite corner, in the object's local frame
         const q = objLocal(o, u), p = { x: q.x - off.x, y: q.y - off.y };
@@ -3051,7 +3054,7 @@ function startHandleDrag(e, hit, handle) {
       }
       if (v.selBox) Object.assign(v.selBox.style, { left: r.x * z + 'px', top: r.y * z + 'px', width: r.w * z + 'px', height: r.h * z + 'px', transform: r.rot ? `rotate(${r.rot}deg)` : '' });
     },
-    cancel: () => (g?.end(), lines?.end()),
+    cancel: () => (g?.end(), lines?.end(), handle === 'rot' && showRot(o.rot)),
     up: () => {
       g?.end();
       lines?.end();
@@ -4718,13 +4721,18 @@ function signDown(e, hit) {
   if (!sig) return newSignature();
   const { w, h } = sigSize(sig, hit.page);
   const placed = keepObj(hit.page, { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id });
+  // once: the click disarms the tool (a second one, even while this waits for its turn, is Select's);
+  // the ghost stays where it is until the signature is there
+  const owner = here(hit.page), shown = ghost;
+  ghost = null;
+  setTool('move');
   return mutate(async () => {
     const o = atSource(hit.page, placed, await scanSoftness(hit.page, placed));
     app.history.push();
     hit.page.objects = [...hit.page.objects, o];
     refresh(hit.page);
-    selectObject(hit.page, o);
-  }, here(hit.page));
+    if (app.tool === 'move') selectObject(hit.page, o);
+  }, owner).finally(() => shown?.remove());
 }
 
 // ---------- copy / paste ----------
@@ -6093,6 +6101,12 @@ const panelActions = {
   },
 };
 
+// the panel's Rotate, as -180..180
+const rotShown = (rot = 0) => Math.round(rot > 180 ? rot - 360 : rot);
+function showRot(rot) {
+  const r = panel.querySelector('[data-f=rot]');
+  if (r) r.value = r.closest('.slide').querySelector('.val').value = rotShown(rot);
+}
 const act = (cmd, icon, name, title = '', cls = '') => `<button class="ac ${cls}" data-pcmd="${cmd}" ${title ? `title="${title}"` : ''}>${ICONS[icon]}<span>${name}</span></button>`;
 function objectPanel(o) {
   const page = app.selObj.page;
@@ -6102,7 +6116,7 @@ function objectPanel(o) {
   panel.innerHTML = inHead(o.kind === 'text' ? 'Text' : o.signature ? 'Signature' : 'Image')
     + inSec(inRow('Position', `<div class="pair">${num('x', 'Left', o.x)}${num('y', 'Top', o.y)}</div>`)
       + inRow('Size', `<div class="pair">${num('w', 'Width', o.w)}${num('h', 'Height', o.h)}</div>`)
-      + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: Math.round(o.rot > 180 ? o.rot - 360 : o.rot || 0), unit: '°' }))
+      + inRow('Rotate', inSlider('data-f="rot"', { min: -180, max: 180, value: rotShown(o.rot), unit: '°' }))
       + inRow('Opacity', inSlider('data-f="opacity"', { min: 0.05, max: 1, step: 0.05, value: o.opacity ?? 1, unit: '%', k: 100 })))
     + inSec(`<div class="acts">
       ${o.kind === 'text' ? act('objEdit', 'text', 'Edit text') : ''}
@@ -6165,7 +6179,7 @@ function signPanel() {
   panel.innerHTML = inHead('Signatures') + inSec(`<div class="sig-list">${app.signatures.map((s) => `<div class="sig-item ${s === app.activeSig ? 'active' : ''}" data-sid="${s.id}"><img src="${s.png}"><button class="x" data-del="${s.id}" title="Delete" aria-label="Delete">${ICONS.x}</button></div>`).join('')}</div>
     <button class="btn full" data-pcmd="newSig">${ICONS.plus}New signature…</button>`)
     + (app.activeSig ? inSec(inRow('Width', inSlider('data-sw', { min: 30, max: 400, value: app.activeSig.widthPt || 150, unit: 'pt' }))) : '')
-    + inSec(`<div class="note">${app.signatures.length ? 'Click the page to stamp the selected signature. Each stamp can be moved, resized, or copied to every page.' : 'Draw one, import a photo of your signature, or type it.'}</div>`);
+    + inSec(`<div class="note">${app.signatures.length ? 'Click the page where the selected signature goes. Then move, resize or rotate it, or copy it to every page.' : 'Draw one, import a photo of your signature, or type it.'}</div>`);
   for (const it of panel.querySelectorAll('[data-sid]')) {
     it.onclick = (e) => {
       if (e.target.dataset.del) return;

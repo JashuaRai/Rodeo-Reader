@@ -69,6 +69,28 @@ export default async ({ launch }) => {
   assert((await btn()).join() === 'Light appearance,1', 'the button: ' + (await btn()));
   const item = () => t.app.evaluate(({ Menu }) => { const it = Menu.getApplicationMenu().items.find((i) => i.label === 'View').submenu.items.find((i) => i.label === 'Light Appearance'); return it && it.checked; });
   assert((await item()) === false, 'View ▸ Light Appearance, unchecked');
+  // the command bar: no Combine on it (File ▸ Combine Files…, Organize), its buttons closed up, no
+  // divider at an end or beside another, at both widths, in both themes
+  const bar = () => t.eval(() => {
+    const row = document.getElementById('cmd-row'), seen = (e) => e.getBoundingClientRect().width > 0;
+    const kids = [...row.children].filter((e) => seen(e) && e.querySelector('button, input') || e.classList.contains('tb-sep') || e.classList.contains('spacer'));
+    const doc = [...document.querySelectorAll('#tb-doc > *')].filter(seen).map((e) => ({ name: e.title ? e.textContent.trim() : '?', cmd: e.dataset.cmd || e.id, l: e.getBoundingClientRect().left, r: e.getBoundingClientRect().right }));
+    return { doc, gaps: doc.slice(1).map((e, i) => Math.round((e.l - doc[i].r) * 100) / 100), kids: kids.map((e) => (e.classList.contains('tb-sep') ? '|' : e.id || 'spacer')), combine: !!row.querySelector('[data-cmd="combine.open"]') };
+  });
+  for (const w of [1440, 1100]) {
+    await t.win.setViewportSize({ width: w, height: 900 });
+    await t.idle(300);
+    for (let k = 0; k < 2; k++) {
+      const b = await bar();
+      assert(!b.combine && b.doc.map((e) => e.cmd).join() === 'organize-btn,ocr.recognize,hf.dialog', `the bar's document buttons, ${await theme()} at ${w}: ` + JSON.stringify(b.doc));
+      assert(new Set(b.gaps).size === 1 && b.gaps[0] <= 8 && b.kids.join(' ') === 'tb-side tb-file | tb-edit | tb-doc spacer find', `no gap, no stray divider, ${await theme()} at ${w}: ` + JSON.stringify(b));
+      await t.win.click('#theme-btn');
+    }
+  }
+  await t.win.setViewportSize({ width: 1440, height: 900 });
+  await t.idle(300);
+  const fileMenu = await t.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === 'File').submenu.items.map((i) => i.label));
+  assert(fileMenu.includes('Combine Files…'), 'File ▸ Combine Files… stays');
   console.log('document', await compare('a document'));
   // an editor open with the inspector, its boxes outlined
   await t.tool('text');
