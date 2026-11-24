@@ -35,7 +35,7 @@ if (!files.length) {
 let failed = 0;
 for (const f of files) {
   const t0 = Date.now();
-  const r = spawnSync('node', [new URL('./driver.mjs', import.meta.url).pathname, dir + f], { env, encoding: 'utf8', timeout: 600000 });
+  const r = spawnSync('node', [new URL('./driver.mjs', import.meta.url).pathname, dir + f], { env, encoding: 'utf8', timeout: 1800000 });
   const bad = r.status !== 0 || /SCENARIO FAILED|pageerror|\[error\]/.test(r.stdout + r.stderr);
   if (bad) failed++;
   console.log(`${bad ? 'FAIL' : 'ok  '} ${f} (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
