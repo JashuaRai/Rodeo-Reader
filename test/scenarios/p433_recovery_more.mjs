@@ -10,10 +10,12 @@
 //    opened from a picture, a clean tab beside them, the renderer killed; and the same with the
 //    whole app killed, the sheet holding two documents, both restored one after the other.
 // 5. closing asks about the files by name, whichever tab is in front.
+// 6. a scan's line edited, and a recognized block moved with its words: restored, the page looks as
+//    it did (untouched words in the scan's own pixels) and Save has the same text.
 // Fails on ec6985c (1, 2, 3, 5).
 import { profile, copyOf, settled, killApp, killRenderer, inPage, journals, until, assert, sleep } from './lib_recovery.mjs';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
 process.env.LS_RECOVERY = '1';
 const PY = new URL('../.venv/bin/python', import.meta.url).pathname;
@@ -223,5 +225,42 @@ export default async ({ launch }) => {
     assert(q && ['p433d.pdf', 'p433-locked.pdf', 'p433.jpg'].every((n) => q.includes(n)), 'the close question names them: ' + q);
     await t.close();
     console.log('4 app, 5 ok');
+  }
+  // 6
+  {
+    const userData = profile('p433f'), file = copyOf('post_scan_edits.pdf', TMP + 'p433f.pdf'), N = 3;
+    let t = await launch(file, { userData });
+    await t.tool('text');
+    await t.eval(async (n) => { const j = window.__lsOcr.start([window.__ls.doc.pages[n]]); await j.promise; window.__ls.scrollToPage(window.__ls.doc.pages[n], false); }, N);
+    const at = (s) => t.eval(([n, s]) => { const l = window.__ls.doc.pages[n].ocr.lines.find((l) => l.text.startsWith(s)); return [l.x + 20, l.y + l.h / 2]; }, [N, s]);
+    await t.idle(300);
+    const block = await at('Floor review');
+    await t.click(N, ...(await at('Scanned intake')));
+    await t.selectText('0523');
+    await t.type('8523');
+    await t.key('Escape');
+    await t.idle(300);
+    const box = await t.eval(([n, y]) => window.__lsEditBoxes.boxes(n).find((b) => y > b.y && y < b.y + b.h), [N, block[1]]);
+    const { grabPoint, dragBy } = await import('./lib_blocks.mjs');
+    await dragBy(t, N, await grabPoint(t, N, box), [20, 250], { after: ['Control'] });
+    // (the saved page drawn: the window draws a restored picture with another resampler)
+    const look = (k) => execFileSync('pdftoppm', ['-r', '300', '-f', '4', '-l', '4', '-singlefile', `${TMP}p433f-${k}.pdf`, `${TMP}p433f-${k}`]);
+    await settled(t);
+    await t.save(TMP + 'p433f-a.pdf');
+    await killApp(t);
+    t = await launch(null, { userData });
+    await sheet(t, 1);
+    await press(t, 0, 'Restore');
+    await until(() => t.eval(() => !!window.__ls.doc), 'restored');
+    await t.idle(500);
+    await t.save(TMP + 'p433f-b.pdf');
+    ['a', 'b'].forEach(look);
+    // (the drawn digit's edges may be a level or three off; an untouched word redrawn is not)
+    const d = JSON.parse(execFileSync(PY, ['-I', '-c', "import sys,json,numpy as np\nfrom PIL import Image\na,b=[np.asarray(Image.open(f).convert('RGB')).astype(int) for f in sys.argv[1:3]]\nd=np.abs(a-b).max(axis=2)\nprint(json.dumps([int((d>0).sum()),int(d.max())]))", TMP + 'p433f-a.ppm', TMP + 'p433f-b.ppm']).toString());
+    assert(d[0] < 200 && d[1] <= 4, 'the page looks as it did: ' + d);
+    const [a, b] = ['a', 'b'].map((k) => text(TMP + `p433f-${k}.pdf`));
+    assert(a === b && a.includes('8523') && a.includes('Floor review 0421'), 'the saved text: ' + b.slice(0, 200));
+    await t.close();
+    console.log('6 ok');
   }
 };

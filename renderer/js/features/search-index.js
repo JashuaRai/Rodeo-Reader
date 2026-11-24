@@ -172,7 +172,9 @@ function consumedTest(page) {
 
 // Text printed twice in one place (a double strike, a label made bold by printing it again a
 // little off) is one text: the characters of the copy are left out, item -> [from, to). A copy can
-// go on into the text after it ("Room:", then "Room: 2718"): then the shorter one is left out.
+// go on into the text after it ("Room:", then "Room: 2718") or have text before it: then the shorter
+// one is left out. Only within a fraction of a point: text laid over other text stays two.
+const STRUCK = 0.6; // page units
 function doubleStruck(raw) {
   const out = new Map(), rows = new Map();
   for (let i = 0; i < raw.n; i++) {
@@ -187,21 +189,12 @@ function doubleStruck(raw) {
     list.sort((p, q) => p.y - q.y);
     for (let j = 0; j < list.length; j++) for (let k = j + 1; k < list.length; k++) {
       const p = list[j], q = list[k], size = Math.max(p.size, q.size);
-      if (q.y - p.y > 0.12 * size) break;
-      if (Math.abs(p.size - q.size) > 0.02 * size || p.x + p.w <= q.x + 0.1 * size || q.x + q.w <= p.x + 0.1 * size) continue;
-      const [a, b] = p.x < q.x - 0.15 * size || (p.x <= q.x + 0.15 * size && p.str.length <= q.str.length) ? [p, q] : [q, p]; // (a starts first, or with it and no longer)
+      if (q.y - p.y > STRUCK) break;
+      if (Math.abs(p.size - q.size) > 0.02 * size) continue;
+      const [a, b] = p.str.length <= q.str.length ? [p, q] : [q, p]; // (a: the shorter, left out)
       if (out.has(a.i) || out.has(b.i)) continue;
-      const same = Math.abs(a.x - b.x) <= 0.15 * size;
-      // where in a b's text starts: at its start, or about where it lies along a (the same words, over each other)
-      let n = -1;
-      for (let m = a.str.indexOf(b.str[0]); m >= 0 && n < 0; m = a.str.indexOf(b.str[0], m + 1)) {
-        const len = Math.min(a.str.length - m, b.str.length);
-        if (a.str.slice(m, m + len) === b.str.slice(0, len) && (same ? m === 0 : len > 1 && Math.abs(a.x + (a.w * m) / a.str.length - b.x) < size)) n = m;
-      }
-      if (n < 0) continue;
-      const len = Math.min(a.str.length - n, b.str.length);
-      if (n === 0 && len === a.str.length) out.set(a.i, [0, len]); // (b has all of it, and may go on)
-      else out.set(b.i, [0, len]);
+      const left = Math.abs(a.x - b.x) <= STRUCK && b.str.startsWith(a.str), right = Math.abs(a.x + a.w - b.x - b.w) <= STRUCK && b.str.endsWith(a.str);
+      if (raw.str[a.i].length === raw.str[b.i].length ? left && right : left || right) out.set(a.i, [0, a.str.length]);
     }
   }
   return out;
