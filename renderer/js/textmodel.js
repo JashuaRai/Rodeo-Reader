@@ -1,6 +1,6 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, forgetEditPage, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, fontObject, isDingbats, dingbat, textOpBoxes, renderRegion, renderWithout, acquireEdit, forgetEditPage, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
@@ -85,6 +85,8 @@ async function vectorLines(page, free) {
     byAngle.get(it.angle).push(it);
   }
   if (!angles.every((a) => a)) free.paper = await textFree(page);
+  // (a check mark in ZapfDingbats reads as one; the page's fonts are known once it was drawn)
+  for (const it of items) if (isDingbats(fontObject(page.pdfPage, it.font))) it.str = [...it.str].map((c) => (c === ' ' ? c : dingbat(c))).join('');
   return (await Promise.all([...byAngle].map(([angle, list]) => linesFrom(page, list, angle, angle ? null : free.paper)))).flat();
 }
 
