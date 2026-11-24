@@ -39,7 +39,7 @@ export default async ({ launch }) => {
         const l = at(lines[k]), n = Math.min(4, l.text.length - 1);
         if (pg.name === 'dense' && k) continue;
         // (just right of the line's 1st character's middle: the caret comes after a few characters)
-        const x = l.x + l.w * (n / l.text.length);
+        const x = l.x + Math.max(l.w * (n / l.text.length), Math.min(2, l.w / 2)); // (not on the box's edge: that is the outline's)
         await t.click(i, x, l.base - 3);
         const got = await t.eval((i) => {
           const a = window.__ls, p = a.doc.pages[i], s = getSelection();

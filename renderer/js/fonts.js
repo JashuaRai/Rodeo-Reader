@@ -22,12 +22,14 @@ export async function originalFontInfo(page, loadedName) {
   return page._fontInfos.get(loadedName);
 }
 async function fontInfoOf(page, loadedName) {
-  const res = await fontResources(page);
-  if (!res) return null;
-  const ref = res.byLoaded.get(loadedName);
-  if (ref) return fontFileInfo(res.doc, res.doc.context.lookup(ref));
+  const parse = parsedSource(page.source);
+  const refs = await (page._fontResources ||= readFontResources(page, parse).catch(() => null));
+  if (!refs) return null;
+  const doc = await parse.doc, ref = refs.get(loadedName);
+  if (ref) return fontFileInfo(doc, doc.context.lookup(ref));
   const name = fontObject(page.pdfPage, loadedName)?.name;
-  const infos = res.named(name).map((f) => fontFileInfo(res.doc, f)).filter(Boolean);
+  parse.fonts ||= [...doc.context.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
+  const infos = parse.fonts.filter((f) => baseName(f) === name).map((f) => fontFileInfo(doc, f)).filter(Boolean);
   return infos.find((i) => restrictive(i.fsType)) || infos[0] || null;
 }
 const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
@@ -42,14 +44,14 @@ const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 // pair up; a pdf.js font paired with two objects, or never paired, isn't
 // known (originalFontInfo then takes the strictest same-named font).
 // One parse of the file for all of its pages' fonts (it was one per page edited), kept for a good
-// while after the last page asked; the pages' own records of it go with it.
+// while after the last page asked. Pages keep font references and the embedding answers.
 const KEEP_PARSE = 15 * 60000;
 const parses = new WeakMap(); // pdf -> parse and per-page resource lookups
 function parsedSource(source) {
   const pdf = source.pdf;
   let p = parses.get(pdf);
   if (!p) {
-    p = { doc: sourceBytes(source).then(loadShared), resources: new WeakMap(), timer: 0 };
+    p = { doc: sourceBytes(source).then(loadShared), timer: 0 };
     parses.set(pdf, p);
     p.doc.catch(() => {
       clearTimeout(p.timer);
@@ -64,12 +66,6 @@ function expireParse(ref) {
   const pdf = ref.deref();
   if (pdf) parses.delete(pdf);
 }
-function fontResources(page) {
-  const parse = parsedSource(page.source);
-  if (!parse.resources.has(page)) parse.resources.set(page, readFontResources(page, parse).catch(() => null));
-  return parse.resources.get(page);
-}
-
 async function readFontResources(page, parse) {
   const { contentOps } = await import('./exporter.js');
   const { FORM_DEPTH } = await import('./pdfengine.js');
@@ -168,12 +164,7 @@ async function readFontResources(page, parse) {
       });
     });
   }
-  let all = null;
-  const named = (n) => {
-    all ||= [...ctx.enumerateIndirectObjects()].map(([, o]) => o).filter((o) => o instanceof PDFDict && o.get(N('Type')) === N('Font'));
-    return all.filter((f) => baseName(f) === n);
-  };
-  return { doc, byLoaded: pairs, named };
+  return pairs;
 }
 
 // { fsType, names } of font dictionary `font`'s program (Type0: its
@@ -267,6 +258,16 @@ async function localFace(name, bold, italic) {
     faceCache.set(k, face.load().then(() => (document.fonts.add(face), fam), () => null));
   }
   return faceCache.get(k);
+}
+
+// An app family of an earlier session, registered again (features/recovery.js).
+export async function restoreFamily(fam, f) {
+  if (f.name) return localFace(f.name, f.bold, f.italic); // (the same name gives the same family)
+  if (appFamilies.has(fam)) return;
+  const face = new FontFace(fam, f.bytes, { weight: f.bold ? '700' : '400', style: f.italic ? 'italic' : 'normal' });
+  await face.load();
+  document.fonts.add(face);
+  appFamilies.set(fam, f);
 }
 
 const measureCanvas = makeCanvas(8, 8);

@@ -1465,9 +1465,59 @@ function opSpan(b) {
     if (first === null) first = u0;
     last = u0 + (wd / 1000) * g.fs * g.th;
   });
-  return first === null ? null : { first: at(first), last: at(last), pen: at(g.x), size: Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]) };
+  return first === null ? null : { first: at(first), last: at(last), pen: b.els ? at(first) : at(g.x), size: Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]) };
 }
-// -> Map: the ops of `lines`, each to its line
+// One text operator can draw the words of several lines (a row's cells in one string, with wide
+// spaces or a TJ's moves between): each line's glyphs are then an op of their own here, `els` the
+// elements of the operator they are, so an edit takes exactly its glyphs out, and reads their
+// paint. The other ops as they are.
+function splitOps(ops, allLines) {
+  const vec = allLines.filter((l) => l.source === 'vector'), out = [];
+  for (const b of ops) {
+    const g = b.geo, n = b.gl?.widths;
+    if (!g || !n || !b.gl.parts) { out.push(b); continue; }
+    const at = (u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]];
+    const size = Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]);
+    const p0 = at(g.x), near = vec.filter((l) => Math.abs(deskew(p0[0], p0[1], l.angle).y - l.baseline) < 0.35 * Math.max(l.size, size));
+    if (near.length < 2) { out.push(b); continue; }
+    // (lines printed over each other: the one that has most of the operator)
+    const sp = opSpan(b), ends = (l) => [sp.first, sp.last].map((p) => deskew(p[0], p[1], l.angle).x).sort((p, q) => p - q);
+    const shares = (l) => { const [x0, x1] = ends(l); return Math.min(x1, l.x + l.w) - Math.max(x0, l.x); };
+    if (sp) near.sort((p, q) => shares(q) - shares(p));
+    const by = new Map();
+    let pen = 0;
+    b.gl.parts.forEach((part, k) => {
+      const u0 = g.x + (pen / 1000) * g.fs * g.th, u1 = u0 + ((n[k] || 0) / 1000) * g.fs * g.th;
+      pen -= part;
+      if (!n[k]) return; // (a TJ's number, a space)
+      const [mx, my] = at((u0 + u1) / 2);
+      let best = null, bd = Infinity;
+      for (const l of near) {
+        const x = deskew(mx, my, l.angle).x, d = Math.max(l.x - x, x - l.x - l.w, 0);
+        if (d < bd) (bd = d), (best = l);
+      }
+      if (!by.has(best)) by.set(best, { els: new Set(), u0, u1 });
+      const e = by.get(best);
+      e.els.add(k);
+      e.u0 = Math.min(e.u0, u0, u1);
+      e.u1 = Math.max(e.u1, u0, u1);
+    });
+    if (by.size < 2) { out.push(b); continue; }
+    for (const { els, u0, u1 } of by.values()) {
+      const only = (list) => list && list.map((v, k) => (els.has(k) ? v : null));
+      const q = [at(u0), at(u1)], flat = Math.abs(q[0][1] - q[1][1]) < 0.01;
+      out.push({ ...b, els, gl: { ...b.gl, widths: only(n) }, allUni: only(b.allUni), uni: only(b.uni), ...(flat ? { x0: Math.min(q[0][0], q[1][0]), x1: Math.max(q[0][0], q[1][0]) } : { y0: Math.min(q[0][1], q[1][1]), y1: Math.max(q[0][1], q[1][1]), ...(Math.abs(q[0][0] - q[1][0]) < 0.01 ? {} : { x0: Math.min(q[0][0], q[1][0]), x1: Math.max(q[0][0], q[1][0]) }) }) });
+    }
+  }
+  return out;
+}
+// what renderWithout blanks for these ops: op -> its elements (null: all)
+function blanked(parts) {
+  const out = new Map();
+  for (const b of parts) out.set(b.op, b.els ? (out.get(b.op) === null ? null : new Set([...(out.get(b.op) || []), ...b.els])) : null);
+  return out;
+}
+// -> Map: the ops of `lines` (splitOps), each to its line
 function opsForLines(ops, lines, allLines) {
   const mine = new Set(lines);
   const skip = new Map();
@@ -1475,7 +1525,7 @@ function opsForLines(ops, lines, allLines) {
     const sp = opSpan(b);
     const owner = sp && markOwner(allLines.filter((l) => l.source === 'vector'), sp.first, sp.last, sp.size);
     if (owner) {
-      if (mine.has(owner)) skip.set(b.op, owner);
+      if (mine.has(owner)) skip.set(b, owner);
       continue;
     }
     let best = null, bd = Infinity, bov = -Infinity;
@@ -1490,7 +1540,7 @@ function opsForLines(ops, lines, allLines) {
       const ov = Math.min(x1, ln.x + ln.w) - Math.max(x0, ln.x);
       if (d < bd - 0.01 || (d < bd + 0.01 && ov > bov)) { bd = d; bov = ov; best = ln; }
     }
-    if (best && mine.has(best) && bd < best.size) skip.set(b.op, best);
+    if (best && mine.has(best) && bd < best.size) skip.set(b, best);
   }
   return skip;
 }
@@ -1567,7 +1617,7 @@ function paintCuts(ln, lineOps, colorOf, styles) {
 async function vectorEdit(page, lines, allLines, justified) {
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
-  const ops = await textOpBoxes(page);
+  const ops = splitOps(await textOpBoxes(page), allLines);
   const skipAll = opsForLines(ops, lines, allLines);
   const geo = lines.map((ln) => {
     const pad = 0.2 * ln.size;
@@ -1583,7 +1633,7 @@ async function vectorEdit(page, lines, allLines, justified) {
   U.w = Math.max(...geo.map((g) => g.r.x + g.r.w)) - U.x;
   U.h = Math.max(...geo.map((g) => g.r.y + g.r.h)) - U.y;
   const urect = { x: U.x / ws, y: U.y / ws, w: U.w / ws, h: U.h / ws };
-  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: new Set(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
+  const [cleanAll, pristine] = await Promise.all([renderWithout(page, { scale: ws, rect: urect, skip: blanked(skipAll.keys()) }), renderRegion(page.pdfPage, { scale: ws, rect: urect })]);
   const patches = [];
   const outLines = [];
   for (const [li, ln] of lines.entries()) {
@@ -1622,7 +1672,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       for (const [i, d] of px) if (d >= maxD * 0.8) { sr += pd[i]; sg += pd[i + 1]; sb += pd[i + 2]; n++; }
       return n ? hex(sr / n, sg / n, sb / n) : null;
     };
-    const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b.op) === ln), ln);
+    const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b) === ln), ln);
     const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = paintCuts(ln, lineOps, colorOf, bases);
     const runs = [];
@@ -2290,10 +2340,6 @@ async function buildEdit(page, lines) {
   const baselines = outLines.map((o) => o.ln.baseline);
   const gaps = baselines.slice(1).map((b, i) => b - baselines[i]);
   const size0 = outLines[0].runs[0].style.size;
-  // (the line spacing: the paragraphs' own; a block of one-line paragraphs takes the spacing
-  // of its lines that aren't a blank line apart)
-  const inner = gaps.filter((_, i) => (lines[i].para ?? 0) === (lines[i + 1].para ?? 0)), close = gaps.filter((g) => g <= 1.6 * size0);
-  const L = inner.length ? median(inner) : close.length ? median(close) : groups.length > 1 || !gaps.length ? size0 * 1.2 : median(gaps);
   const lefts = outLines.map((o) => o.ln.x);
   const rights = outLines.map((o) => o.ln.x + o.ln.w);
   // justified paragraph: every line but the last ends at the same right edge
@@ -2306,7 +2352,7 @@ async function buildEdit(page, lines) {
     ax,
     y: 0,
     align,
-    lineHeight: L,
+    lineHeight: size0 * 1.2,
     lines: outLines.map((o) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs })),
     style: outLines[0].runs[0].style,
     softness,
@@ -2319,6 +2365,9 @@ async function buildEdit(page, lines) {
   };
   // (a justified paragraph's wrapped lines stretched as the editor will show them)
   obj = rejustify(paragraphs(obj, groups.map((g) => ({ lines: g, just: just(g[0]), widths: g.map((i) => outLines[i].ln.w) }))));
+  // the line spacing: the box's (a wrapped paragraph's lines, else lines that aren't a blank line
+  // apart), and that of lines set otherwise as their own (lh); a blank line is space before
+  Object.assign(obj, spacings(obj, gaps, groups.length > 1 || vector, size0));
   // every line at its own baseline: where the source's leading is uneven (16, 20, 16 pt), a
   // line gets the difference as its own extra space above it (w5-i r1)
   if (obj.lines.length === outLines.length) {
@@ -2338,6 +2387,31 @@ async function buildEdit(page, lines) {
   if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
   return { patches, obj: withBox(obj) };
+}
+
+// { lineHeight, lines }: the box's line spacing, and each line's own (lh) where it differs: a
+// wrapped paragraph's is its lines' distance (their median); a line of its own has the box's, or
+// its distance from the line above when that is less, or when the next one's or the last one's is
+// the same (lines set alike); anything past 1.9 em is a blank line, space before the line.
+function spacings(obj, gaps, split, size0) {
+  const L = obj.lines, soft = (k) => !!L[k]?.soft, near = (a, b) => Math.abs(a - b) < 0.05;
+  const size = (k) => Math.max(...L[k].runs.map((r) => r.style.size || 0)) || size0;
+  const blank = (k) => !soft(k - 1) && gaps[k - 1] > 1.9 * size(k);
+  if (!split || L.length !== gaps.length + 1) return { lineHeight: gaps.length ? median(gaps) : size0 * 1.2 };
+  const wrapped = gaps.filter((_, i) => soft(i)), close = gaps.filter((_, i) => !blank(i + 1));
+  const box = close.length ? median(wrapped.length ? wrapped : close) : size0 * 1.2;
+  const lh = [];
+  for (let k = 0; k < L.length; ) {
+    let e = k; // (the paragraph's last line)
+    while (soft(e) && e + 1 < L.length) e++;
+    const d = gaps[k - 1];
+    let v = box;
+    if (e > k) v = median(gaps.slice(k, e));
+    else if (!k || blank(k)) v = k ? lh[k - 1] : L.length > 1 && !blank(1) && !soft(1) && gaps[0] < box ? gaps[0] : box;
+    else if (!near(d, box)) v = d < box || (k + 1 < L.length && !soft(k + 1) && near(gaps[k], d)) || (k > 1 && !soft(k - 2) && near(gaps[k - 2], d) && near(lh[k - 1], d)) ? d : lh[k - 1];
+    for (; k <= e; k++) lh[k] = near(v, box) ? box : v;
+  }
+  return { lineHeight: box, lines: L.map((ln, k) => (lh[k] === box ? ln : { ...ln, lh: lh[k] })) };
 }
 
 // New text typed onto an empty spot.

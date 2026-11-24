@@ -202,7 +202,7 @@ export default async ({ launch, OUT }) => {
   const sg = await grabPoint(t, 0, sb);
   assert(sg, 'a recognized block has an outline to grab');
   const q0 = await pageState(t, 0);
-  const sd = await dragBy(t, 0, sg, [30, 120]);
+  const sd = await dragBy(t, 0, sg, [30, 60]); // (inside the page: text stops at its edge, p322)
   const q1 = await pageState(t, 0);
   const img = q1.objs.find((x) => x.kind === 'image');
   assert(img && q1.layers.length === q0.layers.length + 1, 'the scan block: its picture lifted (one patch, one image): ' + JSON.stringify(q1));

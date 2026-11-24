@@ -580,6 +580,16 @@ justification (`just`, when the block mixes), and the line spacing is the paragr
 a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
 marker with the break (`moveMarks`).
 
+**Line spacing and space before.** A line's baseline lies its line spacing plus its space before
+under the one above: `ln.lh` (a paragraph's own line spacing; the object's `lineHeight` without
+one; `render.js` `leadGap`) and `ln.gap` (the marker's). `textmodel.js` `spacings` reads them off
+a page: a blank line is space before. In the editor both belong to blocks (`data-lh`, the marker
+at the block's start) and change in place (`changeSpacing`); Backspace at a gapped line's start,
+and Delete before it, take the gap first; a deletion that takes the break takes a blank gap
+(half an em or more) too. Undo and Redo in an open box are the editor's own list of steps
+(`TextEditor.step`, `snapshot`, `undo`), for typing and the inspector alike; the browser's is
+not used.
+
 **Cells.** Lines and boxes end at cell walls, read from the page without its text (`textFree`,
 the render `visibleOnly` needs anyway). Across: `linesFrom` starts a new line where `walls` finds
 a rule (solid or dashed, taller than the line of text) or the edge of a fill (over two and a half
@@ -733,6 +743,11 @@ Rules for every live drag:
   ignored until it ends.
 - What it puts back, or an undo or redo ends, is the selection of its own time: one drawn since,
   while the work waited in the edit queue, stays (p384).
+- What it moves lies wholly inside the page under the pointer, in the preview and in the drop (dragmove.js
+  `boundTo`; arrow keys and Duplicate, `boundStep`), and its place is worked out before anything
+  changes: a drop where no page is, here or in a tab it was carried to, changes nothing anywhere (p387).
+- A selection's erase, lift or move, and a brush stroke, bake only the objects whose painted pixels
+  the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
 - It commits into the document it started in, unless the user carried it to another tab
   on purpose (hovered a tab until it came forward, or released over one). A drag whose page
   or tab is gone at mouse-up is cancelled, not committed.
@@ -935,6 +950,33 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   `package.json` for a new binary.
 
 `main/**/*` is in the electron-builder `files` list.
+
+## Crash recovery
+
+`main/recovery.js` (what is on disk), `renderer/js/features/recovery.js` (what it holds),
+`renderer/js/recovery-worker.js` (pixels to PNG). p430 to p432.
+
+- Each document with unsaved changes has a journal, `userData/Recovery/<random id>/` (0700, no
+  document names): `state.json` (the page list, document settings, sources, fonts, a version;
+  written whole to a temporary file, fsynced, renamed) and the parts it names by SHA-256, each
+  stored once: page contents (one part per write, of the pages that changed), canvases as PNG,
+  recognized text, image files, fonts rebuilt from the file. `src-<n>` is a file the pages come
+  from: an APFS clone if the file on disk is still the one opened (size and the hashes of its first
+  and last megabyte), else the bytes the renderer holds. It stays while the document is open, also
+  after a Save: the pages still come from it, and the file on disk is then another one.
+- Written 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
+  drag (2 s at most), and every 20 s. The edit queue's slot only takes references (the pages'
+  arrays); encoding follows in slices of 6 ms. The history is not read, but for
+  `undoStack.length` (the count of changes shown). An open text box is written as a commit would
+  leave it, once something was typed in it. A failing write is said once and tried again.
+- Gone after Save, Undo to the saved state, closing, and Discard.
+- `render-process-gone`: main loads the window again and the renderer asks (`recovery-startup`)
+  what it showed: files are reopened, journals restored, the page kept, and a message says so
+  (the third time in two minutes only the sheet is shown). A normal launch shows the sheet if
+  journals are left (hidden test runs only with `LS_RECOVERY`).
+- A restored document is a tab never saved: Edited, with an empty history, writing on into the
+  same journal. If its file changed or went, or a part is damaged, it is not restored, that is
+  said, and the journal stays. A password is asked for again, never stored.
 
 ## Scenarios
 

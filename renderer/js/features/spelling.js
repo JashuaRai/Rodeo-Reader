@@ -52,5 +52,7 @@ function replaceWord(app, word, s) {
     }
   }
   if (sel.toString().trim() !== word) return;
+  app.editor.step('spelling');
+  app.editor.endStep();
   document.execCommand('insertText', false, sel.toString().replace(word, s));
 }

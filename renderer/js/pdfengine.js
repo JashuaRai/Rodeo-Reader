@@ -469,7 +469,10 @@ function textOpBoxesOf(p2) {
         const geo = { m: mul(mul(T.m, st.ctm), vp.transform), x: T.x, y: T.y + st.rise, fs, th: st.th, asc: f?.ascent || 0.8, desc: f?.descent || -0.2, bbox, reach };
         const all = Array.isArray(args?.[0]) ? blankGlyphs(p2, args[0], ts) : null;
         if (all) T = { ...T, x: T.x - (all.reduce((a, b) => a + b, 0) / 1000) * fs * st.th };
-        if (i >= bb.length || bb.isEmpty(i)) continue;
+        // (an invisible layer's glyphs can paint nothing at all, as a glyphless font's: their bounds
+        // are the font's, over the pen's advance, as any glyph's that does paint)
+        const none = i >= bb.length || bb.isEmpty(i);
+        if (none && !([3, 7].includes(st.tr) && all && !f?.vertical && args[0].some((g) => g && typeof g === 'object'))) continue;
         const stroke = [1, 2, 5, 6].includes(st.tr) ? st.lw * st.s : 0;
         // clipping modes (4-7) and vertical fonts can't be swapped for a plain advance
         const ok = st.tr < 4 && !f?.vertical && !!all;
@@ -481,7 +484,9 @@ function textOpBoxesOf(p2) {
         // modes, for text a flattened export carries)
         const allGlyph = all ? args[0].map((g) => !!g && typeof g === 'object') : null;
         // (pdf.js can record a flipped box, e.g. for mirrored OCR text)
-        const xs = [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
+        const wide = all ? (-all.reduce((a, b) => a + b, 0) / 1000) * fs * st.th : 0;
+        const pts = none ? [0, wide].flatMap((u) => [geo.desc, geo.asc].map((v) => { const X = geo.x + u, Y = geo.y + v * fs; return [X * geo.m[0] + Y * geo.m[2] + geo.m[4], X * geo.m[1] + Y * geo.m[3] + geo.m[5]]; })) : null;
+        const xs = pts ? pts.map((p) => p[0]) : [bb.minX(i) * vp.width, bb.maxX(i) * vp.width], ys = pts ? pts.map((p) => p[1]) : [bb.minY(i) * vp.height, bb.maxY(i) * vp.height];
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
         const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * widthUnit(f) : null)), font: f } : null;

@@ -793,16 +793,25 @@ export function primaryStyle(o) {
 // Line boxes are computed the way CSS does it (the editor is a contenteditable):
 // every inline box gets half-leading around its own font metrics and the line
 // box spans all of them, starting with the strut of the editor's root style.
+// A line's own line spacing (ln.lh, else the object's) is the distance from the baseline above to
+// its own. A line box splits its height around its text, so where two lines' spacings differ the
+// lower one is set this much lower (or higher) than its box alone would be.
+export function leadGap(style, above, L) {
+  if (above === L) return 0;
+  const a = lineExtent(style, above), b = lineExtent(style, L);
+  return L - a[1] + b[0];
+}
 export function layoutText(o) {
-  const L = o.lineHeight;
+  const strut = o.style || primaryStyle(o), lhOf = (ln) => ln.lh || o.lineHeight;
   // the strut is the paragraph's default style (the editor's root), not
   // whatever the first run was restyled to
-  const strutExt = lineExtent(o.style || primaryStyle(o), L);
   let y = o.y;
   let firstOff = null;
   const lines = o.lines.map((ln, i) => {
     let w = 0;
-    let [top, bottom] = strutExt;
+    const L = lhOf(ln);
+    let [top, bottom] = lineExtent(strut, L);
+    if (i) y += leadGap(strut, lhOf(o.lines[i - 1]), L);
     // (a line's own extra space above it: the source's uneven leading, kept by a move or an
     // edit of the page's text, w5-i r1)
     if (i && ln.gap) y += ln.gap;
@@ -837,7 +846,7 @@ export function layoutText(o) {
   for (const l of lines) {
     l.x = o.align === 'right' ? x + contentW - l.width : o.align === 'center' ? x + (contentW - l.width) / 2 : x + l.dx;
   }
-  return { x, y: o.y, w: contentW, h: Math.max(L, y - o.y), lines, baseOff: firstOff ?? -strutExt[0] };
+  return { x, y: o.y, w: contentW, h: Math.max(lhOf(o.lines[0] || {}), y - o.y), lines, baseOff: firstOff ?? -lineExtent(strut, o.lineHeight)[0] };
 }
 
 // A typed character is its object, the object's text revision (its whole text) and its

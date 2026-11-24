@@ -13,8 +13,8 @@
 // 8 (minor) Move's candidates after a visit to Edit Text are the same text runs
 // 9 (minor) an image move: its source and its handles stay hidden through a zoom, a resize and
 //   a scroll far from the page and back
-// 10 a block held by its outline over the last points of a page, none of it on the page: cancelled;
-//   arrows stop at the page's edge, quietly
+// 10 a block held by its outline over the last points of a page: it stops at the page's edge and lands
+//   there (p322); arrows stop there too, quietly
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -258,6 +258,9 @@ export default async ({ launch }) => {
     const t = await launch(file);
     await t.eval(() => { window.__ls.setZoom(0.5); window.__lsGuides.set(true); });
     await t.idle(300);
+    // (the inspector pinned: the page keeps its place across when something is selected)
+    await t.eval(() => { const a = window.__ls; a.inspector?.pinned() || a.run('view.inspector'); });
+    await t.idle(200);
     await square(t, 0, 100, 100);
     await t.tool('move');
     const S = await t.pt(0, 120, 120);
@@ -362,23 +365,18 @@ export default async ({ launch }) => {
     await t.win.mouse.move(B.x, B.y, { steps: 6 });
     await t.idle(200);
     const L = await t.eval((P) => ({ over: window.__ls.pageAtPoint(P.x, P.y), last: window.__lsDragMove.last() }), B);
-    assert(L.over === 0 && L.last.rect.y >= 792, '10: setup: over page 1, the block below it: ' + JSON.stringify(L));
+    assert(L.over === 0 && Math.abs(L.last.rect.y + L.last.rect.h - 792) < 0.15, '10: held at the page\'s bottom, all of it on the page: ' + JSON.stringify(L));
     await t.win.mouse.up();
     await t.idle();
-    const s1 = await pageState(t, 0);
-    console.log('10 wholly off the page:', JSON.stringify(s1));
-    assert(JSON.stringify(s1) === JSON.stringify(before), '10: a drop wholly off the page was written');
-    // arrows at the edge (a block moved to the bottom edge, then nudged down 10 pt at a time)
-    await t.win.mouse.move(A.x, A.y);
-    await t.win.mouse.down();
-    const C = await t.eval(([dx, dy]) => window.__ls.toClient(0, 300, 792 + dy - 4), [0, G[1] - b.y]);
-    await t.win.mouse.move(C.x, C.y, { steps: 6 });
-    await t.win.mouse.up();
-    await t.idle(400);
-    for (let k = 0; k < 4; k++) await t.key('Shift+ArrowDown'), await t.idle(200);
+    const s1 = await pageState(t, 0), o1 = s1.objs[0];
+    console.log('10 dropped over the page\'s last points:', JSON.stringify(o1));
+    assert(o1 && Math.abs(o1.y - L.last.rect.y) < 3 && o1.y + 11 <= 792.5, '10: it landed inside the page, where the preview was');
+    // arrows at the edge: it stays, selected, nothing recorded
+    const n = await t.eval(() => window.__ls.history.undoStack.length);
+    for (let k = 0; k < 4; k++) await t.key('Shift+ArrowDown'), await t.idle(150);
     const o = (await pageState(t, 0)).objs[0];
     console.log('10 arrows at the edge:', JSON.stringify(o));
-    assert(o && o.y < 792, '10: arrows took the block off its page');
+    assert(o.y + o.h <= 792 + 3.5 && (await t.eval(() => window.__ls.history.undoStack.length)) <= n + 1 && (await t.eval(() => !!window.__lsBlocks.selected())), '10: arrows took the block off its page');
     noErrors(t, '10');
     await t.close();
   }

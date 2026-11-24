@@ -67,7 +67,7 @@ export default async ({ launch }) => {
       undo: a.history.undoStack.length, redo: a.history.redoStack.length, tool: a.tool, zoom: +a.zoom.toFixed(3), tab: a.tabs.findIndex((t) => t.doc === a.doc), tabs: a.tabs.length,
       sel: a.sel && [a.sel.mask.x, a.sel.mask.y, a.sel.mask.w, a.sel.mask.h].join(), selObj: a.selObj?.id || null, editor: a.editor.isOpen, text: a.editor.isOpen ? document.querySelector('.text-editor').textContent : null,
       width: a.editor.isOpen ? Math.round(document.querySelector('.text-box').getBoundingClientRect().width) : null,
-      block: !!document.querySelector('.bm-sel'), organize: window.__lsOrganize.isOpen(), orgSel: window.__lsOrganize.isOpen() ? window.__lsOrganize.sel().join() : '', menu: !!document.querySelector('.ctx-menu, .org-menu'), dialog: !!document.querySelector('.modal-bg'),
+      panel: document.getElementById('panel').hidden, block: !!document.querySelector('.bm-sel'), organize: window.__lsOrganize.isOpen(), orgSel: window.__lsOrganize.isOpen() ? window.__lsOrganize.sel().join() : '', menu: !!document.querySelector('.ctx-menu, .org-menu'), dialog: !!document.querySelector('.modal-bg'),
       side: Math.round(document.getElementById('thumbs').getBoundingClientRect().width), sideSel: a.pageSelection?.() ? 1 : 0, lock: !!a.lockX, scroll: [Math.round(vp.scrollLeft), Math.round(vp.scrollTop)].join(), current: a.doc.pages.indexOf(a.current),
       active: document.activeElement?.id + '/' + document.activeElement?.className, drag: !!a.drag,
     };

@@ -55,6 +55,10 @@ export default async ({ launch }) => {
     // 2
     const text0 = await editorText(t), at = text0.indexOf(below);
     await select(t, at);
+    // (the space above it goes first, then the break)
+    await t.key('Backspace');
+    assert((await editorText(t)) === text0, `${name}: 2: the first Backspace takes the space only`);
+    await shownIsCommit(t, `${name}: 2, closed up`);
     await t.key('Backspace');
     let lines = await shownIsCommit(t, `${name}: 2, joined`);
     const word = first ? 'Seen' : 'check';
@@ -86,7 +90,10 @@ export default async ({ launch }) => {
     await select(t, j);
     await t.key('Enter');
     await shownIsCommit(t, `${name}: 2, split again`);
-    for (let k = 0; k < 120 && (await editorText(t)) !== text0; k++) await t.win.keyboard.press('Meta+z');
+    for (let k = 0; k < 160; k++) {
+      await t.win.keyboard.press('Meta+z');
+      if ((await editorText(t)) === text0 && same((await t.eval(() => window.__ls.editor.previewLines().map((l) => l.base))), want)) break;
+    }
     await t.idle(60);
     if (!first) {
       assert((await editorText(t)) === text0, `${name}: 2: Undo gives the text back: ${JSON.stringify(await editorText(t))}`);
@@ -100,7 +107,9 @@ export default async ({ launch }) => {
       L = await open();
       await select(t, L[1].at);
       await t.key('Backspace');
+      await t.key('Backspace');
       await shownIsCommit(t, `${name}: 3, joined`);
+      await t.key('Meta+z');
       await t.key('Meta+z');
       const U = await shownIsCommit(t, `${name}: 3, undone`);
       assert(same(U.map((l) => l.base), want), `${name}: 3: undone: ${U.map((l) => l.base)}`);

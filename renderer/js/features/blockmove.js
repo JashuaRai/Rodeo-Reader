@@ -9,7 +9,7 @@
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
-import { moveDrag, GRAB, boxDist } from './dragmove.js';
+import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
@@ -175,11 +175,13 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     if (!app.doc?.pages.includes(page)) return;
     // (never placed outside its page, r4: refused before anything changes)
     if (!gone) {
-      const b = boxOf(blk), P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
+      const b = boxOf(blk);
+      // (arrows: a block already at the page's edge goes no further)
+      if (!u0) ({ dx, dy } = ops.boundStep(page, b, dx, dy, TEXT_EDGE));
+      if (!u0 && !dx && !dy) return;
+      const P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
       const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
-      const r = { kind: 'shape', x, y, w: b.w * k, h: b.h * k };
-      if (!u0 && !ops.onPage(P, r)) return; // (arrows: a block already at the page's edge goes no further)
-      ops.assertOnPage(P, r);
+      ops.assertOnPage(P, { kind: 'shape', x, y, w: b.w * k, h: b.h * k }, { from: P === page ? b : null });
     }
     let o = objOf(blk);
     if (blk.id) {
@@ -211,17 +213,25 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         o = obj;
       }
     }
+    // (the page's own lines: the text built from them can be a hair wider than their box; its last
+    // letter stays on the page too. A box that hung over already: as it was)
+    const r0 = boxOf(blk);
+    const wide = (n, P) => {
+      if (blk.id || blk.scan || (P === page && (r0.x < 0 || r0.x + r0.w > page.width))) return n;
+      const b = objectBounds(n), x = Math.max(Math.min(b.x, P.width - b.w - 0.1), Math.min(0.1, b.x));
+      return x === b.x || b.w > P.width ? n : ops.translateObj(n, x - b.x, 0);
+    };
     let at = { page, id: o.id };
     if (gone) page.objects = page.objects.filter((x) => x.id !== o.id), (at = null);
     else if (to && to.page !== page) {
       // dropped on another page: it goes there (the object move's rule)
       page.objects = page.objects.filter((x) => x.id !== o.id);
       const k = page.ptPerUnit / to.page.ptPerUnit;
-      const n = ops.placeAt(o, k, to.u.x - (u0.x - o.x) * k, to.u.y - (u0.y - o.y) * k);
+      const n = wide(ops.placeAt(o, k, to.u.x - (u0.x - o.x) * k, to.u.y - (u0.y - o.y) * k), to.page);
       to.page.objects = [...to.page.objects, n];
       ops.refresh(to.page);
       at = { page: to.page, id: n.id };
-    } else ops.replaceObj(page, ops.translateObj(o, dx, dy));
+    } else ops.replaceObj(page, wide(ops.translateObj(o, dx, dy), page));
     ops.refresh(page);
     return at;
   }, ops.here(page)).then((at) => new Promise((done) => setTimeout(() => {
@@ -232,7 +242,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     else clear();
     const { dx: nx, dy: ny } = nudge;
     nudge.dx = nudge.dy = 0;
-    if (sel && (nx || ny)) commit(sel, nx, ny).catch(ctx.fail);
+    if (sel && (nx || ny)) nudgeBy(sel, nx, ny);
     done();
   }, 0)), (err) => {
     committing = false;
@@ -281,10 +291,10 @@ function startMove(e, hit, blk, click = null) {
   const begin = () => {
     if (blk.id) {
       const o = objOf(blk), rec = v.objEls.get(blk.id);
-      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => rec && (rec.el.style.visibility = on ? 'hidden' : '') });
+      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => rec && (rec.el.style.visibility = on ? 'hidden' : '') });
     }
     const lp = linesPicture(v, r0);
-    const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, picture: lp.picture, hide: lp.cover });
+    const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, text: true, picture: lp.picture, hide: lp.cover });
     lp.sharp.then((p) => app.drag && d.setPicture(p), () => {});
     return d;
   };
@@ -390,6 +400,11 @@ function paintHover(blk) {
   blk.v.inner.appendChild(hoverEl);
 }
 
+// an arrow's move: as far as the page goes (a block at its edge stays, selected, nothing recorded)
+function nudgeBy(blk, dx, dy) {
+  const b = boxOf(blk), k = ops.keepOn(blk.page, { ...b, x: b.x + dx, y: b.y + dy }, b);
+  if (Math.abs(k.x - b.x) > 1e-6 || Math.abs(k.y - b.y) > 1e-6) commit(blk, k.x - b.x, k.y - b.y).catch(ctx.fail);
+}
 // An arrow's move in the page's units: the screen direction (a rotated page turns it), `pt`
 // points long whatever the page's unit (an image page's pixels), r1
 function nudgeUnits(blk, [x, y], pt) {
@@ -422,7 +437,7 @@ function onKey(e) {
   } else if (arrows[e.key]) {
     if (!shown()) return;
     const d = nudgeUnits(sel, arrows[e.key], e.shiftKey ? 10 : 1);
-    commit(sel, d.dx, d.dy).catch(ctx.fail); // (no snapping for nudges)
+    nudgeBy(sel, d.dx, d.dy); // (no snapping for nudges)
   } else return;
   e.preventDefault();
   e.stopImmediatePropagation();

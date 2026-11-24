@@ -46,7 +46,9 @@ export default async ({ launch }) => {
     return Q;
   };
   const grabbed = async (Q, what, tol = 1) => {
-    const p = await pv(), e = p && Math.hypot(p.left + p.width / 2 - Q.x, p.top + p.height / 2 - Q.y);
+    // (text stops at its page's edge, w5-i eef58cd: on an axis where it lies there it may leave the pointer)
+    const p = await pv(), edge = await t.eval(() => { const L = window.__lsDragMove.last(), p = window.__ls.doc.pages[L?.page]; if (!p) return {}; const R = L.rect; return { x: R.x < 0.5 || p.width - R.x - R.w < 0.5, y: R.y < 0.5 || p.height - R.y - R.h < 0.5 }; });
+    const e = p && Math.hypot(edge.x ? 0 : p.left + p.width / 2 - Q.x, edge.y ? 0 : p.top + p.height / 2 - Q.y);
     check(p && e < tol, `${what}: the preview under the pointer (${e?.toFixed(2)} px off)`);
     return p;
   };
