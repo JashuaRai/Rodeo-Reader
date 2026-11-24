@@ -8,7 +8,7 @@
 // it (any press elsewhere, focus leaving the page area, a tool change, a tab switch, a
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
-import { paintedBoxes } from './editboxes.js';
+import { paintedBoxes, within } from './editboxes.js';
 import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
@@ -109,12 +109,12 @@ function paintSel() {
   if (!sel || own) return;
   const { page, v } = sel;
   if (!v.inner.isConnected || !app.doc?.pages.includes(page)) return void (sel = null);
-  const b = boxOf(sel), W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
+  const b = boxOf(sel);
   layer = Object.assign(document.createElement('div'), { className: 'bm-layer' });
   const o = objOf(sel);
   // (the width handles: the middle of each side and the corners, a corner its side's)
   const handles = (o ? o.kind === 'text' && !o.rot : linesOf(page, sel.ids)) ? ['w', 'e', 'nw', 'ne', 'sw', 'se'].map((at) => `<div class="tb-h bm-h ${at}" data-bm="${at.includes('w') ? 'w' : 'e'}" title="Drag to change the box width"></div>`).join('') : '';
-  layer.innerHTML = `<div class="bm-sel" style="left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)">${handles}</div>`;
+  layer.innerHTML = `<div class="bm-sel" style="${within(b, page, PAD)}">${handles}</div>`;
   v.inner.appendChild(layer);
 }
 function select(blk) {
@@ -394,9 +394,8 @@ function paintHover(blk) {
   hoverEl?.remove();
   (hoverEl = null), (hoverBlk = blk);
   if (!blk) return;
-  const b = boxOf(blk), W = blk.page.width, H = blk.page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
   hoverEl = Object.assign(document.createElement('div'), { className: 'bm-hover' });
-  hoverEl.style.cssText = `left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)`;
+  hoverEl.style.cssText = within(boxOf(blk), blk.page, PAD);
   blk.v.inner.appendChild(hoverEl);
 }
 

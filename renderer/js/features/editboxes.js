@@ -66,6 +66,11 @@ export function paintedBoxes(v) {
   return rec && rec.el.isConnected ? rec.boxes : [];
 }
 
+// Where an outline `pad` CSS px around box b lies on its page: none of it past the page's edge.
+export function within(b, page, pad) {
+  const side = (n, d) => `max(0px, calc(${((n / d) * 100).toFixed(4)}% - ${pad}px))`;
+  return `left:${side(b.x, page.width)};top:${side(b.y, page.height)};right:${side(page.width - b.x - b.w, page.width)};bottom:${side(page.height - b.y - b.h, page.height)}`;
+}
 function paint(v, model) {
   const page = v.page;
   let rec = layers.get(v);
@@ -73,11 +78,12 @@ function paint(v, model) {
   if (rec.el.parentNode !== v.inner) v.inner.appendChild(rec.el);
   rec.boxes = boxesOf(page, model);
   const W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
-  // (percent of the page: zoom moves nothing; 2 CSS px around, like the hover outline)
+  // (percent of the page: zoom moves nothing; 2 CSS px around, like the hover outline, up to the page's edge)
   rec.el.innerHTML = rec.boxes.map((b) => {
-    const r = b.turn || b;
+    if (!b.turn) return `<div class="eb-${b.kind}" style="${within(b, page, 2)}"></div>`;
+    const r = b.turn;
     // (a turned box: placed unturned, then turned about its corner or middle; 2 px around in its own frame)
-    const turn = b.turn ? `;transform-origin:${b.turn.origin === 'center' ? 'center' : '2px 2px'};transform:rotate(${b.turn.deg.toFixed(3)}deg)` : '';
+    const turn = `;transform-origin:${r.origin === 'center' ? 'center' : '2px 2px'};transform:rotate(${r.deg.toFixed(3)}deg)`;
     return `<div class="eb-${b.kind}" style="left:calc(${pc(r.x, W)} - 2px);top:calc(${pc(r.y, H)} - 2px);width:calc(${pc(r.w, W)} + 4px);height:calc(${pc(r.h, H)} + 4px)${turn}"></div>`;
   }).join('');
 }
