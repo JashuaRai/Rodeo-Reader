@@ -614,7 +614,12 @@ not used.
 **What an edit of printed text keeps** (`textmodel.js` `vectorEdit`; p402, p403, p409). Every
 character stands where its operator put it: `charSpans` reads each glyph's place, `spread` turns
 them into letter spacing (Tc) and word spacing (Tw), one of each per run, and a word or a space
-set otherwise (TJ) has its own. A run's paint is its operator's: fill, outline width and colour,
+set otherwise (TJ) has its own. A justified line is read the same way and carries its stretch
+(`ln.tw`: what most of its spaces have on top of the font's); the editor gets it without the stretch
+(the browser justifies), and at commit a line whose runs read as they did at opening is the opened
+line again, while a changed one keeps all before the change and makes up its width in the spaces
+after it (`texteditor.js` `asSet`, `partSet`); `rejustify` solves only lines without `tw` (p456).
+Columns are told from word spaces as they are set: `splitAtOps` cuts an item where its glyphs are. A run's paint is its operator's: fill, outline width and colour,
 outline alone (`style.stroke`, `strokeColor`, `hollow`; the editor's `-webkit-text-stroke`, the
 canvas, Save's `Tr`), its colour the operator's own where that is what shows. ZapfDingbats codes
 are read as Unicode (`pdfengine.js` `dingbat`), so a check mark stays one in the saved text. A
