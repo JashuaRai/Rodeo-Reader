@@ -1673,11 +1673,17 @@ function lockAcross(program) {
 // caret into view); its vertical part stays. Put back in the scroll event, before anything is painted.
 // The one exception: typing with the caret itself out of view, by the least that shows it.
 const CARET_CLEAR = 16;
-let typed = false; // (the last thing done was typing)
-viewport.addEventListener('input', (e) => (typed = !!e.target.closest?.('.text-editor')), true);
-for (const ev of ['keydown', 'pointerdown']) window.addEventListener(ev, () => (typed = false), true);
+let typed = false, didAt = -1e9; // (the last thing done was typing; when the last thing was done)
+for (const ev of ['keydown', 'pointerdown', 'pointerup', 'input']) {
+  window.addEventListener(ev, (e) => {
+    if (!editor.isOpen) return;
+    if (ev !== 'pointerup') typed = ev === 'input' && !!e.target.closest?.('.text-editor');
+    didAt = performance.now();
+    setTimeout(editorStays); // (after the browser's own part of it)
+  }, true);
+}
 function editorStays() {
-  if (!app.lockX || !editor.isOpen || app.drag?.pan || barHeld || Math.abs(viewport.scrollLeft - leftAt) < 0.5) return;
+  if (!app.lockX || !editor.isOpen || app.drag?.pan || barHeld || !(pressed || performance.now() - didAt < 300) || Math.abs(viewport.scrollLeft - leftAt) < 0.5) return;
   let to = leftAt;
   const sel = getSelection(), c = typed && sel.rangeCount && sel.isCollapsed && sel.getRangeAt(0).getClientRects()[0];
   if (c) {

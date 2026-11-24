@@ -476,6 +476,8 @@ whether anyone holds it.
 - The sideways lock's one rule is `acrossLeft` (app.js): onto a page of another width, one that fits is
   shown whole, a wider one at its left edge, unless the user moved the view sideways (`uiOf(doc).panned`,
   set by a user's scroll that changed `scrollLeft`, ended by what places a page across). p336.
+  With the text editor open nothing done in it moves the view sideways (`editorStays`, app.js: put back
+  before paint), but typing with the caret out of view, by the least that shows it. p424.
 - `#panel` is the inspector (features/inspector.js): `renderPanel` fills it and says what it shows
   (`panelKind`, null for nothing); inspector.js opens and closes it through `app.relayoutHeld`, after the
   code that asked, never during a press or a drag, and pinned (`inspectorPinned`) always. The pages stay

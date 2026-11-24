@@ -679,7 +679,9 @@ function build() {
   scroller.appendChild(grid);
   root.append(bar, scroller);
   document.body.appendChild(root);
-  scroller.addEventListener('scroll', () => (closeMenu(), hideHover(), windowCells()));
+  // (a menu stays through it: whatever the user scrolls with, the wheel, a key, a press on the bar, has
+  // closed it; a scroll of the program's own may be reported after the menu came up)
+  scroller.addEventListener('scroll', () => (hideHover(), windowCells()));
   scroller.addEventListener('pointerdown', onDown);
   scroller.addEventListener('pointermove', onMove);
   scroller.addEventListener('pointerup', onUp);
