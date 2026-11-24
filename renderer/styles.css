@@ -420,9 +420,8 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 .recent-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) 110px 130px; align-items: center; width: 100%; height: 62px; padding: 0 var(--inset-2) 0 var(--inset); border-radius: var(--r-c); text-align: left; font-variant-numeric: tabular-nums; }
 .recent-row:hover { background: var(--fill-hover); }
 .recent-row:active { background: var(--fill-on); }
-.recent-pic { width: 34px; height: 44px; display: grid; place-items: center; overflow: hidden; background: var(--paper); box-shadow: var(--sh-thumb); color: var(--paper-text-2); }
-.recent-pic img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
-.recent-pic svg { width: 18px; height: 18px; }
+.recent-icon { width: 34px; height: 44px; display: grid; place-items: center; color: var(--text-2); }
+.recent-icon svg { width: 28px; height: 28px; }
 .recent-row .what { min-width: 0; }
 .recent-row :is(.name, .folder) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-row .name { font-weight: 500; font-size: 14px; line-height: var(--lh-4); }

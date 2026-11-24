@@ -14,9 +14,25 @@ export default async ({ launch }) => {
   await t0.win.waitForSelector('.recent-row');
   const rows = await t0.eval(() => [...document.querySelectorAll('.recent-row')].map((r) => r.querySelector('.name').textContent));
   assert(rows.join() === 'invoice.pdf,Gone.pdf', 'recent files: ' + rows);
+  // nothing of what is in a file is kept or shown: an icon, its page count and when it was last open
+  const look = () => t0.eval(() => ({ pics: document.querySelectorAll('#recent img, #recent canvas, #recent [style*="url("]').length, icons: document.querySelectorAll('.recent-row .recent-icon svg').length, kept: localStorage.getItem('recentInfo') || '' }));
+  let k = await look();
+  assert(!k.pics && k.icons === 2, 'a plain icon for each file: ' + JSON.stringify(k));
+  await t0.eval((p) => localStorage.setItem('recentInfo', JSON.stringify({ [p]: { pages: 3, at: 1, pic: 'data:image/jpeg;base64,AAAA' } })), inv); // (as an earlier version left it)
+  await t0.win.reload();
+  await t0.win.waitForFunction(() => !!window.__ls?.features?.on && !!document.querySelector('.recent-row'), null, { timeout: 15000, polling: 50 });
+  k = await look();
+  assert(!/pic|data:/.test(k.kept) && JSON.stringify(JSON.parse(k.kept)[inv]) === '{"pages":3,"at":1}' && !k.pics, 'a picture stored before is removed at launch, the count and the time stay: ' + k.kept);
   assert(await t0.eval(() => getComputedStyle(document.getElementById('sidebar')).display === 'none' && getComputedStyle(document.getElementById('left')).display === 'none'), 'no page list, no left panel with no document');
   await t0.win.click('.recent-row');
   await t0.win.waitForFunction(() => window.__ls.doc?.name === 'invoice.pdf', null, { timeout: 20000, polling: 50 });
+  await t0.idle(500);
+  await t0.eval(() => window.__ls.run('newTab'));
+  await t0.win.waitForSelector('.recent-row');
+  await t0.idle(300);
+  k = await look();
+  assert(!/pic|data:|base64/.test(k.kept) && Object.keys(JSON.parse(k.kept)[inv]).sort().join() === 'at,pages' && !k.pics, 'opened: its page count and the time alone: ' + k.kept);
+  assert(/^\d+ pages?Today, /.test(await t0.eval(() => { const r = document.querySelector('.recent-row'); return r.querySelector('.pages').textContent + r.querySelector('.when').textContent; })), 'and its row says them');
   const e0 = t0.errors();
   await t0.close();
   assert(!e0.length, 'console errors: ' + e0.join('\n'));

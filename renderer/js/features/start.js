@@ -1,39 +1,20 @@
 // The start screen's recent files (an empty window or a new tab): eight rows, the Mac's own list
-// (main/recent.js: names and folders, nothing looked up on disk). What is known of a file besides, its
-// first page, its page count and when it was last open here, was noted while it was open. A click opens
+// (main/recent.js: names and folders, nothing looked up on disk). A file's page count and when it was
+// last open here were noted while it was open; nothing of what is in it is kept or shown. A click opens
 // the file in this tab, as Open does.
 import { registerFeature } from '../features.js';
 import { ICONS } from '../icons.js';
 
-const KEY = 'recentInfo', KEEP = 24, W = 68, H = 88; // (a picture of 34 x 44, at two pixels each)
+const KEY = 'recentInfo', KEEP = 24;
 let ctx;
 const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
-
-// the first page as its thumbnail already shows it: nothing is drawn for this
-function picture(doc) {
-  const t = doc === ctx.app.doc && document.querySelector('#thumbs .thumb'), c = t?._thumb?.page === doc.pages[0] && t.querySelector('canvas');
-  if (!c || c.width < 20) return null;
-  const out = document.createElement('canvas');
-  out.width = W;
-  out.height = H;
-  const g = out.getContext('2d');
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, W, H);
-  g.drawImage(c, 0, 0, W, (c.height * W) / c.width);
-  return out.toDataURL('image/jpeg', 0.8);
-}
-// (once it has its picture; with or without one as it closes or is saved)
-const seen = new WeakSet();
-function note(doc, last = false) {
-  const path = doc?.path;
-  if (!path || (seen.has(doc) && !last)) return;
-  const pic = picture(doc);
-  if (!pic && !last) return;
-  seen.add(doc);
-  const all = read(), was = all[path] || {};
-  all[path] = { pages: doc.pages.length, at: Date.now(), pic: pic || was.pic || null };
+// (page count and time alone are ever written: what an earlier version kept besides goes with it)
+function write(all) {
   const paths = Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, KEEP);
-  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(paths.map((p) => [p, all[p]])))); } catch {}
+  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(paths.map((p) => [p, { pages: all[p].pages, at: all[p].at }])))); } catch {}
+}
+function note(doc) {
+  if (doc?.path) write({ ...read(), [doc.path]: { pages: doc.pages.length, at: Date.now() } });
 }
 
 function when(at) {
@@ -49,12 +30,11 @@ async function show() {
   const files = await ctx.host.feat('recent-files').catch(() => []), info = read();
   document.getElementById('recent').hidden = !files.length;
   document.getElementById('recent-list').replaceChildren(...files.map((f) => {
-    const b = el('button', 'recent-row'), i = info[f.path] || {}, pic = el('span', 'recent-pic'), what = el('span', 'what');
+    const b = el('button', 'recent-row'), i = info[f.path] || {}, icon = el('span', 'recent-icon'), what = el('span', 'what');
     b.title = f.path;
-    if (i.pic) pic.append(Object.assign(document.createElement('img'), { src: i.pic, alt: '' }));
-    else pic.innerHTML = ICONS.file;
+    icon.innerHTML = ICONS.file;
     what.append(el('span', 'name', f.name), el('span', 'folder', f.folder.split('/').filter((x) => x && x !== '~').slice(-2).join(' / ') || 'Home'));
-    b.append(pic, what, el('span', 'pages', i.pages ? `${i.pages.toLocaleString('en-US')} page${i.pages === 1 ? '' : 's'}` : ''), el('span', 'when', when(i.at)));
+    b.append(icon, what, el('span', 'pages', i.pages ? `${i.pages.toLocaleString('en-US')} page${i.pages === 1 ? '' : 's'}` : ''), el('span', 'when', when(i.at)));
     b.onclick = () => ctx.guard(() => ctx.app.openExternal(f.path))();
     return b;
   }));
@@ -64,12 +44,10 @@ registerFeature({
   id: 'start',
   init(c) {
     ctx = c;
+    write(read()); // (at launch: anything else once stored with it is removed)
+    c.on('doc-open', note);
+    c.on('saved', note);
     for (const ev of ['tab-switch', 'doc-close']) c.on(ev, () => void show());
-    // (no work of its own: noted when something else has happened and the thumbnail is there by then)
-    for (const ev of ['tab-switch', 'page-current', 'tool', 'stage']) c.on(ev, () => note(c.app.doc));
-    c.on('doc-closing', (doc) => !seen.has(doc) && note(doc, true));
-    c.on('saved', (doc) => note(doc, true));
-    window.addEventListener('pagehide', () => note(c.app.doc));
     void show();
   },
 });
