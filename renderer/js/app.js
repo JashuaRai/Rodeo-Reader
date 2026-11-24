@@ -2302,7 +2302,7 @@ function renderTabs() {
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
   $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
-  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb:not([data-nodoc])')) b.disabled = !app.doc;
+  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb')) b.disabled = !app.doc;
   $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
   $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
 }
