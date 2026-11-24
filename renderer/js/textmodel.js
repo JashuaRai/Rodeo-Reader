@@ -301,22 +301,31 @@ async function findColumns(page, bands) {
     const its = words(b);
     b.cands = [];
     if (its.length < 2) continue;
-    const typed = [];
-    for (const it of its) {
-      const st = await styleOf(it), n = (it.str.match(/ /g) || []).length, sp = textWidth(' ', st);
-      typed.push(n ? sp + Math.max(0, (it.w - textWidth(it.str, st)) / n) : sp);
+    // the word spaces of each stretch of the band between big gaps (a stretch is one column's line, or
+    // several columns' with gutters in it): those its items have inside them, as wide as they are set,
+    // and the gaps between words placed one by one
+    const spaces = new Map(); // a stretch's first item -> { space, placed }
+    for (let i = 0; i < its.length; ) {
+      let j = i + 1, e = its[i].x + its[i].w;
+      for (; j < its.length && its[j].x - e <= 1.6 * its[j].size; j++) e = Math.max(e, its[j].x + its[j].w);
+      const part = its.slice(i, j), typed = [], alone = [];
+      for (const it of part) {
+        const st = await styleOf(it), n = (it.str.trim().match(/ /g) || []).length, sp = textWidth(' ', st);
+        if (n) typed.push(...Array(n).fill(sp + Math.max(0, (it.w - textWidth(it.str.trim(), st)) / n)));
+        else alone.push(sp);
+      }
+      const gaps = part.slice(1).map((it, k) => it.x - (part[k].x + part[k].w)).filter((g) => g > 0 && g < its[0].size);
+      spaces.set(its[i], { space: median(typed.length ? typed : alone), placed: gaps.length >= 3 ? 1.5 * median(gaps) : 0 });
+      i = j;
     }
-    const space = median(typed);
-    const gaps = its.slice(1).map((it, i) => it.x - (its[i].x + its[i].w)).filter((g) => g > 0 && g < its[0].size);
-    const placed = gaps.length >= 3 ? 1.5 * median(gaps) : 0;
-    let start = its[0], end = its[0].x + its[0].w, cur = null;
+    let start = its[0], end = its[0].x + its[0].w, cur = null, { space, placed } = spaces.get(its[0]);
     for (const [k, it] of its.slice(1).entries()) {
       const g = it.x - end;
       // (a list marker alone before the gap, "2." or "•", is its item's start, not a column: w4-h)
       const marker = its[k] === start && MARKER.test(start.str.trim());
       if (!marker && g >= Math.max(0.45 * it.size, space + 0.05 * it.size, placed)) b.cands.push((cur = { it, x: it.x, right: it.x + it.w, left: start.x, size: it.size }));
       else if (cur) cur.right = Math.max(cur.right, it.x + it.w);
-      if (g > 1.6 * it.size) start = it;
+      if (g > 1.6 * it.size) (start = it), ({ space, placed } = spaces.get(it) || { space, placed });
       end = Math.max(end, it.x + it.w);
     }
   }
@@ -368,41 +377,69 @@ async function findColumns(page, bands) {
 }
 
 // pdf.js joins text closer than 0.6 em into one item with a space, so an item
-// is cut where a text op starts after a real gap (0.4 em or more, measured
-// from the item's end with its own font): one op is one string the producer
-// wrote. The pieces join up again unless they turn out to be columns.
+// is cut where a text op starts after a real gap (0.4 em or more): one op is one string
+// the producer wrote. Both sides of a cut lie where their glyphs are (a line's letter or word
+// spacing, Tc, Tw or TJ, is part of it). The pieces join up again unless they turn out to be columns.
 // ponytail: only on pages with some visible gap, which is where columns are
 async function splitAtOps(page, band, minGap = 0.4) {
   const size = Math.max(...band.items.map((it) => it.size));
   const ops = (await textOpBoxes(page)).filter((b) => b.y0 < band.base && b.y1 > band.base - 0.5 * size).sort((a, b) => a.x0 - b.x0);
+  const glyphs = band.items.some((it) => it.str.includes(' ')) ? opGlyphs(ops, band) : [];
   const out = [];
   const queue = [...band.items];
   while (queue.length) {
     const it = queue.shift();
     let cut = null;
-    if (it.str.includes(' ')) {
+    const at = it.str.includes(' ') ? itemGlyphs(it, glyphs) : null;
+    if (at) {
+      for (let k = it.str.indexOf(' '), n = 0, c = 0; k >= 0 && !cut; k = it.str.indexOf(' ', c)) {
+        n += [...it.str.slice(c, k)].filter((q) => /\S/.test(q)).length;
+        c = k + 1;
+        const p = at[n - 1], g = at[n];
+        if (p && g?.start && g.x - p.x - p.w >= minGap * it.size) cut = { k, x: g.x, w: p.x + p.w - it.x };
+      }
+    } else if (it.str.includes(' ')) {
+      // (its glyphs aren't known: op boxes are approximate, and the cut's x is measured with its own font)
       const style = { ...(await pdfFontStyle(page, it.font, it.hs)), size: it.size };
       for (const op of ops) {
         if (op.x0 <= it.x + 0.3 * it.size || op.x0 >= it.x + it.w - 0.3 * it.size) continue;
         for (let k = it.str.indexOf(' '); k >= 0; k = it.str.indexOf(' ', k + 1)) {
-          // op boxes are approximate; the cut's x is measured
           const x = it.x + it.w - textWidth(it.str.slice(k + 1), style), d = Math.abs(x - op.x0);
-          const gap = x - it.x - textWidth(it.str.slice(0, k).replace(/\s+$/, ''), style);
-          if (d < 0.3 * it.size && gap >= minGap * it.size && (!cut || d < cut.d)) cut = { k, d, x };
+          const left = textWidth(it.str.slice(0, k).replace(/\s+$/, ''), style), gap = x - it.x - left;
+          if (d < 0.3 * it.size && gap >= minGap * it.size && (!cut || d < cut.d)) cut = { k, d, x, w: left };
         }
         if (cut) break;
       }
-      if (cut) cut.style = style;
     }
     if (!cut) {
       out.push(it);
       continue;
     }
-    const left = it.str.slice(0, cut.k).replace(/\s+$/, '');
-    out.push({ ...it, str: left, w: textWidth(left, cut.style) });
+    out.push({ ...it, str: it.str.slice(0, cut.k).replace(/\s+$/, ''), w: cut.w });
     queue.unshift({ ...it, str: it.str.slice(cut.k), x: cut.x, w: it.x + it.w - cut.x }); // keeps its space if they join up again
   }
   return out;
+}
+// The glyphs of a band's ops along its baseline, left to right: { u (one character), x, w, start (its
+// op starts with it) }. A mark's own baseline differs: its items' glyphs aren't found, which is right.
+function opGlyphs(ops, band) {
+  const out = [];
+  for (const b of ops) {
+    const sp = opSpan(b);
+    if (!sp || !sp.glyphs.length || Math.abs(sp.first[1] - band.base) > 0.3 * band.size) continue;
+    let start = true;
+    for (const { u, at, w } of sp.glyphs) {
+      const c = [...u].filter((k) => /\S/.test(k));
+      c.forEach((k, j) => (out.push({ u: k, x: at[0] + (w * j) / c.length, w: w / c.length, start }), (start = false)));
+    }
+  }
+  return out.sort((p, q) => p.x - q.x);
+}
+// An item's own glyphs among them, one per character that isn't a space; null when they don't read as it does.
+function itemGlyphs(it, glyphs) {
+  const c = [...it.str].filter((k) => /\S/.test(k)), t = 0.05 * it.size;
+  const g = glyphs.filter((q) => q.x >= it.x - t && q.x < it.x + it.w - t);
+  return g.length === c.length && g.every((q, i) => q.u === c[i]) ? g : null;
 }
 
 // The page without its text, 1 px per unit: what bounds cells and boxes (rules, fills,
@@ -1561,7 +1598,7 @@ function spread(text, style, xs, pen, end, last = null) {
   toks.forEach((t, k) => {
     if (t.sp) {
       const to = goal(k), w = t.w + t.n * (tc + tw);
-      emit(t, tc, to == null || Math.abs(to - pen - w) <= tol ? tw : (to - pen - t.w) / t.n - tc);
+      emit(t, tc, to == null || Math.abs(to - pen - w) <= 0.4 * tol ? tw : (to - pen - t.w) / t.n - tc); // (less than tol: what a word adds comes on top)
       return;
     }
     emit(t, t.tc == null || Math.abs((t.tc - tc) * (t.n - 1)) <= tol ? tc : t.tc, 0);
@@ -1928,7 +1965,7 @@ async function vectorEdit(page, lines, allLines, justified, group = null) {
     const lineOps = opsOf[li], spans = spansOf[li];
     const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = paintCuts(ln, lineOps, colorOf, bases);
-    const runs = [], xs = justified.has(ln) ? null : spans?.map((s) => s && s.x) || null;
+    const runs = [], xs = spans?.map((s) => s && s.x) || null;
     let off = 0, pen = ln.x;
     const push = (text, style) => (runs.push({ text, style }), (pen += runWidth(runs.at(-1))));
     for (const [ri, run] of ln.runs.entries()) {
@@ -1952,10 +1989,9 @@ async function vectorEdit(page, lines, allLines, justified, group = null) {
           const nat = (await pdfTextWidth(page, run.font, pc.text)) * run.size * (run.hs || 1), face = textWidth(pc.text, style);
           if (nat && Math.abs(nat - face) > 0.05 * face) Object.assign(style, await pdfFontStyle(page, run.font, Math.round((run.hs || 1) * (nat / face) * 50) / 50));
         }
-        // (a gap is its space's word spacing, so what is typed after it isn't spread out; a justified
-        // line's word spacing is its stretch)
+        // (a gap is its space's word spacing, so what is typed after it isn't spread out)
         const next = ln.runs[ri + 1], px = xs?.slice(pc.at, pc.at + [...pc.text].length);
-        if (run.gap) push(pc.text, { ...style, ...(justified.has(ln) ? { spacing: pc.w - textWidth(' ', style) } : { wordSpacing: (xs ? pc.end - pen : pc.w) - textWidth(' ', style) }) });
+        if (run.gap) push(pc.text, { ...style, wordSpacing: (xs ? pc.end - pen : pc.w) - textWidth(' ', style) });
         else if (px?.some((x) => x != null)) for (const q of spread(pc.text, style, px, pen, pc.last ? (next && !next.gap ? next.x : null) : pc.end, pc.last && !next ? Math.max(ln.x + ln.w, spans.at(-1).x + spans.at(-1).w) : null)) push(q.text, { ...style, ...(q.spacing ? { spacing: q.spacing } : {}), ...(q.wordSpacing ? { wordSpacing: q.wordSpacing } : {}) });
         else push(pc.text, { ...style, ...spacingFor(pc.text, style, pc.w, justified.has(ln)) });
       }
@@ -1970,7 +2006,10 @@ async function vectorEdit(page, lines, allLines, justified, group = null) {
     drawLayers(cctx, page, ws);
     cctx.restore();
     patches.push({ kind: 'patch', id: uid(), x: r.x / ws, y: r.y / ws, w: r.w / ws, h: r.h / ws, canvas: clean, srcLines: [ln.id] });
-    outLines.push({ ln, runs });
+    // (a justified line's stretch: what its spaces have on top of the font's, most of them; what one
+    // has over it, a marker's gap, is its own)
+    const sp = justified.has(ln) ? runs.flatMap((r) => (r.text.trim() ? Array((r.text.match(/ /g) || []).length).fill(r.style.wordSpacing || 0) : [])) : [];
+    outLines.push({ ln, runs, ...(sp.length ? { tw: median(sp) } : {}) });
   }
   return { patches, outLines, softness: 0 };
 }
@@ -2657,7 +2696,7 @@ async function buildEdit(page, lines, group = null) {
     y: 0,
     align,
     lineHeight: size0 * 1.2,
-    lines: outLines.map((o) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs })),
+    lines: outLines.map((o) => ({ dx: align === 'left' ? o.ln.x - ax : 0, runs: o.runs, ...(o.tw != null ? { tw: o.tw } : {}) })),
     style: outLines[0].runs[0].style,
     softness,
     rasterScale,
@@ -2756,17 +2795,18 @@ function trimmedWidth(runs) {
 
 // Re-solve word spacing so edited justified lines keep their original width
 // (a paragraph's wrapped lines: its wrap width, the way CSS justifies them in
-// the editor, trailing spaces left out).
+// the editor, trailing spaces left out): the same on every space, on top of what
+// each has of its own. A line that has its stretch (`tw`: the word spacing that
+// justification gave its spaces) is as printed, or as solved before, and stays so.
 export function rejustify(obj) {
   const lines = obj.lines.map((ln) => {
-    if (!ln.jw) return ln;
-    const runs = ln.runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: 0 } }));
-    const natural = trimmedWidth(runs);
+    if (!ln.jw || ln.tw != null) return ln;
+    const { runs } = ln, natural = trimmedWidth(runs);
     const spaces = (runs.map((r) => r.text).join('').replace(/ +$/, '').match(/ /g) || []).length;
     const size = runs[0]?.style.size || 10;
     const ws = spaces ? (ln.jw - natural) / spaces : 0;
-    if (!spaces || ws < -0.12 * size || (!obj.wrap && ws > 1.2 * size)) return { ...ln, runs };
-    return { ...ln, runs: runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: ws } })) };
+    if (!spaces || ws < -0.12 * size || (!obj.wrap && ws > 1.2 * size)) return ln;
+    return { ...ln, tw: ws, runs: runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: (r.style.wordSpacing || 0) + ws } })) };
   });
   return { ...obj, lines };
 }
@@ -2830,7 +2870,8 @@ export function paragraphize(obj) {
   const conts = L.slice(1).map(lineText).filter((t) => t.trim());
   if (!caps && conts.length && conts.every((t) => !/^\s*[a-z]/.test(t))) return obj;
   const just = obj.align === 'justify', left = just || obj.align === 'left';
-  if (just) {
+  const set = L.some((ln) => ln.tw != null); // (printed lines, their spacing read off the page)
+  if (just && !set) {
     // our font next to the PDF's, from the unstretched last line: as letter
     // spacing on every line, so words wrap where they did (the rest of each
     // line's width is the justification)
@@ -2841,8 +2882,8 @@ export function paragraphize(obj) {
     if (Math.abs(sp) > 0.08 * size0) sp = 0;
     L = L.map((ln) => ({ ...ln, runs: ln.runs.map((r) => ({ ...r, style: { ...r.style, spacing: sp, wordSpacing: 0 } })) }));
   }
-  const plain = (r) => (just ? { ...r, style: { ...r.style, wordSpacing: 0 } } : r);
-  const nat = L.map((ln) => trimmedWidth(ln.runs.map(plain)));
+  const plain = (r, tw) => (just ? { ...r, style: { ...r.style, wordSpacing: set ? (r.style.wordSpacing || 0) - (tw || 0) : 0 } } : r);
+  const nat = L.map((ln) => trimmedWidth(ln.runs.map((r) => plain(r, ln.tw))));
   const dx = L.map((ln) => (left ? ln.dx || 0 : 0));
   const size = Math.max(...L.flatMap((ln) => ln.runs.map((r) => r.style.size || 0)));
   // the column: its widest line as drawn (justified lines are stretched to it)
@@ -2861,10 +2902,10 @@ export function paragraphize(obj) {
     let fw = 0; // the next line's first word, across runs
     for (const r of L[i + 1].runs) {
       const m = r.text.match(/^\S*/)[0];
-      fw += runWidth(plain({ ...r, text: m }));
+      fw += runWidth(plain({ ...r, text: m }, L[i + 1].tw));
       if (m.length < r.text.length) break;
     }
-    const sp = /[-\s]$/.test(t0) ? 0 : runWidth(plain({ ...last, text: ' ' }));
+    const sp = /[-\s]$/.test(t0) ? 0 : runWidth(plain({ ...last, text: ' ' }, L[i].tw));
     return dx[i] + nat[i] + sp + fw <= W;
   };
   let evidence = just;
@@ -2910,6 +2951,7 @@ export function paragraphize(obj) {
       out.runs = runs;
     }
     delete out.jw;
+    if (!soft[i]) delete out.tw;
     if (just && soft[i]) out.jw = W - dx[i];
     if (left && firsts.includes(i)) out.rest = soft[i] ? dx[i + 1] : (pairs.find((p) => Math.abs(p[0] - dx[i]) < 0.5 * size)?.[1] ?? dx[i]);
     return out;
