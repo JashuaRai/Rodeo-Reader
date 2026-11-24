@@ -950,7 +950,7 @@ function drawRows() {
   if (!pane || pane.hidden) return;
   const space = pane.querySelector('.sr-space');
   if (!S.doc) return space.replaceChildren();
-  const top = Math.max(0, pane.scrollTop - space.offsetTop) - 4 * ROW, end = top + pane.clientHeight + 8 * ROW;
+  const at = Math.max(0, pane.scrollTop - space.offsetTop), top = at - 4 * ROW, end = at + (pane.clientHeight || innerHeight) + 8 * ROW;
   const frag = document.createDocumentFragment();
   const idx = indexes.get(S.doc);
   // the page at `top`
@@ -1007,6 +1007,7 @@ registerFeature({
     ctx = c;
     buildBar();
     buildTab();
+    ctx.on('sidebar-layout', () => drawRows()); // (a list shown from a hidden sidebar has its height and its place only then)
     for (const ev of ['history', 'ocr-page']) ctx.on(ev, () => indexes.get(ctx.app.doc) && scheduleSweep());
     ctx.on('ocr-page', (page) => indexes.get(ctx.app.doc)?.drop(page));
     ctx.on('page-edited', (page, doc) => {

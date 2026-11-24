@@ -107,6 +107,23 @@ export default async ({ launch }) => {
   assert(list.page > 200 && list.page < 400 && list.cur === list.page && list.current === list.page, 'row click did not go to its page');
   assert(/lorem/i.test(list.text) && /matches on/.test(list.head) && list.width >= 260, 'row/heading/width');
 
+  // shown while the page list is hidden: the list is drawn to its foot at once, not at the next scroll
+  const hid = await t.eval(async () => {
+    const l = window.__ls, wait = () => new Promise((r) => setTimeout(r, 250)), was = window.__lsSidebar.shown();
+    l.features.showSidebarTab('thumbs');
+    l.run('sidebar.hide');
+    await wait();
+    l.search.showList();
+    await wait();
+    const pane = document.querySelector('.side-pane[data-side=search]'), foot = Math.max(...[...pane.querySelectorAll('.sr-space > div')].map((e) => e.getBoundingClientRect().bottom)), bottom = pane.getBoundingClientRect().bottom;
+    l.features.showSidebarTab('thumbs');
+    if (was) l.run('sidebar.toggle');
+    await wait();
+    l.search.showList();
+    return { foot, bottom, h: pane.clientHeight };
+  });
+  assert(hid.h > 300 && hid.foot >= hid.bottom, 'the list shown from a hidden sidebar fills its pane: ' + JSON.stringify(hid));
+
   // a match on a page far from anything rendered so far: the step goes there and paints it
   await t.eval(() => window.__ls.features.scrollToPage(window.__ls.doc.pages[0], false));
   await t.idle(300);
