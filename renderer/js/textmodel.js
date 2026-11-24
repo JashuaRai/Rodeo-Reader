@@ -1,6 +1,6 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, forgetEditPage, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, forgetEditPage, fontObject, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
@@ -490,7 +490,7 @@ async function visibleOnly(page, lines, free) {
   const none = (free.paper ||= await textFree(page));
   const W = full.width, H = full.height;
   const a = ctxOf(full).getImageData(0, 0, W, H).data;
-  const b = none.d;
+  const b = none.d, hidden = [];
   const out = lines.filter((ln) => {
     const bx = pageBox(ln);
     const x0 = Math.max(0, Math.floor(bx.x)), x1 = Math.min(W, Math.ceil(bx.x + bx.w));
@@ -500,10 +500,57 @@ async function visibleOnly(page, lines, free) {
       const i = (y * W + x) * 4;
       if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diff++;
     }
-    return diff >= Math.max(2, (x1 - x0) * (y1 - y0) * 0.01);
+    const shown = diff >= Math.max(2, (x1 - x0) * (y1 - y0) * 0.01);
+    if (!shown) hidden.push(ln);
+    return shown;
   });
   markBarriers(out, b, W, H);
-  return out;
+  return [...out, ...(await savedScanLines(page, hidden, out))];
+}
+
+// The lines of a scan this app recognized and saved (ocrlayer.js, the typed words over a scan
+// too): invisible text in its own glyphless font, whose ascent and descent are the recognized
+// line's top and bottom. They are recognized lines, as they were before the Save, so the saved
+// file has its boxes and a click reads no page again.
+// ponytail: only layers of this app's: another program's words or places may be off, and an edit
+// retypes its whole line; those pages are recognized at the click as before.
+async function savedScanLines(page, hidden, shown) {
+  const own = new Map();
+  const ours = (f) => (own.has(f) || own.set(f, /LassoGlyphless/.test(fontObject(page.pdfPage, f)?.name || '')), own.get(f));
+  const boxes = shown.map(pageBox), over = (a) => boxes.some((b) => b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h); // (print under it: that is the line)
+  const found = hidden.filter((l) => l.runs.every((r) => r.gap || ours(r.font)) && !over(pageBox(l)));
+  if (!found.length) return [];
+  // its words as written, each where it is (pdf.js makes one item of a line's words, at the first
+  // one's height; a line up to two degrees off level is written as level words in steps)
+  const words = [];
+  for (const b of await textOpBoxes(page)) {
+    const t = (b.tr === 3 && b.allUni?.join('')) || '';
+    if (!t.trim()) continue;
+    const { m, x, y, fs, th } = b.geo, wide = (-b.allParts.reduce((u, v) => u + v, 0) / 1000) * fs * th;
+    const q = [[x, y + 0.8 * fs], [x + wide, y + 0.8 * fs], [x + wide, y - 0.2 * fs], [x, y - 0.2 * fs]].map(([u, v]) => ({ x: u * m[0] + v * m[2] + m[4], y: u * m[1] + v * m[3] + m[5] }));
+    const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
+    words.push({ text: t.trim(), q, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+  }
+  const lines = found.map((l) => {
+    const W = l.text.split(/\s+/), o = reskew(l.x, l.top, l.angle);
+    let best = -1, d = l.size;
+    for (let i = 0; i + W.length <= words.length; i++) {
+      const e = Math.hypot(words[i].q[0].x - o.x, words[i].q[0].y - o.y);
+      if (e < d && W.every((t, k) => words[i + k].text.normalize('NFKC') === t.normalize('NFKC'))) (best = i), (d = e);
+    }
+    const ws = best < 0 ? null : words.slice(best, best + W.length);
+    const out = { id: l.id, source: 'ocr', layer: true, text: l.text, domFont: 'ocr', angle: l.angle, x: l.x, w: l.w, top: l.top, bottom: l.bottom, words: ws?.map(({ text, x, y, w, h }) => ({ text, x, y, w, h })) };
+    if (ws && !l.angle && ws.length > 1) {
+      const at = ws.map((w) => [(w.q[2].x + w.q[3].x) / 2, w.q[3].y]), n = at.length, mx = at.reduce((u, p) => u + p[0], 0) / n, my = at.reduce((u, p) => u + p[1], 0) / n;
+      const sxx = at.reduce((u, p) => u + (p[0] - mx) ** 2, 0), k = sxx ? at.reduce((u, p) => u + (p[0] - mx) * (p[1] - my), 0) / sxx : 0;
+      // (the box around the sloping line, as ocrLines has it)
+      const ends = [l.x, l.x + l.w].map((x) => my + k * (x - mx)), h = l.bottom - l.top;
+      (out.top = Math.min(...ends) - h), (out.bottom = Math.max(...ends));
+    }
+    return out;
+  });
+  for (const l of lines) (l.size = (l.bottom - l.top) * 0.72), (l.baseline = l.top + (l.bottom - l.top) * 0.8);
+  return lines;
 }
 
 // What is drawn between two lines of one column (a ruled line, a cell's border, a picture)
@@ -867,20 +914,20 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     const free = {};
     let lines = await vectorLines(page, free);
     if (lines.length) lines = await visibleOnly(page, lines, free);
-    page._textModel = { lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
+    page._textModel = { own: lines, lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
   // Recognize Text results replace earlier OCR lines whenever page.ocr changes
   const known = page.ocr;
   if (!known && m.ocrOf) {
     // the results it used no longer apply (an undo took their pixels away)
-    m.lines = m.lines.filter((l) => l.source !== 'ocr');
+    m.lines = stableIds(m.own);
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = false;
     m.ocrOf = null;
   }
   if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
-    const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
+    const vec = known ? m.own.filter((l) => l.source !== 'ocr') : m.own; // (earlier OCR lines are replaced, Recognize Text's results replace a saved scan's lines too)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
       return !vec.some((vl) => {
@@ -1352,7 +1399,7 @@ export function hitLine(page, model, px, py, maxPad = Infinity, boxedOnly = fals
 // come only in that last step, with the release's margin, as the release ordered them. (w4-h)
 // A run Show Editable Boxes draws: not lines a single click recognized on a page without
 // Recognize Text's results (those keep the release's behaviour and get no box)
-export const boxed = (page, run) => !!page.ocr || run[0].source !== 'ocr';
+export const boxed = (page, run) => !!page.ocr || run[0].source !== 'ocr' || !!run[0].layer;
 export const upright = (run) => run.every((l) => Math.abs(Math.sin(2 * (l.angle || 0))) < 0.02);
 // A run's box as drawn: upright, its page-space box (linesBox); turned, the rectangle in
 // its own frame, { x, top, w, h, angle } (x, top in that frame: reskew to place it)
