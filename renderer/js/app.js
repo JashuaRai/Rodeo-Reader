@@ -2542,7 +2542,7 @@ async function onPointerDown(e, live = false) {
 function onPointerMove(e) {
   app.pointerClient = { x: e.clientX, y: e.clientY };
   if (waitingDrag?.pointerId === e.pointerId && !e.buttons) cancelDrag(); // a release we never saw
-  const hit = app.doc && pagePoint(e);
+  const hit = app.doc && pagePoint(e), inView = e.target instanceof Node && viewport.contains(e.target);
   if (hit && !hit.page._infoDone && !infoWant.has(hit.page)) (wantInfo(hit.page), renderBusy || queueMicrotask(pumpIdle)); // hovered: analysis now
   if (hit) {
     const prevPage = app.pointer?.page;
@@ -2557,13 +2557,12 @@ function onPointerMove(e) {
       // (a button down, Space held: a press pans; a Text press may be drawing out a box; over a
       // block's outline: the move cursor and no hover, blockmove.js, which is told every time it
       // isn't asked so it drops the cursor, r1)
-      const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && (pageSurfaceAt(e.clientX, e.clientY) || (viewport.contains(e.target) && !app.pageUnder(e.clientX, e.clientY) && app.blockGrabs?.(hit.v, hit.u)));
+      const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && (pageSurfaceAt(e.clientX, e.clientY) || (inView && !app.pageUnder(e.clientX, e.clientY) && app.blockGrabs?.(hit.v, hit.u)));
       ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
     } else app.blockHover?.(e, hit, false);
   } else if (!app.drag && isTextTool()) textHoverOff(), app.blockHover?.(e, null, false);
   if (!app.drag) {
-    const target = e.target;
-    const canGrab = hit && !app.spaceDown && viewport.contains(target) && !target.closest?.(CONTROLS + ', .text-editor');
+    const canGrab = hit && !app.spaceDown && inView && !e.target.closest?.(CONTROLS + ', .text-editor');
     viewport.classList.toggle('over-selection', !!canGrab && !!provisionalKind(e, hit, null));
   }
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
@@ -3342,9 +3341,10 @@ async function selectionPiece({ objects = true } = {}, sel = app.sel) {
   return { canvas: maskPicture(region, mask), ...rect };
 }
 
-function maskPicture(region, mask) {
+// (`shown`: only to be drawn; a piece's pixels are read)
+function maskPicture(region, mask, shown = false) {
   const piece = makeCanvas(region.width, region.height);
-  const ctx = piece.getContext('2d');
+  const ctx = shown ? piece.getContext('2d') : ctxOf(piece);
   ctx.drawImage(region, 0, 0);
   ctx.globalCompositeOperation = 'destination-in';
   ctx.imageSmoothingQuality = 'high';
@@ -3359,7 +3359,7 @@ function paintedSelection(v, rect, mask) {
   ctx.drawImage(v.base, rect.x * z, rect.y * z, rect.w * z, rect.h * z, 0, 0, canvas.width, canvas.height);
   ctx.translate(-rect.x * s, -rect.y * s);
   drawObjects(ctx, v.page, s);
-  return { canvas: maskPicture(canvas, mask), rect };
+  return { canvas: maskPicture(canvas, mask, true), rect };
 }
 
 // Turn the pixel selection into floating objects (cutting a hole unless copy): the text it holds as
