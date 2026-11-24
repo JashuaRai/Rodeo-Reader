@@ -30,6 +30,12 @@ const WORDS = ['alpha', 'beta', 'grid', 'note', 'ward', 'plan', 'team', 'data', 
 // the text-side effect of an operation: delete [a, b), insert s at a; markers follow the rules
 function apply(st, a, b, s) {
   const out = [];
+  // (a blank gap, half an em or more, goes with the break before it: the line that comes up takes
+  // the space above of the line it comes up to, none when it is joined or typed over)
+  if (b > a && st.text[b - 1] === '\n' && st.marks.some((m) => m.pos === b && m.gap >= 0.5 * st.size)) {
+    const at = s ? null : st.marks.find((m) => m.pos === a);
+    st.marks = st.marks.map((m) => (m.pos === b ? { ...m, gap: at ? at.gap : 0 } : m));
+  }
   // (a block that wraps: a line whose hard break goes joins the paragraph before it, and its
   // marker goes with the break)
   if (!st.fixed && b > a && st.text[b - 1] === '\n') {
@@ -47,6 +53,12 @@ function apply(st, a, b, s) {
   }
   st.marks = out;
   st.text = st.text.slice(0, a) + s + st.text.slice(b);
+}
+// Backspace at the start of a line with space above it takes the space only
+function closes(st, at) {
+  const m = at > 0 && st.text[at - 1] === '\n' && st.marks.find((x) => x.pos === at && x.gap > 0.08 * st.size);
+  if (m) st.marks = st.marks.map((x) => (x.pos === at ? { ...x, gap: 0 } : x));
+  return !!m;
 }
 // the line starts of the text as it is now (hard breaks; soft lines aren't known until laid out)
 const starts = (text) => [0, ...[...text.matchAll(/\n/g)].map((m) => m.index + 1)];
@@ -139,13 +151,15 @@ async function op(t, st, r, kind) {
       if (li === 0) return null;
       await select(t, ls);
       await t.key('Backspace');
+      if (closes(st, ls)) return `${kind}:gap`;
       apply(st, ls - 1, ls, '');
       return kind;
     }
     case 'panel': {
       // on the whole text or on one word (none: what is typed next, nothing to see)
+      let touched = [0, T.length];
       if (r() < 0.5 || words.length < 1) await select(t, 0, T.length);
-      else { const [a, b] = words[Math.floor(r() * words.length)]; await select(t, a, b); }
+      else { const [a, b] = words[Math.floor(r() * words.length)]; touched = [ls, le]; await select(t, a, b); }
       const c = ['align', 'family', 'size', 'color', 'bold', 'italic', 'lh', 'spacing', 'indent'][Math.floor(r() * 9)];
       if (c === 'align') {
         const al = ['left', 'center', 'right', 'justify'][Math.floor(r() * 4)];
@@ -156,7 +170,11 @@ async function op(t, st, r, kind) {
       else if (c === 'size') await field(t, '[data-t=size]', String(Math.round((await t.eval(() => window.__ls.editor.currentStyle().size)) * 1.25 * 2) / 2));
       else if (c === 'color') await field(t, '[data-t=color]', '#aa2200', 'input');
       else if (c === 'bold' || c === 'italic') await t.win.locator(`[data-t=${c}]`).click();
-      else if (c === 'lh') await field(t, '[data-t=lh]', String(Math.round((await t.eval(() => window.__ls.editor.active.obj.lineHeight)) * 1.2 * 2) / 2));
+      else if (c === 'lh') {
+        // (line spacing: the lines touched, a wrapped paragraph whole: its lines are that far apart, none with a space of its own)
+        await field(t, '[data-t=lh]', String(Math.round((await t.eval(() => window.__ls.editor.active.obj.lineHeight)) * 1.2 * 2) / 2));
+        st.marks = st.marks.map((m) => (m.pos > touched[0] && m.pos <= touched[1] && T[m.pos - 1] !== '\n' ? { ...m, gap: 0 } : m));
+      }
       else if (c === 'spacing') await field(t, '[data-t=spacing]', '0.05', 'input');
       else if (c === 'indent') {
         await select(t, ls);
@@ -173,6 +191,7 @@ async function op(t, st, r, kind) {
       if (!did) return null;
       const t1 = st.text, m1 = st.marks;
       let k = 0;
+      if (/:gap$/.test(did)) await t.key('Meta+z'), k++; // (the text is the same: one step)
       for (; k < 8 && (await editorText(t)) !== t0; k++) await t.key('Meta+z');
       assert((await editorText(t)) === t0, `${did}, Undo: the text isn't the one before: ${JSON.stringify(await editorText(t))} vs ${JSON.stringify(t0)}`);
       (st.text = t0), (st.marks = m0);
@@ -218,6 +237,7 @@ async function op(t, st, r, kind) {
       } else {
         if (a === b && a === 0) return null;
         await t.key('Backspace');
+        if (a === b && closes(st, a)) return `${kind}:${keys.join('+')}:gap`;
         apply(st, a === b ? a - 1 : a, b, '');
       }
       return `${kind}:${keys.join('+')}:${e}`;
@@ -313,7 +333,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
           const c = await compareOpen(t, 0, await modelOf(t, 0, await t.eval(() => window.__ls.doc.pages[0].layers.flatMap((y) => y.srcLines || []))));
           assert(!c.bad.length, `${where}: opened as printed: ${JSON.stringify(c.bad)}`);
         }
-        const L = await openLines(t), st = { text: await editorText(t), marks: L.map((l, i) => ({ k: i, pos: l.at })).filter((m) => m.k > 0) };
+        const L = await openLines(t), st = { text: await editorText(t), marks: L.map((l, i) => ({ k: i, pos: l.at, gap: l.gap })).filter((m) => m.k > 0), size: await t.eval(() => window.__ls.editor.active.obj.style.size) };
         st.text0 = st.text;
         const base0 = variant === 'aftermove' ? (await t.eval(async () => { const { layoutText } = await import('./js/render.js'); const o = window.__ls.editor.active.obj; return layoutText(o).lines[0].baseline; })) : first[2];
         const fixed = await t.eval(() => !window.__ls.editor.active.obj.wrap);
@@ -343,7 +363,7 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         assert(joined === st.text, `${where} [${ops}]: committed text ${JSON.stringify(joined)} vs ${JSON.stringify(st.text)}`);
         if (process.env.GAP_DEBUG) console.log(JSON.stringify({ ops, before: st.text0, after: st.text, marks: st.marks, opened: L.map((l) => [l.at, l.gap]), lines: c.map((l) => [l.at, l.gap, l.text]) }));
         for (let i = 1; i < c.length; i++) {
-          const m = st.marks.find((x) => x.pos === c[i].at), want = m ? L[m.k].gap : 0;
+          const m = st.marks.find((x) => x.pos === c[i].at), want = m ? m.gap : 0;
           assert(Math.abs(c[i].gap - want) < 1e-6, `${where} [${ops}]: line ${i + 1} "${c[i].text.slice(0, 20)}" gap ${c[i].gap}, want ${want} (${m ? 'original line ' + (m.k + 1) : 'a new or re-wrapped line'})`);
           if (fixed && m) {
             const hard = c.slice(0, i + 1).filter((l, j) => !j || !c[j - 1].soft).length - 1;
