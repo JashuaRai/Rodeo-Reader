@@ -7,7 +7,7 @@
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
 import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewport } from '../pdfengine.js';
-import { layoutText, textWidth, typedCharId } from '../render.js';
+import { layoutText, textWidth, typedCharId, objectBounds, rasterAt } from '../render.js';
 export { typedCharId };
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
@@ -201,6 +201,25 @@ function objQuad(o, lay, li, ri, xa, xb) {
     q = q.map((v, k) => (k % 2 ? cy + (q[k - 1] - cx) * s + (v - cy) * c : cx + (v - cx) * c - (q[k + 1] - cy) * s));
   }
   return q;
+}
+
+// The characters of a text object that lie off the page: Save writes them, but no reader of
+// the saved file has them (ocrpage.js leftOut, pdf.js's own test), so Find hasn't either.
+// null when the whole object is on the page; else (line, run) -> (character) -> is it off.
+function offPage(page, o, lay) {
+  const b = objectBounds(o), m = 2; // (glyphs start inside the box, or a hair outside it)
+  if (b.x >= m && b.y >= m && b.x + b.w <= page.width - m && b.y + b.h <= page.height - m) return null;
+  const out = leftOut(page);
+  // (saved as a picture under invisible words, in a font whose glyphs have no width: textpdf.js)
+  const picture = o.rasterScale || o.texture || o.bilevel || o.softness > 0 || (page._infoDone && rasterAt(page, b));
+  return (li, ri) => {
+    const text = o.lines[li].runs[ri].text, xs = runOffsets(lay, li, ri, text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+    return (k) => {
+      const low = text.charCodeAt(k) >= 0xdc00 && text.charCodeAt(k) <= 0xdfff ? k - 1 : k; // (a pair is one glyph)
+      const q = objQuad(o, lay, li, ri, xs[low], xs[Math.max(k + 1, low + 1)] ?? xs[text.length]);
+      return out([q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f], picture ? 1 : Math.hypot(q[2] - q[0], q[3] - q[1]));
+    };
+  };
 }
 
 // ---------- layout: two reading orders ----------
@@ -471,10 +490,10 @@ export function buildEntry(page, raw) {
   // 2. text objects (a saved form has them already, in the saved file's order); any object's textSpans
   for (const o of page.objects) {
     if (o.kind === 'text' && !raw?.saved) {
-      const lay = layoutText(o);
+      const lay = layoutText(o), off = offPage(page, o, lay);
       o.lines.forEach((ln, li) => {
         if (li) b.eol();
-        ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri })));
+        ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri }), off && off(li, ri)));
       });
       b.bound();
     }

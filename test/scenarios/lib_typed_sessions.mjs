@@ -112,7 +112,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
       const holders = [];
       for (const id of ids) if (occOf(await whole(id)).length) holders.push(id);
       const sid = pick(holders);
-      const first = KINDS[only.indexOf(seed) % KINDS.length], occs = occOf(await whole(sid));
+      const first = KINDS[Math.max(0, seeds.indexOf(seed)) % KINDS.length], occs = occOf(await whole(sid));
       // (an occurrence with text before and after it where the first step is there)
       const sel = { id: sid, off: first === 'delete after' ? occs[0] : first === 'delete before' ? occs.at(-1) : pick(occs), gone: false };
       const settle = async () => {
@@ -222,7 +222,7 @@ export async function typedSessions({ launch, OUT }, { file, ocr, seeds, tag, la
         if (T == null) { skipped++; continue; }
         const o = mine ? sel.off : pick(occOf(T)) ?? 0, L = WORD.length;
         // (the first step of each session is the next kind in turn: a file makes every kind)
-        const kind = s === 0 ? KINDS[only.indexOf(seed) % KINDS.length] : pick(KINDS);
+        const kind = s === 0 ? KINDS[Math.max(0, seeds.indexOf(seed)) % KINDS.length] : pick(KINDS);
         const before = { ...sel }, h0 = await ed(() => window.__ls.history.undoStack.length);
         let ok = true;
         if (kind.startsWith('insert')) {
