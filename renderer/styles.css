@@ -208,6 +208,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
   user-select: text; -webkit-user-select: text; caret-color: var(--caret); min-width: 4px; transform-origin: 50% 50%;
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
+:is(.text-editor, .text-editor *)::selection { background: var(--paper-sel); }
 /* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
    blurred, for a scan), off the letters as the resting outline is, the same on screen at every zoom (--iz) */
 .text-box { --k: var(--iz, 1); }

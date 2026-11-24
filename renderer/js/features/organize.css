@@ -12,7 +12,7 @@
 .org-info { display: flex; justify-content: space-between; gap: var(--s3); margin-top: var(--inset); font-variant-numeric: tabular-nums; }
 .org-error { color: var(--danger-ink); }
 .org-info .link { flex: none; align-self: flex-start; }
-.org-bar .ac kbd { color: inherit; }
+.org-bar .ac kbd svg { color: var(--text-2); }
 .org-foot { flex: none; margin-top: auto; padding: 14px var(--s5); }
 .org-foot .btn { height: 38px; }
 .org-hint { flex: none; min-height: 56px; padding: 11px var(--s5) var(--s4); border-top: 1px solid var(--line); font-size: var(--fs-2); line-height: var(--lh-2); color: var(--text-2); }

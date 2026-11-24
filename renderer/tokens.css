@@ -130,6 +130,7 @@
   --paper-text: #111;
   --paper-text-2: #666;
   --paper-check: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 50% / 16px 16px;
+  --paper-sel: rgba(40, 110, 220, .24);
   --ink-rest: rgba(52, 100, 110, .55);
   --ink: #0b6f7d;
   --ink-fill: rgba(11, 111, 125, .06);
