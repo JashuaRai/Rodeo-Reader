@@ -1971,6 +1971,7 @@ async function rasterEdit(page, lines) {
       const near = dilate(theirs, reg.w, reg.h, 1);
       for (let i = 0; i < fill.length; i++) if (near[i] && !pageInk[i]) fill[i] = 0;
     }
+    halo(regImg, pageInk, fill, { thr, darkInk, reach: Math.max(3, Math.min(24, Math.ceil((9 * ws) / (rs || ws)))) });
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);
     ctxOf(pc).putImageData(filled, 0, 0);
@@ -1993,6 +1994,31 @@ async function rasterEdit(page, lines) {
     outLines.push({ ln: fixedLn, runs: match?.runs ? match.runs.map((r) => ({ text: r.text, style: { ...style, italic: r.italic } })) : [{ text, style }] });
   }
   return { patches, outLines, scanLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+}
+
+// What a scan's compression left around a line's ink (a JPEG's blocks are 8 pixels: specks a
+// little off the paper, the letters' shapes in them) goes with the ink: pixels within `reach` of it
+// that clearly aren't this paper join the mask. Not near any other ink.
+function halo(img, ink, fill, { thr, darkInk, reach }) {
+  const { width: W, height: H, data: d } = img, N = W * H;
+  const lum = new Uint8Array(N), theirs = new Uint8ClampedArray(N);
+  for (let i = 0; i < N; i++) {
+    lum[i] = Math.round(lumaOf(d, i * 4));
+    if ((darkInk ? lum[i] <= thr : lum[i] > thr) && !fill[i]) theirs[i] = 255;
+  }
+  const near = dilate(ink, W, H, reach), away = dilate(theirs, W, H, reach), beside = dilate(theirs, W, H, 2);
+  const hist = new Uint32Array(256);
+  let n = 0;
+  for (let i = 0; i < N; i++) if (!near[i] && !away[i]) hist[lum[i]]++, n++;
+  if (n < 100) return;
+  const at = (q) => { let k = 0, v = 0; while (v < 255 && (k += hist[v]) < q * n) v++; return v; };
+  // (the paper: its middle, and how far nearly all of it lies from it: its grain, or 0 when clean)
+  const paper = at(0.5), t = Math.max(2, 1.3 * Math.max(paper - at(0.02), at(0.98) - paper));
+  if (t > 40) return; // (a photo or shading: no one paper)
+  const add = new Uint8ClampedArray(N);
+  for (let i = 0; i < N; i++) if (near[i] && !fill[i] && !beside[i] && Math.abs(lum[i] - paper) > t) add[i] = 255;
+  const grown = dilate(add, W, H, 1);
+  for (let i = 0; i < N; i++) if (grown[i] && near[i] && !beside[i]) fill[i] = 255;
 }
 
 // OCR quads of rotated text can be degrees off. The true angle is the one whose

@@ -91,6 +91,7 @@ export default async ({ launch, OUT }) => {
       const what = `page ${page + 1}, ${e.name}`, b = await boxes(e.line, e.from.trim()), last = e.alone && (await boxes(e.line, 'desk.'));
       const steep = page === 2 ? 4 : 0; // (the sloping line's own height)
       const box = pad(e.alone ? b.word : [b.word[0], b.line[1], Math.max(b.line[2], b.word[2]) + 20, b.line[3]], 3.5 + (e.alone ? 0 : steep));
+      (box[1] -= 2), (box[3] += 2); // (the specks a JPEG leaves above and below its letters go with them: p454)
       await edit(e.line, e.from, e.to);
       await shot();
       await keep('edited');
