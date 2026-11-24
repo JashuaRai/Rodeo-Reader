@@ -49,7 +49,7 @@ const app = {
   pointer: null, // {page, x, y}
   signatures: [],
   activeSig: null,
-  opts: { wandTol: 32, wandContig: true, brush: 10, knockTol: 40 },
+  opts: { wandTol: 32, wandContig: true, brush: 10, eraseMode: 'brush', knockTol: 40 },
   lastTextStyle: null,
   version: 0,
   savedVersion: 0,
@@ -433,7 +433,7 @@ class PageView {
     const hasSel = app.sel && app.sel.page === this.page;
     const d = app.drag;
     const mine = d && d.view === this && d.paint;
-    const cursor = app.tool === 'heal' && app.pointer?.page === this.page;
+    const cursor = app.tool === 'heal' && app.opts.eraseMode === 'brush' && app.pointer?.page === this.page;
     const painters = overlayPainters.length > 0;
     if (!hasSel && !mine && !cursor && !painters) {
       // nothing to show: free the overlay instead of allocating a blank one
@@ -3408,10 +3408,10 @@ function marginRect(page, mask, frac = 0.25, min = 10, max = 90) {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-// Fill a mask with the surrounding background -> patch layer.
-async function fillPatch(page, mask) {
+// Fill a mask with the surrounding background -> patch layer. (`keep(x, y)`: work pixels it never paints)
+async function fillPatch(page, mask, keep = null) {
   const ws = page.workScale;
-  const r = marginRect(page, mask, 0.6, 24, 220);
+  const r = keep ? marginRect(page, mask, 0.1, 24, 48) : marginRect(page, mask, 0.6, 24, 220); // (a mark's own pixels: its paper is right beside them)
   const region = await workRegion(page, r);
   const img = ctxOf(region).getImageData(0, 0, r.w, r.h);
   let fill = new Uint8ClampedArray(r.w * r.h);
@@ -3425,7 +3425,7 @@ async function fillPatch(page, mask) {
   }
   // grow 1px so anti-aliased edges of what was cut don't leave a halo
   const grown = dilate(fill, r.w, r.h, 1);
-  for (let i = 0; i < fill.length; i++) fill[i] = Math.max(fill[i], grown[i] > 128 ? 255 : 0);
+  for (let i = 0; i < fill.length; i++) fill[i] = keep?.((i % r.w) + r.x, Math.floor(i / r.w) + r.y) ? 0 : Math.max(fill[i], grown[i] > 128 ? 255 : 0);
   let { image, uniform, avoid } = fillHole(img, fill, { asPatch: true, grain: true });
   // textured surroundings (photos): synthesize from nearby patches, unless that
   // invents structure the smooth fill says isn't there
@@ -3677,7 +3677,27 @@ app.eraseSelection = () => {
 };
 
 // ---------- remove brush ----------
+// (inside the edit queue: one step of the history)
+async function removeNow(page, m, keep = null) {
+  if (!finishEdit()) return;
+  const next = { ...page };
+  flattenObjectsIn(next, m);
+  const layers = [...next.layers, await fillPatch(next, m, keep)];
+  app.history.push();
+  page.layers = layers;
+  page.objects = next.objects;
+  refresh(page);
+}
+// Whole mark (features/erasemark.js): the picture or signature clicked on, else the page's ink there
+function markDown({ page, u }) {
+  const o = app.markObjectAt(page, u);
+  if (o) return o.kind === 'image' ? guard(() => deleteObject({ page, id: o.id }))() : undefined;
+  const near = 3 / app.zoom;
+  return guard(() => mutate(() => busy('Removing…', () => app.eraseMark.click(page, u, near, removeNow)), here(page)))();
+}
+app.markObjectAt = (page, u) => hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
 function healDown(e, hit) {
+  if (app.opts.eraseMode === 'mark') return markDown(hit);
   const { page, v } = hit;
   const pts = [[hit.u.x, hit.u.y]];
   const r = app.opts.brush;
@@ -3726,16 +3746,7 @@ function healDown(e, hit) {
       const { W, H } = pageWork(page);
       const m = clipMask({ x: x0, y: y0, w, h, data }, W, H);
       if (!m) return;
-      await mutate(() => busy('Removing…', async () => {
-        if (!finishEdit()) return;
-        const next = { ...page };
-        flattenObjectsIn(next, m);
-        const layers = [...next.layers, await fillPatch(next, m)];
-        app.history.push();
-        page.layers = layers;
-        page.objects = next.objects;
-        refresh(page);
-      }), here(page)); // dropped if the page left its document first
+      await mutate(() => busy('Removing…', () => removeNow(page, m)), here(page)); // dropped if the page left its document first
     },
   };
   v.drawOverlay();
@@ -6155,9 +6166,12 @@ function objectPanel(o) {
 }
 
 function healPanel() {
-  panel.innerHTML = inHead('Remove brush') + inSec(inRow('Size', inSlider('data-opt="brush"', { min: 1, max: 80, value: app.opts.brush }))
-    + '<div class="note">For larger areas, lasso them and press Delete.</div>');
-  panel.querySelector('[data-opt]').oninput = (e) => (app.opts.brush = +e.target.value);
+  const mark = app.opts.eraseMode === 'mark', btn = (m, name) => `<button class="btn ${app.opts.eraseMode === m ? 'on' : ''}" data-erase="${m}" aria-pressed="${app.opts.eraseMode === m}" title="${name} (⇧B switches)">${name}</button>`;
+  panel.innerHTML = inHead('Remove brush') + inSec(`<div class="seg">${btn('brush', 'Brush')}${btn('mark', 'Whole mark')}</div>`
+    + (mark ? '<div class="note">Point at a signature or other mark: what turns red goes with one click.</div>'
+      : inRow('Size', inSlider('data-opt="brush"', { min: 1, max: 80, value: app.opts.brush })) + '<div class="note">For larger areas, lasso them and press Delete.</div>'));
+  for (const b of panel.querySelectorAll('[data-erase]')) b.onclick = () => app.eraseMark.setMode(b.dataset.erase);
+  if (!mark) panel.querySelector('[data-opt]').oninput = (e) => (app.opts.brush = +e.target.value);
   bindPanel();
 }
 
