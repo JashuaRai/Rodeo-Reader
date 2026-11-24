@@ -365,12 +365,13 @@ export default async ({ launch }) => {
     await t.win.mouse.move(B.x, B.y, { steps: 6 });
     await t.idle(200);
     const L = await t.eval((P) => ({ over: window.__ls.pageAtPoint(P.x, P.y), last: window.__lsDragMove.last() }), B);
-    assert(L.over === 0 && L.last.rect.y >= 792, '10: setup: over page 1, the block below it: ' + JSON.stringify(L));
+    assert(L.over === 0 && L.last.rect.y + L.last.rect.h <= 792.01, '10: over page 1, the block stopped at its edge (p387): ' + JSON.stringify(L));
+    await t.win.keyboard.press('Escape');
     await t.win.mouse.up();
     await t.idle();
     const s1 = await pageState(t, 0);
-    console.log('10 wholly off the page:', JSON.stringify(s1));
-    assert(JSON.stringify(s1) === JSON.stringify(before), '10: a drop wholly off the page was written');
+    console.log('10 cancelled at the edge:', JSON.stringify(s1));
+    assert(JSON.stringify(s1) === JSON.stringify(before), '10: a cancelled drop was written');
     // arrows at the edge (a block moved to the bottom edge, then nudged down 10 pt at a time)
     await t.win.mouse.move(A.x, A.y);
     await t.win.mouse.down();
@@ -381,7 +382,7 @@ export default async ({ launch }) => {
     for (let k = 0; k < 4; k++) await t.key('Shift+ArrowDown'), await t.idle(200);
     const o = (await pageState(t, 0)).objs[0];
     console.log('10 arrows at the edge:', JSON.stringify(o));
-    assert(o && o.y < 792, '10: arrows took the block off its page');
+    assert(o && o.y + o.h <= 792 + 3, '10: arrows took the block over the page\'s edge: ' + JSON.stringify(o));
     noErrors(t, '10');
     await t.close();
   }
