@@ -46,6 +46,33 @@ export default async ({ launch }) => {
     assert(/TYPED/.test(s.text), `${tool} ${what}: Cancel keeps what was typed: ${JSON.stringify(s)}`);
     await t.close();
   }
+  // an Add Text press still held when the keys are typed, its release never heard of: the same, at once
+  for (const what of ['close', 'quit', 'tab']) {
+    const t = await launch(src);
+    let gone = false;
+    t.app.process().once('exit', () => (gone = true));
+    t.win.once('close', () => (gone = true));
+    await t.app.evaluate(({ dialog }) => {
+      globalThis.asked = [];
+      dialog.showMessageBoxSync = (w, o) => (globalThis.asked.push(o.message), 2);
+      dialog.showMessageBox = async (w, o) => (globalThis.asked.push(o.message), { response: 2 });
+    });
+    await t.tool('addtext');
+    await t.idle(300);
+    const c = await t.pt(0, 200, 400);
+    await t.win.mouse.move(c.x, c.y);
+    await t.win.mouse.down();
+    await t.win.waitForTimeout(300);
+    await t.win.keyboard.type('HELD');
+    await t.win.waitForTimeout(200);
+    await ways[what](t);
+    await until(async () => gone || (await t.app.evaluate(() => globalThis.asked)).length, `held, ${what}: a question`, 6000);
+    assert(!gone, `held, ${what}: closed, what was typed gone`);
+    await t.idle(300);
+    const text = await t.eval(() => (window.__ls.editor.isOpen ? document.querySelector('.text-editor').innerText : JSON.stringify(window.__ls.doc.pages[0].objects.map((o) => o.lines))));
+    assert(/HELD/.test(text), `held, ${what}: kept: ${text}`);
+    await t.close();
+  }
   // nothing typed: closes, no question
   const t = await launch(src);
   let gone = false;

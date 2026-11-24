@@ -2211,7 +2211,7 @@ function settlePendingText(doc) {
   const mine = [...pendingText].filter((r) => r.doc === doc);
   if (!mine.length) return null;
   for (const r of mine) if (!r.ops.length) r.cancelled = true;
-  else r.urgent = true; // no longer waits for a dialog
+  else (r.urgent = true), r.press?.stop(); // no longer waits for a dialog, nor for its button (its release may never come)
   wake();
   return Promise.all(mine.map((r) => r.done));
 }
@@ -2230,6 +2230,7 @@ async function textToolDown(e, hit, opts) {
   // (a cancelled press makes nothing; released: the button is already up, nothing of the press is
   // left to follow, a click on a selected block that didn't travel)
   const press = opts?.released ? { box: async () => null, stop() {} } : trackPress(e, hit, () => (req.cancelled = true));
+  req.press = press;
   startTypeAhead(req.ops);
   textPending = hit.page;
   const run = withTabLock(() => textToolDownNow(e, hit, { ...opts, press, req }));
@@ -2321,6 +2322,7 @@ function closeTab(t = activeTab) {
 async function closeTabNow(t) {
   const back = t !== activeTab ? activeTab : null; // closing a background tab keeps you where you were
   if (t.doc) emit('doc-closing', t.doc); // (background work on it stops before the prompt)
+  if (t.doc) settlePendingText(t.doc); // (a click of it that is still held ends now: the switch waits for it)
   await activate(t);
   if (t.doc) await settlePendingText(t.doc);
   // hold the lock through the prompt and save so no other tab can come forward
