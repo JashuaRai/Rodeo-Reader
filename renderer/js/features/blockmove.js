@@ -9,7 +9,7 @@
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes } from './editboxes.js';
-import { moveDrag, GRAB, boxDist } from './dragmove.js';
+import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
@@ -175,7 +175,11 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     if (!app.doc?.pages.includes(page)) return;
     // (never placed outside its page, r4: refused before anything changes)
     if (!gone) {
-      const b = boxOf(blk), P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
+      const b = boxOf(blk);
+      // (arrows: a block already at the page's edge goes no further)
+      if (!u0) ({ dx, dy } = ops.boundStep(page, b, dx, dy, TEXT_EDGE));
+      if (!u0 && !dx && !dy) return;
+      const P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
       const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
       ops.assertOnPage(P, { kind: 'shape', x, y, w: b.w * k, h: b.h * k }, { from: P === page ? b : null });
     }

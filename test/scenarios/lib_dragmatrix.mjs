@@ -43,7 +43,10 @@ async function state(t, x, y) {
       const q = [a.toClient(last.page, last.rect.x, last.rect.y), a.toClient(last.page, last.rect.x + last.rect.w, last.rect.y + last.rect.h)];
       box = { left: Math.min(q[0].x, q[1].x), top: Math.min(q[0].y, q[1].y), width: Math.abs(q[1].x - q[0].x), height: Math.abs(q[1].y - q[0].y) };
     }
-    return { pi, rot: hit ? hit.page.userRotation || 0 : null, pv: window.__lsDragMove.preview(), last, box };
+    const W = a.doc.pages[last?.page]?.width, H = a.doc.pages[last?.page]?.height, R = last?.rect;
+    // (the box stopped at its page's edge: off the pointer on that axis, p387)
+    const edge = last && last.page >= 0 ? { x: R.x <= 0.11 || R.x + R.w >= W - 0.11, y: R.y <= 0.11 || R.y + R.h >= H - 0.11 } : {};
+    return { edge, pi, rot: hit ? hit.page.userRotation || 0 : null, pv: window.__lsDragMove.preview(), last, box };
   }, [x, y]);
 }
 
@@ -57,17 +60,19 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
     await checkEdges(t, `${what} ${label}`, to - dir);
     const rot = s.pi < 0 ? srcRot : s.rot, [fx, fy] = turn(frac, rot - srcRot);
     const ex = s.pv.left + fx * s.pv.width, ey = s.pv.top + fy * s.pv.height;
-    const sw = s.pi >= 0 && s.rot % 180 !== 0, sn = s.last.snap || {}, kp = s.last.kept, gv = !!(sw ? sn.dy : sn.dx), gh = !!(sw ? sn.dx : sn.dy);
-    if (kp || heldFrom) return s; // (text held inside its page at an edge, now or where the grab point was calibrated: p322)
-    assert(Math.abs(ex - x) <= (gv ? 5.6 : 0.6) && Math.abs(ey - y) <= (gh ? 5.6 : 0.6), `${what} ${label}: the preview isn't at the pointer: grab point at ${ex.toFixed(2)},${ey.toFixed(2)}, pointer ${x},${y} (snapped v ${gv} h ${gh})`);
+    const sw = s.pi >= 0 && s.rot % 180 !== 0, sn = s.last.snap || {}, gv = !!(sw ? sn.dy : sn.dx), gh = !!(sw ? sn.dx : sn.dy);
+    const ev = sw ? s.edge.y : s.edge.x, eh = sw ? s.edge.x : s.edge.y;
+    assert((ev || Math.abs(ex - x) <= (gv ? 5.6 : 0.6)) && (eh || Math.abs(ey - y) <= (gh ? 5.6 : 0.6)), `${what} ${label}: the preview isn't at the pointer: grab point at ${ex.toFixed(2)},${ey.toFixed(2)}, pointer ${x},${y} (snapped v ${gv} h ${gh})`);
     return s;
   };
   await t.win.mouse.move(P.x, P.y);
   await t.win.mouse.down();
   // calibrate with Control held (no snap): where the pointer is in the preview
   await t.win.keyboard.down('Control');
-  await t.win.mouse.move(P.x + 4, P.y + 4, { steps: 2 });
-  let x = P.x + 4, y = P.y + 4;
+  // (toward the page's middle: the box is stopped at no edge there)
+  const mid = await t.eval(([x, y]) => { const a = window.__ls, r = a.pageRect(Math.max(0, a.pageAtPoint(x, y))); return [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; }, [P.x, P.y]);
+  let x = P.x + (P.x < mid[0] ? 4 : -4), y = P.y + (P.y < mid[1] ? 4 : -4);
+  await t.win.mouse.move(x, y, { steps: 2 });
   await t.win.waitForFunction(() => !!window.__lsDragMove.preview(), null, { timeout: 8000, polling: 50 });
   const c = await state(t, x, y);
   heldFrom = !!c.last?.kept;

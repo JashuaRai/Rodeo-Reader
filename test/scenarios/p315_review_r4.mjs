@@ -258,6 +258,9 @@ export default async ({ launch }) => {
     const t = await launch(file);
     await t.eval(() => { window.__ls.setZoom(0.5); window.__lsGuides.set(true); });
     await t.idle(300);
+    // (the inspector pinned: the page keeps its place across when something is selected)
+    await t.eval(() => { const a = window.__ls; a.inspector?.pinned() || a.run('view.inspector'); });
+    await t.idle(200);
     await square(t, 0, 100, 100);
     await t.tool('move');
     const S = await t.pt(0, 120, 120);
