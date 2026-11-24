@@ -522,7 +522,7 @@ the box whose last line a is nearest above it when
 - they overlap sideways (30% of the narrower) and their left edges are within 3 em (4 at up to
   1.6 em of pitch, a half-inch first-line indent), or b starts within 0.5 em of an earlier line
   of the box; at that tight pitch equal right edges or centres (0.5 em) will do;
-- sizes within 15%; baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
+- sizes within 15% (or 40% between the same four walls of one cell: `inCell`); baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
   when that is more, at most 3.2 em: `pitchLimit`); two amounts also need an edge in common;
 - a right-aligned or centred paragraph only meets lines on its own edge (0.8 unit);
 - nothing is drawn between them (`markBarriers`: a rule over half of what they share, or a
@@ -534,7 +534,9 @@ Fonts, weight and colour never split. Inside a block each line knows its paragra
 wrapped ones wrap in their own column (`inset`, from the box's right) and their own
 justification (`just`, when the block mixes), and the line spacing is the paragraphs' own, so
 a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
-marker with the break (`moveMarks`).
+marker with the break (`moveMarks`). A marker with a gap that no line starts at any more (the box
+was made narrower) waits on the line it lies in (`ln.held`, its place in the line's text) and is a
+marker again for the next re-wrap or session (p407).
 
 **Line spacing and space before.** A line's baseline lies its line spacing plus its space before
 under the one above: `ln.lh` (a paragraph's own line spacing; the object's `lineHeight` without
@@ -545,6 +547,26 @@ and Delete before it, take the gap first; a deletion that takes the break takes 
 (half an em or more) too. Undo and Redo in an open box are the editor's own list of steps
 (`TextEditor.step`, `snapshot`, `undo`), for typing and the inspector alike; the browser's is
 not used.
+
+**What an edit of printed text keeps** (`textmodel.js` `vectorEdit`; p402, p403, p409). Every
+character stands where its operator put it: `charSpans` reads each glyph's place, `spread` turns
+them into letter spacing (Tc) and word spacing (Tw), one of each per run, and a word or a space
+set otherwise (TJ) has its own. A run's paint is its operator's: fill, outline width and colour,
+outline alone (`style.stroke`, `strokeColor`, `hollow`; the editor's `-webkit-text-stroke`, the
+canvas, Save's `Tr`), its colour the operator's own where that is what shows. ZapfDingbats codes
+are read as Unicode (`pdfengine.js` `dingbat`), so a check mark stays one in the saved text. A
+thin rule just under the baseline that starts and ends with words and touches nothing is their
+underline (`underlines`): out of the background, onto the runs (`style.underline` with `ulY`,
+`ulT`, `ulColor`). A letter typed into a squeezed face is drawn squeezed, also from a file saved
+with that face (`fonts.js` `widthRatio`).
+
+**Text outside its page is never committed** (p404). `commitText` returns false when the edit
+would put ink past an edge of the page (further than it was printed): the editor stays open with
+a warning and a message, and whatever asked for the commit (a click, a tool, Save, a page command,
+a tab switch, `pageOps.settleText`, any new checkpoint through `beforePush`, which then throws an
+error with `refused`) stops there. Cancel discards. An edit's checkpoint is provisional until it
+commits (`History.push(null, { provisional: true })`, `finishPush`), so opening and closing a box
+never evicts an Undo step.
 
 **Cells.** Lines and boxes end at cell walls, read from the page without its text (`textFree`,
 the render `visibleOnly` needs anyway). Across: `linesFrom` starts a new line where `walls` finds
