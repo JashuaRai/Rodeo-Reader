@@ -667,8 +667,10 @@ A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds
   the edit queue is doing, and its edit joins the queue on release, so two quick strokes
   both land, in order. Cancelling one only drops the overlay. There is nothing to roll back,
   so an earlier stroke still in the queue is never touched. A marquee or lasso can start off
-  the page (the gutter, the gap between two): it draws on the first page it reaches over
-  (`startDrawing`, p381).
+  the page (the gutter, the gap between two): a marquee draws on the first page it reaches over, a
+  lasso on the first its stroke crosses, and selects there, or if it covers nothing there on the
+  next page it covers (`startDrawing`, p381, p389). What was selected goes at its release, not at
+  its press: Escape keeps it.
 - **Provisional.** Object move and ⌥-copy, resize and rotate handles, selection move and
   copy (the lift), and a piece carried to another page or tab. The document changes while
   the button is down, so each is a transaction. It takes a snapshot when it starts (the tab
@@ -700,7 +702,9 @@ Rules for every live drag:
 - What it puts back, or an undo or redo ends, is the selection of its own time: one drawn since,
   while the work waited in the edit queue, stays (p384).
 - What it moves lies wholly inside the page under the pointer, in the preview and in the drop (dragmove.js
-  `boundTo`; arrow keys and Duplicate, `boundStep`), and its place is worked out before anything
+  `boundTo`; arrow keys and Duplicate, `boundStep`; a resize stops at the edge, and a turned, pasted,
+  stamped, inserted or typed-in place is brought in, `keepObj`, p389; a side that hung over already
+  goes no further out), and its place is worked out before anything
   changes: a drop where no page is, here or in a tab it was carried to, changes nothing anywhere (p387).
 - A selection's erase, lift or move, and a brush stroke, bake only the objects whose painted pixels
   the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
@@ -723,6 +727,8 @@ context click) never sees the press, its release or its click: it only activates
 decision is `activation.passes` (app.js), made before every other listener (`activation.js`); whether
 a press activates is told from `document.hasFocus()` and from the time the button went down against
 the time the focus came, since macOS may focus the window before it hands over the press (p386).
+
+A press on a scrollbar only scrolls: nothing is deselected, drawn or committed by it (`onScrollbar`).
 
 **Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
 woken when the edit queue goes idle, when a drag ends, when a dialog closes, or when a page's
@@ -755,6 +761,7 @@ What happens when a second thing comes along (each row has a check in
 | a click (text, signature, double-click) with an edit running | handled at once, in order | "text click and typing while an edit runs", "double-click with Move while an edit runs" |
 | Escape, `pointercancel`, lost capture, a move with no button | cancels (a provisional one is restored) | "after the cancel" loop |
 | Undo / Redo (keys, native menu) | only cancels the drag, like Escape; redo branch kept | "native Redo during an ⌥-drag", "native Undo during a carry" |
+| a tool's key | cancels (a provisional one is restored), then chooses the tool | p389 section 2, p316 |
 | any other command (menu, key, button, panel button), other keys, paste, cut | refused | "commands and keys during a drag", "panel Delete during a drag" |
 | the page of a pure drag (stroke, marquee) leaves its document | the drag is discarded | "heal / marquee on a page that a queued Delete Page removed" |
 | Escape on a marquee drawing | the drawing is discarded; the selected object stays | "Escape on a marquee keeps the selected object" |
@@ -796,7 +803,7 @@ What happens when a second thing comes along (each row has a check in
   line has lost its own gap (the markers' rule).
 - Grabbing (`dragmove.js` `GRAB`, `boxDist`; screen px at any zoom): a selected object or a pixel
   selection moves from anywhere in its box and 8 px around it, before anything else there (the
-  wand's: its own pixels only); a press that doesn't travel 4 px does what a click there does
+  wand's: its own pixels only), off the page too (`viewFromPoint`, a text block's band as well); a press that doesn't travel 4 px does what a click there does
   anyway. Handles come first, 14 px squares (`.sel-box.small`: a box too small to hold them has
   them outside it). `provisionalKind` follows the same rule as the press.
 - `features/blockmove.js`: in the Text tools a press on a block's outline (as Show Editable

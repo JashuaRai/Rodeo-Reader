@@ -161,6 +161,8 @@ export default async ({ launch }) => {
     'a toolbar button': async () => { await reset('move'); return [await mid('[data-cmd="zoomIn"]')]; },
     'a tool button': async () => { await reset('move'); return [await mid('.tool[data-tool="heal"]')]; },
     'a button of the inspector': async () => { await reset('move'); await reset('sign'); await t.idle(700); return [await mid('#panel [data-pcmd="panelClose"]')]; }, // (the Sign tool opens the inspector: its close button, w6)
+    'Delete in the inspector': async () => { await reset('move', { obj: true }); await t.eval(() => document.getElementById('panel').hidden && window.__ls.run('view.inspector')); await t.idle(400); await t.eval(() => { const p = window.__ls.doc.pages[0]; window.__ls.selectObject(p, p.objects[0]); }); await t.idle(80); return [await mid('#panel [data-pcmd="objDelete"]')]; },
+    'Erase in the selection bar': async () => { await reset('marquee'); await m.drag(await at(90, 140), await at(220, 230)); await m.done(); return [await mid('.sel-bar [data-pcmd="delete"]')]; },
     'the rail': async () => { await reset('move'); return [await mid('.nav-btn:not(.pg-step)')]; },
     'the rail, next page': async () => { await reset('move'); return [await t.eval(() => { const r = [...document.querySelectorAll('.nav-btn.pg-step')].at(-1).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })]; },
     'the page box': async () => { await reset('move'); return [await mid('#nav-page-box')]; },

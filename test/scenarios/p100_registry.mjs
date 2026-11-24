@@ -645,7 +645,7 @@ export default async ({ launch, OUT }) => {
   {
     const before = await startLift(false);
     await t.eval(() => { for (const c of ['rotatePage', 'deletePage', 'blankPage', 'duplicate', 'delete', 'selectAll', 'tool:move', 'zoomIn']) window.__ls.run(c); });
-    for (const k of ['v', 'ArrowLeft', 'Backspace', 'Meta+d']) await t.win.keyboard.press(k);
+    for (const k of ['ArrowLeft', 'Backspace', 'Meta+d']) /* (a tool's key cancels: p389) */ await t.win.keyboard.press(k);
     await t.idle();
     const mid = await st(dp);
     same([mid.rot, mid.pages, await t.eval(() => window.__ls.tool), await dragOn()], [before.rot, before.pages, 'marquee', true], 'commands and keys during a drag');

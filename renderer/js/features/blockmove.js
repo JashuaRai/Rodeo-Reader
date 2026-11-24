@@ -445,7 +445,7 @@ function onKey(e) {
 
 // A press anywhere that is not this block's outline or handle clears the selection.
 function anyPress(e) {
-  if (e.target?.closest?.('[data-keep]')) return; // (the appearance's or the inspector's switch: nothing ends)
+  if (e.target?.closest?.('[data-keep]') || ops.onScrollbar(e)) return; // (a scrollbar, the appearance's or the inspector's switch: nothing ends)
   viewport.classList.remove('over-block');
   paintHover(null);
   if (committing) drop(); // (a press while a move is applied: nothing is selected after it)
@@ -465,6 +465,7 @@ registerFeature({
     viewport = document.getElementById('viewport');
     app.blockPress = press;
     app.blockHover = hover;
+    app.blockGrabs = (v, u) => !!grabAt(v, u); // (app.js viewFromPoint: its band reaches off the page)
     window.addEventListener('pointerdown', anyPress, true);
     window.addEventListener('keydown', onKey, true);
     // focus anywhere but the page area: no selection (its keys would go elsewhere)

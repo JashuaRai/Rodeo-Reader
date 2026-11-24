@@ -18,13 +18,14 @@ export async function checkEdges(t, what, src, { ctrl = false } = {}) {
     const c = L.page < 0 ? null : g.candidates();
     const on = (arr, v) => arr.some((x) => Math.abs(x - v) < 0.02);
     return {
+      base: c && c.ys.map((y) => { const q = a.toClient(i, 0, y); return (p.userRotation || 0) % 180 ? q.x : q.y; }),
       page: L.page, locked: L.locked, rect: L.rect, turned: (p.userRotation || 0) % 180 !== 0, lines: g.shown(), candPage: c ? c.page : null,
       a: q[0], b: q[1], view: { left: r.left + vp.clientLeft, top: r.top + vp.clientTop, right: r.left + vp.clientLeft + vp.clientWidth, bottom: r.top + vp.clientTop + vp.clientHeight },
       meets: c && { l: on(c.xs, R.x), cx: on(c.xs, R.x + R.w / 2), r: on(c.xs, R.x + R.w), t: on(c.ys, R.y), cy: on(c.ys, R.y + R.h / 2), b: on(c.ys, R.y + R.h) },
     };
   }, src);
   assert(s, `${what}: no frame yet`);
-  const edges = s.lines.filter((l) => ['l', 'r', 't', 'b'].includes(l.side)), centres = s.lines.filter((l) => !['l', 'r', 't', 'b'].includes(l.side));
+  const edges = s.lines.filter((l) => ['l', 'r', 't', 'b'].includes(l.side)), centres = s.lines.filter((l) => !['l', 'r', 't', 'b', 'base'].includes(l.side));
   assert(edges.length === 4 && new Set(edges.map((l) => l.side)).size === 4, `${what}: ${edges.length} edge lines: ${JSON.stringify(edges.map((l) => l.side))}`);
   const X = s.turned ? ['y', 'x'] : ['x', 'y'];
   const want = { l: s.a[X[0]], r: s.b[X[0]], t: s.a[X[1]], b: s.b[X[1]] };
@@ -36,9 +37,12 @@ export async function checkEdges(t, what, src, { ctrl = false } = {}) {
   for (const l of s.lines) {
     const upright = (['l', 'r', 'cx'].includes(l.side)) !== s.turned;
     assert(l.vertical === upright, `${what}: line ${l.side} lies the wrong way`);
-    assert(Math.abs(l.at - want[l.side]) <= 0.501, `${what}: line ${l.side} at ${l.at}, the box's at ${want[l.side]}`);
+    // (a text's baseline that sits on a candidate has its own line there)
+    if (l.side === 'base') assert(l.snapped && !ctrl && s.locked !== 'y' && s.base?.some((y) => Math.abs(y - l.at) <= 0.501), `${what}: the baseline's line at ${l.at}`);
+    else assert(Math.abs(l.at - want[l.side]) <= 0.501, `${what}: line ${l.side} at ${l.at}, the box's at ${want[l.side]}`);
     const [from, to] = l.vertical ? [s.view.top, s.view.bottom] : [s.view.left, s.view.right];
     assert(Math.abs(l.from - from) < 1 && Math.abs(l.to - to) < 1, `${what}: line ${l.side} spans ${l.from}..${l.to}, the view ${from}..${to}`);
+    if (l.side === 'base') continue;
     const m = sits(l.side);
     assert(l.snapped === m, `${what}: line ${l.side} ${l.snapped ? 'stronger' : 'light'}, its edge ${m ? 'sits' : "doesn't sit"} on a candidate`);
   }

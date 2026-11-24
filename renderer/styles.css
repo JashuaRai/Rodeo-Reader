@@ -164,7 +164,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 #viewport.tool-heal .page { cursor: none; }
 #viewport.tool-sign .page { cursor: copy; }
 #viewport.tool-hand .page, #viewport.panning .page { cursor: grab; }
-#viewport.over-selection .page { cursor: move; }
+#viewport.over-selection, #viewport.over-selection .page { cursor: move; }
 
 /* object selection handles */
 .sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .75px var(--ink); pointer-events: none; transform-origin: 50% 50%; }

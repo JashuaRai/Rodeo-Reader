@@ -1472,7 +1472,7 @@ function zoomFit(width = false) {
 // the layout model: right after a jump the page there may not be shown yet,
 // its group may be a spacer, and a hit test (elementFromPoint) costs ~4x more
 // per pointer event on a 600-page document than on a 5-page one.
-function viewFromPoint(x, y, overhang = true) {
+function viewFromPoint(x, y, overhang = true, event = null) {
   if (!app.doc) return null;
   const r = dragRect(viewport, () => viewport.getBoundingClientRect());
   const left = r.left + viewport.clientLeft, top = r.top + viewport.clientTop;
@@ -1486,6 +1486,26 @@ function viewFromPoint(x, y, overhang = true) {
   // outside every page box: an object can overhang its page (it is drawn there and
   // takes clicks there), so the pages next to the point own what they hang out over
   if (!overhang) return null;
+  if (event) {
+    // a press's or a hover's (`event`): the grab band reaches into the gutter (a drop's page is
+    // pageUnder's, which stops above)
+    const selectionTool = ['lasso', 'marquee', 'wand'].includes(app.tool);
+    if ((app.tool === 'move' || selectionTool) && !event.altKey && app.selObj) {
+      const w = app.views.get(app.selObj.page);
+      if (w?.visible && selGrab(w.page, w.toUnits(x, y))) return w;
+    }
+    if (isTextTool() && app.blockGrabs)
+      for (const k of [i, i + 1, i - 1]) {
+        const w = app.views.get(app.doc.pages[k]);
+        if (!w?.visible) continue;
+        const b = pageRect(w);
+        if (Math.max(b.left - x, x - b.right, b.top - y, y - b.bottom) <= GRAB.out + 2 && app.blockGrabs(w, w.toUnits(x, y))) return w;
+      }
+    if (selectionTool && !event.altKey && !event.shiftKey && app.sel) {
+      const w = app.views.get(app.sel.page);
+      if (w?.visible && pixelGrab(w.page, w.toUnits(x, y))) return w;
+    }
+  }
   for (const k of [i, i + 1, i - 1]) {
     const w = k >= 0 && app.views.get(app.doc.pages[k]);
     if (w?.visible && w.page.objects.length && hitObject(w.page, w.toUnits(x, y))) return w;
@@ -2367,10 +2387,11 @@ app.hint = (text) => ($('#status-hint').textContent = text ?? HINTS[app.tool] ??
 // The presses that go on when they also activate the window (activation.js): those that start
 // something a deliberate gesture completes. Everything else only activates it.
 const CONTROLS = 'button, input, select, textarea, label, a, [role="button"], [data-h], .ed-h, .bm-h';
+// (a scrollbar's press lies on its element, outside the part that scrolls)
+const onScrollbar = ({ target: t, offsetX: x, offsetY: y }) => t.clientWidth && /auto|scroll/.test(getComputedStyle(t).overflow) && (x >= t.clientWidth || y >= t.clientHeight);
 activation.passes = (e) => {
   const at = (s) => e.target.closest?.(s), t = e.target;
-  // a scrollbar (the press lies on its element, outside the part that scrolls)
-  if (t.clientWidth && /auto|scroll/.test(getComputedStyle(t).overflow) && (e.offsetX >= t.clientWidth || e.offsetY >= t.clientHeight)) return true;
+  if (onScrollbar(e)) return true;
   if (dialogOpen() || e.ctrlKey || at(CONTROLS)) return false; // (Control: a context menu)
   if (at('.text-editor') || at('#tabs .tab') || at('#thumbs .thumb')) return true; // (a page drag doesn't start from it: pagedrag.js)
   if (!at('#viewport')) return false;
@@ -2386,7 +2407,7 @@ window.addEventListener('pointerup', guard(onPointerUp));
 viewport.addEventListener('dblclick', guard(onDblClick));
 
 function pagePoint(e) {
-  const v = viewFromPoint(e.clientX, e.clientY);
+  const v = viewFromPoint(e.clientX, e.clientY, true, e);
   if (!v) return null;
   showNow(v);
   return { v, page: v.page, u: v.toUnits(e.clientX, e.clientY) };
@@ -2445,6 +2466,7 @@ async function onPointerDown(e, live = false) {
   dragFrom = null;
   if (!app.doc || e.button === 2) return;
   if (e.target.closest('.text-editor')) return;
+  if (!live && onScrollbar(e)) return; // (it only scrolls: nothing is deselected, committed or drawn)
   gesturePointer = e.pointerId;
   gestureAt = eventAt(e);
   closeMenu();
@@ -2470,10 +2492,10 @@ async function onPointerDown(e, live = false) {
   }
   if (!hit) {
     const draws = app.tool === 'lasso' || app.tool === 'marquee', mode = selectMode(e);
-    if (draws ? mode === 'new' : !e.shiftKey) clearSelection();
+    // A drawing can start in the gutter. Its release decides what to deselect.
+    if (draws) return startDrawing(mode, pagesBeside(e.clientX, e.clientY));
+    if (!e.shiftKey) clearSelection();
     selectObject(null);
-    // a drawing can start off the page (its gutter, the gap between two)
-    if (draws) startDrawing(mode, pagesBeside(e.clientX, e.clientY));
     return;
   }
   app.current = hit.page;
@@ -2519,14 +2541,15 @@ function onPointerMove(e) {
       // (a button down, Space held: a press pans; a Text press may be drawing out a box; over a
       // block's outline: the move cursor and no hover, blockmove.js, which is told every time it
       // isn't asked so it drops the cursor, r1)
-      const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && pageSurfaceAt(e.clientX, e.clientY);
+      const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && (pageSurfaceAt(e.clientX, e.clientY) || (viewport.contains(e.target) && !app.pageUnder(e.clientX, e.clientY) && app.blockGrabs?.(hit.v, hit.u)));
       ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
     } else app.blockHover?.(e, hit, false);
-    // (the move cursor wherever a press would move what is selected)
-    if (!app.drag && ['move', 'lasso', 'marquee', 'wand'].includes(app.tool)) {
-      viewport.classList.toggle('over-selection', !!selGrab(hit.page, hit.u) || (app.tool !== 'move' && pixelGrab(hit.page, hit.u)));
-    }
-  } else if (!app.drag && (viewport.classList.remove('over-selection'), isTextTool())) textHoverOff(), app.blockHover?.(e, null, false); // in the gutter: nothing warms, nothing is outlined
+  } else if (!app.drag && isTextTool()) textHoverOff(), app.blockHover?.(e, null, false);
+  if (!app.drag) {
+    const target = e.target;
+    const canGrab = hit && !app.spaceDown && viewport.contains(target) && !target.closest?.(CONTROLS + ', .text-editor');
+    viewport.classList.toggle('over-selection', !!canGrab && !!provisionalKind(e, hit, null));
+  }
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
     // the button came up where we never heard of it (another app took the release): cancelled
@@ -2750,6 +2773,12 @@ function onPage(page, o) {
   const b = objectBounds(o);
   return b.x < page.width && b.x + b.w > 0 && b.y < page.height && b.y + b.h > 0;
 }
+// The object wholly inside its page, moved no further than that takes (boundTo): a pasted, stamped,
+// turned or resized one, as a drop's (`from`: its box before, if it was on this page).
+function keepObj(page, o, from = null) {
+  const d = boundTo(page, objectBounds(o), edgeOf(o), from);
+  return d.dx || d.dy ? translateObj(o, d.dx, d.dy) : o;
+}
 // text: { from } (its box as it was on this page, if it was): the whole of it, as keepOn has it.
 function assertOnPage(page, o, text = null) {
   const b = objectBounds(o), k = text && keepOn(page, b, text.from || null);
@@ -2785,6 +2814,12 @@ function startHandleDrag(e, hit, handle) {
   let result = null;
   // (guides: the moving corner of an unturned box snaps, w5-i)
   const g = handle !== 'rot' && !o.rot ? startGuides(page, v, objectBounds(o), new Set([o.id])) : null;
+  // how much of a resize from v0..v0+w0 to v1..v1+w1 stays on the page (0..1; a side that hung over already: no further out)
+  const B0 = objectBounds(o), edge = edgeOf(o);
+  const growth = (v0, w0, v1, w1, W) => {
+    const lo = Math.min(edge, v0), hi = Math.max(W - edge, v0 + w0), end0 = v0 + w0, end1 = v1 + w1;
+    return Math.min(1, v1 < lo ? (v0 - lo) / (v0 - v1) : 1, end1 > hi ? (hi - end0) / (end1 - end0) : 1);
+  };
   const lines = handle !== 'rot' ? edgeLines() : null; // (the box's edges across the view, a turned one's bounding box)
   app.drag = {
     page, // (pins its view, see isPinned)
@@ -2794,7 +2829,7 @@ function startHandleDrag(e, hit, handle) {
         let ang = (Math.atan2(u.y - cy, u.x - cx) * 180) / Math.PI + 90;
         if (ev.shiftKey) ang = Math.round(ang / 15) * 15;
         else for (const snap of [0, 90, 180, 270, 360, -90]) if (Math.abs(ang - snap) < 3) ang = snap;
-        result = { ...o, rot: ((ang % 360) + 360) % 360 };
+        result = keepObj(page, { ...o, rot: ((ang % 360) + 360) % 360 }, B0);
       } else {
         // scale about the opposite corner, in the object's local frame
         const q = objLocal(o, u), p = { x: q.x - off.x, y: q.y - off.y };
@@ -2827,11 +2862,19 @@ function startHandleDrag(e, hit, handle) {
         }
         // new box in the object's local frame, then rotate its center back so
         // the opposite corner stays put on the page
-        const lx = handle.includes('w') ? fx - w : fx, ly = handle.includes('n') ? fy - h : fy;
-        const a = ((o.rot || 0) * Math.PI) / 180;
-        const dx = lx + w / 2 - cx, dy = ly + h / 2 - cy;
-        const ncx = cx + dx * Math.cos(a) - dy * Math.sin(a), ncy = cy + dx * Math.sin(a) + dy * Math.cos(a);
-        result = { ...o, x: ncx - w / 2, y: ncy - h / 2, w, h };
+        const make = (w, h) => {
+          const lx = handle.includes('w') ? fx - w : fx, ly = handle.includes('n') ? fy - h : fy;
+          const a = ((o.rot || 0) * Math.PI) / 180;
+          const dx = lx + w / 2 - cx, dy = ly + h / 2 - cy;
+          const ncx = cx + dx * Math.cos(a) - dy * Math.sin(a), ncy = cy + dx * Math.sin(a) + dy * Math.cos(a);
+          return { ...o, x: ncx - w / 2, y: ncy - h / 2, w, h };
+        };
+        // it grows as far as the page's edge (the sides move in proportion to the size)
+        const full = objectBounds(make(w, h)), tx = growth(B0.x, B0.w, full.x, full.w, page.width), ty = growth(B0.y, B0.h, full.y, full.h, page.height);
+        const free = !keep && !o.rot, kw = free ? tx : Math.min(tx, ty), kh = free ? ty : kw;
+        w = o.w + (w - o.w) * kw;
+        h = o.h + (h - o.h) * kh;
+        result = make(w, h);
         const b = objectBounds(result);
         lines.place(v, b, g?.hits(b, ev, [handle.includes('w') ? 'l' : 'r', handle.includes('n') ? 't' : 'b']), true);
       }
@@ -2860,7 +2903,7 @@ function startHandleDrag(e, hit, handle) {
       app.history.push();
       let n = result;
       if (o.kind === 'text' && handle !== 'rot') {
-        n = withBox({ ...scaleText(o, result.w / o.w, result.x, result.y), rot: o.rot });
+        n = keepObj(page, withBox({ ...scaleText(o, result.w / o.w, result.x, result.y), rot: o.rot }), B0);
       }
       replaceObj(page, n);
       refresh(page);
@@ -2997,15 +3040,15 @@ function selectToolDown(e, hit) {
     // ⌥ inside selection = duplicate-drag (⌥ outside = subtract)
     return startSelectionMove(e, hit, true);
   }
-  const so = pick && selGrab(page, u);
-  if (so) return startObjectDrag(e, hit, so, true, hitObject(page, u, (o) => o.id === so.id) ? null : nothing);
-  // any placed piece under the pointer (its visible part, not the see-through
-  // box around it): click selects it, drag moves it
-  const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
-  if (placed) {
-    clearSelection();
-    selectObject(page, placed);
-    return startObjectDrag(e, hit, placed, true);
+  const object = selectionToolObject(e, hit);
+  if (object) {
+    const selected = app.selObj?.page === page && app.selObj.id === object.id;
+    if (!selected) {
+      clearSelection();
+      selectObject(page, object);
+    }
+    const beside = selected && !hitObject(page, u, (o) => o.id === object.id);
+    return startObjectDrag(e, hit, object, true, beside ? nothing : null);
   }
   const mode = selectMode(e);
   if (app.tool === 'wand') {
@@ -3013,6 +3056,11 @@ function selectToolDown(e, hit) {
     return whenAnalyzed(page, () => wandClick(page, u, mode));
   }
   startDrawing(mode, [{ v, pts: [[u.x, u.y]] }], true);
+}
+// Shift at the press can lock the move of a selected object. Everywhere else it adds pixels.
+function selectionToolObject(e, { page, u }) {
+  if (e.altKey) return null;
+  return selGrab(page, u) || (!e.shiftKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom)));
 }
 const selectMode = (e) => (e.shiftKey ? 'add' : e.altKey ? 'sub' : 'new');
 
@@ -3031,17 +3079,40 @@ function pagesBeside(x, y) {
   return out.sort((a, b) => a.d - b.d);
 }
 
+// Test only the newly appended segments of a lasso started outside the page.
+function strokeReached(c) {
+  const { v, pts } = c;
+  if (app.views.get(v.page) !== v) return false;
+  for (let i = c.tested || 1; i < pts.length; i++) {
+    let from = 0, to = 1;
+    for (const [axis, limit] of [v.page.width, v.page.height].entries()) {
+      const start = pts[i - 1][axis], d = pts[i][axis] - start;
+      if (d) {
+        const a = -start / d, b = (limit - start) / d;
+        from = Math.max(from, Math.min(a, b));
+        to = Math.min(to, Math.max(a, b));
+      } else if (start <= 0 || start >= limit) {
+        to = 0;
+      }
+    }
+    if (from < to) return true;
+  }
+  c.tested = pts.length;
+  return false;
+}
+
 // Draws a marquee or lasso. `on`: the page pressed on, as [{ v, pts }] with the press point in its
 // units; pressed off every page (`known` false): the pages next to the point, and the drawing is on
 // the first one it reaches over.
 function startDrawing(mode, on, known = false) {
   if (!on.length) return;
-  const marquee = app.tool === 'marquee';
+  viewport.focus({ preventScroll: true });
+  const marquee = app.tool === 'marquee', candidates = on;
   let v = null, page = null, pts = null;
   const take = (c) => {
     ({ v, pts } = c);
     page = v.page;
-    on = [c];
+    if (known || marquee) on = [c];
   };
   if (known) take(on[0]);
   const reached = ({ v, pts }) => {
@@ -3078,7 +3149,7 @@ function startDrawing(mode, on, known = false) {
             if (Math.hypot(p.x - last[0], p.y - last[1]) * app.zoom >= 1.5) pts.push([p.x, p.y]);
           }
         }
-      const first = !v && on.find(reached);
+      const first = !v && on.find(marquee ? reached : strokeReached);
       if (first) {
         take(first);
         drag.view = v;
@@ -3090,27 +3161,32 @@ function startDrawing(mode, on, known = false) {
       v?.drawOverlay();
     },
     up: () => {
-      if (!v) return; // drawn beside the pages only
-      selectObject(null); // on release, so a cancelled drawing keeps the selected object
-      let shape = null; // the drawing at a work scale
-      if (marquee) {
-        if (pts.length < 2) return mode === 'new' && clearSelection();
+      selectObject(null);
+      const makeFor = ({ v, pts }) => () => {
+        const page = v.page, ws = page.workScale, { W, H } = pageWork(page);
+        if (!marquee) {
+          if (pts.length < 3) return null;
+          return clipMask(maskFromPolygons([pts.map(([x, y]) => [x * ws, y * ws])]), W, H);
+        }
+        if (pts.length < 2) return null;
         const [a, b] = pts;
         const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
-        if (w * app.zoom < 3 || h * app.zoom < 3) return mode === 'new' && clearSelection();
-        shape = (ws) => maskFromRect(x * ws, y * ws, Math.max(1, w * ws), Math.max(1, h * ws));
-      } else {
-        if (pts.length < 3) return mode === 'new' && clearSelection();
-        shape = (ws) => maskFromPolygons([pts.map(([x, y]) => [x * ws, y * ws])]);
-      }
-      const make = () => {
-        const { W, H } = pageWork(page);
-        return clipMask(shape(page.workScale), W, H);
+        if (w * app.zoom < 3 || h * app.zoom < 3) return null;
+        return clipMask(maskFromRect(x * ws, y * ws, Math.max(1, w * ws), Math.max(1, h * ws)), W, H);
       };
-      // Selected now, whether the page's analysis (its work scale) is in or not: right after a
-      // jump it can be most of a second away, and the next key or press is about this selection.
-      applySelection(page, make(), mode, page._infoDone ? null : make);
-      if (!page._infoDone) rasterInfo(page).then(wake, wake);
+      const first = candidates.find((c) => c.v === v);
+      const choices = known || marquee ? (first ? [first] : []) : [first, ...candidates.filter((c) => c !== first)].filter(Boolean);
+      for (const c of choices) {
+        if (app.views.get(c.v.page) !== c.v || !reached(c)) continue;
+        const make = makeFor(c), mask = make();
+        if (!mask) continue;
+        const P = c.v.page;
+        app.current = P;
+        applySelection(P, mask, mode, P._infoDone ? null : make);
+        if (!P._infoDone) rasterInfo(P).then(wake, wake);
+        return;
+      }
+      if (mode === 'new') clearSelection();
     },
   });
 }
@@ -3204,13 +3280,27 @@ async function selectionPiece({ objects = true } = {}, sel = app.sel) {
   const rect = { x: mask.x / ws, y: mask.y / ws, w: mask.w / ws, h: mask.h / ws };
   const s = pieceScale(page, rect, mask.w * mask.h);
   const region = Math.abs(s - ws) > 1e-3 ? await areaRegion(page, rect, s, { objects }) : await workRegion(page, mask, { objects });
+  return { canvas: maskPicture(region, mask), ...rect };
+}
+
+function maskPicture(region, mask) {
   const piece = makeCanvas(region.width, region.height);
   const ctx = piece.getContext('2d');
   ctx.drawImage(region, 0, 0);
   ctx.globalCompositeOperation = 'destination-in';
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(maskCanvas(mask), 0, 0, piece.width, piece.height);
-  return { canvas: piece, ...rect };
+  return piece;
+}
+
+function paintedSelection(v, rect, mask) {
+  const s = Math.min(v.renderedScale, Math.sqrt(PIECE_PX / (rect.w * rect.h)));
+  if (!mask || !s) return null;
+  const canvas = makeCanvas(rect.w * s, rect.h * s), ctx = canvas.getContext('2d'), z = v.renderedScale;
+  ctx.drawImage(v.base, rect.x * z, rect.y * z, rect.w * z, rect.h * z, 0, 0, canvas.width, canvas.height);
+  ctx.translate(-rect.x * s, -rect.y * s);
+  drawObjects(ctx, v.page, s);
+  return { canvas: maskPicture(canvas, mask), rect };
 }
 
 // Turn the pixel selection into a floating object (cutting a hole unless copy).
@@ -3251,7 +3341,7 @@ function startSelectionMove(e, hit, copy, click = null) {
   const { page } = hit;
   const view = () => app.views.get(page) || hit.v;
   const u0 = hit.u;
-  let lifting = null, piece = null;
+  let lifting = null, piece = null, preview = null;
   const carry = { tab: activeTab, page, id: null, u0 };
   // the move across the pages (features/dragmove.js, w5-i r3): the selection's bounds are the box
   // that snaps (what lies inside them never counts); the lifted piece is the preview once lifted
@@ -3260,12 +3350,12 @@ function startSelectionMove(e, hit, copy, click = null) {
   const mv = tabMove(() => {
     const d = moveDrag({
       page, view: view(), box: r0, grab: u0,
+      picture: piece ? { canvas: piece.canvas, rect: piece } : (preview ||= paintedSelection(view(), r0, m)),
       hide: (on) => {
         const rec = piece && view().objEls.get(piece.id);
         if (rec) rec.el.style.visibility = on ? 'hidden' : '';
       },
     });
-    if (piece) d.setPicture({ canvas: piece.canvas, rect: { x: piece.x, y: piece.y, w: piece.w, h: piece.h } });
     return d;
   });
   const drag = (app.drag = {
@@ -3857,7 +3947,10 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
         clear();
       }
       if (!result) return;
-      if (!o.rot) assertOnPage(page, result, { from: { ...objectBounds(o), x: Math.min(objectBounds(o).x, result.x), y: result.y } });
+      if (!o.rot) {
+        const b = objectBounds(o), x = Math.min(b.x, result.x); // (down the page: `fits`)
+        assertOnPage(page, result, { from: { x, w: b.x + b.w - x, y: result.y, h: result.h } });
+      }
       if (src) return src.commit(result, built);
       if (!page.objects.some((x) => x.id === o.id)) return;
       app.history.push();
@@ -4290,7 +4383,8 @@ function moveGhost(hit) {
   }
   const { w, h } = sigSize(sig, hit.page);
   const z = app.zoom;
-  Object.assign(ghost.style, { left: (hit.u.x - w / 2) * z + 'px', top: (hit.u.y - h / 2) * z + 'px', width: w * z + 'px', height: h * z + 'px' });
+  const at = keepObj(hit.page, { kind: 'image', x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h }); // (as signDown places it)
+  Object.assign(ghost.style, { left: at.x * z + 'px', top: at.y * z + 'px', width: w * z + 'px', height: h * z + 'px' });
 }
 function removeGhost() {
   ghost?.remove();
@@ -4318,7 +4412,7 @@ function signDown(e, hit) {
   const sig = app.activeSig;
   if (!sig) return newSignature();
   const { w, h } = sigSize(sig, hit.page);
-  const placed = { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id };
+  const placed = keepObj(hit.page, { kind: 'image', id: uid(), x: hit.u.x - w / 2, y: hit.u.y - h / 2, w, h, rot: 0, opacity: 1, canvas: sig.canvas, orig: sig.canvas, signature: sig.id });
   return mutate(async () => {
     const o = atSource(hit.page, placed, await scanSoftness(hit.page, placed));
     app.history.push();
@@ -4411,7 +4505,7 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
       const k = clip.page.ptPerUnit / at.page.ptPerUnit;
       const t = pasteTarget(o.w * k, o.h * k, at);
       app.history.push();
-      const n = o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k };
+      const n = keepObj(t.page, o.kind === 'text' ? withBox({ ...scaleText(o, k, t.x, t.y), id: uid() }) : { ...o, id: uid(), x: t.x, y: t.y, w: o.w * k, h: o.h * k });
       t.page.objects = [...t.page.objects, n];
       refresh(t.page);
       selectObject(t.page, n);
@@ -4432,7 +4526,7 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
     const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
     app.history.push();
     obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
-    const n = withBox(obj);
+    const n = keepObj(t.page, withBox(obj));
     t.page.objects = [...t.page.objects, n];
     refresh(t.page);
     selectObject(t.page, n);
@@ -4485,7 +4579,7 @@ function addImageObject(canvas, w, h, at, extra = {}) {
 // the edit itself, for code already running in the edit queue
 function addImageObjectNow(canvas, w, h, t, extra = {}) {
   app.history.push();
-  const o = atSource(t.page, { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra });
+  const o = atSource(t.page, keepObj(t.page, { kind: 'image', id: uid(), x: t.x, y: t.y, w, h, rot: 0, opacity: 1, canvas, orig: canvas, ...extra }));
   t.page.objects = [...t.page.objects, o];
   refresh(t.page);
   if (!['move', 'lasso', 'marquee'].includes(app.tool)) setTool('move');
@@ -5083,10 +5177,8 @@ function provisionalKind(e, hit, handle) {
   }
   if (!['lasso', 'marquee', 'wand'].includes(app.tool)) return null;
   if (!e.shiftKey && (e.altKey ? inSelection(page, u) && app.tool !== 'wand' : pixelGrab(page, u))) return `${page.id}:sel`;
-  const so = !e.shiftKey && !e.altKey && selGrab(page, u);
-  if (so) return `${page.id}:obj:${so.id}`;
-  const placed = !e.shiftKey && !e.altKey && hitObject(page, u, (o) => visibleAt(o, u, 4 / app.zoom));
-  return placed ? `${page.id}:obj:${placed.id}` : null;
+  const o = selectionToolObject(e, hit);
+  return o ? `${page.id}:obj:${o.id}` : null;
 }
 // Busy queue (or the page's analysis not in yet) at a provisional pointer-down: wait, then start
 // only if the same pointer is down on the same tab, document and tool, over the same thing;
@@ -5192,6 +5284,7 @@ function restoreDragStart(s) {
     if (app.sel && app.sel !== s.sel && app.doc.pages.includes(app.sel.page)) return; // (a selection drawn since the drag ended stays)
     clearSelection();
     remakeMask(s.sel);
+    if (isTextTool()) return selectObject(null); // (chosen since: they keep no such selection, setTool)
     if (s.sel && app.doc.pages.includes(s.sel.page)) setSelection(s.sel.page, s.sel.mask, s.sel.make);
     const o = s.selObj && app.doc.pages.includes(s.selObj.page) && s.selObj.page.objects.find((x) => x.id === s.selObj.id);
     selectObject(o ? s.selObj.page : null, o || null);
@@ -5359,6 +5452,11 @@ document.addEventListener('mousedown', (e) => {
 
 // ---------- keyboard ----------
 const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
+// the tool a key press chooses, if any (⇧T: Add Text)
+const toolKey = (e) => {
+  const k = e.key.toLowerCase();
+  return !e.metaKey && !e.ctrlKey && !e.altKey && TOOL_KEYS[k] ? (k === 't' && e.shiftKey ? 'addtext' : TOOL_KEYS[k]) : null;
+};
 window.addEventListener('keydown', (e) => {
   // keys that scroll end a jump's hold on the current page (navigation keys jump again)
   if (/^(Arrow|Page|Home$|End$| $)/.test(e.key) && !isTyping(e.target)) userScrolls();
@@ -5369,10 +5467,14 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape' && waitingDrag) return cancelDrag();
   if (app.drag) {
-    // during a drag: Escape (and ⌘Z / ⇧⌘Z, via runCommand) cancel it, every other key waits
-    if (e.key === 'Escape') {
+    // during a drag: Escape (and ⌘Z / ⇧⌘Z, via runCommand) cancel it, a tool's key cancels it and
+    // chooses the tool, every other key waits (one held since before isn't a choice made
+    // now, and with an editor open letters are typing)
+    const tool = !e.repeat && !editor.isOpen && toolKey(e);
+    if (e.key === 'Escape' || tool) {
       e.preventDefault();
-      return cancelDrag(true);
+      cancelDrag(true);
+      return tool ? setTool(tool) : undefined;
     }
     if (!((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) return e.preventDefault();
   }
@@ -5416,8 +5518,8 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (TOOL_KEYS[k] && !e.altKey) {
-    setTool(k === 't' && e.shiftKey ? 'addtext' : TOOL_KEYS[k]); // (⇧T: Add Text)
+  if (toolKey(e)) {
+    setTool(toolKey(e));
     e.preventDefault();
     return;
   }
@@ -5644,7 +5746,7 @@ const panelActions = {
       if (p === page) continue;
       const k = page.ptPerUnit / p.ptPerUnit;
       const c = o.kind === 'text' ? withBox({ ...scaleText(o, k, o.x * k, o.y * k), id: uid() }) : { ...o, id: uid(), x: o.x * k, y: o.y * k, w: o.w * k, h: o.h * k };
-      p.objects = [...p.objects, c];
+      p.objects = [...p.objects, keepObj(p, c)];
       refresh(p);
       n++;
     }
@@ -5703,10 +5805,11 @@ function objectPanel(o) {
       if (f === 'x' || f === 'y') n = translateObj(cur, f === 'x' ? v - cur.x : 0, f === 'y' ? v - cur.y : 0);
       else if (f === 'w' || f === 'h') {
         if (v <= 0) return;
-        const k = f === 'w' ? v / cur.w : v / cur.h;
+        const B = objectBounds(cur), k = Math.min(f === 'w' ? v / cur.w : v / cur.h, Math.max(1, Math.min(page.width / B.w, page.height / B.h)));
         n = cur.kind === 'text' ? withBox({ ...scaleText(cur, k, cur.x, cur.y), rot: cur.rot }) : { ...cur, w: cur.w * k, h: cur.h * k };
       } else if (f === 'rot') n = { ...cur, rot: (v + 360) % 360 };
       else n = { ...cur, [f]: v };
+      n = keepObj(page, n, objectBounds(cur));
       replaceObj(page, n);
       refresh(page);
       }, here(page));
@@ -5893,7 +5996,7 @@ const afterCancel = (fn) => {
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
 app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, texteditor.js)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)
