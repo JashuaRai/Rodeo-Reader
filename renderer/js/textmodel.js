@@ -2736,6 +2736,13 @@ export function paragraphize(obj) {
   };
   let evidence = just;
   for (let i = 0; i + 1 < L.length && !evidence; i++) if (!full(i) && !fits(i) && lineText(L[i]).trim() && lineText(L[i + 1]).trim()) evidence = true;
+  // (three lines or more that all run as far as the next one's first word lets them, one of them
+  // breaking off in a sentence: wrapped text, whatever else its lines begin or end with)
+  if (!evidence && L.length > 2) {
+    const breaks = L.slice(1).map((_, i) => i);
+    evidence = breaks.every((i) => !fits(i) && lineText(L[i]).trim() && !LIST_START.test(lineText(L[i + 1])) && (!left || !i || Math.abs(dx[i + 1] - dx[1]) < 0.75))
+      && breaks.some((i) => /^\s*[a-z]/.test(lineText(L[i + 1])) && !/[.!?:;,]["'”’)\]]?\s*$/.test(lineText(L[i])));
+  }
   const soft = [];
   let start = 0; // first line of the current paragraph
   for (let i = 0; i + 1 < L.length; i++) {

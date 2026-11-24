@@ -102,7 +102,7 @@ async function loadFace(fam, bold, italic) {
   if (own?.bytes) {
     // the embedding flags and names are the original font's
     const f = makeFace(fam, own.ps || fam, own.bytes, own.bold, own.italic);
-    return { ...f, fsType: own.fsType ?? f.fsType, names: own.names || f.names };
+    return { ...f, fsType: own.fsType ?? f.fsType, names: own.names || f.names, asc: own.asc, desc: own.desc };
   }
   if (BUNDLED.has(fam)) {
     const style = bold ? (italic ? 'BoldItalic' : 'Bold') : italic ? 'Italic' : 'Regular';
@@ -687,7 +687,7 @@ export function textWriter(out, tick = null) {
         Flags: 4 | (fixed ? 1 : 0) | (serif ? 2 : 0) | (italic ? 64 : 0),
         FontBBox: bb.map((v) => Math.round(v * k)),
         ItalicAngle: src.tables.post?.italicAngle ?? 0,
-        Ascent: Math.round(asc * k), Descent: Math.round(desc * k),
+        Ascent: f.asc ?? Math.round(asc * k), Descent: f.desc ?? Math.round(desc * k), // (an embedded face's as its file had them)
         CapHeight: Math.round((os2.sCapHeight || asc * 0.7) * k),
         StemV: f.bold ? 120 : 80,
         ...(f.bold ? { FontWeight: 700 } : {}),

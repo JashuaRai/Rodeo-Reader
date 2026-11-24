@@ -8,7 +8,7 @@ import { assert } from './lib_editboxes.mjs';
 import { select, editorText } from './lib_edit.mjs';
 import { TMP } from '../tmp.mjs';
 
-const state = (t) => t.eval(() => ({ open: window.__ls.editor.isOpen, objs: window.__ls.doc.pages[0].objects.length, undo: window.__ls.history.undoStack.length, tool: window.__ls.tool, warn: !!document.querySelector('#panel [data-offpage]'), toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent, pages: window.__ls.doc.pages.length }));
+const state = (t) => t.eval(() => ({ open: window.__ls.editor.isOpen, objs: window.__ls.doc.pages[0].objects.length, undo: window.__ls.history.undoStack.length, tool: window.__ls.tool, warn: /past the edge/.test(document.querySelector('#panel [data-offpage]')?.textContent || ''), toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent, pages: window.__ls.doc.pages.length }));
 export default async ({ launch }) => {
   const d = await PDFDocument.create(), f = await d.embedFont(StandardFonts.Helvetica), p = d.addPage([612, 792]), p2 = d.addPage([612, 792]);
   p.drawText('Resident rested in the early hours.', { x: 60, y: 692, size: 11, font: f });

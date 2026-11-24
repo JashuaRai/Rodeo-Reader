@@ -1190,7 +1190,7 @@ export class TextEditor {
       box.style.transform = `translateX(-50%)` + (obj.rot ? ` rotate(${obj.rot}deg)` : '');
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
-    el.style.minHeight = lay.h + 'px';
+    el.style.minHeight = (obj.lines[0]?.lh || obj.lineHeight) + 'px'; // (an empty box's; its text gives it the rest)
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.

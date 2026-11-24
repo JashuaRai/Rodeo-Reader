@@ -3,7 +3,7 @@
 import * as opentype from '../vendor/opentype.mjs';
 import { fontObject, glyphMaps, OPS, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
-import { PDFDict, PDFName, PDFStream, PDFArray, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
+import { PDFDict, PDFName, PDFStream, PDFArray, PDFNumber, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { withParsed } from './pdfsource.js';
 
 // The embedding flags and name records of a PDF's own embedded font, read from
@@ -173,6 +173,9 @@ function fontFileInfo(doc, font) {
         } catch {}
         info = { fsType, names };
       }
+      // (how far above and below the line readers take its text to reach)
+      const [asc, desc] = ['Ascent', 'Descent'].map((k) => fd.lookupMaybe(N(k), PDFNumber)?.asNumber());
+      if (asc > 300 && asc < 1500 && desc < 0 && desc > -800) Object.assign(info, { asc, desc });
     }
   } catch {}
   return info;
@@ -317,6 +320,11 @@ function squeeze(path, hs) {
 // An installed face drawn at `hs` times its width, as a family of its own (for text the page
 // sets squeezed or stretched in a face it doesn't carry), or null.
 const squeezed = new Map();
+// A font stack's name for a person: an embedded or installed face's own, not the app's for it.
+export function faceName(css) {
+  const fam = String(css).split(',')[0].trim().replace(/["']/g, ''), own = appFamilies.get(fam);
+  return own ? own.ps || own.name || 'Embedded font' : fam;
+}
 export const BUNDLED = new Set(['Carlito', 'Caladea']); // (renderer/fonts)
 const LATIN = [[0x20, 0x17f], [0x2010, 0x2044], [0x20ac, 0x20ac], [0x2122, 0x2122]];
 function squeezedFace(name, family, bold, italic, hs, chars) {
@@ -458,7 +466,7 @@ export async function pdfFontStyle(page, loadedName, hs = 1) {
         own.ps = info.name;
         // the flags and names of the font as embedded in the file
         const orig = await originalFontInfo(page, loadedName);
-        if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
+        if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}), ...(orig.asc ? { asc: orig.asc, desc: orig.desc } : {}) });
       }
     }
     // (the page's own letters narrower or wider than that face's, all by one factor: a squeezed face

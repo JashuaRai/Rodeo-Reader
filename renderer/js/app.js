@@ -8,7 +8,7 @@ import {
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
-import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
+import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
@@ -5790,7 +5790,7 @@ function textForm({ options, size, color, bold, italic, underline, align, lh, lh
       + inRow('Style', `<div class="seg toggles">${segBtn('bold', 'Bold (⌘B)', t('bold'), bold, off)}${segBtn('italic', 'Italic (⌘I)', t('italic'), italic, off)}${segBtn('underline', 'Underline (⌘U)', t('underline'), underline, off)}</div>`))
     + inSec(inRow('Align', `<div class="seg">${[['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']].map(([al, name]) => segBtn('align' + name, name, off ? '' : `data-align="${al}"`, align === al, off)).join('')}</div>`)
       + inRow('Indent', `<div class="seg toggles">${segBtn('outdent', 'Decrease indent', off ? '' : 'data-indent="-1"', false, off)}${segBtn('indent', 'Increase indent', off ? '' : 'data-indent="1"', false, off)}</div>`)
-      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${lhX ? `<span class="dim">${lhX}×</span> ` : ''}${unit}</span></span>`)
+      + inRow('Line spacing', `<span class="field ls"><input type="number" min="0" step="0.5" value="${lh ?? ''}" placeholder="Mixed" ${t('lh')}><span class="unit">${unit}${lhX ? ` <span class="dim">${lhX}×</span>` : ''}</span></span>`)
       + inRow('Space before', `<span class="field"><input type="number" min="0" step="0.5" value="${sb ?? ''}" placeholder="Mixed" ${sbOff ? 'disabled' : ''} ${t('sb')}><span class="unit">${unit}</span></span>`)
       + inRow('Spacing', inSlider(t('spacing'), { min: -0.1, max: 0.4, step: 0.005, value: spacing, unit: '%', k: 100, off }))
       + inRow('Scan blur', inSlider(t('soft'), { min: 0, max: 1.5, step: 0.05, value: soft, off })));
@@ -5812,7 +5812,7 @@ function spacingFields({ lh, sb, size, first }) {
 function textPanel() {
   const a = editor.active;
   const st = editor.currentStyle() || a.obj.style;
-  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : null;
+  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : faceName(st.family);
   const families = [...FONT_CHOICES];
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
@@ -5828,7 +5828,7 @@ function textPanel() {
       align: a.obj.align, ...spacingFields(editor.spacingState()), spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
     })
     + inSec(`<div class="btn-grid"><button class="btn" data-pcmd="textCancel">Cancel</button><button class="btn" data-pcmd="textDone">Done</button></div>
-    ${a.offPage ? '<div class="note warn" data-offpage>${OFF_PAGE}</div>' : ''}
+    ${a.offPage ? `<div class="note warn" data-offpage>${OFF_PAGE}</div>` : ''}
     <div class="note">${a.obj.matched ? `Matched <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${unit}. ` : ''}Select some of the text to style only that part.</div>`);
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel
