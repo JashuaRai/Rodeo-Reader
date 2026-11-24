@@ -567,6 +567,31 @@ function markBarriers(lines, d, W, H) {
     const pa = paperOf(a).c, pb = paperOf(b).c;
     return Math.max(...pa.map((v, k) => Math.abs(v - pb[k]))) > 8 && over(a, pa) && over(b, pb);
   };
+  // two lines between the same four walls (rules, solid or dashed across; or the edges of a fill):
+  // one cell's, whatever their sizes
+  const oneCell = (a, b) => {
+    const c = paperOf(a).c, size = Math.max(a.size, b.size), y0 = clampY(a.baseline - a.size), y1 = clampY(b.baseline + 0.3 * b.size);
+    const col = (x) => {
+      let n = 0;
+      for (let y = y0; y <= y1; y++) if (off(x, y, c)) n++;
+      return n >= 0.9 * (y1 - y0 + 1);
+    };
+    let x0 = clampX(Math.min(a.x, b.x)), x1 = Math.min(W - 1, clampX(Math.max(a.x + a.w, b.x + b.w)));
+    const far0 = x0 - 6 * size;
+    while (x0 > 0 && x0 > far0 && !col(x0)) x0--;
+    while (x1 < W - 1 && !col(x1)) x1++;
+    if (!col(x0) || !col(x1) || x1 === W - 1 || x0 === 0) return false;
+    const row = (y) => {
+      let n = 0, k = 0;
+      for (let x = x0 + 2; x < x1 - 1; x += step(x1 - x0)) if ((k++, off(x, y, c))) n++;
+      return k > 2 && n >= 0.4 * k;
+    };
+    const reach = 4 * size;
+    let up = y0, dn = y1;
+    while (up > 0 && y0 - up < reach && !row(up)) up--;
+    while (dn < H - 1 && dn - y1 < reach && !row(dn)) dn++;
+    return row(up) && row(dn);
+  };
   const sorted = lines.filter((l) => !l.angle).sort((a, b) => a.baseline - b.baseline);
   sorted.forEach((a, i) => {
     let next = Infinity; // (the nearest line below that shares some of its width: only its row matters)
@@ -596,6 +621,8 @@ function markBarriers(lines, d, W, H) {
       if (!bar) bar = dashed(y0, y1, x0, x1, Math.max(a.size, b.size)) || fills(a, b);
       if (!bar && y1 - y0 >= 3) bar = sum >= (0.3 + noise) * all; // (a picture in the gap)
       if (bar) (a.barred ||= new Set()).add(b);
+      const big = Math.max(a.size, b.size), dif = Math.abs(a.size - b.size) / big;
+      if (!bar && dif > 0.15 && dif <= 0.4 && b.baseline - a.baseline <= 1.6 * big && oneCell(a, b)) (a.inCell ||= new Set()).add(b);
     }
   });
 }
@@ -742,7 +769,7 @@ const shareFont = (a, b) => a.domFont === b.domFont || (a.runs || []).some((r) =
 function stacks(blk, a, b, para, limit) {
   if (a.angle !== b.angle || a.barred?.has(b) || a.alone || b.alone) return false;
   const size = Math.max(a.size, b.size), gap = b.baseline - a.baseline;
-  if (Math.abs(a.size - b.size) > 0.15 * size || gap < 0.8 * size || gap > limit * size) return false;
+  if ((Math.abs(a.size - b.size) > 0.15 * size && !a.inCell?.has(b)) || gap < 0.8 * size || gap > limit * size) return false;
   if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) < Math.min(a.w, b.w) * 0.3) return false;
   const tight = gap <= 1.6 * size, dl = Math.abs(a.x - b.x);
   const rightOk = Math.abs(a.x + a.w - (b.x + b.w)) < 0.5 * size, centerOk = Math.abs(a.x + a.w / 2 - (b.x + b.w / 2)) < 0.5 * size;
