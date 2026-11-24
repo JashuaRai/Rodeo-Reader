@@ -4559,14 +4559,34 @@ function pastEdges(o, page) {
 const OFF_PAGE = 'The text runs past the edge of the page. Drag a side handle to wrap it, or use smaller type or less text; Cancel drops the edit.';
 // Finish the open text edit. false: refused, the editor stays open (its text would land outside
 // the page, where no reader shows it); whatever asked for it stops there.
+// may object `o`, the open editor `a`'s text, be committed? (text that ran past the edge as it was
+// printed may go on doing so, no further)
+function textFits(o, a) {
+  const past = pastEdges(o, a.page), was = a.past0 || pastEdges(a.opened, a.page);
+  return past.every((v, i) => v <= Math.max(0, was[i]) + 0.5);
+}
+app.textFits = textFits;
+// (in the queue) the editor on a draft a restore brought back (features/recovery.js): text a commit
+// refused, over what the page had before that edit
+app.openDraft = (page, obj) => {
+  if (!app.views.get(page)) return false;
+  const was = page.objects.find((o) => o.id === obj.id);
+  app.history.push(null, { provisional: true });
+  if (!was) (page.objects = [...page.objects, obj]), refresh(page);
+  selectObject(null);
+  editor.open(page, editView(page), { ...obj, original: JSON.stringify(was ? was.lines : []) }, { fresh: !was });
+  Object.assign(editor.active, { past0: was ? pastEdges(was, page) : [0, 0, 0, 0], dirtyProps: true });
+  getSelection().selectAllChildren(editor.active.el);
+  getSelection().collapseToEnd(); // (nothing selected: the next key must not replace it)
+  commitText(); // (refused again, with the warning; a page that can hold it after all has it)
+  return true;
+};
 function commitText() {
   let next;
   const res = editor.close(true, (obj, a) => {
     next = withBox(rejustify(obj));
     if (a.anchor) next = keepAnchor(next, a.anchor);
-    // (text that ran past the edge as it was printed may go on doing so, no further)
-    const past = pastEdges(next, a.page), was = pastEdges(a.opened, a.page);
-    if (past.every((v, i) => v <= Math.max(0, was[i]) + 0.5)) return true;
+    if (textFits(next, a)) return true;
     a.offPage = true;
     a.el.classList.add('offpage');
     renderPanel();

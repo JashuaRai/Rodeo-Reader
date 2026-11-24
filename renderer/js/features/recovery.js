@@ -40,20 +40,19 @@ function encodePng(bmp) {
     onmessage: ({ data }) => {
       const w = waiting.get(data.id);
       waiting.delete(data.id);
-      data.error ? w.no(new Error(data.error)) : w.yes(new Uint8Array(data.bytes));
+      data.error ? w?.no(new Error(data.error)) : w?.yes(new Uint8Array(data.bytes));
     },
     onerror: (e) => (e.preventDefault(), dropWorker('the picture worker failed')),
     onmessageerror: () => dropWorker('the picture worker failed'),
   });
-  const bmp = await createImageBitmap(canvas);
   return new Promise((yes, no) => {
     const id = ++calls, timer = setTimeout(() => waiting.has(id) && dropWorker('the picture worker does not answer'), limits.png);
     waiting.set(id, { yes: (v) => (clearTimeout(timer), yes(v)), no: (e) => (clearTimeout(timer), no(e)) });
     worker.postMessage({ id, bmp }, [bmp]);
   });
+}
 // (tried once more, with the new worker)
 const png = async (canvas) => encodePng(await createImageBitmap(canvas)).catch(async () => encodePng(await createImageBitmap(canvas)));
-}
 // the main thread's slices: at most 6 ms of work, then a turn for input and painting
 let sliceAt = 0;
 async function breathe() {
@@ -149,7 +148,8 @@ async function sourceRecord(j, gen, src) {
   j.sources.set(src.key, rec);
   return rec;
 }
-// an open text box as a commit now would leave it
+// an open text box as a commit now would leave it; one a commit would refuse (it runs off its page):
+// the page without the edit, and the box as a draft, which a restore opens in the editor again
 function openText() {
   const a = app.editor.active;
   if (!a) return null;
@@ -158,6 +158,7 @@ function openText() {
   obj = withBox(rejustify(obj));
   if (a.anchor) obj = keepAnchor(obj, a.anchor);
   obj = keepWords(obj);
+  if (!app.textFits(obj, a)) return { page: a.page, objects: a.page.objects.filter((o) => !a.fresh || o.id !== obj.id), draft: obj };
   const blank = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
   const objects = a.page.objects.filter((o) => !blank || o.id !== obj.id).map((o) => (o.id === obj.id ? obj : o));
   return { page: a.page, objects };
@@ -170,9 +171,9 @@ function snapshot(doc, force) {
   if (!app.editor.active) typed = null;
   if (open && open !== typed && !force) return null; // (opened, nothing typed yet)
   const t = app.tabs.find((x) => x.doc === doc), front = doc === app.doc;
-  const live = open ? openText() : null;
+  const live = open ? openText() : drafts.get(doc); // (a restored draft its tab has not shown yet: as it is)
   return {
-    pages: doc.pages.map((p) => [p, p.layers, live?.page === p ? live.objects : p.objects, p.userRotation, p._ocr]),
+    pages: doc.pages.map((p) => [p, p.layers, live?.page === p && live.objects ? live.objects : p.objects, p.userRotation, p._ocr, live?.page === p ? live.draft : null]),
     sources: new Map(doc.sources.map((s) => [s.key, s])),
     doc: { name: doc.name, path: doc.path, kind: doc.kind, savePath: doc.savePath, saveFormat: doc.saveFormat, convertedFrom: doc.convertedFrom, _hfSettings: doc._hfSettings },
     current: doc.pages.indexOf(front ? app.current : t?.current), zoom: front ? app.zoom : t?.zoom, depth: t?.history?.undoStack?.length || 0,
@@ -191,13 +192,13 @@ async function write(doc, force) {
   const j = journalOf(doc), gen = j.gen;
   if (j.packs.size > PACKS) (j.cache = new WeakMap()), j.packs.clear(); // (all page contents into one part again)
   const out = { fams: new Set(), parts: [] }, fresh = [], entries = [];
-  for (const [p, layers, objects, , ocr] of snap.pages) {
+  for (const [p, layers, objects, , ocr, draft] of snap.pages) {
     const R = (ocr && ocrOf(p, layers)) || null;
-    if (!layers.length && !objects.length && !R) { entries.push(null); continue; }
+    if (!layers.length && !objects.length && !R && !draft) { entries.push(null); continue; }
     let e = j.cache.get(p);
-    if (!e || e.layers !== layers || e.objects !== objects || e.R !== R) {
+    if (!e || e.layers !== layers || e.objects !== objects || e.R !== R || e.draft !== draft) {
       const mine = { fams: new Set(), parts: [] };
-      e = { layers, objects, R, refs: new Set(), v: encode({ l: layers, o: objects }, mine) };
+      e = { layers, objects, R, draft, refs: new Set(), v: encode({ l: layers, o: objects, ...(draft && { d: draft }) }, mine) };
       if (R) {
         e.v.r = { raw: null, base: layers.flatMap((l, i) => (R.base.has(l) ? [i] : [])), redo: R.redo, replaces: R.replaces, shows: R.shows, drop: R.drop };
         mine.parts.push([e.v.r, 'raw', R.raw, async () => bytesOf(encode(R.raw, { fams: new Set(), parts: [] }))]);
@@ -359,6 +360,7 @@ async function build(id, m, view, copy) {
   const get = (ref) => host.feat('recovery-get', id, ref).then((b) => new Uint8Array(b));
   const doc = new Doc(), j = { ...journalOf(doc), id, base: m.changes, version: m.version, disk: m.disk, have: new Set(m.blobs), sources: new Map(), written: true };
   journals.delete(doc);
+  let draft = null;
   try {
     while (uid() < m.uid); // (ids made from now on are new to this document)
     await preloadFonts();
@@ -420,6 +422,7 @@ async function build(id, m, view, copy) {
       }
       page.layers = decode(v.l, (r) => parts.get(r));
       page.objects = decode(v.o, (r) => parts.get(r));
+      if (v.d) draft = { page, draft: decode(v.d, (r) => parts.get(r)) };
       if (v.r) {
         const raw = decode(JSON.parse(new TextDecoder().decode(await get(v.r.raw))), () => null);
         refOf.set(raw, v.r.raw);
@@ -438,15 +441,29 @@ async function build(id, m, view, copy) {
   let t;
   await app.mutate(() => {
     journals.set(doc, j);
+    if (draft) drafts.set(doc, draft);
     t = ctx.pageOps.addBuiltTab(doc); // (never saved, so it is Edited and closing asks)
     t.current = at;
     t.zoom = view?.zoom || m.zoom || 0;
   }, null);
   await ctx.pageOps.bringForward(t);
   if (app.doc === doc) app.goToPage(doc.pages.indexOf(at) + 1);
+  await showDraft();
   for (const p of doc.pages) if (p._ocr) emit('ocr-page', p);
   soon();
   return t;
+}
+// Text that ran off its page when the app went: in the editor again once its tab is in front, where
+// the commit check says what is wrong with it; never on the page.
+const drafts = new Map(); // doc -> { page, draft }
+async function showDraft() {
+  const doc = app.doc;
+  if (!drafts.has(doc)) return;
+  app.goToPage(doc.pages.indexOf(drafts.get(doc).page) + 1);
+  await app.mutate(() => {
+    const d = app.doc === doc && !app.editor.isOpen && drafts.get(doc);
+    if (d && app.openDraft(d.page, d.draft)) drafts.delete(doc);
+  }, null);
 }
 const why = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 async function restoreOr(id, name, path, view, copy = false) {
@@ -543,7 +560,8 @@ registerFeature({
       soon();
     });
     c.on('doc-open', (doc) => { if (doc.path) (doc.disk = diskOf(doc.path)), offer(doc).catch(console.error); });
-    c.on('doc-close', (doc) => (clear(doc, true), tellTabs()));
+    c.on('doc-close', (doc) => (clear(doc, true), drafts.delete(doc), tellTabs()));
+    c.on('tab-switch', () => showDraft().catch(console.error));
     app.diskConflict = diskConflict;
     document.addEventListener('input', (e) => e.target.closest?.('.text-editor') && ((typed = app.editor.active), soon(250, 1000)), true);
     setInterval(() => flush(true), EVERY);
