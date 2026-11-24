@@ -63,10 +63,12 @@ export function paintedBoxes(v) {
   return rec && rec.el.isConnected ? rec.boxes : [];
 }
 
-// Where an outline `pad` CSS px around box b lies on its page: none of it past the page's edge.
-export function within(b, page, pad) {
-  const side = (n, d) => `max(0px, calc(${((n / d) * 100).toFixed(4)}% - ${pad}px))`;
-  return `left:${side(b.x, page.width)};top:${side(b.y, page.height)};right:${side(page.width - b.x - b.w, page.width)};bottom:${side(page.height - b.y - b.h, page.height)}`;
+// Where an outline `pad` CSS px around box b (`padY` above and below) lies on its page: none of it past
+// the page's edge.
+export const OUT = [6, 3]; // a text box's line, off its letters (the hover, the selection and the open box lie there too)
+export function within(b, page, pad, padY = pad) {
+  const side = (n, d, p = pad) => `max(0px, calc(${((n / d) * 100).toFixed(4)}% - ${p}px))`;
+  return `left:${side(b.x, page.width)};top:${side(b.y, page.height, padY)};right:${side(page.width - b.x - b.w, page.width)};bottom:${side(page.height - b.y - b.h, page.height, padY)}`;
 }
 function paint(v, model) {
   const page = v.page;
@@ -75,13 +77,13 @@ function paint(v, model) {
   if (rec.el.parentNode !== v.inner) v.inner.appendChild(rec.el);
   rec.boxes = boxesOf(page, model);
   const W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
-  // (percent of the page: zoom moves nothing; 2 CSS px around, like the hover outline, up to the page's edge)
+  // (percent of the page: zoom moves nothing; a text box's line OUT from its ink, an object's 2 CSS px, up to the page's edge)
   rec.el.innerHTML = rec.boxes.map((b) => {
-    if (!b.turn) return `<div class="eb-${b.kind}" style="${within(b, page, 2)}"></div>`;
-    const r = b.turn;
-    // (a turned box: placed unturned, then turned about its corner or middle; 2 px around in its own frame)
-    const turn = `;transform-origin:${r.origin === 'center' ? 'center' : '2px 2px'};transform:rotate(${r.deg.toFixed(3)}deg)`;
-    return `<div class="eb-${b.kind}" style="left:calc(${pc(r.x, W)} - 2px);top:calc(${pc(r.y, H)} - 2px);width:calc(${pc(r.w, W)} + 4px);height:calc(${pc(r.h, H)} + 4px)${turn}"></div>`;
+    if (!b.turn) return `<div class="eb-${b.kind}" style="${b.kind === 'text' ? within(b, page, ...OUT) : within(b, page, 2)}"></div>`;
+    const r = b.turn, [dx, dy] = b.kind === 'text' ? OUT : [2, 2];
+    // (a turned box: placed unturned, then turned about its corner or middle; its line in its own frame)
+    const turn = `;transform-origin:${r.origin === 'center' ? 'center' : `${dx}px ${dy}px`};transform:rotate(${r.deg.toFixed(3)}deg)`;
+    return `<div class="eb-${b.kind}" style="left:calc(${pc(r.x, W)} - ${dx}px);top:calc(${pc(r.y, H)} - ${dy}px);width:calc(${pc(r.w, W)} + ${2 * dx}px);height:calc(${pc(r.h, H)} + ${2 * dy}px)${turn}"></div>`;
   }).join('');
 }
 // (and the text model this feature caused, by the warm list's rule: textmodel.js releaseModel)
@@ -141,7 +143,7 @@ async function pump() {
   running = true;
   try {
     while (want.size && active()) {
-      const mid = innerHeight / 2;
+      const vr = document.getElementById('viewport').getBoundingClientRect(), mid = (vr.top + vr.bottom) / 2; // (the view's middle, not the window's)
       let v = null, best = Infinity;
       for (const w of want) {
         const r = w.el.getBoundingClientRect(), d = Math.abs((r.top + r.bottom) / 2 - mid);

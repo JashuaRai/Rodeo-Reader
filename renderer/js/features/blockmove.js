@@ -8,7 +8,7 @@
 // it (any press elsewhere, focus leaving the page area, a tool change, a tab switch, a
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
-import { paintedBoxes, within } from './editboxes.js';
+import { paintedBoxes, within, OUT } from './editboxes.js';
 import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
@@ -115,7 +115,7 @@ function paintSel() {
   const o = objOf(sel);
   // (the width handles: the middle of each side and the corners, a corner its side's)
   const handles = (o ? o.kind === 'text' && !o.rot : linesOf(page, sel.ids)) ? ['w', 'e', 'nw', 'ne', 'sw', 'se'].map((at) => `<div class="tb-h bm-h ${at}" data-bm="${at.includes('w') ? 'w' : 'e'}" title="Drag to change the box width"></div>`).join('') : '';
-  layer.innerHTML = `<div class="bm-sel" style="${within(b, page, PAD)}">${handles}</div>`;
+  layer.innerHTML = `<div class="bm-sel" style="${within(b, page, ...OUT)}">${handles}</div>`;
   v.inner.appendChild(layer);
 }
 function select(blk) {
@@ -397,7 +397,7 @@ function paintHover(blk) {
   (hoverEl = null), (hoverBlk = blk);
   if (!blk) return;
   hoverEl = Object.assign(document.createElement('div'), { className: 'bm-hover' });
-  hoverEl.style.cssText = within(boxOf(blk), blk.page, PAD);
+  hoverEl.style.cssText = within(boxOf(blk), blk.page, ...OUT);
   blk.v.inner.appendChild(hoverEl);
 }
 

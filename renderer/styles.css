@@ -232,18 +232,19 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 /* a text box's width handles (the open editor's, a selected block's): against the outline from
    outside, so neither they nor their hit area cover a letter. --k: one screen px */
 .tb-h {
-  --k: var(--iz, 1); --s: calc(11px * var(--k)); --o: calc(-3px - var(--s)); /* (the editor's outline is 3 of its own px out) */
+  --k: var(--iz, 1); --s: calc(11px * var(--k)); --o: calc(-3px - var(--s)); --oy: var(--o); /* (the editor's outline is 3 of its own px out) */
   position: absolute; box-sizing: border-box; width: var(--s); height: var(--s);
   background: var(--paper); box-shadow: inset 0 0 0 calc(1.5px * var(--k)) var(--ink); border-radius: calc(3px * var(--k));
   pointer-events: auto; cursor: ew-resize;
 }
 .tb-h:hover { background: var(--ink); }
-.bm-sel > .tb-h { --o: calc(-2px - var(--s)); }
+/* (a selected block's box is its outline, 6 px out to the sides and 3 above and below its ink) */
+.bm-sel > .tb-h { --o: calc(4px - var(--s)); --oy: calc(1px - var(--s)); }
 .tb-h.w, .tb-h.e { --s: calc(9px * var(--k)); height: clamp(8px * var(--k), 100% - 2px * var(--k), 26px * var(--k)); top: 50%; transform: translateY(-50%); border-radius: calc(4.5px * var(--k)); }
 .tb-h.w, .tb-h.nw, .tb-h.sw { left: var(--o); }
 .tb-h.e, .tb-h.ne, .tb-h.se { right: var(--o); }
-.tb-h.nw, .tb-h.ne { top: var(--o); }
-.tb-h.sw, .tb-h.se { bottom: var(--o); }
+.tb-h.nw, .tb-h.ne { top: var(--oy); }
+.tb-h.sw, .tb-h.se { bottom: var(--oy); }
 .tb-h::before { content: ''; position: absolute; inset: 0; } /* (its line is a shadow: a border is rounded to whole pixels before the zoom) */
 .tb-h.w::before, .tb-h.e::before { top: calc(-3px * var(--k)); bottom: calc(-3px * var(--k)); }
 .tb-h.w::before, .tb-h.nw::before, .tb-h.sw::before { left: calc(-6px * var(--k)); }

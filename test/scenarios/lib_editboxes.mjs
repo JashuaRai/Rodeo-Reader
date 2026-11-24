@@ -100,7 +100,8 @@ export async function boxesEqualClicks(t, i, what, { mods = [], max = 60 } = {})
 }
 
 // Each box element of page i sits where its page-unit box is on screen (zoom, rotation,
-// scroll): its client rect against the corners through toClient, 2 CSS px around it.
+// scroll): its client rect against the corners through toClient, its line off the letters: a text
+// box's 6 CSS px to the sides and 3 above and below, an object's 2 around.
 export async function boxesOnScreen(t, i) {
   return t.eval((i) => {
     const a = window.__ls, page = a.doc.pages[i], v = a.views.get(page), layer = v.inner.querySelector('.eb-layer');
@@ -109,7 +110,8 @@ export async function boxesOnScreen(t, i) {
     els.forEach((e, k) => {
       const b = boxes[k], r = e.getBoundingClientRect();
       const c = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]].map(([x, y]) => a.toClient(i, x, y));
-      const x0 = Math.min(...c.map((p) => p.x)) - 2, x1 = Math.max(...c.map((p) => p.x)) + 2, y0 = Math.min(...c.map((p) => p.y)) - 2, y1 = Math.max(...c.map((p) => p.y)) + 2;
+      const [dx, dy] = b.kind !== 'text' ? [2, 2] : (page.userRotation || 0) % 180 ? [3, 6] : [6, 3];
+      const x0 = Math.min(...c.map((p) => p.x)) - dx, x1 = Math.max(...c.map((p) => p.x)) + dx, y0 = Math.min(...c.map((p) => p.y)) - dy, y1 = Math.max(...c.map((p) => p.y)) + dy;
       worst = Math.max(worst, Math.abs(r.left - x0), Math.abs(r.right - x1), Math.abs(r.top - y0), Math.abs(r.bottom - y1));
     });
     return { n: els.length, boxes: boxes.length, worst };
