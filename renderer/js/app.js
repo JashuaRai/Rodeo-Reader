@@ -1953,7 +1953,7 @@ function showTab(t) {
       // no file, or an empty "new tab": the start screen (open or drop a file)
       app.views = new Map();
       $('#doc-title').textContent = 'Lasso Pro';
-      host.setState({ dirty: tabs.some(tabDirty), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
+      host.setState({ dirty: tabs.some(tabDirty), unsaved: unsavedNames(), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
       renderTabs();
       renderPanel();
     } else {
@@ -2324,11 +2324,12 @@ function markClean(top, snap) {
   app.savedSnap = snap;
   updateTitle();
 }
+const unsavedNames = () => tabs.filter(tabDirty).map((t) => t.doc.name); // (the close question names them)
 // the window's edited flag and every tab's mark come from all documents, whatever is in front
 function updateTitle() {
   const d = app.doc;
   if (d) $('#doc-title').innerHTML = `${escapeHtml(d.name)}${stateDirty(app) ? ' <span class="dim">— Edited</span>' : ''}`;
-  host.setState({ dirty: tabs.some(tabDirty), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
+  host.setState({ dirty: tabs.some(tabDirty), unsaved: unsavedNames(), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
   renderTabs();
 }
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -4845,6 +4846,14 @@ async function saveNow(as = false) {
     if (why) {
       if (asked) toast(why, 6000);
       path = null;
+      continue;
+    }
+    // (the file is no longer the one this tab read or saved: asked, never replaced without a word)
+    const go = asked ? null : await app.diskConflict?.(d, path);
+    if (go === 'cancel') return false;
+    if (go === 'as') {
+      path = null;
+      as = true;
       continue;
     }
     app.savingTop = top;

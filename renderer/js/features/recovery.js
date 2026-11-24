@@ -240,10 +240,7 @@ async function write(doc, force) {
     for (const x of r.refs) live.add(x);
   }
   // the file on disk this state was made from: as opened, or as last saved
-  if (j.disk === undefined) {
-    const own = srcs.find((s) => s.path && s.path === snap.doc.path);
-    j.disk = own ? { size: own.size, head: own.head, tail: own.tail } : snap.doc.path ? await host.feat('recovery-print', snap.doc.path) : null;
-  }
+  if (j.disk === undefined) j.disk = (doc.disk && (await doc.disk.print)) || null; // (the file's own bytes: a password-protected or converted file's pages come from others)
   const state = { format: 1, doc: encode(snap.doc, out), disk: j.disk, changes: Math.max(1, j.base + Math.abs(snap.depth - j.depth0)), current: snap.current, zoom: snap.zoom, sources: srcs, fonts, packs: [...packs.keys()], pages, blobs: [...live] };
   const text = JSON.stringify(state);
   if (text === j.last) return;
@@ -271,11 +268,11 @@ function clear(doc, all) {
 // One write at a time; a burst of steps is one write. A write that fails never reaches editing:
 // said once on the console, tried again later.
 let timer = 0, since = 0, running = null, again = false, said = false;
-function soon(ms = WAIT) {
+function soon(ms = WAIT, most = MAX_WAIT) {
   const now = performance.now();
   since ||= now;
   clearTimeout(timer);
-  timer = setTimeout(() => flush(), Math.max(0, Math.min(ms, since + MAX_WAIT - now)));
+  timer = setTimeout(() => flush(), Math.max(0, Math.min(ms, since + most - now)));
 }
 function flush(force = false) {
   clearTimeout(timer);
@@ -309,6 +306,20 @@ function tellTabs() {
       return { id: j?.id || null, path: d.path, name: d.name, page: d.pages.indexOf(front ? app.current : t.current), zoom: front ? app.zoom : t.zoom, front };
     }));
   }, 250);
+}
+
+// Save over a file that is not the one this tab opened or last saved (another tab of the same
+// file, another program, an older copy restored): asked first. null: nothing in the way.
+// doc.disk: { path, print: the file there as this tab knows it (a promise) }
+const diskOf = (path) => ({ path, print: host.feat('recovery-print', path).catch(() => null) });
+async function diskConflict(doc, path) {
+  if (doc.disk?.path !== path) return null;
+  const was = await doc.disk.print, now = was && (await host.feat('recovery-print', path).catch(() => null));
+  if (!now || (now.size === was.size && now.head === was.head && now.tail === was.tail)) return null;
+  const body = document.createElement('p');
+  body.className = 'note';
+  body.textContent = `${path.split('/').pop()} was saved by another tab or another program after this tab opened it. Replacing it removes what was saved there.`;
+  return (await ctx.modal({ title: 'The file on disk has changed', body, width: 460, buttons: [{ label: 'Cancel', value: 'cancel' }, { label: 'Replace', value: 'replace' }, { label: 'Save As…', value: 'as', primary: true }] })) || 'cancel';
 }
 
 // ---------- putting it back ----------
@@ -405,6 +416,7 @@ async function build(id, m, view) {
     for (const s of doc.sources) s.pdf?.loadingTask?.destroy?.();
     throw e;
   }
+  if (doc.path) doc.disk = { path: doc.path, print: Promise.resolve(m.disk) };
   const at = doc.pages[view?.page ?? m.current] || doc.pages[0];
   let t;
   await app.mutate(() => {
@@ -498,11 +510,14 @@ registerFeature({
       j.base = 0;
       if (ctx.docDirty(doc)) j.last = '';
       else clear(doc);
-      j.disk = await host.feat('recovery-print', path);
+      doc.disk = diskOf(path);
+      j.disk = await doc.disk.print;
       soon();
     });
+    c.on('doc-open', (doc) => { if (doc.path) doc.disk = diskOf(doc.path); });
     c.on('doc-close', (doc) => (clear(doc, true), tellTabs()));
-    document.addEventListener('input', (e) => e.target.closest?.('.text-editor') && ((typed = app.editor.active), soon(1500)), true);
+    app.diskConflict = diskConflict;
+    document.addEventListener('input', (e) => e.target.closest?.('.text-editor') && ((typed = app.editor.active), soon(250, 1000)), true);
     setInterval(() => flush(true), EVERY);
     setTimeout(c.guard(async () => {
       const s = await host.feat('recovery-startup');

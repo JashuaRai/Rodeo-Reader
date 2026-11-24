@@ -186,8 +186,7 @@ function createWindow(paths = []) {
       buttons: ['Save…', "Don't Save", 'Cancel'],
       defaultId: 0,
       cancelId: 2,
-      message: 'Save changes before closing?',
-      detail: 'Your edits will be lost if you don\'t save them.',
+      ...closeQuestion(win.lasso.unsaved),
     });
     if (choice === 0) {
       win.lasso.saveClosing = true;
@@ -212,9 +211,14 @@ function createWindow(paths = []) {
 // Files open as tabs in the front window (a new window only if there is none).
 function openPaths(paths) {
   for (const p of paths) app.addRecentDocument(p);
-  const win = [BrowserWindow.getFocusedWindow(), ...windows].find((w) => w && windows.has(w) && !w.webContents.isLoading());
+  const all = [BrowserWindow.getFocusedWindow(), ...windows].filter((w) => w && windows.has(w));
+  const win = all.find((w) => !w.webContents.isLoading()) || all[0];
   if (!win) return void createWindow(paths);
-  for (const p of paths) win.webContents.send('open-path', p);
+  const send = () => { for (const p of paths) win.webContents.send('open-path', p); };
+  // (a window still loading takes them once it has: a second one beside it would come up in front of
+  // the recovery sheet the first one shows)
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+  else send();
   win.focus();
 }
 
@@ -229,6 +233,13 @@ async function showOpenDialog() {
     filters: [{ name: 'Documents and images', extensions: OPEN_EXT }, { name: 'All files', extensions: ['*'] }],
   });
   if (!res.canceled) openPaths(res.filePaths);
+}
+
+// (which files a close or quit is about: the tab in front may be a clean one)
+function closeQuestion(names = []) {
+  const some = names.slice(0, 8), list = some.map((n) => `“${n}”`).join(', ') + (names.length > some.length ? ` and ${names.length - some.length} more` : '');
+  const lost = "Your edits will be lost if you don't save them.";
+  return names.length > 1 ? { message: `Save changes to ${names.length} files before closing?`, detail: `${list}. ${lost}` } : { message: names.length ? `Save changes to ${list} before closing?` : 'Save changes before closing?', detail: lost };
 }
 
 let featureMenu = []; // [{ menu, label, accelerator, cmd, separatorBefore }] from renderer/js/features
