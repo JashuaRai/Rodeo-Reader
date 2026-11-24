@@ -133,11 +133,12 @@ app.pending = 0;
 // Document edits run one at a time; undo/redo/save wait for them.
 let queue = Promise.resolve();
 let editsQueued = 0, busySeq = 0; // edits not finished yet (a provisional drag or a tab switch waits for 0)
-// main is told the window is busy while edits or tab requests are pending: a close or quit
-// waits for both (main.js); each report has a number, so main can tell an old one
+// main is told the window is busy while edits or tab requests are pending, or a text click
+// waits for its text (keys typed for it are unsaved work outside the queue): a close or quit
+// waits for them (main.js); each report has a number, so main can tell an old one
 let busyNow = false;
 function reportBusy() {
-  const b = editsQueued > 0 || tabsPending > 0;
+  const b = editsQueued > 0 || tabsPending > 0 || textWaiting();
   if (b !== busyNow) host.setState({ busy: (busyNow = b), busySeq: ++busySeq });
 }
 // The edit queue is the only place the document, its pages or the active tab change. Each
@@ -2034,11 +2035,7 @@ async function loadDocument(f) {
       else tabs.push(t);
       renderTabs();
     }, null);
-    await activate(t, isFree);
-    while (activeTab !== t && tabs.includes(t)) {
-      await untilFree();
-      await activate(t, isFree);
-    }
+    await activateOpened(t);
   });
   emit('doc-open', doc);
   warmEditCopy(doc);
@@ -2125,7 +2122,8 @@ async function whenTabFree() {
   while (tabLock) await new Promise((r) => setTimeout(r, 40));
 }
 // Show tab `t` (null = none) once the lock is free; re-checked inside the edit
-// queue so a holder that started in between is waited for too.
+// queue so a holder that started in between is waited for too. false: refused, the
+// open editor may not be left (commitText); the caller leaves it at that.
 async function activate(t, ok = () => true) {
   forgetDragRects();
   if (waitingDrag) cancelDrag(); // a tab switch asked for: a drag waiting to start is dropped
@@ -2136,11 +2134,16 @@ async function activate(t, ok = () => true) {
     await whenP(() => !editsQueued && !waitingDrag && (!app.drag || !!app.drag.carry));
     const done = await mutate(() => {
       if (tabLock) return false;
-      if (ok() && (t ? tabs.includes(t) && t !== activeTab : activeTab)) showTab(t);
+      if (ok() && (t ? tabs.includes(t) && t !== activeTab : activeTab) && showTab(t) === false) return 'refused';
       return true;
     }, null);
-    if (done) return;
+    if (done) return done !== 'refused';
   }
+}
+// A tab just opened comes forward once no drag and no dialog is in the way; with an editor open
+// that may not be left it stays behind, in the tab bar.
+async function activateOpened(t) {
+  while ((await activate(t, isFree)) && activeTab !== t && tabs.includes(t)) await untilFree();
 }
 // Tab requests (a tab click, next/previous, close, new tab, an opened file coming forward)
 // take their turn in the order they were made; next/previous is resolved when its turn
@@ -2195,8 +2198,10 @@ function newTextRequest() {
   const r = { ops: [], doc: app.doc, cancelled: false, urgent: false, prev };
   r.done = new Promise((res) => (r.resolve = res));
   pendingText.add(r);
+  reportBusy();
   return r;
 }
+const textWaiting = () => [...pendingText].some((r) => !r.cancelled);
 // Every pending text click of `doc` settled: the ones with keys opened, their
 // keys applied (committed by the next checkpoint, i.e. the caller's own edit),
 // the others cancelled. Structural and history edits, save and tab close call
@@ -2236,6 +2241,8 @@ async function textToolDown(e, hit, opts) {
     if (textPending === hit.page) textPending = null;
     press.stop();
     pendingText.delete(req);
+    reportBusy();
+    wake();
     req.resolve();
     endTypeAhead();
     refreshPins();
@@ -5070,11 +5077,7 @@ function addBuiltTab(nd) {
 async function bringForward(t) {
   await untilFree();
   await tabRequest(async () => {
-    await activate(t, isFree);
-    while (activeTab !== t && tabs.includes(t)) {
-      await untilFree();
-      await activate(t, isFree);
-    }
+    await activateOpened(t);
   });
   emit('doc-open', t.doc);
 }
@@ -5643,7 +5646,11 @@ function tellOffPage(off) {
 async function waitIdleForClose(ask) {
   if (closeWait) closeWait.cancelled = 'replaced';
   const w = (closeWait = { ask, cancelled: false });
-  const settled = () => !editsQueued && !tabsPending;
+  const settled = () => !editsQueued && !tabsPending && !textWaiting();
+  // (the keys typed for a text click still loading are in the editor, or committed, before the
+  // question; a click with none is dropped)
+  for (const t of tabs) if (t.doc) settlePendingText(t.doc);
+  reportBusy();
   await busy('Finishing edits… (Esc to cancel)', async () => {
     for (;;) {
       await whenP(() => w.cancelled || settled());
