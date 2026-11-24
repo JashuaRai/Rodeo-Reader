@@ -34390,7 +34390,7 @@ class PartialEvaluator {
     args = [objId, w, h];
     operatorList.addImageOps(fn, args, optionalContent, hasMask);
     if (!hasMask && !isInline && !this.parsingType3Font && operatorList.lsNoPixels && !(image instanceof JpxStream)) {
-      this._sendImgData(objId, null);
+      this._sendImgData(objId, null, cacheGlobally);
       return;
     }
     if (cacheGlobally) {
