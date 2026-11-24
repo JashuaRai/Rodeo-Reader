@@ -1,5 +1,5 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
-import { activation } from './activation.js';
+import { activation, lostRelease } from './activation.js';
 import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { keepWords, keptOf } from './scanwords.js';
 import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
@@ -2691,8 +2691,9 @@ function onPointerMove(e) {
   }
   // only the pointer that owns the drag moves it, carries it over tabs, or ends it
   if (app.drag && e.pointerId === app.drag.pointerId) {
-    // the button came up where we never heard of it (another app took the release): cancelled
-    if (!e.buttons) return cancelDrag(true);
+    // the button came up where we never heard of it (another app took the release): cancelled, if
+    // its release isn't right behind this move
+    if (!e.buttons) return dragLost(e);
     app.drag.ev = e;
     if (app.drag.carry) trackTabHover(e);
     // captured: a release outside the window still ends the drag here
@@ -3907,7 +3908,7 @@ function trackPress(e, hit, cancelled = () => {}) {
     stop();
   };
   const onKey = (ev) => ev.key === 'Escape' && !done && (ev.preventDefault(), ev.stopImmediatePropagation(), cancel());
-  const lost = (ev) => ev.pointerId === id && cancel(); // (as a pointer cancel)
+  const lost = (ev) => ev.pointerId === id && lostRelease(ev, stop, cancel); // (as a pointer cancel)
   const stop = () => {
     if (done) return;
     done = true;
@@ -5599,7 +5600,11 @@ viewport.addEventListener('scroll', forgetDragRects, { capture: true, passive: t
 window.addEventListener('resize', forgetDragRects);
 const dragPointer = (e) => e.pointerId === (app.drag?.pointerId ?? waitingDrag?.pointerId);
 window.addEventListener('pointercancel', (e) => dragPointer(e) && cancelDrag(true));
-window.addEventListener('lostpointercapture', (e) => dragPointer(e) && cancelDrag(true), true); // (wherever the capture was; pointerup clears app.drag first)
+window.addEventListener('lostpointercapture', (e) => dragPointer(e) && dragLost(e), true); // (wherever the capture was; pointerup clears app.drag first)
+function dragLost(e) {
+  const d = app.drag || waitingDrag;
+  lostRelease(e, d, () => d === (app.drag || waitingDrag) && cancelDrag(true));
+}
 // external opens (open-path IPC, dropped files) wait for no drag and no dialog, then run in order
 let externalChain = Promise.resolve();
 const isFree = () => !app.drag && !waitingDrag && !dialogOpen();

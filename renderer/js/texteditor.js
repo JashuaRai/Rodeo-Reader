@@ -1,5 +1,6 @@
 // In-place rich text editor for text objects. Works in page units inside a
 // wrapper scaled by the zoom, so computed styles read back directly in units.
+import { lostRelease } from './activation.js';
 import { layoutText, leadGap, withBox, primaryStyle, renderPristine, objectBounds, runWidth } from './render.js';
 import { quote } from './fonts.js';
 
@@ -922,7 +923,7 @@ export class TextEditor {
     on('mousedown', (ev) => (own ? ev.preventDefault() : (count = ev.detail))); // (own: the focus stays in the text)
     on('pointermove', (ev) => {
       if (ev.pointerId !== id) return;
-      if (!(ev.buttons & 1)) return off.abort(); // (a release we never saw)
+      if (!(ev.buttons & 1)) return lostRelease(ev, off, () => off.abort()); // (a release we never saw, or right behind)
       if (!last && sel.rangeCount) held = sel.getRangeAt(0).cloneRange();
       last = { x: ev.clientX, y: ev.clientY };
       setTimeout(put);

@@ -128,7 +128,7 @@ function makeDrag() {
   thumbs.addEventListener('pointermove', (e) => dnd.move(e));
   thumbs.addEventListener('pointerup', (e) => dnd.up(e));
   thumbs.addEventListener('pointercancel', () => dnd.end());
-  thumbs.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && dnd.end());
+  thumbs.addEventListener('lostpointercapture', (e) => dnd.lost(e));
 }
 
 // ---------- the head, its grip (move to the other side) ----------

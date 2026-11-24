@@ -100,6 +100,15 @@ function makeHelpers(app, win, logs, proc) {
       await t.idle();
     },
     lassoRect: (page, x, y, w, h) => t.drag(page, [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y + 1]]),
+    // a release as a real hand gives it when the last move is still queued: macOS stamps that move
+    // with no button down, so the page gets a buttonless move (and a lost capture) right before the
+    // release. Use it in place of win.mouse.up() after the last win.mouse.move(x, y).
+    async upLate(x, y) {
+      t.cdp ||= await win.context().newCDPSession(win);
+      const ev = (type, button) => t.cdp.send('Input.dispatchMouseEvent', { type, x, y, button, buttons: 0, clickCount: type === 'mouseReleased' ? 1 : 0, modifiers: t.heldMods || 0, pointerType: 'mouse' });
+      await Promise.all([ev('mouseMoved', 'none'), ev('mouseReleased', 'left')]);
+      await win.mouse.up(); // (Playwright's own note of the button; the page has had its release)
+    },
     async key(k) { await win.keyboard.press(k); await t.idle(); },
     async type(s) { await win.keyboard.type(s, { delay: 10 }); },
     async shot(name, clip) { await t.idle(200); await win.screenshot({ path: OUT + name + '.png', clip }); return OUT + name + '.png'; },

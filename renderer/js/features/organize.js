@@ -591,7 +591,7 @@ function onDown(e) {
 function onMove(e) {
   if (dnd.move(e)) return;
   if (press && e.pointerId === press.pointerId) {
-    if (!e.buttons) press = null;
+    if (!e.buttons) { const p = press; lostRelease(e, p, () => press === p && (press = null)); }
     return;
   }
   if (!e.buttons) (hoverPlus(e), hoverCell(e));
@@ -809,7 +809,7 @@ function build() {
   scroller.addEventListener('pointermove', onMove);
   scroller.addEventListener('pointerup', onUp);
   scroller.addEventListener('pointercancel', () => endDrag());
-  scroller.addEventListener('lostpointercapture', (e) => dnd.dragging && e.pointerId === dnd.drag.pointerId && endDrag());
+  scroller.addEventListener('lostpointercapture', (e) => dnd.lost(e));
   scroller.addEventListener('pointerleave', () => !dnd.dragging && ((plus.hidden = true), hideHover()));
   // (no dblclick listener: "open this page" is tracked by presses, onDown / onUp)
   scroller.addEventListener('contextmenu', (e) => {

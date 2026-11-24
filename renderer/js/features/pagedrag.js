@@ -8,7 +8,7 @@
 // The owner gives the geometry: gapAt(clientX, clientY) and markerAt(gap, clientX, clientY)
 // (a { left, top, width, height } box in `layer`'s coordinates).
 
-import { activation } from '../activation.js';
+import { activation, lostRelease } from '../activation.js';
 
 // ---------- gaps to page operations ----------
 // a gap by the pages on either side of it (an Undo or another edit before the action runs
@@ -202,16 +202,21 @@ export class PageDrag {
     const d = this.drag;
     if (d) {
       if (e.pointerId !== d.pointerId) return true;
-      if (!e.buttons) return this.end(), true; // a release we never saw
+      if (!e.buttons) return this.lost(e), true;
       d.client = { clientX: e.clientX, clientY: e.clientY };
       this.track();
       return true;
     }
     const p = this.press;
     if (!p || e.pointerId !== p.pointerId) return false;
-    if (!e.buttons) return (this.press = null), false;
+    if (!e.buttons) return lostRelease(e, p, () => this.press === p && (this.press = null)), false;
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) this.start(e);
     return !!this.drag;
+  }
+  // a release we never saw, if none is right behind
+  lost(e) {
+    const d = this.drag;
+    if (d && e.pointerId === d.pointerId) lostRelease(e, d, () => this.drag === d && this.end());
   }
   // true when it ended a drag (the release is ours: the move is queued)
   up(e) {
