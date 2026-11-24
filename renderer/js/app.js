@@ -3551,9 +3551,11 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   if (add) return newBoxAt();
   let model = await busy('Reading text…', () => textModelFor(app, page, { ocr: page.source.type !== 'pdf' }));
   let tgt = live() && textTarget(page, model, u, e.altKey);
-  // A scan's first click recognizes the page. A miss on printed text, including
-  // marks and logos on the same page, does not start OCR.
-  if (live() && !tgt && !model.ocrDone && !model.lines.length && !page.vectorText?.length) {
+  // A click on a scan that no line answers recognizes the page: one that wasn't yet, or ink its text
+  // misses (a printed stamp or page number over it, words an old layer left out). A miss on a printed
+  // page, its marks and logos too, never does.
+  const unread = async () => (await rasterInfo(page).catch(() => page)).scan ? !model.lines.length || (await inkNear(page, u)) : !model.lines.length && !page.vectorText?.length;
+  if (live() && !tgt && !model.ocrDone && (await unread()) && live()) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
@@ -4169,6 +4171,21 @@ function endTypeAhead() {
   typeAhead = null;
   if (document.activeElement === ta) viewport.focus({ preventScroll: true });
   ta.remove();
+}
+
+async function inkNear(page, u) {
+  const ws = page.workScale;
+  const rad = 10 * ws * (page.source.type === 'image' ? 1 / ws : 1);
+  const r = { x: Math.max(0, Math.round(u.x * ws - rad)), y: Math.max(0, Math.round(u.y * ws - rad)), w: Math.round(rad * 2), h: Math.round(rad * 2) };
+  const c = await workRegion(page, r);
+  const d = ctxOf(c).getImageData(0, 0, r.w, r.h).data;
+  let min = 255, max = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const l = (d[i] + d[i + 1] + d[i + 2]) / 3;
+    if (l < min) min = l;
+    if (l > max) max = l;
+  }
+  return max - min > 60;
 }
 
 // New text on raster content looks like the scan around it (resolution,
