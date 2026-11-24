@@ -148,7 +148,7 @@ export default async ({ launch }) => {
   same(p1, p2, 'hidden');
   await t.eval(() => document.querySelector('.side-tab[data-side=thumbs]').click());
   await t.idle(300);
-  same(p2, (p1 = await place(t)), 'shown again (the rail's switch)');
+  same(p2, (p1 = await place(t)), 'shown again (the switch in the rail)');
   await menuClick(t, 'Show Page Sidebar');
   await t.idle(300);
   assert(!(await t.eval(() => window.__lsSidebar.shown())) && (await menuState(t))[0][1] === false, 'the menu item hides it, unchecked');
