@@ -11,7 +11,7 @@ import { layoutText, textWidth, typedCharId, objectBounds, rasterAt } from '../r
 export { typedCharId };
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines, findOwn, settleFindLines, leftOut, glyphWidth, current as currentOcr } from '../ocrpage.js';
+import { findLines, findOwn, settleFindLines, leftOut, glyphWidth, current as currentOcr, liftedText } from '../ocrpage.js';
 import { exportPdf, hiddenGlyphs, glyphBoxes } from '../exporter.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
@@ -37,7 +37,10 @@ export async function savedText(doc, page) {
   await settleFindLines(page).catch(() => {});
   const lines = findLines(page) || [], own = findOwn(page) || [];
   const typed = objects.filter((o) => o.kind === 'text');
-  const view = Object.create(page, { objects: { value: typed }, layers: { value: layers } }); // (layers: an accessor of the page itself)
+  // (a moved recognized block: for its words, its picture no larger than a dot)
+  const dot = objects.some((o) => o.scanText) && document.createElement('canvas');
+  if (dot) dot.width = dot.height = 1;
+  const view = Object.create(page, { objects: { value: objects.filter((o) => o.kind === 'text' || o.scanText).map((o) => (o.scanText ? { ...o, canvas: dot } : o)) }, layers: { value: layers } }); // (layers: an accessor of the page itself)
   // (log: what the exporter wrote after the page's own content, in order; seq: the page's own
   // glyphs it kept, in order: together, the saved form's glyphs as pdf.js reads them)
   const log = [];
@@ -495,6 +498,14 @@ export function buildEntry(page, raw) {
         if (li) b.eol();
         ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri }), off && off(li, ri)));
       });
+      b.bound();
+    }
+    // (a recognized block moved here: its words; a saved form has them already)
+    if (o.scanText && !raw?.saved) {
+      for (const l of liftedText(o)) {
+        for (const w of l.words) b.add(w.text, seg({ kind: 'span', text: w.text, quad: w.quad })), b.space(-1, 0, 0);
+        b.eol();
+      }
       b.bound();
     }
     // Extension point: objects of any kind may carry textSpans: [{ text, quad }]

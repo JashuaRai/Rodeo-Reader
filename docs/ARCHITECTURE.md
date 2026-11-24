@@ -1068,7 +1068,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   all. The same set of words is always the same object.
 - Results live as long as some state the undo history can still reach has their pixels.
 - When a lasso move drags a region, the words it carried are dropped at the old place
-  and not added at the new one.
+  and not added at the new one. A recognized block moved by its outline (blockmove.js) takes
+  its words along: `object.scanText` (ocrpage.js `scanTextIn`, `withScanText`), in fractions of
+  its picture's box; `liftedText` places them for Save's text layer and Find. Baked into a layer
+  (an erase over it), it is pixels, and its words are gone (p453).
 - Event `ocr-page` (args: `page`) fires when a page gets results, and after any edit,
   undo or redo that changes what `page.ocr` returns (compared with what was last
   announced, by `sig`; `page.ocr` may be undefined then).
@@ -1089,6 +1092,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   quad). The second pdf.js reader this reads through closes when the run settles or its
   document closes.
   pdf.js page caches are released as each page off screen completes.
+- A scan this app recognized and saved has its boxes when reopened: its invisible lines
+  (glyphless font) are model lines of source `ocr`, `layer: true` (textmodel.js
+  `savedScanLines`), each word where the content stream puts it; Recognize Text's results
+  replace them. Another program's layer gives none: its pages are read at the click (p452).
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
   that were there when the page was read don't consume its lines.

@@ -517,6 +517,33 @@ const boxOf = (q) => {
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 };
 
+// ---------- a recognized block moved away (blockmove.js) ----------
+// Its picture goes, and its words with it: object.scanText, lines of words placed as fractions
+// of the picture's box, so any later move, resize, turn or other page keeps them on it.
+// The recognized words of `page` (Recognize Text's, or a saved scan's own lines) whose middle
+// lies in rect, asked before the picture is taken.
+export function scanTextIn(page, rect) {
+  const quadOf = (l) => l.quad || [[l.x, l.top], [l.x + l.w, l.top], [l.x + l.w, l.bottom], [l.x, l.bottom]].flatMap(([u, v]) => { const a = l.angle || 0; return [u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a)]; });
+  const lines = page.ocr ? page.ocr.lines : (page._textModel?.lines || []).filter((l) => l.layer && l.words && !page.layers.some((k) => k.srcLines?.includes(l.id)));
+  const inside = (w) => { const x = w.x + w.w / 2, y = w.y + w.h / 2; return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; };
+  return lines.map((l) => ({ text: l.text, quad: quadOf(l), words: l.words.filter(inside) })).filter((l) => l.words.length);
+}
+export function withScanText(o, lines) {
+  const rel = (q) => q.map((v, i) => (i % 2 ? (v - o.y) / o.h : (v - o.x) / o.w));
+  if (!lines.length) return o;
+  return { ...o, scanText: lines.map((l) => ({ quad: rel(l.quad), words: l.words.map((w) => ({ text: w.text, quad: rel([w.x, w.y, w.x + w.w, w.y, w.x + w.w, w.y + w.h, w.x, w.y + w.h]) })) })) };
+}
+// An object's words where they are now, as recognized lines (page units), for Save and Find
+export function liftedText(o) {
+  if (!o.scanText) return [];
+  const a = ((o.rot || 0) * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a), cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  const at = (q) => [0, 2, 4, 6].map((i) => { const x = (q[i] - 0.5) * o.w, y = (q[i + 1] - 0.5) * o.h; return [cx + x * c - y * s, cy + x * s + y * c]; });
+  return o.scanText.map((l) => {
+    const q = at(l.quad), words = l.words.map((w) => { const wq = at(w.quad); return { text: w.text, ...boxOf(wq), quad: wq.flat() }; });
+    return { text: words.map((w) => w.text).join(' '), ...boxOf(q), quad: q.flat(), words };
+  });
+}
+
 export async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;

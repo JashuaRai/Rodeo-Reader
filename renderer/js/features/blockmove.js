@@ -13,6 +13,7 @@ import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
+import { scanTextIn, withScanText } from '../ocrpage.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
 let ctx = null, app = null, ops = null, viewport = null;
@@ -194,8 +195,9 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         const ws = page.workScale, b = blk.box, e = 1; // (1 unit around the ink)
         const { W, H } = ops.pageWork(page);
         const mask = clipMask(maskFromRect((b.x - e) * ws, (b.y - e) * ws, (b.w + 2 * e) * ws, (b.h + 2 * e) * ws), W, H);
+        const said = scanTextIn(page, { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e });
         o = await ops.liftSelectionNow({ page, mask }, false, { objects: false }); // (its own checkpoint; placed objects stay, r1)
-        o = { ...o, fromBlock: true };
+        o = withScanText({ ...o, fromBlock: true }, said);
         ops.replaceObj(page, o);
       } else {
         app.history.push();
