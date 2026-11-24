@@ -2,6 +2,9 @@
 // no button down or a lost capture (as p418):
 // 1. the capture is lost and the button comes up over another control: the drag is over, its timer
 //    gone; a later release over the list moves nothing. (Before: it stayed live and moved the page.)
+// 4. a key between a move with no button down and its release cancels, as before it. (Before: the list no
+//    longer held the keyboard: Escape in the page list cancelled nothing, Delete in Organize deleted.)
+//    The list holds the keyboard until that release, or until it is known not to come.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { assert } from './lib_editboxes.mjs';
@@ -52,6 +55,37 @@ export default async ({ launch }) => {
     await t.idle(400);
     check((await order()) === '012', `1 ${where}: a later release over the pages moves nothing: ${await order()}`);
     await reset();
+
+    // 4
+    for (const [key, code] of [['Escape', 27], ['Delete', 46]]) {
+      await start(0.4);
+      const p = at(1, 0.4), up = { x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' };
+      const k = { key, code: key, windowsVirtualKeyCode: code };
+      await Promise.all([stale(p.x, p.y), cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k }), cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...up }), cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k })]);
+      await t.idle(400);
+      s = await state(where);
+      check((await order()) === '012', `4 ${where}: ${key} behind a stale move cancels: ${await order()}`);
+      check(!s.live && !s.held, `4 ${where}: ${key}, over: ${JSON.stringify(s)}`);
+      if (where === 'grid') check(await t.eval(() => window.__lsOrganize.dnd().o.scroller.isConnected && document.querySelectorAll('.org-cell').length === 3), `4 grid: ${key} only cancels`);
+      await reset();
+    }
+    // no release behind the move, or behind a lost capture (then the pointer stays still): let go in time
+    for (const how of ['move', 'capture']) {
+      await start(0.4);
+      const p = at(1, 0.4);
+      if (how === 'move') await stale(p.x, p.y);
+      else {
+        // (the capture taken by another element: its loss is told before that pointer's next event, a move)
+        await t.eval((q) => document.querySelector(q).releasePointerCapture(1), scroller);
+        await mouse.move(p.x + 1, p.y);
+      }
+      s = await state(where);
+      check(s.live && s.held, `4 ${where}: still held right behind a ${how}: ${JSON.stringify(s)}`);
+      await t.win.waitForTimeout(400);
+      s = await state(where);
+      check(!s.live && !s.held, `4 ${where}: let go when no release follows the ${how}: ${JSON.stringify(s)}`);
+      await reset();
+    }
   }
   await t.close();
   assert(!bad.length, bad.join('\n'));
