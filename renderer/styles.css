@@ -240,7 +240,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tb-h:hover { background: var(--ink); }
 /* (a selected block's box is its outline, 6 px out to the sides and 3 above and below its ink) */
 .bm-sel > .tb-h { --o: calc(4px - var(--s)); --oy: calc(1px - var(--s)); }
-.tb-h.w, .tb-h.e { --s: calc(9px * var(--k)); height: clamp(8px * var(--k), 100% - 2px * var(--k), 26px * var(--k)); top: 50%; transform: translateY(-50%); border-radius: calc(4.5px * var(--k)); }
+.tb-h.w, .tb-h.e { z-index: 1; --s: calc(9px * var(--k)); height: clamp(8px * var(--k), 100% - 2px * var(--k), 26px * var(--k)); top: 50%; transform: translateY(-50%); border-radius: calc(4.5px * var(--k)); }
 .tb-h.w, .tb-h.nw, .tb-h.sw { left: var(--o); }
 .tb-h.e, .tb-h.ne, .tb-h.se { right: var(--o); }
 .tb-h.nw, .tb-h.ne { top: var(--oy); }
