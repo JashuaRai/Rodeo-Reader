@@ -1,7 +1,7 @@
 // The renderer is killed in the middle of a mixed session (edited block, typed text, erase, move,
 // pasted image, insert from another file, rotate, reorder, recognized page, 100 pages deleted):
 // the window comes back with all of it, on the same page, Edited; the user's file is untouched;
-// a Save gives what a Save just before the kill gave. A clean document open beside it comes back
+// a Save gives what a Save just before the kill gave. It comes back after a second kill
 // too. Closing it without saving leaves nothing in Recovery.
 import { profile, copyOf, mixedSession, settled, killRenderer, back, messages, saveHere, samePdf, inPage, journals, until, assert, sleep } from './lib_recovery.mjs';
 import { readFileSync } from 'node:fs';

@@ -910,8 +910,7 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   arrays); encoding follows in slices of 6 ms. The history is not read, but for
   `undoStack.length` (the count of changes shown). An open text box is written as a commit would
   leave it, once something was typed in it. A failing write is said once and tried again.
-- Gone after Save, Undo to the saved state, closing, and Discard. A document in no journal's
-  reach when the app goes is as on disk.
+- Gone after Save, Undo to the saved state, closing, and Discard.
 - `render-process-gone`: main loads the window again and the renderer asks (`recovery-startup`)
   what it showed: files are reopened, journals restored, the page kept, and a message says so
   (the third time in two minutes only the sheet is shown). A normal launch shows the sheet if
