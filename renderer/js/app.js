@@ -3524,7 +3524,8 @@ async function selectionParts(sel, copy, { objects = true } = {}) {
   };
   const whole = pieceOf(all);
   whole.catch(() => {});
-  const text = objects ? await maskText(app, page, mask).catch((err) => void console.debug('lifted as a picture:', err)) : null;
+  // (text that can't be taken as text fails the whole: never a picture in its place)
+  const text = objects ? await maskText(app, page, mask) : null;
   const held = objects ? textsHeld(page, mask) : new Set();
   if (!text && !held.size) return { picture: await whole, piece: await whole, texts: [], patches: [], taken: held };
   const patches = text?.patches || [];

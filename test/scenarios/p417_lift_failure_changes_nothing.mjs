@@ -66,6 +66,21 @@ export default async ({ launch }) => {
     assert(/wrong|could not|failed/i.test(await toast()), `${how}, ${what}: said: ` + (await toast()));
     assert(/Printed on the artwork/.test(await text()), `${how}, ${what}: the printed text is in the saved file`);
   }
+  // (the text itself can't be taken as text: the same, never a picture of it)
+  const broken = (on) => t.eval((on) => {
+    const L = window.__ls.doc.pages[0]._textModel.lines.filter((l) => /Printed/.test(l.text ?? l.chars?.map((c) => c.ch ?? c.text).join('') ?? ''));
+    for (const l of L.length ? L : window.__ls.doc.pages[0]._textModel.lines) {
+      if (on) (l._b = l.block), Object.defineProperty(l, 'block', { configurable: true, enumerable: true, get() { throw new Error('made-up text failure'); } });
+      else Object.defineProperty(l, 'block', { configurable: true, enumerable: true, writable: true, value: l._b });
+    }
+  }, on);
+  await broken(true);
+  await select();
+  const sT = await state();
+  await t.eval(() => (document.querySelector('#toast').hidden = true));
+  await move();
+  await broken(false);
+  assert((await state()) === sT && /wrong/i.test(await toast()), 'text not taken as text: nothing changes: ' + (await state()) + (await toast()));
   await select();
   const n0 = JSON.parse(await state()).undo;
   await move();
