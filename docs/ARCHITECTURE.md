@@ -623,6 +623,15 @@ underline (`underlines`): out of the background, onto the runs (`style.underline
 `ulT`, `ulColor`). A letter typed into a squeezed face is drawn squeezed, also from a file saved
 with that face (`fonts.js` `widthRatio`).
 
+**Bold and italic on a page's own text** (p457). A stack from `pdfFontStyle` starts with faces of
+one weight and slant, which draw the same glyphs whatever weight is asked of them. `fonts.js`
+keeps what each stack was made from (`stacks`); after B or I the editor (`refit`) gives every run
+whose weight or slant no longer is its stack's the one `restyled` names: the family's own face in that
+style embedded on the page, if it has all the run's letters; the installed one; the app's, as wide
+as the page's; the first stack again when the style is the first one's. The faces are looked for
+at the first press (asynchronously), then known. Only the page's own fonts are looked through, not the
+file's other pages.
+
 **Text outside its page is never committed** (p404). `commitText` returns false when the edit
 would put ink past an edge of the page (further than it was printed): the editor stays open with
 a warning and a message, and whatever asked for the commit (a click, a tool, Save, a page command,
