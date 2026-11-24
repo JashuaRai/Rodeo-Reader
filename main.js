@@ -211,9 +211,14 @@ function createWindow(paths = []) {
 // Files open as tabs in the front window (a new window only if there is none).
 function openPaths(paths) {
   for (const p of paths) app.addRecentDocument(p);
-  const win = [BrowserWindow.getFocusedWindow(), ...windows].find((w) => w && windows.has(w) && !w.webContents.isLoading());
+  const all = [BrowserWindow.getFocusedWindow(), ...windows].filter((w) => w && windows.has(w));
+  const win = all.find((w) => !w.webContents.isLoading()) || all[0];
   if (!win) return void createWindow(paths);
-  for (const p of paths) win.webContents.send('open-path', p);
+  const send = () => { for (const p of paths) win.webContents.send('open-path', p); };
+  // (a window still loading takes them once it has: a second one beside it would come up in front of
+  // the recovery sheet the first one shows)
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+  else send();
   win.focus();
 }
 

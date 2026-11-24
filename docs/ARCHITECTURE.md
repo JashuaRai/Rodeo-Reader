@@ -978,7 +978,12 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   from: an APFS clone if the file on disk is still the one opened (size and the hashes of its first
   and last megabyte), else the bytes the renderer holds. It stays while the document is open, also
   after a Save: the pages still come from it, and the file on disk is then another one.
-- Written 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
+- `doc.disk` (path and print: size, hashes of the first and last megabyte) is the file as its tab
+  opened or last saved it. A Save over another file than that asks (`diskConflict`: Cancel, Replace,
+  Save As…), so two tabs of one file, or an older state restored, never replace newer work unasked.
+- A file opened by any way that a journal holds changes to brings the sheet (`offer`; not within a
+  minute of Not Now). A state whose file changed or went is offered as a copy: a document of no file.
+- Written 250 ms after the last key in an open text box (1 s at most); 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
   drag (2 s at most), and every 20 s. The edit queue's slot only takes references (the pages'
   arrays); encoding follows in slices of 6 ms. The history is not read, but for
   `undoStack.length` (the count of changes shown). An open text box is written as a commit would
@@ -990,7 +995,7 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   journals are left (hidden test runs only with `LS_RECOVERY`).
 - A restored document is a tab never saved: Edited, with an empty history, writing on into the
   same journal. If its file changed or went, or a part is damaged, it is not restored, that is
-  said, and the journal stays. A password is asked for again, never stored.
+  said, and the journal stays (restored as a copy on request). A password is asked for again, never stored.
 
 ## Scenarios
 
@@ -1126,7 +1131,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   all. The same set of words is always the same object.
 - Results live as long as some state the undo history can still reach has their pixels.
 - When a lasso move drags a region, the words it carried are dropped at the old place
-  and not added at the new one.
+  and not added at the new one. A recognized block moved by its outline (blockmove.js) takes
+  its words along: `object.scanText` (ocrpage.js `scanTextIn`, `withScanText`), in fractions of
+  its picture's box; `liftedText` places them for Save's text layer and Find. Baked into a layer
+  (an erase over it), it is pixels, and its words are gone (p453).
 - Event `ocr-page` (args: `page`) fires when a page gets results, and after any edit,
   undo or redo that changes what `page.ocr` returns (compared with what was last
   announced, by `sig`; `page.ocr` may be undefined then).
@@ -1147,6 +1155,18 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   quad). The second pdf.js reader this reads through closes when the run settles or its
   document closes.
   pdf.js page caches are released as each page off screen completes.
+- A scan edit redraws only what it changed (scanwords.js, p451). The edit still takes whole
+  lines: each line's patch (`layer.canvas`, unchanged, what every rule about taken text goes by)
+  has the line's ink taken out, the text object draws the line again. A word still as it was
+  opened, in its place (`keepWords` at each commit, `obj.kept`), keeps the scan's pixels: the
+  patch painted leaves them (`layerCanvas`), the object doesn't draw it (`drawObject`). `whole` in
+  `drawLayers` asks for the unkept patch (recognition, the glyph rule; a line open or dragged).
+  Lines under two degrees off level keep level boxes and are edited in their true frame
+  (textmodel.js `tilted`); the words under a picture are written level, in steps.
+- A scan this app recognized and saved has its boxes when reopened: its invisible lines
+  (glyphless font) are model lines of source `ocr`, `layer: true` (textmodel.js
+  `savedScanLines`), each word where the content stream puts it; Recognize Text's results
+  replace them. Another program's layer gives none: its pages are read at the click (p452).
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
   that were there when the page was read don't consume its lines.

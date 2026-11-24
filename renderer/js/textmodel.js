@@ -1,10 +1,11 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, fontObject, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
+import { wordColumns, withScan } from './scanwords.js';
 import { keepAnchor, shownWidths } from './texteditor.js';
 
 const median = (arr) => {
@@ -490,7 +491,7 @@ async function visibleOnly(page, lines, free) {
   const none = (free.paper ||= await textFree(page));
   const W = full.width, H = full.height;
   const a = ctxOf(full).getImageData(0, 0, W, H).data;
-  const b = none.d;
+  const b = none.d, hidden = [];
   const out = lines.filter((ln) => {
     const bx = pageBox(ln);
     const x0 = Math.max(0, Math.floor(bx.x)), x1 = Math.min(W, Math.ceil(bx.x + bx.w));
@@ -500,10 +501,58 @@ async function visibleOnly(page, lines, free) {
       const i = (y * W + x) * 4;
       if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diff++;
     }
-    return diff >= Math.max(2, (x1 - x0) * (y1 - y0) * 0.01);
+    const shown = diff >= Math.max(2, (x1 - x0) * (y1 - y0) * 0.01);
+    if (!shown) hidden.push(ln);
+    return shown;
   });
   markBarriers(out, b, W, H);
-  return out;
+  return [...out, ...(await savedScanLines(page, hidden, out))];
+}
+
+// The lines of a scan this app recognized and saved (ocrlayer.js, the typed words over a scan
+// too): invisible text in its own glyphless font, whose ascent and descent are the recognized
+// line's top and bottom. They are recognized lines, as they were before the Save, so the saved
+// file has its boxes and a click reads no page again.
+// ponytail: only layers of this app's: another program's words or places may be off, and an edit
+// retypes its whole line; those pages are recognized at the click as before.
+async function savedScanLines(page, hidden, shown) {
+  const own = new Map();
+  const ours = (f) => (own.has(f) || own.set(f, /LassoGlyphless/.test(fontObject(page.pdfPage, f)?.name || '')), own.get(f));
+  const boxes = shown.map(pageBox), over = (a) => boxes.some((b) => b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h); // (print under it: that is the line)
+  const found = hidden.filter((l) => l.runs.every((r) => r.gap || ours(r.font)) && !over(pageBox(l)));
+  if (!found.length) return [];
+  // its words as written, each where it is (pdf.js makes one item of a line's words, at the first
+  // one's height; a line up to two degrees off level is written as level words in steps)
+  const words = [];
+  for (const b of await textOpBoxes(page)) {
+    const t = (b.tr === 3 && b.allUni?.join('')) || '';
+    if (!t.trim()) continue;
+    const { m, x, y, fs, th } = b.geo, wide = (-b.allParts.reduce((u, v) => u + v, 0) / 1000) * fs * th;
+    const q = [[x, y + 0.8 * fs], [x + wide, y + 0.8 * fs], [x + wide, y - 0.2 * fs], [x, y - 0.2 * fs]].map(([u, v]) => ({ x: u * m[0] + v * m[2] + m[4], y: u * m[1] + v * m[3] + m[5] }));
+    const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
+    words.push({ text: t.trim(), q, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+  }
+  const lines = found.map((l) => {
+    const W = l.text.split(/\s+/), o = reskew(l.x, l.top, l.angle);
+    let best = -1, d = l.size;
+    for (let i = 0; i + W.length <= words.length; i++) {
+      const e = Math.hypot(words[i].q[0].x - o.x, words[i].q[0].y - o.y);
+      if (e < d && W.every((t, k) => words[i + k].text.normalize('NFKC') === t.normalize('NFKC'))) (best = i), (d = e);
+    }
+    const ws = best < 0 ? null : words.slice(best, best + W.length);
+    const out = { id: l.id, source: 'ocr', layer: true, text: l.text, domFont: 'ocr', angle: l.angle, x: l.x, w: l.w, top: l.top, bottom: l.bottom, words: ws?.map(({ text, x, y, w, h }) => ({ text, x, y, w, h })) };
+    if (ws && !l.angle && ws.length > 1) {
+      const at = ws.map((w) => [(w.q[2].x + w.q[3].x) / 2, w.q[3].y]), n = at.length, mx = at.reduce((u, p) => u + p[0], 0) / n, my = at.reduce((u, p) => u + p[1], 0) / n;
+      const sxx = at.reduce((u, p) => u + (p[0] - mx) ** 2, 0), k = sxx ? at.reduce((u, p) => u + (p[0] - mx) * (p[1] - my), 0) / sxx : 0;
+      // (the box around the sloping line, as ocrLines has it)
+      const ends = [l.x, l.x + l.w].map((x) => my + k * (x - mx)), h = l.bottom - l.top;
+      (out.top = Math.min(...ends) - h), (out.bottom = Math.max(...ends));
+      out.quad = [[l.x, ends[0] - h], [l.x + l.w, ends[1] - h], [l.x + l.w, ends[1]], [l.x, ends[0]]].map(([x, y]) => ({ x, y }));
+    }
+    return out;
+  });
+  for (const l of lines) (l.size = (l.bottom - l.top) * 0.72), (l.baseline = l.top + (l.bottom - l.top) * 0.8);
+  return lines;
 }
 
 // What is drawn between two lines of one column (a ruled line, a cell's border, a picture)
@@ -633,18 +682,32 @@ async function ocrLines(app, page) {
       bottom = Math.max(c[2].y, c[3].y);
     }
     const h = bottom - top;
-    Object.assign(ln, { x, w, top, bottom, size: h * 0.72, baseline: top + h * 0.8 });
+    Object.assign(ln, { x, w, top, bottom, size: h * 0.72, baseline: top + h * 0.8, quad: ln.corners });
     delete ln.box;
     delete ln.corners;
   }
   return lines;
 }
 
+// Recognized lines taken as level (under two degrees, clusterAngles) whose scan slopes enough to
+// matter along them (a third of a line's height): in their true frame, for the edit, so each
+// word's ink is found where it is. Their outlines and grouping stay the level ones.
+function tilted(lines) {
+  if (lines.some((l) => l.angle || !l.quad)) return lines;
+  const m = median(lines.map((l) => Math.atan2(l.quad[1].y - l.quad[0].y, l.quad[1].x - l.quad[0].x)));
+  const hs = median(lines.map((l) => Math.hypot(l.quad[3].x - l.quad[0].x, l.quad[3].y - l.quad[0].y)));
+  if (!(Math.abs(m) * Math.max(...lines.map((l) => l.w)) > 0.33 * hs)) return lines;
+  return lines.map((l) => {
+    const c = l.quad.map((p) => deskew(p.x, p.y, m)), x = Math.min(c[0].x, c[3].x), top = (c[0].y + c[1].y) / 2, bottom = (c[2].y + c[3].y) / 2, h = bottom - top;
+    return { ...l, angle: m, x, w: Math.max(c[1].x, c[2].x) - x, top, bottom, size: h * 0.72, baseline: top + h * 0.8 };
+  });
+}
+
 async function ocrPng(page) {
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const k = Math.min(1, 3600 / Math.max(W, H));
-  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
+  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { whole: true }); // (a line an edit took is its object's, whatever of its ink shows)
   const c = makeCanvas(W * k, H * k);
   c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
   const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
@@ -867,20 +930,20 @@ export async function getTextModel(app, page, { ocr = false } = {}) {
     const free = {};
     let lines = await vectorLines(page, free);
     if (lines.length) lines = await visibleOnly(page, lines, free);
-    page._textModel = { lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
+    page._textModel = { own: lines, lines: stableIds(lines), blocks: groupBlocks(lines), ocrDone: false };
   }
   const m = page._textModel;
   // Recognize Text results replace earlier OCR lines whenever page.ocr changes
   const known = page.ocr;
   if (!known && m.ocrOf) {
     // the results it used no longer apply (an undo took their pixels away)
-    m.lines = m.lines.filter((l) => l.source !== 'ocr');
+    m.lines = stableIds(m.own);
     m.blocks = groupBlocks(m.lines);
     m.ocrDone = false;
     m.ocrOf = null;
   }
   if (known ? m.ocrOf !== known : ocr && !m.ocrDone) {
-    const vec = m.lines.filter((l) => l.source !== 'ocr'); // (earlier OCR lines are replaced)
+    const vec = known ? m.own.filter((l) => l.source !== 'ocr') : m.own; // (earlier OCR lines are replaced, Recognize Text's results replace a saved scan's lines too)
     const o = (await ocrLines(app, page)).filter((ol) => {
       const a = pageBox(ol);
       return !vec.some((vl) => {
@@ -1355,7 +1418,7 @@ export function hitLine(page, model, px, py, maxPad = Infinity, boxedOnly = fals
 // come only in that last step, with the release's margin, as the release ordered them. (w4-h)
 // A run Show Editable Boxes draws: not lines a single click recognized on a page without
 // Recognize Text's results (those keep the release's behaviour and get no box)
-export const boxed = (page, run) => !!page.ocr || run[0].source !== 'ocr';
+export const boxed = (page, run) => !!page.ocr || run[0].source !== 'ocr' || !!run[0].layer;
 export const upright = (run) => run.every((l) => Math.abs(Math.sin(2 * (l.angle || 0))) < 0.02);
 // A run's box as drawn: upright, its page-space box (linesBox); turned, the rectangle in
 // its own frame, { x, top, w, h, angle } (x, top in that frame: reskew to place it)
@@ -1722,7 +1785,7 @@ async function rasterEdit(page, lines) {
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   if (lines[0].angle) lines = await refineAngle(page, lines);
   const patches = [];
-  const outLines = [];
+  const outLines = [], scanLines = [];
   let softSum = 0, rasterScale = null, bilevel = null;
   const grain = { sigma: 0, lift: 0 };
   for (const ln of lines) {
@@ -1911,10 +1974,11 @@ async function rasterEdit(page, lines) {
       const near = dilate(theirs, reg.w, reg.h, 1);
       for (let i = 0; i < fill.length; i++) if (near[i] && !pageInk[i]) fill[i] = 0;
     }
+    halo(regImg, pageInk, fill, { thr, darkInk, reach: Math.max(3, Math.min(24, Math.ceil((9 * ws) / (rs || ws)))) });
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);
     ctxOf(pc).putImageData(filled, 0, 0);
-    patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id] });
+    patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id], scan: { of: null, line: outLines.length, angle: ln.angle || 0, mask: fill, w: reg.w, h: reg.h } });
     const style = { ...famStyle, size, color };
     if (match?.wordSpacingPx) style.wordSpacing = match.wordSpacingPx / ws;
     const text = match?.text || ln.text.trim(); // with the scan's runs of spaces
@@ -1924,10 +1988,40 @@ async function rasterEdit(page, lines) {
     mctx.font = cssFont(style, size * 10);
     const bearing = mctx.measureText(text).actualBoundingBoxLeft / 10;
     fixedLn.x += bearing;
+    // the line's words in the scan (columns, then the line's own frame)
+    {
+      const st = match?.runs ? { ...style, italic: match.runs[0].italic } : style, k = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text) ? null : wordColumns(cols, left, right, text, (t) => runWidth({ text: t, style: st }), size * ws);
+      scanLines.push(k && { angle: ln.angle || 0, cols: k.map((q) => q.map((v) => (r.x + v) / ws)) });
+    }
     // a line with upright and italic words keeps both
     outLines.push({ ln: fixedLn, runs: match?.runs ? match.runs.map((r) => ({ text: r.text, style: { ...style, italic: r.italic } })) : [{ text, style }] });
   }
-  return { patches, outLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+  return { patches, outLines, scanLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+}
+
+// What a scan's compression left around a line's ink (a JPEG's blocks are 8 pixels: specks a
+// little off the paper, the letters' shapes in them) goes with the ink: pixels within `reach` of it
+// that clearly aren't this paper join the mask. Not near any other ink.
+function halo(img, ink, fill, { thr, darkInk, reach }) {
+  const { width: W, height: H, data: d } = img, N = W * H;
+  const lum = new Uint8Array(N), theirs = new Uint8ClampedArray(N);
+  for (let i = 0; i < N; i++) {
+    lum[i] = Math.round(lumaOf(d, i * 4));
+    if ((darkInk ? lum[i] <= thr : lum[i] > thr) && !fill[i]) theirs[i] = 255;
+  }
+  const near = dilate(ink, W, H, reach), away = dilate(theirs, W, H, reach), beside = dilate(theirs, W, H, 2);
+  const hist = new Uint32Array(256);
+  let n = 0;
+  for (let i = 0; i < N; i++) if (!near[i] && !away[i]) hist[lum[i]]++, n++;
+  if (n < 100) return;
+  const at = (q) => { let k = 0, v = 0; while (v < 255 && (k += hist[v]) < q * n) v++; return v; };
+  // (the paper: its middle, and how far nearly all of it lies from it: its grain, or 0 when clean)
+  const paper = at(0.5), t = Math.max(2, 1.3 * Math.max(paper - at(0.02), at(0.98) - paper));
+  if (t > 40) return; // (a photo or shading: no one paper)
+  const add = new Uint8ClampedArray(N);
+  for (let i = 0; i < N; i++) if (near[i] && !fill[i] && !beside[i] && Math.abs(lum[i] - paper) > t) add[i] = 255;
+  const grown = dilate(add, W, H, 1);
+  for (let i = 0; i < N; i++) if (grown[i] && near[i] && !beside[i]) fill[i] = 255;
 }
 
 // OCR quads of rotated text can be degrees off. The true angle is the one whose
@@ -2327,6 +2421,7 @@ export async function buildTextEdit(page, lines, at = null) {
 async function buildEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
+  if (!vector) lines = tilted(lines);
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
   const groups = [];
   lines.forEach((l, i) => (i && (l.para ?? 0) === (lines[i - 1].para ?? 0) ? groups.at(-1).push(i) : groups.push([i])));
@@ -2386,7 +2481,13 @@ async function buildEdit(page, lines) {
   // laid out in the text's frame: turn it back and pin its anchor in place
   if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
-  return { patches, obj: withBox(obj) };
+  obj = withBox(obj);
+  if (edit.scanLines) {
+    for (const l of patches) l.scan = { ...l.scan, of: obj.id };
+    // (drawn as vectors, no scan's resolution: redrawn whole)
+    if (rasterScale && obj.lines.length === outLines.length) obj = withScan(obj, edit.scanLines);
+  }
+  return { patches, obj };
 }
 
 // { lineHeight, lines }: the box's line spacing, and each line's own (lh) where it differs: a

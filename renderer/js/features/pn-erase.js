@@ -319,7 +319,7 @@ export async function rasterPlan(page, c, { grow = 0 } = {}) {
   const plan = { kind: 'raster', u, px, s, fill };
   const patch = await patchFor(page, plan);
   if (!patch) return { why: 'no ink' };
-  const sv = await savedPatch(Object.create(page, { layers: { value: [...page.layers, patch] } }), patch);
+  const sv = await savedPatch(Object.create(page, { layers: { value: [...page.layers, patch] }, objects: { value: page.objects } }), patch);
   // (what Save writes reaching past the zone, the ring at a coarse scan's
   // scale: the number is judged again in a zone that holds it all, once)
   const reach = Math.ceil((s * 72) / 100) + 1, cw = sv.rect.w / sv.w, ch = sv.rect.h / sv.h;
