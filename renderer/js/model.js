@@ -188,22 +188,26 @@ export class History {
     }
   }
   // Call BEFORE mutating. (`moved`: the pages a reorder is about to move, for stepChanges)
-  push(moved = null) {
-    this.beforePush?.();
+  push(moved = null, { provisional = false } = {}) {
+    if (this.beforePush?.() === false) throw Object.assign(new Error('the open text edit must be finished first'), { refused: 'Finish or cancel the open text edit first.' });
     const s = this.snap();
     s.moved = moved;
     s.id = this.stateId;
     this.stateId = ++this.ids;
     // so a cancelled edit can give redo back; only the newest checkpoint can be
     // rolled back, so the one before it (now committed) lets its redo branch go
-    const prev = this.undoStack.at(-1);
-    if (prev) prev.redo = null;
     s.redo = this.redoStack;
     this.undoStack.push(s);
-    if (this.undoStack.length > 300) this.undoStack.shift();
     this.redoStack = [];
-    this.trim();
+    if (!provisional) this.finishPush();
     this.onChange?.();
+  }
+  // An open text edit can roll back without evicting older Undo steps.
+  finishPush() {
+    const prev = this.undoStack.at(-2);
+    if (prev) prev.redo = null;
+    if (this.undoStack.length > 300) this.undoStack.shift();
+    this.trim();
   }
   // Drop the oldest checkpoints once the canvases only they keep alive pass the
   // budget. The newest checkpoint always stays, so the last edit can be undone.

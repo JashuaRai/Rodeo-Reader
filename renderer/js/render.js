@@ -923,6 +923,32 @@ export function drawObject(ctx, o, scale, raw = false) {
   ctx.restore();
 }
 
+// Bounds of the painted text, excluding empty line boxes and hanging spaces.
+export function textInkBounds(o) {
+  const a = ((o.rot || 0) * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const ln of layoutText(o).lines) for (const r of ln.runs) {
+    const { style: st } = r, text = r.text.trimEnd();
+    if (!text.trim() && !st.underline) continue;
+    kctx.font = cssFont(st, st.size * 10);
+    const m = kctx.measureText(text), base = ln.baseline - (st.rise || 0), x = ln.x + r.x;
+    const extra = (st.spacing || 0) * Math.max(0, [...text].length - 1) + (st.wordSpacing || 0) * countSpaces(text);
+    const pad = (st.stroke || 0) / 2;
+    const t = base - m.actualBoundingBoxAscent / 10 - pad;
+    const b = Math.max(base + m.actualBoundingBoxDescent / 10 + pad, st.underline ? base + st.size * 0.12 + Math.max(0.5, st.size * 0.06) : -Infinity);
+    const l = x - m.actualBoundingBoxLeft / 10 - pad + Math.min(0, extra), h = Math.max(x + m.actualBoundingBoxRight / 10 + pad + Math.max(0, extra), st.underline ? x + r.w : -Infinity);
+    for (const [dx, dy] of copiesOf(st)) for (const px of [l, h]) for (const py of [t, b]) {
+      const u = px + dx - cx, v = py + dy - cy, X = cx + c * u - s * v, Y = cy + s * u + c * v;
+      left = Math.min(left, X);
+      right = Math.max(right, X);
+      top = Math.min(top, Y);
+      bottom = Math.max(bottom, Y);
+    }
+  }
+  return Number.isFinite(left) ? { x: left, y: top, w: right - left, h: bottom - top } : null;
+}
+
 // Render one object to its own canvas covering its rotated bounding box.
 export function objectBounds(o) {
   if (!o.rot) return { x: o.x, y: o.y, w: o.w, h: o.h };

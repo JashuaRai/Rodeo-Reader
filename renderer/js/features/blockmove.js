@@ -350,7 +350,7 @@ function press(e, hit) {
   paintHover(null);
   const g = side && sel ? { blk: sel } : grabAt(hit.v, hit.u), blk = g?.blk;
   if (!blk) return false;
-  if (app.editor.isOpen) app.commitText();
+  if (app.editor.isOpen && app.commitText() === false) return true;
   app.current = hit.page;
   viewport.focus({ preventScroll: true });
   if (side) {

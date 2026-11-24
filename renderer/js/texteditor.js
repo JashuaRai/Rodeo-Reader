@@ -698,7 +698,7 @@ export class TextEditor {
     view.inner.appendChild(wrap);
     // where the text was when it opened: what it covers there isn't new
     const own = obj.w ? objectBounds(obj) : { x: obj.ax, y: obj.y, w: 0.1, h: 0.1 };
-    this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
+    this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own, opened: { ...obj, lines: structuredClone(obj.lines) } };
     this.updateZoom(); // (before the first reading of its lines: wraps are read from the glyph boxes, on screen)
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
@@ -1607,8 +1607,9 @@ export class TextEditor {
     return readStyle(el);
   }
 
-  // Returns {obj, changed} and tears down the DOM.
-  close(commit = true) {
+  // Returns {obj, changed} and tears down the DOM. accept(obj, active): asked about a changed object
+  // before that; on its false the editor stays open, and so does what close returns.
+  close(commit = true, accept = null) {
     const a = this.active;
     if (!a) return null;
     let obj = a.obj, parsed = null;
@@ -1619,15 +1620,17 @@ export class TextEditor {
       // (the first line's top stays where it is, as the editor shows it while typing: its baseline
       // moves only when its own line box changes, a size or a raised mark in it, r3)
     }
+    const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
+    const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
+    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
+    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps);
+    if (edited && !empty && accept && !accept(obj, a)) return false;
     a.offSel?.();
     a.wrap.remove();
     a.view.hideObject(a.obj.id, false);
     this.active = null;
-    const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
-    const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
-    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
     // (dirtyProps: a test's "commit anyway")
-    return { obj, changed: commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
+    return { obj, changed: edited, empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
   }
 }
 
