@@ -161,7 +161,9 @@ was `perf/codex` at `662a110`. The build-line reference was `w6/integ` at `56ccb
 Footprint cells show total / main / renderer / GPU / utility / OCR helper, in MiB.
 CPU cells show total / main / renderer / GPU in CPU-seconds. The longest stall is
 one renderer timer gap over a full scroll. These maxima include scheduling delays
-from other processes.
+from other processes. The build-line scan run timed out waiting for the third tab
+to settle. Its third-tab footprint comes from the retry, where the scroll stall
+was 19 ms.
 
 | Fixture | State | `5fb6981` | `w6/integ` | `perf/codex` |
 | --- | --- | ---: | ---: | ---: |
@@ -179,7 +181,7 @@ from other processes.
 | Scans | After 60 s | 691 / 42 / 390 / 251 / 7 / 0 | 738 / 44 / 404 / 283 / 7 / 0 | 511 / 44 / 279 / 181 / 7 / 0 |
 | Scans | Edit Text | 946 / 44 / 559 / 336 / 7 / 0 | 897 / 46 / 545 / 299 / 7 / 0 | 746 / 46 / 496 / 198 / 7 / 0 |
 | Scans | Two tabs | 1348 / 42 / 860 / 439 / 7 / 0 | 1283 / 43 / 870 / 363 / 7 / 0 | 825 / 43 / 565 / 209 / 7 / 0 |
-| Scans | Three tabs | 1654 / 42 / 1224 / 381 / 7 / 0 | Timed out | 1044 / 44 / 763 / 230 / 7 / 0 |
+| Scans | Three tabs | 1654 / 42 / 1224 / 381 / 7 / 0 | 1593 / 42 / 1148 / 396 / 7 / 0 | 1044 / 44 / 763 / 230 / 7 / 0 |
 | Scans | Full scroll CPU-s | 67.59 / 0.27 / 56.64 / 10.68 | 69.84 / 0.28 / 58.73 / 10.83 | 54.28 / 0.56 / 41.88 / 11.84 |
 | Scans | Next minute CPU-s | 30.02 / 0.10 / 26.61 / 3.31 | 31.97 / 0.10 / 28.58 / 3.29 | 0.10 / 0.02 / 0.07 / 0.01 |
 | Scans | Longest stall, ms | 13 | 1754 | 29 |
