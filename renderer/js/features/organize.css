@@ -46,7 +46,9 @@
 .org-check svg { width: 15px; height: 15px; }
 .org-cell:hover .org-check, .org-cell.selected .org-check { display: grid; }
 .org-cell.selected .org-check { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 1.5px var(--paper), 0 1px 3px rgba(0, 0, 0, .3); }
-.org-grid.tight .org-check { width: 18px; height: 18px; margin: 4px 0 0 4px; }
+.org-grid.tight .org-check { width: 16px; height: 16px; margin: 4px 0 0 4px; border-radius: 5px; pointer-events: none; } /* (a mark only: the picture is for selecting and dragging) */
+.org-grid.tight .org-check svg { width: 11px; height: 11px; }
+.org-grid.tight .org-cell:not(.selected) .org-check { display: none; }
 #organize.dragging .org-scroll { cursor: grabbing; }
 #organize.dragging .org-cell:not(.selected) .org-check { display: none; }
 .org-hover { position: absolute; z-index: 3; display: flex; align-items: center; height: var(--b, 32px); pointer-events: none; }

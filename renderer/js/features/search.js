@@ -830,11 +830,7 @@ function buildBar() {
     if (!S.open) openBar(e.relatedTarget);
     ctx.app.hint('Return goes to the next match, Shift Return to the one before.'); // (the field's keys, while it has them)
   });
-  // (left with nothing typed: closed, as it was)
-  input.addEventListener('blur', (e) => {
-    ctx.app.hint(null);
-    if (S.open && !typed().trim() && document.hasFocus() && !box.contains(e.relatedTarget)) closeBar(false);
-  });
+  input.addEventListener('blur', () => ctx.app.hint(null));
   input.addEventListener('input', () => {
     clearTimeout(inputTimer);
     inputTimer = setTimeout(runSearch, DEBOUNCE);
@@ -882,8 +878,7 @@ function openBar(from = document.activeElement) {
   if (S.doc !== ctx.app.doc || !wasOpen) runSearch();
   else sweepNow();
 }
-// (`back`: the keyboard goes back where it was)
-function closeBar(back = true) {
+function closeBar() {
   if (!S.open) return;
   S.open = false;
   cancelReveal();
@@ -902,7 +897,6 @@ function closeBar(back = true) {
   // focus goes back where it was (if that's still there and usable)
   const p = S.prevFocus;
   S.prevFocus = null;
-  if (!back) return;
   if (p?.isConnected && !p.closest('[inert]') && !p.disabled) p.focus({ preventScroll: true });
   else document.getElementById('viewport')?.focus({ preventScroll: true });
 }

@@ -337,11 +337,11 @@ export default async ({ launch }) => {
     await w2.waitForFunction(() => !!window.__ls?.features, null, { timeout: 15000 });
     await t.eval(() => window.__ls.run('search.results'));
     await sleep(400);
-    await t.eval(() => window.__ls.run('sidebar.toggle'));
+    await t.eval(() => document.querySelector('#side-head .side-hide').click());
     await sleep(400);
     const m = await t.eval(() => ({ hidden: document.getElementById('main').classList.contains('side-hidden'), stored: localStorage.getItem('sideHidden') }));
     const w2h = await w2.evaluate(() => document.getElementById('main').classList.contains('side-hidden'));
-    check(m.hidden && m.stored === '1' && w2h, 'minor: the title-bar button hides what Find showed, and the other window stays hidden: ' + JSON.stringify([m, w2h]));
+    check(m.hidden && m.stored === '1' && w2h, 'minor: the button of the list hides what Find showed, and the other window stays hidden: ' + JSON.stringify([m, w2h]));
     await t.eval(() => { window.__ls.run('search.close'); });
     await (await t.app.browserWindow(w2)).evaluate((w) => w.destroy());
     await sleep(200);

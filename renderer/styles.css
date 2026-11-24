@@ -244,6 +244,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tb-h.nw, .tb-h.ne { top: var(--o); }
 .tb-h.sw, .tb-h.se { bottom: var(--o); }
 .tb-h::before { content: ''; position: absolute; inset: 0; } /* (its line is a shadow: a border is rounded to whole pixels before the zoom) */
+.tb-h.w::before, .tb-h.e::before { top: calc(-3px * var(--k)); bottom: calc(-3px * var(--k)); }
 .tb-h.w::before, .tb-h.nw::before, .tb-h.sw::before { left: calc(-6px * var(--k)); }
 .tb-h.e::before, .tb-h.ne::before, .tb-h.se::before { right: calc(-6px * var(--k)); }
 .tb-h.nw::before, .tb-h.ne::before { top: calc(-6px * var(--k)); }
@@ -263,14 +264,14 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .in-sec dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: var(--gap-icon) var(--s3); font-size: var(--fs-l); line-height: 17px; font-variant-numeric: tabular-nums; }
 .in-sec dt { color: var(--text-2); }
 .in-sec dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.row { display: grid; grid-template-columns: 84px 1fr; column-gap: var(--s3); align-items: center; min-height: 30px; margin-bottom: var(--s3); }
+.row { display: grid; grid-template-columns: 80px 1fr; column-gap: var(--gap-icon); align-items: center; min-height: 30px; margin-bottom: var(--s3); }
 .row:last-child { margin-bottom: 0; }
 .row.full { grid-template-columns: 1fr; }
 .row label { color: var(--text-2); font-size: var(--fs-l); line-height: var(--lh-2); white-space: nowrap; }
 .row .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); align-items: center; }
-.row .swatch-pair { grid-template-columns: 1fr 44px; }
-.row .line-pair { grid-template-columns: 1fr 40px; font-variant-numeric: tabular-nums; }
-.row .slide { display: grid; grid-template-columns: 1fr 58px; gap: var(--inset); align-items: center; }
+.row .swatch-pair { grid-template-columns: 1fr 34px; gap: var(--gap-icon); }
+.row .line-pair { grid-template-columns: 1fr 34px; gap: var(--gap-icon); font-variant-numeric: tabular-nums; }
+.row .slide { display: grid; grid-template-columns: 1fr 74px; gap: var(--s3); align-items: center; }
 /* a command in a pane: its glyph and its words, across the pane */
 .acts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s1); margin: 0 calc(-1 * var(--inset)); }
 .acts.one { grid-template-columns: 1fr; }
@@ -317,7 +318,10 @@ input[type=number].plain::-webkit-inner-spin-button { display: none; }
 /* a unit inside the field */
 .field { position: relative; display: block; min-width: 0; }
 .field > .unit { position: absolute; right: 9px; top: 0; line-height: 30px; font-size: var(--fs-2); color: var(--text-2); pointer-events: none; }
-.field > input[type=number]:not(.plain) ~ .unit { right: 27px; }
+.field > input[type=number]:not(.plain) ~ .unit { right: 26px; }
+/* (the unit's own room: a number never runs under it, and has room for five characters) */
+.field:has(> .unit) > input[type=number]::-webkit-inner-spin-button { margin-left: 19px; }
+.field:has(> .unit) > input[type=number].plain { padding-right: 24px; }
 .field > .lead { position: absolute; left: 9px; top: 0; line-height: 30px; font-size: var(--fs-2); color: var(--text-2); pointer-events: none; }
 .field > .lead ~ input { padding-left: 26px; }
 select { appearance: none; height: 30px; width: 100%; min-width: 0; border: 0; border-radius: var(--r-c); padding: 0 28px 0 9px; background: var(--img-updown) right 8px center / 14px 14px no-repeat var(--fill); color: var(--text); text-overflow: ellipsis; }
@@ -428,6 +432,7 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 /* ---------- messages and progress: one shape, one place ---------- */
 /* (centred in the view: app.js midView) */
 #busy, #toast { position: fixed; left: var(--view-mid, 50%); bottom: var(--s5); transform: translateX(-50%); min-height: 40px; max-width: 70vw; padding: 9px var(--s5); border-radius: var(--r-g); background: var(--pop); box-shadow: var(--sh-pop); display: flex; gap: var(--s4); align-items: center; }
+#busy, #toast { pointer-events: none; } /* (a message never takes a press meant for the page under it) */
 #busy { z-index: 50; }
 #toast { z-index: 60; }
 #busy:not([hidden]) ~ #toast { bottom: calc(var(--s5) + 48px); }

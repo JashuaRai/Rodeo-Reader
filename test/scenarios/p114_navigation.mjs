@@ -62,12 +62,12 @@ export default async ({ launch }) => {
   const g = await t.eval(() => { const r = document.getElementById('side-grip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; });
   await t.win.mouse.move(g.x, g.y);
   await t.win.mouse.down();
-  await t.win.mouse.move(g.x + 60, g.y, { steps: 3 });
-  await t.win.mouse.move(g.x + 118, g.y, { steps: 3 });
+  await t.win.mouse.move(g.x - 60, g.y, { steps: 3 });
+  await t.win.mouse.move(g.x - 118, g.y, { steps: 3 });
   await t.win.mouse.up();
   await t.idle(200);
   const w1 = await sideW();
-  assert(Math.abs(w1 - 250) <= 3, 'dragged sidebar width ' + w1);
+  assert(Math.abs(w1 - 270) <= 3, 'dragged sidebar width ' + w1);
   // thumbnails still line up with pages after the resize
   // (groups far from view are out of the DOM: the ones in it are numbered in order; the sidebar
   // follows the current page, page 40 here, so they need not start at 1: W5-J)

@@ -26,10 +26,10 @@ export default async ({ launch }) => {
   await t.idle();
   await install(t);
   await openGrid(t);
-  // 1. eight across; the fifth row's top 6 px showing at the bottom; the pointer 8 px from the
+  // 1. eight across; the seventh row's top 6 px showing at the bottom; the pointer 8 px from the
   // left, 4 px above the bottom (in that row's top padding: its marker lies below the edge)
   await t.eval(() => window.__o.setAcross(8));
-  const place = () => t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(); s.scrollTop = 16 + 4 * G.rowH - s.clientHeight + 6; window.__o.sync(); const r = s.getBoundingClientRect(); return { x: r.left + 8, y: r.top + s.clientTop + s.clientHeight - 4 }; });
+  const place = () => t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(); s.scrollTop = 16 + 6 * G.rowH - s.clientHeight + 6; window.__o.sync(); const r = s.getBoundingClientRect(); return { x: r.left + 8, y: r.top + s.clientTop + s.clientHeight - 4 }; });
   let at = await place();
   await t.idle(150);
   await t.eval(() => { if (document.getElementById('__drop')) return; const i = Object.assign(document.createElement('input'), { type: 'file', multiple: true, id: '__drop' }); i.style.display = 'none'; document.body.appendChild(i); });
@@ -48,8 +48,8 @@ export default async ({ launch }) => {
   // the same for a page drag: pressed on page 1 (scrolled to), then held at that point (the edge
   // scrolling may bring the row in: then the marker shows and the drop is where it shows)
   const ids0 = await t.eval(() => window.__ls.doc.pages.map((p) => p.id).join());
-  await t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(); s.scrollTop = 16 + 4 * G.rowH - s.clientHeight + 6; window.__o.sync(); });
-  const src = await t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(), r = window.__o.scroller().getBoundingClientRect(), g = window.__o.geo(); const y = r.top + 16 + 3 * G.rowH + 10 + G.boxH / 2 - s.scrollTop; return { x: r.left + g.x0 + g.cellW / 2, y }; });
+  await t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(); s.scrollTop = 16 + 6 * G.rowH - s.clientHeight + 6; window.__o.sync(); });
+  const src = await t.eval(() => { const s = window.__o.scroller(), G = window.__o.geo(), r = window.__o.scroller().getBoundingClientRect(), g = window.__o.geo(); const y = r.top + 16 + 5 * G.rowH + 10 + G.boxH / 2 - s.scrollTop; return { x: r.left + g.x0 + g.cellW / 2, y }; });
   await t.win.mouse.move(src.x, src.y);
   await t.win.mouse.down();
   await t.win.mouse.move(src.x + 10, src.y + 10, { steps: 3 });
@@ -185,7 +185,7 @@ export default async ({ launch }) => {
     // B: a drag held still where Find then comes up over the pointer: the release moves nothing
     const ids0 = await ids();
     const c1 = await tb.eval(() => window.__o.cellPoint(0));
-    const fbPt = await tb.eval(() => { const s = window.__o.scroller().getBoundingClientRect(); return { x: s.right - 310, y: s.top + 3 }; });
+    const fbPt = await tb.eval(() => { const s = document.getElementById('find').getBoundingClientRect(); return { x: s.left + s.width / 2, y: s.bottom - 3 }; });
     await tb.win.mouse.move(c1.x, c1.y);
     await tb.win.mouse.down();
     await tb.win.mouse.move(c1.x + 10, c1.y + 10, { steps: 3 });
@@ -193,10 +193,10 @@ export default async ({ launch }) => {
     // (its command only cancels a held drag, review r6: here Find comes up without one, the second line of defence)
     await tb.eval(() => window.__ls.commands['search.find']());
     await tb.idle(300);
-    const covered = await tb.eval((p) => !!document.elementFromPoint(p.x, p.y)?.closest('#find-bar'), fbPt);
+    const covered = await tb.eval((p) => !!document.elementFromPoint(p.x, p.y)?.closest('#find'), fbPt);
     await tb.win.mouse.up();
     await tb.idle(300);
-    check(covered, 'B (setup): the Find bar covers the point the drag is held at: ' + JSON.stringify(fbPt));
+    check(covered, 'B (setup): the drag is held over Find: ' + JSON.stringify(fbPt));
     check((await ids()) === ids0, 'B: Find came up over a still drag; the release there moved nothing');
     await tb.eval(() => window.__ls.run('search.close'));
     if ((await ids()) !== ids0) await tb.eval(() => window.__ls.run('undo'));

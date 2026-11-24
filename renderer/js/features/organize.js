@@ -105,10 +105,13 @@ function gridGo(i) {
 function layout() {
   hideHover(); // (placed for the old geometry)
   const n = doc.pages.length, W = Math.max(200, scroller.clientWidth - 2 * PAD);
-  const cellW = Math.floor(W / across), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
-  geo = { cols: across, cellW, boxW, boxH, rowH: GAP + boxH + LABEL + BOT, x0: PAD + Math.floor((W - cellW * across) / 2), n };
+  // (never narrower than a 48 px picture: fewer across in a narrow window)
+  const cols = Math.max(1, Math.min(across, Math.floor(W / (2 * GAP + 48))));
+  const cellW = Math.floor(W / cols), boxW = cellW - 2 * GAP, boxH = Math.round(boxW * 1.3);
+  geo = { cols, cellW, boxW, boxH, rowH: GAP + boxH + LABEL + BOT, x0: PAD + Math.floor((W - cellW * cols) / 2), n };
+  showAcross();
   grid.classList.toggle('tight', cellW - 8 < HOVER_W);
-  grid.style.height = 2 * PAD + Math.ceil(n / across) * geo.rowH + 'px';
+  grid.style.height = 2 * PAD + Math.ceil(n / cols) * geo.rowH + 'px';
 }
 const rowTop = (i) => PAD + Math.floor(i / geo.cols) * geo.rowH;
 const colLeft = (c) => geo.x0 + c * geo.cellW;
@@ -771,9 +774,9 @@ function build() {
   field = { input, of, go };
   const size = group(' org-size');
   nb(size, ICONS.fitWidth, 'Fit width');
-  bigger = nb(size, ICONS.plus, 'Bigger pages', () => setAcross(across - 1));
+  bigger = nb(size, ICONS.plus, 'Bigger pages', () => setAcross(geo.cols - 1));
   sizeEl = el('span', '', size);
-  smaller = nb(size, ICONS.minus, 'Smaller pages', () => setAcross(across + 1));
+  smaller = nb(size, ICONS.minus, 'Smaller pages', () => setAcross(geo.cols + 1));
   nb(group(''), ICONS.lockOn, 'Lock sideways scrolling');
   // (a press on a button leaves the focus where it is, in the Pages field or the page box)
   for (const x of [bar, side]) x.addEventListener('mousedown', (e) => !e.target.closest('input, select') && e.preventDefault());
@@ -833,9 +836,10 @@ function relayoutKeepingTop() {
   windowCells();
 }
 function showAcross() {
-  sizeEl.textContent = `${across} wide`;
-  bigger.disabled = across <= MIN_ACROSS;
-  smaller.disabled = across >= MAX_ACROSS;
+  const n = geo?.cols ?? across;
+  sizeEl.textContent = `${n} wide`;
+  bigger.disabled = n <= MIN_ACROSS;
+  smaller.disabled = n >= MAX_ACROSS || n < across;
 }
 function setAcross(n) {
   across = Math.max(MIN_ACROSS, Math.min(MAX_ACROSS, n));

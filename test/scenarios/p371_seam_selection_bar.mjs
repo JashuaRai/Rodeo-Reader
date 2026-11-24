@@ -32,6 +32,7 @@ export default async ({ launch }) => {
   };
   for (const z of [1, 2.12]) {
     await m.zoom(z);
+    await t.eval(() => { window.__ls.lockX = false; document.getElementById('viewport').scrollLeft = 0; window.__ls.lockX = true; }); // (a page wider than the view: its left part)
     await t.idle(300);
     const tag = `${z * 100}%`;
     let s = await select(), r = await bar();

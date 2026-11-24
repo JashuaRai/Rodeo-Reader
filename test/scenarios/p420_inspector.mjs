@@ -69,11 +69,25 @@ export default async ({ launch }) => {
   assert(!w.out.length && w.tags === 'page-rail,side-grip,sidebar' && w.left[1] <= w.v[0] + 0.5 && (await t.eval(() => document.getElementById('left').contains(document.querySelector('#panel [data-t=size]')))), 'an editor open: the settings are in the left panel, none right of the page view: ' + JSON.stringify({ ...w, text: '' }));
   let b0 = await see();
   assert(b0.pageLeft === a0.pageLeft && b0.pageTop === a0.pageTop, 'the page did not move: ' + JSON.stringify([a0, b0]));
+  // every number has room for five characters beside its unit and its steps, with and without a scrollbar
+  const room = () => t.eval(() => [...document.querySelectorAll('#panel input[type=number]')].map((e) => {
+    const was = e.value, off = e.disabled, u = e.parentElement.querySelector('.unit'), r = e.getBoundingClientRect(), c = document.createElement('canvas').getContext('2d');
+    e.disabled = false;
+    e.value = '188.5';
+    c.font = getComputedStyle(e).font;
+    const w = c.measureText('188.5').width, left = r.left + parseFloat(getComputedStyle(e).paddingLeft), end = u ? u.getBoundingClientRect().left : r.right - (e.classList.contains('plain') ? 8 : 24), over = e.scrollWidth > e.clientWidth;
+    e.value = was;
+    e.disabled = off;
+    return [(e.dataset.t || e.className), Math.round((end - left - w) * 10) / 10, over];
+  }));
+  const tight = (await room()).filter((x) => x[1] < 1 || x[2]);
+  assert((await room()).length >= 5 && !tight.length, 'every number field: five characters clear of the unit: ' + JSON.stringify(await room()));
   // a short window: all of them reachable, by the properties' own scrolling
   await t.win.setViewportSize({ width: 1000, height: 600 });
   await t.idle(300);
   const short = await t.eval(() => { const p = document.getElementById('panel'), d = p.querySelector('[data-pcmd=textDone]'); d.scrollIntoView({ block: 'nearest' }); const r = d.getBoundingClientRect(), h = document.getElementById('status').getBoundingClientRect(); return { scrolls: p.scrollHeight > p.clientHeight, hit: d.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), hint: h.bottom <= innerHeight + 0.5 && h.height > 20, tools: document.querySelector('[data-tool=sign]').getBoundingClientRect().bottom <= p.getBoundingClientRect().top + 0.5 }; });
   assert(short.scrolls && short.hit && short.hint && short.tools, 'a short window: the properties scroll inside themselves: ' + JSON.stringify(short));
+  assert(!(await room()).some((x) => x[1] < 1 || x[2]), 'with the scrollbar too: ' + JSON.stringify(await room()));
   await t.win.setViewportSize({ width: 1440, height: 900 });
   await t.idle(300);
   await t.eval(() => document.querySelector('#panel [data-pcmd=textCancel]').click());

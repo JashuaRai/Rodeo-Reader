@@ -62,6 +62,7 @@ export default async ({ launch }) => {
             const x = box.l + box.w * fx, y = box.t + box.h * fy;
             await t.win.mouse.move(20, 70); // (from the strip above, as a person comes in)
             await t.win.mouse.move(x, y, { steps: 3 });
+            if (await t.eval(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.org-check'), [x, y])) continue; // (the page's check, p426)
             await t.win.mouse.click(x, y);
             const st = await t.eval(() => ({ n: window.__ls.doc.pages.length, rot: window.__ls.doc.pages.some((p) => p.userRotation), sel: window.__o.sel().join(), menu: !!document.querySelector('.org-menu') }));
             if (st.n !== 60 || st.rot || st.sel !== String(i) || st.menu) {

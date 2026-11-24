@@ -160,7 +160,7 @@ export default async ({ launch }) => {
     'a handle': async () => { await reset('move', { obj: true }); await t.eval(() => { const p = window.__ls.doc.pages[0]; window.__ls.selectObject(p, p.objects[0]); }); await t.idle(80); const h = await mid('.sel-box [data-h="se"]'); return go(h, [h[0] + 60, h[1] + 60]); },
     'a toolbar button': async () => { await reset('move'); return [await mid('[data-cmd="zoomIn"]')]; },
     'a tool button': async () => { await reset('move'); return [await mid('.tool[data-tool="heal"]')]; },
-    'a button of the properties': async () => { await reset('move'); await reset('sign'); await t.idle(300); return [await mid('#panel [data-pcmd="newSig"]')]; },
+    'a button of the properties': async () => { await reset('move'); return [await mid('#panel [data-pcmd="props.right"]')]; },
     'Delete in the properties': async () => { await reset('move', { obj: true }); await t.eval(() => { const p = window.__ls.doc.pages[0]; window.__ls.selectObject(p, p.objects[0]); }); await t.idle(80); return [await mid('#panel [data-pcmd="objDelete"]')]; },
     'Erase in the selection bar': async () => { await reset('marquee'); await m.drag(await at(90, 140), await at(220, 230)); await m.done(); return [await mid('.sel-bar [data-pcmd="delete"]')]; },
     'the rail': async () => { await reset('move'); return [await mid('.nav-btn:not(.pg-step)')]; },
