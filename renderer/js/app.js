@@ -2614,7 +2614,9 @@ async function onPointerDown(e, live = false) {
   const hit = downHit(e, handle);
   gesturePage = hit?.page || null; // what a pure drag belongs to
   if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
-  // the open editor's outline, where a click would only open that text again: a press in the text
+  // the open editor's edge: its box moves, the editor stays open (blockmove.js)
+  if (isTextTool() && hit && app.openPress?.(e, hit)) return;
+  // between it and its text, where a click would only open that text again: a press in the text
   if (isTextTool() && hit && onOpenText(e, hit)) return editor.selectDrag(e, true);
   // a text block's outline or the selected block's side handle: select or move it (blockmove.js, w5-i)
   // (an object's own handle first)

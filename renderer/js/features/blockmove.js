@@ -11,7 +11,8 @@ import { registerFeature, dialogOpen } from '../features.js';
 import { paintedBoxes, within, OUT } from './editboxes.js';
 import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
-import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
+import { objectBounds, layoutText, areaRegion, rasterizeObject, withBox } from '../render.js';
+import { keepAnchor } from '../texteditor.js';
 import { maskFromRect, clipMask } from '../raster.js';
 import { scanTextIn, withScanText } from '../ocrpage.js';
 
@@ -29,11 +30,11 @@ const same = (a, b) => !!a && !!b && a.page === b.page && (a.id ? a.id === b.id 
 
 // is page point u on a glyph box (a line of the page's text, a line of a text object)? The
 // caret's: a press there never grabs an outline.
-function onGlyphs(page, u) {
+function onGlyphs(page, u, but = null) {
   const has = (b) => u.x >= b.x && u.x <= b.x + b.w && u.y >= b.y && u.y <= b.y + b.h;
   for (const l of freshModel(page)?.lines || []) if (!isConsumed(page, l) && has(linesBox([l]))) return true;
   for (const o of page.objects) {
-    if (o.kind !== 'text' || !has(objectBounds(o))) continue;
+    if (o.kind !== 'text' || o.id === but || !has(objectBounds(o))) continue;
     if (o.rot) return true;
     const lay = layoutText(o), n = lay.lines.length;
     // (each line's own box: down to the next one's top, as wide as its text)
@@ -325,6 +326,53 @@ function startMove(e, hit, blk, click = null) {
   };
 }
 
+// The open editor's edge (its outline, and around it as any box's; over other text only as far as its
+// painted halo): a drag moves the box, the text and the caret stay as they are and the editor open,
+// what it holds is committed as ever at the end. A press that doesn't travel is one in the text.
+const HALO = 4;
+function openEdge(e, hit) {
+  const ed = app.editor, a = ed.active;
+  if (!a || !app.isTextTool?.() || a.page !== hit?.page || e.target?.closest?.('.text-editor, .ed-h')) return false;
+  const s = ed.edgeDist(e.clientX, e.clientY, OUT);
+  return s != null && s <= GRAB.out && (s <= HALO || (!onGlyphs(a.page, hit.u, a.obj.id) && !outlineAt(hit.v, hit.u)));
+}
+function openPress(e, hit) {
+  if (e.button !== 0 || e.target?.dataset?.bm || !openEdge(e, hit)) return false;
+  const ed = app.editor, a = ed.active, { page, view } = a, u0 = hit.u, at = { x: e.clientX, y: e.clientY }, extend = e.shiftKey;
+  let md = null, box = null;
+  const begin = () => {
+    let o = withBox({ ...a.obj, kept: null, lines: ed.current() });
+    if (a.anchor) o = keepAnchor(o, a.anchor);
+    box = objectBounds(o);
+    return moveDrag({ page, view, box, grab: u0, base: o.rot ? null : o.y + layoutText(o).baseOff, skipIds: new Set([o.id]), framed: true, text: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => (a.box.style.opacity = on ? 0 : '') }); // (not hidden: the caret would go)
+  };
+  app.drag = {
+    page,
+    move: (ev) => {
+      if (ed.active !== a) return;
+      const u = view.toUnits(ev.clientX, ev.clientY);
+      if (!md && Math.hypot(u.x - u0.x, u.y - u0.y) * app.zoom < GRAB.start) return;
+      (md ||= begin()).frame(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
+    },
+    up: (ev) => {
+      const L = md?.release(ev.clientX, ev.clientY, ev.ctrlKey, ev.shiftKey);
+      md?.end();
+      if (ed.active !== a) return;
+      a.el.focus({ preventScroll: true });
+      if (!md) return ed.placeCaret(at.x, at.y, extend);
+      ed.restoreSelection();
+      if (!L || L.page === page) return L && ed.moveBy(L.rect.x - box.x, L.rect.y - box.y);
+      // (dropped on another page: the edit is committed, then the box moved there, as a box not open)
+      const to = md.hit(), id = a.obj.id;
+      if (app.commitText() === false || !page.objects.some((o) => o.id === id)) return;
+      const r = objectBounds(page.objects.find((o) => o.id === id));
+      return commit({ page, v: view, box: r, id }, 0, 0, { to, u0 });
+    },
+    cancel: () => md?.end(),
+  };
+  return true;
+}
+
 // The page's own lines (a scan's recognized ones too) for a width drag: read as opening them for
 // editing reads them, nothing on the page until the release, which puts them there re-wrapped.
 function linesWidth(blk, done) {
@@ -384,6 +432,7 @@ function press(e, hit) {
 function hover(e, hit, ask = true) {
   if (!ask || !hit) return void (viewport.classList.remove('over-block'), paintHover(null)); // (not asked: no move cursor left behind, r1)
   const side = e.target?.dataset?.bm;
+  if (!side && openEdge(e, hit)) return viewport.classList.add('over-block'), paintHover(null), true;
   const g = side ? null : grabAt(hit.v, hit.u);
   viewport.classList.toggle('over-block', !!g);
   paintHover(g && g.blk !== sel ? g.blk : null);
@@ -465,6 +514,7 @@ registerFeature({
     ops = app.blockOps;
     viewport = document.getElementById('viewport');
     app.blockPress = press;
+    app.openPress = openPress;
     app.blockHover = hover;
     app.blockGrabs = (v, u) => !!grabAt(v, u); // (app.js viewFromPoint: its band reaches off the page)
     window.addEventListener('pointerdown', anyPress, true);

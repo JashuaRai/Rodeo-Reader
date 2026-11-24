@@ -939,10 +939,37 @@ export class TextEditor {
     for (const type of ['pointercancel', 'dragstart', 'beforeinput']) on(type, () => off.abort()); // (the selected text is being dragged; the text changes)
   }
 
+  // The caret at the place in the text nearest a client point (Shift: the selection to there).
+  placeCaret(x, y, extend = false) {
+    const p = this.pointAt(x, y), sel = getSelection();
+    if (!p) return;
+    if (extend && this.active.el.contains(sel.anchorNode)) sel.extend(p.node, p.offset);
+    else sel.collapse(p.node, p.offset);
+  }
+
   // Is the client point on the open box or its outline?
   onBox(x, y) {
     const f = this.boxFrame(), p = f.to(x, y);
     return Math.abs(p.x) <= f.w / 2 + RING && Math.abs(p.y) <= f.h / 2 + RING;
+  }
+  // Where the client point lies about the open box's edge (its drawn outline, `out` px off the text at
+  // each side): px outside it, negative inside; null: on the text or between it and the outline.
+  edgeDist(x, y, [ox, oy]) {
+    const f = this.boxFrame(), p = f.to(x, y), dx = Math.abs(p.x) - f.w / 2, dy = Math.abs(p.y) - f.h / 2;
+    if (dx <= RING && dy <= oy / 2) return null;
+    return dx > ox || dy > oy ? Math.hypot(Math.max(0, dx - ox), Math.max(0, dy - oy)) : Math.max(dx - ox, dy - oy);
+  }
+  // The open box moved (page units): its text, caret and undo steps stay.
+  moveBy(dx, dy) {
+    const a = this.active;
+    if (!dx && !dy) return;
+    this.step('move');
+    a.at0 ||= [a.obj.ax, a.obj.y];
+    a.obj = { ...a.obj, ax: a.obj.ax + dx, y: a.obj.y + dy, ...(a.obj.x != null && { x: a.obj.x + dx }) };
+    if (a.anchor) a.anchor = { x: a.anchor.x + dx, y: a.anchor.y + dy };
+    this.reposition();
+    this.endStep();
+    this.checkOverlapSoon();
   }
   // the open box's own frame (turned text): its size, client px, and a client point from its middle
   boxFrame() {
@@ -1666,7 +1693,7 @@ export class TextEditor {
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
-    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps);
+    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps || (!!a.at0 && (a.obj.ax !== a.at0[0] || a.obj.y !== a.at0[1])));
     if (edited && !empty && accept && !accept(obj, a)) return false;
     a.offSel?.();
     a.wrap.remove();
