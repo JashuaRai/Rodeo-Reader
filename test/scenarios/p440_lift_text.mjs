@@ -35,11 +35,11 @@ async function make() {
     p.drawLine({ start: { x: 65, y: 382 }, end: { x: 71, y: 391 }, thickness: 1.2 });
     p.drawText('Checked box label', { x: 80, y: 382, size: 11, font: f });
   }
-  writeFileSync(TMP + 'p403.pdf', await d.save());
-  return TMP + 'p403.pdf';
+  writeFileSync(TMP + 'p440.pdf', await d.save());
+  return TMP + 'p440.pdf';
 }
 export default async ({ launch }) => {
-  const t = await launch(await make(), { userData: TMP + 'profile-p403' }), m = await mouse(t);
+  const t = await launch(await make(), { userData: TMP + 'profile-p440' }), m = await mouse(t);
   await t.eval(() => { window.__ls.inspector?.pinned() || window.__ls.run('view.inspector'); window.__lsGuides.set(false); });
   await t.idle(200);
   const bad = [];
@@ -85,7 +85,7 @@ export default async ({ launch }) => {
   // saved and opened again: the page's strings, each with its place (page units)
   let n = 0;
   const saved = async (p) => {
-    const f = `${TMP}p403_${n++}.pdf`;
+    const f = `${TMP}p440_${n++}.pdf`;
     await t.save(f);
     await t.eval((f) => window.__ls.openPath(f), f);
     await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc === window.__ls.tabs[1].doc);

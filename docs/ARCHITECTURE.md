@@ -708,6 +708,14 @@ Rules for every live drag:
   changes: a drop where no page is, here or in a tab it was carried to, changes nothing anywhere (p387).
 - A selection's erase, lift or move, and a brush stroke, bake only the objects whose painted pixels
   the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
+- What a selection lifts (a move, Float, Duplicate, ⌥-drag, Copy; not an erase) is worked out by
+  `selectionParts`, with nothing on the page changed: the page's own lines whose glyph ink lies wholly
+  inside the mask (`lifttext.js maskText`, built by `buildTextEdit` as a block move is) and placed text
+  wholly inside it (`textsHeld`) travel as text objects; everything else (rules, pictures, scans, lines
+  partly inside) as one picture, made of the page without that text, under them. A selection with only
+  text in it leaves no picture and paints over nothing. Several objects lifted together are a group
+  (`app.group`, `groupOf`, `selectGroup`) while one of them stays selected: one box, moved, scaled,
+  nudged, duplicated, copied and deleted together; each is on its own after that (p440).
 - It commits into the document it started in, unless the user carried it to another tab
   on purpose (hovered a tab until it came forward, or released over one). A drag whose page
   or tab is gone at mouse-up is cancelled, not committed.
