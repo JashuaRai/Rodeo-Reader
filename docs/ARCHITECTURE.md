@@ -1092,6 +1092,14 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   quad). The second pdf.js reader this reads through closes when the run settles or its
   document closes.
   pdf.js page caches are released as each page off screen completes.
+- A scan edit redraws only what it changed (scanwords.js, p451). The edit still takes whole
+  lines: each line's patch (`layer.canvas`, unchanged, what every rule about taken text goes by)
+  has the line's ink taken out, the text object draws the line again. A word still as it was
+  opened, in its place (`keepWords` at each commit, `obj.kept`), keeps the scan's pixels: the
+  patch painted leaves them (`layerCanvas`), the object doesn't draw it (`drawObject`). `whole` in
+  `drawLayers` asks for the unkept patch (recognition, the glyph rule; a line open or dragged).
+  Lines under two degrees off level keep level boxes and are edited in their true frame
+  (textmodel.js `tilted`); the words under a picture are written level, in steps.
 - A scan this app recognized and saved has its boxes when reopened: its invisible lines
   (glyphless font) are model lines of source `ocr`, `layer: true` (textmodel.js
   `savedScanLines`), each word where the content stream puts it; Recognize Text's results

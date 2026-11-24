@@ -189,7 +189,7 @@ export async function stillShows(page, words, base, fresh, { objects = false, te
   }
   const g = c.getContext('2d', { willReadFrequently: true });
   g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
-  drawLayers(g, page, s, base);
+  drawLayers(g, page, s, base, true);
   g.setTransform(1, 0, 0, 1, 0, 0);
   const baseImg = g.getImageData(0, 0, W, H).data;
   c.width = c.height = 0;
@@ -523,7 +523,7 @@ const boxOf = (q) => {
 // The recognized words of `page` (Recognize Text's, or a saved scan's own lines) whose middle
 // lies in rect, asked before the picture is taken.
 export function scanTextIn(page, rect) {
-  const quadOf = (l) => l.quad || [[l.x, l.top], [l.x + l.w, l.top], [l.x + l.w, l.bottom], [l.x, l.bottom]].flatMap(([u, v]) => { const a = l.angle || 0; return [u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a)]; });
+  const quadOf = (l) => (l.layer ? l.quad?.flatMap((p) => [p.x, p.y]) : l.quad) || [[l.x, l.top], [l.x + l.w, l.top], [l.x + l.w, l.bottom], [l.x, l.bottom]].flatMap(([u, v]) => { const a = l.angle || 0; return [u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a)]; });
   const lines = page.ocr ? page.ocr.lines : (page._textModel?.lines || []).filter((l) => l.layer && l.words && !page.layers.some((k) => k.srcLines?.includes(l.id)));
   const inside = (w) => { const x = w.x + w.w / 2, y = w.y + w.h / 2; return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; };
   return lines.map((l) => ({ text: l.text, quad: quadOf(l), words: l.words.filter(inside) })).filter((l) => l.words.length);

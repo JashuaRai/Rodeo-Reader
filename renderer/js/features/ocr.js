@@ -135,7 +135,7 @@ async function grayPixels(page, s, layers) {
     if (page.source.canvas) g.drawImage(page.source.canvas, 0, 0, W, H);
   }
   const g = c.getContext('2d', { willReadFrequently: true });
-  drawLayers(g, page, s, layers);
+  drawLayers(g, page, s, layers, true);
   const w = c.width, h = c.height;
   const d = g.getImageData(0, 0, w, h).data;
   const gray = new Uint8Array(w * h);

@@ -1,6 +1,7 @@
 // Lasso Pro renderer: views, tools, selection, objects, panels, files.
 import { activation } from './activation.js';
 import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds } from './pdfengine.js';
+import { keepWords, keptOf } from './scanwords.js';
 import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
@@ -293,7 +294,7 @@ class PageView {
     }
     const ctx = c.getContext('2d');
     ctx.drawImage(this.pristine, 0, 0);
-    drawLayers(ctx, this.page, this.renderedScale);
+    drawLayers(ctx, this.page, this.renderedScale, this.page.layers, this.wholeId);
     this.paintedAt = performance.now();
   }
   syncObjects() {
@@ -335,9 +336,17 @@ class PageView {
       });
     }
   }
+  // (a scan's line open in the editor or under a drag: none of its words are the page's meanwhile)
+  setWhole(id) {
+    if (this.wholeId === id) return;
+    const was = this.wholeId;
+    this.wholeId = id;
+    if (this.page.layers.some((l) => l.scan && (l.scan.of === id || l.scan.of === was))) this.compose();
+  }
   hideObject(id, hidden) {
     const rec = this.objEls.get(id);
     if (rec) rec.el.style.visibility = hidden ? 'hidden' : '';
+    this.setWhole(hidden ? id : null);
     this.drawHandles();
   }
   previewTransform(id, css) {
@@ -2697,9 +2706,10 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
   const r0 = objectBounds(o);
   const mv = tabMove(() => moveDrag({
     page, view: view(), box: r0, grab: u0, base: guideBaseline(o), skipIds: new Set([o.id]), text: o.kind === 'text',
-    picture: rasterizeObject(o, app.zoom * dpr()),
+    picture: rasterizeObject({ ...o, kept: null }, app.zoom * dpr()),
     hide: (on) => {
       const v = view();
+      v.setWhole(on ? o.id : null);
       if (v.objEls.get(o.id)) v.objEls.get(o.id).el.style.visibility = on ? 'hidden' : '';
       v.dragHidden = on ? o.id : null;
       if (v.selBox) v.selBox.style.visibility = on ? 'hidden' : '';
@@ -2762,7 +2772,7 @@ function translateObj(o, dx, dy) {
   return { ...o, x: o.x + dx, y: o.y + dy };
 }
 function placeAt(o, k, x, y) {
-  return withBox(o.kind === 'text' ? scaleText({ ...o }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
+  return withBox(o.kind === 'text' ? scaleText({ ...o, kept: null, scan: null }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
 }
 function scaleText(o, k, x, y) {
   const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.inset ? { inset: l.inset * k } : {}), ...(l.lh ? { lh: l.lh * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
@@ -2888,7 +2898,8 @@ function deleteObject(target) {
 // baked at the resolution it would be saved at, not the page's work scale
 function flattenObject(page, o) {
   const { canvas, rect } = objectRaster(o, page);
-  page.layers = [...page.layers, { kind: 'patch', id: uid(), ...rect, canvas }];
+  const kept = keptOf(o);
+  page.layers = [...page.layers, { kind: 'patch', id: uid(), ...rect, canvas, ...(kept && { baked: { of: o.id, kept } }) }]; // (the words it kept of the scan stay the scan's)
   page.objects = page.objects.filter((x) => x.id !== o.id);
 }
 const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -3820,6 +3831,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
     lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r']), true); // (snapped: only the edge, as it ends up, r1)
     if (rec) rec.el.style.visibility = 'hidden';
     src?.cover(true);
+    v.setWhole(o.id);
     preview?.remove();
     const z = app.zoom, { canvas, rect } = rasterizeObject(result, z * dpr());
     // (its own copy: a cached bitmap stays with its element)
@@ -3838,6 +3850,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
     preview?.remove();
     src?.cover(false);
     if (rec) rec.el.style.visibility = '';
+    v.setWhole(null);
   };
   const loaded = src && src.load().then((b) => {
     (built = b), (o = b.obj);
@@ -4223,6 +4236,7 @@ function commitText() {
   } else {
     let n = withBox(rejustify(obj));
     if (res.anchor) n = keepAnchor(n, res.anchor);
+    n = keepWords(n); // (a scan's line: the words it didn't change stay the scan's)
     replaceObj(page, n);
     app.lastTextStyle = { ...primaryStyle(n) };
   }
@@ -4353,7 +4367,7 @@ async function copySelectionNow(cut = false) {
   } else if (getObj()) {
     const o = getObj();
     item = { kind: 'object', obj: o, page: app.selObj.page };
-    item.canvas = o.kind === 'image' ? o.canvas : rasterizeObject(o, 4).canvas;
+    item.canvas = o.kind === 'image' ? o.canvas : rasterizeObject({ ...o, kept: null }, 4).canvas;
   } else return false;
   // the system clipboard gets the piece at the page's work scale (its pixels
   // map back to the same size when pasted later), the sharp copy stays in app.clip

@@ -9,6 +9,7 @@ import { makeCanvas } from '../raster.js';
 import { appFamilies, restoreFamily, preloadFonts } from '../fonts.js';
 import { withBox } from '../render.js';
 import { rejustify } from '../textmodel.js';
+import { keepWords } from '../scanwords.js';
 import { keepAnchor } from '../texteditor.js';
 import { addResult, current as ocrOf } from '../ocrpage.js';
 
@@ -142,6 +143,7 @@ function openText() {
   if (a.anchor) obj = keepAnchor(obj, a.anchor);
   obj = withBox(rejustify(obj));
   if (a.anchor) obj = keepAnchor(obj, a.anchor);
+  obj = keepWords(obj);
   const blank = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
   const objects = a.page.objects.filter((o) => !blank || o.id !== obj.id).map((o) => (o.id === obj.id ? obj : o));
   return { page: a.page, objects };

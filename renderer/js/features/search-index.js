@@ -6,6 +6,7 @@
 //
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
+import { shiftsOf } from '../scanwords.js';
 import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewport } from '../pdfengine.js';
 import { layoutText, textWidth, typedCharId, objectBounds, rasterAt } from '../render.js';
 export { typedCharId };
@@ -550,7 +551,8 @@ export function charPoint(entry, k) {
     const x = entry.extra[sg - entry.nItems];
     if (x.kind === 'obj') {
       const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, x.o.lines[x.li].runs[x.ri].text));
-      q = objQuad(x.o, x.lay, x.li, x.ri, xs[off], xs[Math.min(off + 1, xs.length - 1)]);
+      const by = shiftsOf(x.o, x.li, x.ri, xs.length - 1)?.[off] || 0;
+      q = objQuad(x.o, x.lay, x.li, x.ri, xs[off] + by, xs[Math.min(off + 1, xs.length - 1)] + by);
       if (!x.o.rot) (bl = x.lay.lines[x.li].baseline), (size = x.lay.lines[x.li].runs[x.ri].style.size);
     } else q = x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad;
   }
@@ -755,9 +757,9 @@ function savedPositions(raw) {
     const lay = layoutText(o);
     o.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
       if (!r.text) return;
-      const xs = runOffsets(lay, li, ri, r.text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+      const xs = runOffsets(lay, li, ri, r.text), by = shiftsOf(o, li, ri, r.text.length), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
       for (let c = 0; c < r.text.length; c++) {
-        const q = objQuad(o, lay, li, ri, xs[c], xs[c + 1]);
+        const q = objQuad(o, lay, li, ri, xs[c] + (by?.[c] || 0), xs[c + 1] + (by?.[c] || 0));
         typed.set(typedCharId(o, li, ri, c), { q, pt: [q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f], line: o.rot ? { bl: null, size: null } : { bl: lay.lines[li].baseline, size: lay.lines[li].runs[ri].style.size } });
       }
     }));
@@ -1106,7 +1108,8 @@ export function matchGeometry(entry, s, e, pos, count = true) {
     if (x.kind === 'obj') {
       const text = x.o.lines[x.li].runs[x.ri].text;
       const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, text));
-      quads.push(objQuad(x.o, x.lay, x.li, x.ri, xs[a], xs[b]));
+      const by = shiftsOf(x.o, x.li, x.ri, text.length); // (a scan's word, where it is drawn)
+      quads.push(objQuad(x.o, x.lay, x.li, x.ri, xs[a] + (by?.[a] || 0), xs[b] + (by?.[b - 1] || 0)));
     } else {
       quads.push(x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad);
       if (!(a === 0 && b === x.text.length)) exact = false;

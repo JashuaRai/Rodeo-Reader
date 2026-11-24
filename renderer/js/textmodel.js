@@ -5,6 +5,7 @@ import { pdfFontStyle, pdfTextWidth, familyStyle, matchScannedFont, measure, css
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
 import { uid } from './model.js';
+import { wordColumns, withScan } from './scanwords.js';
 import { keepAnchor, shownWidths } from './texteditor.js';
 
 const median = (arr) => {
@@ -546,6 +547,7 @@ async function savedScanLines(page, hidden, shown) {
       // (the box around the sloping line, as ocrLines has it)
       const ends = [l.x, l.x + l.w].map((x) => my + k * (x - mx)), h = l.bottom - l.top;
       (out.top = Math.min(...ends) - h), (out.bottom = Math.max(...ends));
+      out.quad = [[l.x, ends[0] - h], [l.x + l.w, ends[1] - h], [l.x + l.w, ends[1]], [l.x, ends[0]]].map(([x, y]) => ({ x, y }));
     }
     return out;
   });
@@ -680,18 +682,32 @@ async function ocrLines(app, page) {
       bottom = Math.max(c[2].y, c[3].y);
     }
     const h = bottom - top;
-    Object.assign(ln, { x, w, top, bottom, size: h * 0.72, baseline: top + h * 0.8 });
+    Object.assign(ln, { x, w, top, bottom, size: h * 0.72, baseline: top + h * 0.8, quad: ln.corners });
     delete ln.box;
     delete ln.corners;
   }
   return lines;
 }
 
+// Recognized lines taken as level (under two degrees, clusterAngles) whose scan slopes enough to
+// matter along them (a third of a line's height): in their true frame, for the edit, so each
+// word's ink is found where it is. Their outlines and grouping stay the level ones.
+function tilted(lines) {
+  if (lines.some((l) => l.angle || !l.quad)) return lines;
+  const m = median(lines.map((l) => Math.atan2(l.quad[1].y - l.quad[0].y, l.quad[1].x - l.quad[0].x)));
+  const hs = median(lines.map((l) => Math.hypot(l.quad[3].x - l.quad[0].x, l.quad[3].y - l.quad[0].y)));
+  if (!(Math.abs(m) * Math.max(...lines.map((l) => l.w)) > 0.33 * hs)) return lines;
+  return lines.map((l) => {
+    const c = l.quad.map((p) => deskew(p.x, p.y, m)), x = Math.min(c[0].x, c[3].x), top = (c[0].y + c[1].y) / 2, bottom = (c[2].y + c[3].y) / 2, h = bottom - top;
+    return { ...l, angle: m, x, w: Math.max(c[1].x, c[2].x) - x, top, bottom, size: h * 0.72, baseline: top + h * 0.8 };
+  });
+}
+
 async function ocrPng(page) {
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const k = Math.min(1, 3600 / Math.max(W, H));
-  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H });
+  const comp = await workRegion(page, { x: 0, y: 0, w: W, h: H }, { whole: true }); // (a line an edit took is its object's, whatever of its ink shows)
   const c = makeCanvas(W * k, H * k);
   c.getContext('2d').drawImage(comp, 0, 0, c.width, c.height);
   const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
@@ -1766,7 +1782,7 @@ async function rasterEdit(page, lines) {
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   if (lines[0].angle) lines = await refineAngle(page, lines);
   const patches = [];
-  const outLines = [];
+  const outLines = [], scanLines = [];
   let softSum = 0, rasterScale = null, bilevel = null;
   const grain = { sigma: 0, lift: 0 };
   for (const ln of lines) {
@@ -1958,7 +1974,7 @@ async function rasterEdit(page, lines) {
     const filled = fillHole(regImg, fill).image;
     const pc = makeCanvas(reg.w, reg.h);
     ctxOf(pc).putImageData(filled, 0, 0);
-    patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id] });
+    patches.push({ kind: 'patch', id: uid(), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, canvas: pc, srcLines: [ln.id], scan: { of: null, line: outLines.length, angle: ln.angle || 0, mask: fill, w: reg.w, h: reg.h } });
     const style = { ...famStyle, size, color };
     if (match?.wordSpacingPx) style.wordSpacing = match.wordSpacingPx / ws;
     const text = match?.text || ln.text.trim(); // with the scan's runs of spaces
@@ -1968,10 +1984,15 @@ async function rasterEdit(page, lines) {
     mctx.font = cssFont(style, size * 10);
     const bearing = mctx.measureText(text).actualBoundingBoxLeft / 10;
     fixedLn.x += bearing;
+    // the line's words in the scan (columns, then the line's own frame)
+    {
+      const st = match?.runs ? { ...style, italic: match.runs[0].italic } : style, k = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text) ? null : wordColumns(cols, left, right, text, (t) => runWidth({ text: t, style: st }), size * ws);
+      scanLines.push(k && { angle: ln.angle || 0, cols: k.map((q) => q.map((v) => (r.x + v) / ws)) });
+    }
     // a line with upright and italic words keeps both
     outLines.push({ ln: fixedLn, runs: match?.runs ? match.runs.map((r) => ({ text: r.text, style: { ...style, italic: r.italic } })) : [{ text, style }] });
   }
-  return { patches, outLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
+  return { patches, outLines, scanLines, softness: lines.length && !bilevel ? softSum / lines.length : 0, rasterScale, bilevel, texture: rasterScale && !bilevel && (grain.sigma >= 0.5 || grain.lift >= 1) ? grain : null };
 }
 
 // OCR quads of rotated text can be degrees off. The true angle is the one whose
@@ -2371,6 +2392,7 @@ export async function buildTextEdit(page, lines, at = null) {
 async function buildEdit(page, lines) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
+  if (!vector) lines = tilted(lines);
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
   const groups = [];
   lines.forEach((l, i) => (i && (l.para ?? 0) === (lines[i - 1].para ?? 0) ? groups.at(-1).push(i) : groups.push([i])));
@@ -2430,7 +2452,13 @@ async function buildEdit(page, lines) {
   // laid out in the text's frame: turn it back and pin its anchor in place
   if (angle) obj = keepAnchor(obj, reskew(ax, baselines[0], angle));
   obj.original = JSON.stringify(obj.lines);
-  return { patches, obj: withBox(obj) };
+  obj = withBox(obj);
+  if (edit.scanLines) {
+    for (const l of patches) l.scan = { ...l.scan, of: obj.id };
+    // (drawn as vectors, no scan's resolution: redrawn whole)
+    if (rasterScale && obj.lines.length === outLines.length) obj = withScan(obj, edit.scanLines);
+  }
+  return { patches, obj };
 }
 
 // { lineHeight, lines }: the box's line spacing, and each line's own (lh) where it differs: a

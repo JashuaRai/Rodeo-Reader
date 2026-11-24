@@ -3,6 +3,7 @@
 import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { cssFont } from './fonts.js';
+import { keptOf, layerCanvas } from './scanwords.js';
 
 // ---------- source resolution ----------
 // Edits on raster content (scans, photos) come out at the source's own
@@ -886,10 +887,10 @@ export function drawObject(ctx, o, scale, raw = false) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(o.canvas, o.x, o.y, o.w, o.h);
   } else if (o.kind === 'text') {
-    const lay = layoutText(o);
+    const lay = layoutText(o), kept = keptOf(o); // (a scan's words the edit left as they were: their pixels are the page's own)
     if (o.softness > 0) ctx.filter = `blur(${o.softness * scale}px)`;
-    for (const ln of lay.lines) {
-      for (const r of ln.runs) {
+    for (const [li, ln] of lay.lines.entries()) {
+      for (const [ri, r0] of ln.runs.entries()) for (const r of kept ? changed(kept, li, ri, r0) : [r0]) {
         if (!r.text) continue;
         ctx.font = cssFont(r.style, r.style.size);
         ctx.fontKerning = 'none';
@@ -914,6 +915,12 @@ export function drawObject(ctx, o, scale, raw = false) {
   }
   ctx.restore();
 }
+
+// The stretches of a run that are drawn, where (scanwords.js)
+const changed = (kept, li, ri, r) => (kept.pieces[`${li}|${ri}`] || []).filter((p) => !p[2]).map(([i, j, , dx]) => {
+  const n = { ...r, text: r.text.slice(i, j) };
+  return { ...n, x: r.x + (i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0) + dx, w: runWidth(n) };
+});
 
 // Render one object to its own canvas covering its rotated bounding box.
 export function objectBounds(o) {
@@ -987,7 +994,7 @@ function toBilevel(ctx, w, h, cut, opacity) {
 // The raster-source text bitmap, cached until the object changes.
 const textRasters = new WeakMap();
 function textRaster(o) {
-  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines]);
+  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces]);
   let r = textRasters.get(o);
   if (r?.key !== key) textRasters.set(o, (r = { key, ...rasterizeObject(o, o.rasterScale, 0, true) }));
   return r;
@@ -1034,9 +1041,12 @@ export function renderPristine(page, scale) {
   return p;
 }
 
-export function drawLayers(ctx, page, scale, layers = page.layers) {
+// whole: a scan edit's patches with all their lines' ink taken out, whatever words they keep
+// (true: every one; an object's id: that one's). What decides which text an edit took (the
+// exporter's editedArea, recognition) goes by the whole patch; what is painted doesn't.
+export function drawLayers(ctx, page, scale, layers = page.layers, whole = null) {
   ctx.imageSmoothingQuality = 'high';
-  for (const l of layers) ctx.drawImage(l.canvas, l.x * scale, l.y * scale, l.w * scale, l.h * scale);
+  for (const l of layers) ctx.drawImage(layerCanvas(page, l, whole), l.x * scale, l.y * scale, l.w * scale, l.h * scale);
 }
 
 export function drawObjects(ctx, page, scale, { except } = {}) {
@@ -1084,7 +1094,7 @@ export async function areaRegion(page, r, scale, { objects = false } = {}) {
 }
 
 // A region (work pixels) of the page composite at the page's work scale.
-export async function workRegion(page, r, { objects = false } = {}) {
+export async function workRegion(page, r, { objects = false, whole = null } = {}) {
   const s = page.workScale;
   if (testGates.work) await testGates.work();
   const base = await renderPristine(page, s);
@@ -1095,7 +1105,7 @@ export async function workRegion(page, r, { objects = false } = {}) {
   ctx.drawImage(base, -r.x, -r.y);
   ctx.save();
   ctx.translate(-r.x, -r.y);
-  drawLayers(ctx, page, s);
+  drawLayers(ctx, page, s, page.layers, whole);
   if (objects) drawObjects(ctx, page, s);
   ctx.restore();
   return c;

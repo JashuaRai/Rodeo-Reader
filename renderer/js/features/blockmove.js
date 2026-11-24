@@ -293,7 +293,7 @@ function startMove(e, hit, blk, click = null) {
   const begin = () => {
     if (blk.id) {
       const o = objOf(blk), rec = v.objEls.get(blk.id);
-      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => rec && (rec.el.style.visibility = on ? 'hidden' : '') });
+      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject({ ...o, kept: null }, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => (rec && (rec.el.style.visibility = on ? 'hidden' : ''), v.setWhole(on ? blk.id : null)) });
     }
     const lp = linesPicture(v, r0);
     const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, text: true, picture: lp.picture, hide: lp.cover });
