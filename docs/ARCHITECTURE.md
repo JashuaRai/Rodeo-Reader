@@ -440,21 +440,25 @@ whether anyone holds it.
   byte for byte); should its worker not answer, from the file on disk, if that is still the
   one opened (`noteFile`). Don't keep a parse of them (`loadShared`): its streams are views into
   them.
-- The edit copy (`acquireEdit`) keeps everything it has read of every page (text boxes, operator
-  lists) for as long as it is open: a click, or coming back to a page, must read nothing again
-  (p406 counts). Only decoded pictures are bounded (400 MB; the pages used longest ago go first).
-  It closes 15 minutes after its last user, except the front document's while a Text tool is
-  chosen (features/rest.js: `keepEditDocs`, looked at again by `settleEditDocs` on a tool change and
-  a tab switch). Hold it (`acquireEdit`) while you use one of its pages. The parse of the file for
-  its font programs (fonts.js) is one for all pages and lives as long.
+- The edit copy (`acquireEdit`) keeps what it has read (text boxes, operator lists) of the last 150
+  pages used: a click, or coming back to a page, must read nothing again (p406 counts), and a session
+  over a whole packet must not fill the page's 4 GB of heap (p338, p407). Decoded pictures are bounded
+  too (400 MB; the pages used longest ago go first). It closes 15 minutes after its last user, except
+  the front document's while a Text tool is chosen (features/rest.js: `keepEditDocs`, looked at again
+  by `settleEditDocs` on a tool change and a tab switch). Hold it (`acquireEdit`) while you use one of
+  its pages. The parse of the file for its font programs (fonts.js) is one for all pages and lives 15
+  minutes too, the last two files' only: nothing but plain results and PDFRefs of it may stay anywhere.
+- Parsing (`loadShared`) and writing a file pause every 2,000 and 500 objects: each pause is a timer of
+  4 ms at least, and pdf-lib's defaults of 100 and 50 made a big packet wait for nothing else (p408).
 - `getOperatorList({ intent: 'any', isEditing: true })` is the list without the pixels of opaque
   images (a patch of the worker in scripts/vendor.mjs): the raster analysis and OCR's layer check
   ask for that one. The plain call decodes every image again.
 - `glyphMaps` waits for the fonts its list names to be there (`fontsOf`): `fontObject` is null until
   the browser has made a font's face.
-- A click with Edit Text waits for the page's analysis and text model. A miss can start OCR on a
-  scan. Painted text elsewhere on the page prevents a miss on rules, logos or other artwork from
-  starting OCR. The model reads glyph ink for erasure checks when the page contains pixel edits.
+- A click with Edit Text waits for the page's analysis and text model. On a scan (`page.scan`) a click
+  no line answers is recognized, also where the page has printed text over it (p409). On any other
+  page painted text prevents it: a miss on rules, logos or artwork never starts OCR (p406). The model
+  reads glyph ink for erasure checks when the page contains pixel edits.
 - JPEGs are decoded by the browser's libjpeg through `createImageBitmap` in pdf.js's worker (also
   scripts/vendor.mjs). Each patch there is checked on its own: vendoring a pdf.js it doesn't apply
   to fails.

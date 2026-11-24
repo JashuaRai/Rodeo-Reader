@@ -274,3 +274,36 @@ one-minute load was 7.36. The stall is the largest renderer timer gap above the
 | Mixed packet, full-scroll CPU-s | 80.58 | 79.01 | 30.13 |
 | Scans, longest stall in ms | 10 | 10 | 5 |
 | Scans, full-scroll CPU-s | 51.80 | 52.06 | 29.18 |
+
+### Packet of 400,000 objects (links), merged tip
+
+A made-up 1,241-page packet with 160 small objects a page (402,028 objects, `make_packet.mjs`),
+100%, four pages in view, 5 s of rest on a page before its first click. Milliseconds from click to
+focused editor, two runs each, one-minute load 8 to 13.
+
+| Build | First page | Second page | Third page | Back on the first |
+| --- | ---: | ---: | ---: | ---: |
+| `5fb6981` | 22361, 22208 | 21549, 21504 | 21684, 21404 | 399, 351 |
+| `cb4d0c4` | 17253, 17627 | 473, 487 | 424, 467 | 356, 442 |
+| `ec6985c` (base) | 17142, 17326 | 21410, 21565 | 21523, 21622 | 359, 435 |
+| tip before the parse pauses (`f742254`) | 16994, 16995 | 253, 321 | 311, 316 | 192, 365 |
+| tip (`f1aa8c9`, one run, load 14) | 309 | 231 | 299 | 189 |
+
+pdf-lib pauses every 100 objects it reads and every 50 it writes, a timer of 4 ms at least. Reading
+this file took 20.5 s at 100 objects a pause and 2.9 s at 1,500; the work is 1.7 s. p408 counts pauses.
+
+### Long Edit Text sessions
+
+200 rests of the Text tool on the mixed packet. The renderer footprint grew by about 1.5 GB on
+the tip before the 150-page bound, 1.2 GB on `ec6985c` (heap 181 and 125 MB at the end).
+
+### Interleaved p406 on the merged tip
+
+100%, waits left out, one run each in turn with another test app open, load 17 to 22 (so an order,
+not a clock). Median boxes / click to caret / key, ms, and app CPU-seconds.
+
+| Build | First | Return | CPU-s visits / rest | OCR on printed pages |
+| --- | ---: | ---: | ---: | ---: |
+| `5fb6981` | 817 / 1839 / 0.5 | 52 / 467 / 0.5 | 106 / 30 | 1 |
+| `ec6985c` | 153 / 975 / 0.6 | 50 / 477 / 0.6 | 79 / 32 | 1 |
+| tip | 181 / 248 / 0.6 | 38 / 59 / 0.6 | 67 / 21 | 0 |
