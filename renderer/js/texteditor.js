@@ -204,6 +204,53 @@ const stretched = (lines, obj) => (!obj.wrap ? lines : lines.map((l) => {
   const { jw, ...rest } = l;
   return l.soft ? { ...rest, jw: obj.wrap - (l.inset || 0) - (l.dx || 0) } : rest;
 }));
+// A justified line's runs without its stretch (as the editor holds them: the browser stretches).
+const unstretched = (ln) => ln.runs.map((r) => ({ ...r, style: { ...r.style, wordSpacing: (r.style.wordSpacing || 0) - ln.tw } }));
+// The lines an edit leaves as they were (read off the editor as when it opened) are the ones it
+// opened with, every space as printed; on a justified line it changed, what comes before the change
+// is, and the spaces after it alone make up the width. set: { lines (as opened), parsed (as read then) }
+function asSet(lines, set, parsed) {
+  const key = (l) => JSON.stringify([l.runs, !!l.soft]), A = set.parsed.map(key), B = parsed.map(key), n = A.length, m = B.length;
+  let p = 0, e = 0;
+  while (p < n && p < m && A[p] === B[p]) p++;
+  while (e < n - p && e < m - p && A[n - 1 - e] === B[m - 1 - e]) e++;
+  const back = (ln, o) => ({ ...ln, runs: o.runs, ...(o.tw != null ? { tw: o.tw } : {}), ...(o.jw ? { jw: o.jw } : {}) });
+  return lines.map((ln, i) => {
+    if (i < p) return back(ln, set.lines[i]);
+    if (i >= m - e) return back(ln, set.lines[n - m + i]);
+    const o = i === p && p < n - e ? set.lines[p] : null;
+    return o?.tw != null && ln.jw && ln.soft ? partSet(ln, o, set.parsed[p], parsed[p]) : ln;
+  });
+}
+function partSet(ln, o, was, now) {
+  const chars = (L) => L.runs.flatMap((r) => { const s = JSON.stringify(r.style); return [...r.text].map((c) => c + s); });
+  const a = chars(was), b = chars(now);
+  let q = 0;
+  while (q < a.length && q < b.length && a[q] === b[q]) q++;
+  const slice = (runs, from, to) => {
+    let at = 0;
+    return runs.flatMap((r) => {
+      const c = [...r.text], t = c.slice(Math.max(0, from - at), Math.max(0, to - at)).join('');
+      at += c.length;
+      return t ? [{ ...r, text: t }] : [];
+    });
+  };
+  // (a run's width without the spaces the line ends with, which hang)
+  const width = (runs) => {
+    let w = 0, end = 0;
+    for (const r of runs) {
+      const t = r.text.replace(/ +$/, '');
+      if (t) end = w + runWidth({ ...r, text: t });
+      w += runWidth(r);
+    }
+    return end;
+  };
+  const pre = slice(o.runs, 0, q), rest = slice(ln.runs, q, Infinity), target = width(o.runs);
+  const left = (rest.map((r) => r.text).join('').replace(/ +$/, '').match(/ /g) || []).length, size = o.runs[0]?.style.size || 10;
+  const d = target - width([...pre, ...rest]), tw = left ? d / left : 0;
+  if (left ? tw < -0.12 * size : d < -0.05) return ln; // (no room after the change: the whole line takes it up)
+  return { ...ln, jw: o.jw, tw: o.tw, runs: [...pre, ...rest.map((r) => ({ ...r, style: { ...r.style, wordSpacing: (r.style.wordSpacing || 0) + tw } }))] };
+}
 // Cut one hard line at the browser's wraps.
 function visualLines(ln, angle, pitch) {
   const cuts = [];
@@ -321,8 +368,10 @@ export function fillEditor(el, obj) {
   el.innerHTML = '';
   // wrapped: one block per paragraph (a run of soft lines and the line ending it)
   const blocks = [];
-  for (const ln of obj.lines) {
+  for (let ln of obj.lines) {
     const b = blocks.at(-1);
+    // justified: the browser stretches a wrapped paragraph's spaces itself; what a space has of its own it keeps
+    if (obj.wrap && ln.soft && ln.tw != null && (just || ln.just)) ln = { ...ln, runs: unstretched(ln) };
     // (a marker that waits inside the line: the text from there on sits in such a wrapper too)
     const { runs: cut, at: waits } = obj.wrap && ln.held ? cutRuns(ln) : { runs: ln.runs, at: [] };
     if (obj.wrap && b?.open) {
@@ -358,8 +407,7 @@ export function fillEditor(el, obj) {
       if (b.tails.has(i)) into = into.appendChild(Object.assign(document.createElement('span'), { className: 'ln-tail' }));
       if (!r.text) continue;
       const s = document.createElement('span');
-      // justified: the browser stretches a wrapped paragraph's spaces itself
-      s.style.cssText = styleCss((just || b.just) && obj.wrap && b.soft ? { ...r.style, wordSpacing: 0 } : r.style);
+      s.style.cssText = styleCss(r.style);
       s.textContent = r.text;
       into.appendChild(s);
     }
@@ -752,7 +800,10 @@ export class TextEditor {
       lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
       return at;
     }, () => !!this.active?.obj.wrap, (p, n) => this.leadOf(p, n), () => 0.5 * ((this.active?.obj.style || primaryStyle(this.active.obj)).size || 10), (pos) => this.changeSpacing((st) => ({ ...st, marks: st.marks.map((m) => (m.pos === pos ? { ...m, gap: 0 } : m)) })));
-    this.active.baseline = JSON.stringify(this.parse());
+    const parsed = this.parse(), text = (ln) => ln.runs.map((r) => r.text).join('');
+    this.active.baseline = JSON.stringify(parsed);
+    const o1 = this.active.obj; // (what it opened with, for the lines an edit doesn't touch: asSet)
+    this.active.set = parsed.length === o1.lines.length && parsed.every((l, i) => text(l) === text(o1.lines[i])) ? { lines: o1.lines, parsed: JSON.parse(this.active.baseline), wrap: o1.wrap, align: o1.align } : null;
     this.active.track.show();
     this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
@@ -1071,7 +1122,8 @@ export class TextEditor {
     const tracked = tr?.marks && editorModel(a.el).text === joined ? tr.marks : null;
     this.lastMapping = tracked ? 'tracked' : 'diff'; // (tests)
     // a justified paragraph's wrapped lines are stretched to the box
-    return stretched(mapLines(a.lines0 || a.obj.lines, parsed, !a.obj.wrap, tracked), a.obj);
+    const lines = stretched(mapLines(a.lines0 || a.obj.lines, parsed, !a.obj.wrap, tracked), a.obj);
+    return a.set && a.set.wrap === a.obj.wrap && a.set.align === a.obj.align ? asSet(lines, a.set, parsed) : lines;
   }
   // (tests) each visual line's first glyph box, client px: what the editor shows now
   shownLines() {
@@ -1718,7 +1770,7 @@ export class TextEditor {
     if (props.align && props.align !== a.obj.align) {
       const lay = layoutText({ ...a.obj, lines });
       obj.ax = props.align === 'right' ? lay.x + lay.w : props.align === 'center' ? lay.x + lay.w / 2 : lay.x;
-      obj.lines = lines = lines.map(({ just, ...l }) => l); // (one alignment for the whole box now)
+      obj.lines = lines = lines.map(({ just, tw, ...l }) => (tw != null && obj.wrap && l.soft ? { ...l, runs: unstretched({ runs: l.runs, tw }) } : l)); // (one alignment for the whole box now)
       // a paragraph keeps its indents (they apply when it's left or justified)
       if (!obj.wrap) {
         obj.lines = lines.map((l) => ({ ...l, dx: 0 }));
