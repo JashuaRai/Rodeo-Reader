@@ -4,12 +4,12 @@
 import { floodSpans } from './raster.js';
 
 // strokes are one mark across gaps up to this many stroke widths, and never more than GAP_PT
-export const GAP_STROKES = 4, GAP_PT = 6;
+export const GAP_STROKES = 5, GAP_PT = 6;
 const GAP_MIN_PT = 1;
 // a mark whose box covers more of the page than this is too much
 export const MAX_SHARE = 0.15, MAX_SIDE = 0.5;
-// a ruled line: at least this long, at most this thick, this much off level or upright
-const RULE_PT = 36, RULE_THICK_PT = 4.5, RULE_SLOPE = 0.035;
+// a ruled line: at least this long (an upright one longer: a tall letter's stem), at most this thick, this much off level or upright
+const RULE_PT = 36, UPRIGHT_PT = 54, RULE_THICK_PT = 4.5, RULE_SLOPE = 0.035;
 const RUN_PT = 12; // (its pieces: straight runs of ink this long)
 const LETTER_PT = [3, 16]; // the height of a printed letter
 const CROSS_PT = 3, EDGE_PT = 0.7; // a stroke that comes out of a line of text's box, at least (EDGE_PT: its other side)
@@ -51,25 +51,39 @@ export function readInk(img, k) {
 // Ruled lines: long straight thin level or upright runs, as chains of them row by row.
 function findRules({ W, H, k, px, rules }) {
   const L = Math.round(RUN_PT * k), GAP = 2;
-  const across = [], down = []; // [at, from, to]: a run in row or column `at`
+  const across = [], down = []; // [at, from, to]: a run in row or column `at`, of a thin line (not of a picture or a bar)
+  const T = Math.ceil(RULE_THICK_PT * k);
+  const thin = (at, f, t, step, next) => {
+    let wide = 0, n = 0;
+    for (let q = f; q <= t; q += L >> 2, n++) {
+      const i = at * step + q * next;
+      let d = 1;
+      for (let z = i + step; d <= T && z < px.length && px[z] & INK; z += step) d++;
+      for (let z = i - step; d <= T && z >= 0 && px[z] & INK; z -= step) d++;
+      if (d > T) wide++;
+    }
+    return wide * 2 <= n;
+  };
+  const level = (y, f, t) => t - f + 1 >= L && f <= t && thin(y, f, t, W, 1) && across.push([y, f, t]);
+  const upright = (x, f, t) => t - f + 1 >= L && t >= 0 && thin(x, f, t, 1, W) && down.push([x, f, t]);
   const st = new Int32Array(W), last = new Int32Array(W).fill(-9);
   for (let y = 0; y < H; y++) {
     let s = 0, e = -9;
     for (let x = 0, i = y * W; x < W; x++, i++) if (px[i] & INK) {
       if (x - e > GAP + 1) {
-        if (e - s + 1 >= L) across.push([y, s, e]);
+        level(y, s, e);
         s = x;
       }
       e = x;
       if (y - last[x] > GAP + 1) {
-        if (last[x] - st[x] + 1 >= L && last[x] >= 0) down.push([x, st[x], last[x]]);
+        upright(x, st[x], last[x]);
         st[x] = y;
       }
       last[x] = y;
     }
-    if (e - s + 1 >= L && e >= 0) across.push([y, s, e]);
+    if (e >= 0) level(y, s, e);
   }
-  for (let x = 0; x < W; x++) if (last[x] >= 0 && last[x] - st[x] + 1 >= L) down.push([x, st[x], last[x]]);
+  for (let x = 0; x < W; x++) upright(x, st[x], last[x]);
   for (const [runs, level] of [[across, true], [down, false]]) {
     if (runs.length > 60000) continue; // (a picture)
     runs.sort((a, b) => a[0] - b[0]);
@@ -88,7 +102,7 @@ function findRules({ W, H, k, px, rules }) {
         n += w; sx += w * m; sy += w * at; sxx += w * (m * m + (w * w) / 12); sxy += w * m * at;
       }
       const len = b - a + 1, thick = n / len;
-      if (len < RULE_PT * k || thick > RULE_THICK_PT * k || hi - lo + 1 > RULE_THICK_PT * k + RULE_SLOPE * len) continue;
+      if (len < (level ? RULE_PT : UPRIGHT_PT) * k || thick > RULE_THICK_PT * k || hi - lo + 1 > RULE_THICK_PT * k + RULE_SLOPE * len) continue;
       const d = n * sxx - sx * sx, slope = d ? (n * sxy - sx * sy) / d : 0, base = (sy - slope * sx) / n;
       if (Math.abs(slope) > RULE_SLOPE) continue;
       let off = 0;
@@ -160,24 +174,28 @@ export function markAt(map, x, y, reach) {
     for (let s = from; s < to; s += 3) out.fill(0, list[s] * W + list[s + 1], list[s] * W + list[s + 2] + 1);
   };
   const letter = (p) => p.h >= LETTER_PT[0] * k && p.h <= LETTER_PT[1] * k && p.w <= 3 * p.h;
-  // a letter of a printed row: another its size stands right beside it, on its line
+  // a letter of a printed row: two more its size stand beside it, close and on its line
   // (text a scan has but nobody has recognized)
   const printed = (p) => {
     if (!letter(p)) return false;
-    for (const s of [-1, 1]) for (let d = 1; d <= p.h; d++) {
-      const a = s < 0 ? p.x0 - d : p.x1 + d;
-      if (a < 0 || a >= W) break;
-      let b = p.y0;
-      while (b <= p.y1 && !(ink(b * W + a) && !out[b * W + a])) b++;
-      if (b > p.y1) continue;
-      const q = flood(a, b);
-      undo(q.from, q.to);
-      spans.length = q.from;
-      const near = 0.2 * Math.max(p.h, q.h);
-      if (letter(q) && q.h > 0.5 * p.h && p.h > 0.5 * q.h && (Math.abs(p.y1 - q.y1) < near || Math.abs(p.y0 - q.y0) < near)) return true;
-      break;
+    let n = 0;
+    for (const s of [-1, 1]) for (let at = p; n < 2 && (at = beside(p, at, s)); ) n++;
+    return n > 1;
+  };
+  const beside = (p, at, s) => {
+    for (let d = 1; d <= p.h; d++) {
+      const a = s < 0 ? at.x0 - d : at.x1 + d;
+      if (a < 0 || a >= W) return null;
+      for (let b = p.y0; b <= p.y1; b++) {
+        if (!ink(b * W + a) || out[b * W + a]) continue;
+        const q = flood(a, b), near = 0.2 * Math.max(p.h, q.h);
+        undo(q.from, q.to);
+        spans.length = q.from;
+        if (q.h < LETTER_PT[0] * k && q.w < LETTER_PT[0] * k) { b = q.y1; continue; } // (a letter's dot)
+        return letter(q) && q.h > 0.5 * p.h && p.h > 0.5 * q.h && (Math.abs(p.y1 - q.y1) < near || Math.abs(p.y0 - q.y0) < near) ? q : null;
+      }
     }
-    return false;
+    return null;
   };
   let tooMuch = false;
   if (seed < 0) {
@@ -218,7 +236,7 @@ export function markAt(map, x, y, reach) {
         undo(q.from, q.to); // (and not asked about again)
         for (let s = q.from; s < q.to; s += 3) for (let a = spans[s + 1]; a <= spans[s + 2]; a++) (tip ? tips : how === 'over' ? beyond : refused).add(spans[s] * W + a);
         spans.length = q.from;
-      } else add(q, how !== 'gap');
+      } else add(q, how !== 'gap' || met === 'rule'); // (what a rule cuts is part of a longer stroke)
     };
     // a stroke that goes on inside a line of text's box: its ink there stays, and where it comes out
     // again it is the mark's. (`reach`: it bridges a gap from in there too; not what a gap led to, which may be a letter)
