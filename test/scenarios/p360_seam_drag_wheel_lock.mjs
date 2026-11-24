@@ -52,7 +52,9 @@ export default async ({ launch }) => {
     check(await t.eval(() => !!window.__ls.drag), `${tag}: the drag lives through the wheel`);
     check(v1.t > v0.t + 100, `${tag}: the wheel scrolled down: ${JSON.stringify([v0, v1])}`);
     check(lock ? v1.l === v0.l : v1.l > v0.l + 100, `${tag}: sideways ${lock ? 'held' : 'moved'}: ${JSON.stringify([v0, v1])}`);
-    check(pv1 && Math.abs(pv1.left - P.x - off.x) < 1.5 && Math.abs(pv1.top - P.y - off.y) < 1.5, `${tag}: the preview stays under the pointer: ${JSON.stringify([off, pv1 && { x: pv1.left - P.x, y: pv1.top - P.y }])}`);
+    // (text stops at its page's edge, w5-i eef58cd: on an axis where it lies there it may leave the pointer)
+    const edge = await t.eval(() => { const L = window.__lsDragMove.last(), p = window.__ls.doc.pages[L.page], R = L.rect, at = (v, w) => v < 0.5 || w < 0.5; return { x: !!p && at(R.x, p.width - R.x - R.w), y: !!p && at(R.y, p.height - R.y - R.h) }; });
+    check(pv1 && (edge.x || Math.abs(pv1.left - P.x - off.x) < 1.5) && (edge.y || Math.abs(pv1.top - P.y - off.y) < 1.5), `${tag}: the preview stays under the pointer: ${JSON.stringify([off, pv1 && { x: pv1.left - P.x, y: pv1.top - P.y }])}`);
 
     // over the navigator's rail: a wheel scrolls the document, the drag goes on
     const R = await centre(t, '#page-rail');
@@ -89,7 +91,8 @@ export default async ({ launch }) => {
     await t.idle();
     const objs = await t.eval(() => window.__ls.doc.pages.map((p, i) => p.objects.filter((o) => o.kind === 'text').map((o) => ({ i, x: o.x, y: o.y }))).flat());
     const o = objs.find((x) => x.i === u?.page);
-    check(o && u && Math.abs(o.x - (b.x + u.x - grab[0])) < 4 && Math.abs(o.y - (b.y + u.y - grab[1])) < 4, `${tag}: dropped where the last preview was: ${JSON.stringify([o, u && { x: b.x + u.x - grab[0], y: b.y + u.y - grab[1] }])}`);
+    const end = last && (() => { const R = last.rect; return R.x < 0.5 || Math.abs(R.x + R.w - 612) < 0.5; })(); // (stopped at the page's side)
+    check(o && u && (end || Math.abs(o.x - (b.x + u.x - grab[0])) < 4) && Math.abs(o.y - (b.y + u.y - grab[1])) < 4, `${tag}: dropped where the last preview was: ${JSON.stringify([o, u && { x: b.x + u.x - grab[0], y: b.y + u.y - grab[1] }])}`);
     check(last && o && Math.abs(o.x - last.rect.x) < 4 && Math.abs(o.y - last.rect.y) < 4, `${tag}: the object is at the last frame's rectangle: ${JSON.stringify([o, last?.rect])}`);
     await t.eval(() => window.__ls.run('undo'));
     await t.idle();
