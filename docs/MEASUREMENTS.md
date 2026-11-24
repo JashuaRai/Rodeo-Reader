@@ -230,3 +230,20 @@ The candidate had no extra edit-reader requests for a sampled page on return, an
 no OCR requests on printed pages. The shipped build requested a fresh edit operator
 list on all ten first return visits at each zoom. It also requested OCR after the
 drawn-tick click. Its edit document reopened in the full-wait 150% run.
+
+#### Wall-clock samples below the load limit
+
+The timing reruns opened one Lasso instance at a time. `uptime` was sampled every
+five seconds and before and after each visit. The table includes visits whose
+one-minute load was below 12 at both ends. Cells show median boxes / caret /
+typed character in milliseconds, followed by the sample count in parentheses.
+The numbers are medians across pages within each run, then across runs where
+there were repeated samples.
+
+| Zoom | Phase | `5fb6981` | `cb4d0c4` | `perf/codex` |
+| --- | --- | ---: | ---: | ---: |
+| 100% | first | 754 / 1766 / 0.5 (10) | 180 / 329 / 0.5 (20) | 139 / 212 / 0.4 (10) |
+| 100% | return | 32 / 403 / 0.5 (10) | 51 / 197 / 0.4 (20) | 34 / 49 / 0.4 (10) |
+| 100% | 15s | 29 / 199 / 0.5 (10) | 37 / 197 / 0.4 (10) | 28 / 44 / 0.4 (10) |
+| 100% | 120s | 34 / 428 / 0.4 (10) | 32 / 203 / 0.5 (10) | 31 / 48 / 0.4 (10) |
+| 100% | away | 38 / 437 / 0.5 (10) | 47 / 229 / 0.4 (10) | 31 / 44 / 0.5 (10) |
