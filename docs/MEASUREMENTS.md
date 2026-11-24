@@ -252,3 +252,12 @@ there were repeated samples.
 | 150% | 15s | 35 / 207 / 0.4 (10) | 44 / 235 / 0.5 (10) | 31 / 47 / 0.4 (10) |
 | 150% | 120s | 32 / 402 / 0.5 (10) | 43 / 201 / 0.4 (10) | 28 / 41 / 0.4 (10) |
 | 150% | away | 32 / 411 / 0.5 (10) | 50 / 236 / 0.4 (10) | 27 / 46 / 0.4 (10) |
+| 700% | first | 688 / 2194 / 0.4 (10) | 222 / 510 / 0.5 (10) | 226 / 344 / 0.5 (10) |
+| 700% | return | 74 / 424 / 0.5 (10) | 116 / 358 / 0.5 (10) | 71 / 79 / 0.5 (10) |
+| 700% | 15s | 70 / 249 / 0.5 (10) | 108 / 355 / 0.6 (10) | 70 / 69 / 0.4 (10) |
+| 700% | 120s | 65 / 432 / 0.5 (10) | 106 / 355 / 0.5 (10) | 64 / 71 / 0.5 (10) |
+| 700% | away | 68 / 438 / 0.5 (10) | 118 / 433 / 0.4 (10) | 63 / 69 / 0.5 (10) |
+
+The candidate's return boxes took 1–2 ms longer at 100% and 150% in these
+samples. The 700% return boxes took 3 ms less. The candidate reached the caret
+sooner in every phase. Most low-load cells have ten samples from one run.
