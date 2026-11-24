@@ -141,7 +141,9 @@ ITEMS = [
  ('5.', 'Hospital discharge summary and the transfer form dated within 3 days'),
  ('6.', 'Social service notes, the care plan conference record and the attendance sheet for at least 5 of the persons invited'),
 ]
-for way in ('tw', 'tj', 'words', 'cut'):
+# (way, the items' column width, the gap between the two columns, the space between items)
+PAGES = [('tw', 240, 24, 4), ('tj', 240, 24, 4), ('words', 240, 24, 4), ('cut', 240, 24, 4), ('tw', 150, 18, 26), ('tj', 150, 18, 26), ('words', 150, 18, 26), ('cut', 150, 18, 26)]
+for way, cw, gutter, between in PAGES:
     truth.append([])
     y = heading(way, 'head1', 'NOTICE OF REQUEST FOR ADDITIONAL RECORDS AND|INFORMATION ABOUT THE REVIEW', 54, 730)
     y = para(way, 'intro', T['intro'], 54, y, 504)
@@ -157,9 +159,10 @@ for way in ('tw', 'tj', 'words', 'cut'):
         y = top
         for k in range(3):
             m, s = ITEMS[col * 3 + k]
-            y = para(way, f'item{m}', [('R', s)], 54 + col * 264, y, 240, hang=20, marker=m)
-            y -= 4
-    y -= 14
+            y = para(way, f'item{m}', [('R', s)], 54 + col * (cw + gutter), y, cw, hang=20, marker=m)
+            y -= between
+        low = y if not col else min(low, y)
+    y = low - 14
     y = heading(way, 'head4', 'CERTIFICATION', 54, y)
     # a line continued by a second piece, no gap but its space
     y = para(way, 'last', [('R', 'I certify that the records sent with this form are'), ('B', 'true, accurate and complete'), ('R', 'copies of the originals kept by the facility and that I am able to sign for it.')], 54, y, 504)
