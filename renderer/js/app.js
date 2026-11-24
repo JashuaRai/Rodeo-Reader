@@ -9,7 +9,7 @@ import {
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
-import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDocument } from '../vendor/pdf-lib.mjs';
@@ -19,7 +19,7 @@ import { PAPER } from './papercolors.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu, menuKeys } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
-import { moveDrag, GRAB, boxDist } from './features/dragmove.js';
+import { moveDrag, keepOn, GRAB, boxDist } from './features/dragmove.js';
 
 const host = window.host;
 const $ = (s, r = document) => r.querySelector(s);
@@ -2710,7 +2710,7 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
   const r0 = objectBounds(o);
   let md = null;
   const startMd = () => moveDrag({
-    page, view: view(), box: r0, grab: u0, base: guideBaseline(o), skipIds: new Set([o.id]),
+    page, view: view(), box: r0, grab: u0, base: guideBaseline(o), skipIds: new Set([o.id]), text: o.kind === 'text',
     picture: rasterizeObject(o, app.zoom * dpr()),
     hide: (on) => {
       const v = view();
@@ -2746,7 +2746,7 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
         if (!cur) return;
         const k = L.k, to = L.page;
         const moved2 = placeAt(cur, k, L.rect.x + (cur.x - r0.x) * k, L.rect.y + (cur.y - r0.y) * k);
-        assertOnPage(to, moved2);
+        assertOnPage(to, moved2, o.kind === 'text' ? {} : null);
         if (pushHistory) app.history.push();
         page.objects = page.objects.filter((x) => x.id !== o.id);
         refresh(page);
@@ -2758,7 +2758,7 @@ function startObjectDrag(e, hit, o, pushHistory, click = null) {
       const cur = page.objects.find((x) => x.id === o.id);
       if (!cur) return;
       const n = translateObj(cur, L.rect.x - r0.x, L.rect.y - r0.y);
-      assertOnPage(page, n);
+      assertOnPage(page, n, o.kind === 'text' ? { from: r0 } : null);
       if (pushHistory) app.history.push();
       replaceObj(page, n);
       refresh(page);
@@ -2775,9 +2775,10 @@ function onPage(page, o) {
   const b = objectBounds(o);
   return b.x < page.width && b.x + b.w > 0 && b.y < page.height && b.y + b.h > 0;
 }
-function assertOnPage(page, o) {
-  const b = objectBounds(o);
-  if (!onPage(page, o)) throw new Error(`A placement outside its page was refused (${b.x.toFixed(1)}, ${b.y.toFixed(1)} on ${page.width.toFixed(0)} x ${page.height.toFixed(0)})`);
+// text: { from } (its box as it was on this page, if it was): the whole of it, as keepOn has it.
+function assertOnPage(page, o, text = null) {
+  const b = objectBounds(o), k = text && keepOn(page, b, text.from || null);
+  if (!onPage(page, o) || (k && Math.hypot(k.x - b.x, k.y - b.y) > 0.01)) throw new Error(`A placement outside its page was refused (${b.x.toFixed(1)}, ${b.y.toFixed(1)} on ${page.width.toFixed(0)} x ${page.height.toFixed(0)})`);
 }
 // a text object's first baseline (page units) for the guides, else null
 const guideBaseline = (o) => (o.kind === 'text' && !o.rot ? o.y + layoutText(o).baseOff : null);
@@ -3791,8 +3792,22 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
     }
     let x = (side === 'e' ? k.R0 : k.L0) + objLocal(o, u).x - k.x0;
     if (g) x += g.edges([x], [], last).dx;
-    const [L, R] = limits(side, x, x, { ...k, page: o.rot ? null : page, zoom: app.zoom });
-    result = rewrapped(o, L, R, k.at0);
+    const lim = (x) => limits(side, x, x, { ...k, page: o.rot ? null : page, zoom: app.zoom });
+    const floor = o.rot ? Infinity : Math.max(page.height, objectBounds(o).y + objectBounds(o).h) + 0.01, fits = (r) => r.y + r.h <= floor;
+    let [L, R] = lim(x);
+    let next = rewrapped(o, L, R, k.at0);
+    if (!fits(next)) {
+      // (narrower makes it taller: the narrowest width whose text still ends on the page)
+      let good = side === 'e' ? k.R0 : k.L0, bad = x;
+      for (let i = 0; i < 8; i++) {
+        const m = (good + bad) / 2, [l, r] = lim(m);
+        if (fits(rewrapped(o, l, r, k.at0))) good = m;
+        else bad = m;
+      }
+      [L, R] = lim(good);
+      next = rewrapped(o, L, R, k.at0);
+    }
+    result = next;
     const b = o.rot ? objectBounds(result) : { x: L, y: result.y, w: R - L, h: result.h };
     lines.place(v, b, g?.hits(b, last, [side === 'w' ? 'l' : 'r']), true); // (snapped: only the edge, as it ends up, r1)
     if (rec) rec.el.style.visibility = 'hidden';
@@ -3842,6 +3857,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
         clear();
       }
       if (!result) return;
+      if (!o.rot) assertOnPage(page, result, { from: { ...objectBounds(o), x: Math.min(objectBounds(o).x, result.x), y: result.y } });
       if (src) return src.commit(result, built);
       if (!page.objects.some((x) => x.id === o.id)) return;
       app.history.push();
@@ -3857,7 +3873,7 @@ function startWrapDrag(e, hit, side, target, done = (page, r) => selectObject(pa
 // moves along itself (a turned box turns about its new centre)
 function rewrapped(o, L, R, at0) {
   const w = asWrapped(o), ax = o.align === 'right' ? R : o.align === 'center' ? (L + R) / 2 : L;
-  const n = { ...w, ax, wrap: R - L };
+  const n = { ...w, ax, wrap: wrapAt(o, R - L) };
   // (hard lines stay hard; each paragraph wraps within the limits, its indent from the left kept)
   n.lines = w.lines.map(({ inset, ...l }) => (inset ? { ...l, ...((x) => (x ? { inset: x } : {}))(insetAt(inset, w.wrap, R - L)) } : l));
   n.lines = mapLines(o.lines, reflowLines(n)); // (lines that still start at the same word keep their own place, w5-i r3)
@@ -5431,8 +5447,11 @@ window.addEventListener('keydown', (e) => {
     mutate(() => {
       const o = page.objects.find((x) => x.id === id);
       if (!o) return;
+      // (text stops at the page's edge)
+      const b = objectBounds(o), to = { ...b, x: b.x + dx * step, y: b.y + dy * step }, k = o.kind === 'text' ? keepOn(page, to, b) : to;
+      if (k.x === b.x && k.y === b.y) return;
       app.history.push();
-      replaceObj(page, translateObj(o, dx * step, dy * step));
+      replaceObj(page, translateObj(o, k.x - b.x, k.y - b.y));
       refresh(page);
       app.views.get(page)?.drawHandles();
       renderPanel();
@@ -5874,7 +5893,7 @@ const afterCancel = (fn) => {
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
 app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, texteditor.js)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, onPage, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)

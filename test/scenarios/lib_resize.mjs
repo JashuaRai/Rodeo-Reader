@@ -221,7 +221,7 @@ export async function resize({ launch }, kind, zoom) {
     }
     // wider again by as much: the lines as they were, where they were
     H = await checkHandles(t, `${what} again`, '.bm-sel .tb-h');
-    await drag(H[at], -inward * f * room - (at.includes('w') ? 0 : -0.6 * zoom));
+    await drag(H[at], -inward * (f * room + 0.6 * zoom));
     const d = await lines(t, (await t.eval(() => window.__lsBlocks.selected())).id);
     assert(JSON.stringify(d.L.map((l) => [l.text, l.soft])) === JSON.stringify(base.L.map((l) => [l.text, l.soft])), `${what}: wider again: ${JSON.stringify([base.L.map((l) => l.text), d.L.map((l) => l.text)])}`);
     // (a wrapped line's own gap goes with its line start once a narrower width was committed, the
@@ -340,11 +340,15 @@ export async function resize({ launch }, kind, zoom) {
 
   // ----- the green lines: the dragged edge's, snapped near something, not with Control
   await t.eval(() => window.__lsGuides.set(true));
-  await pick();
-  H = await checkHandles(t, `${tag} guides`, '.bm-sel .tb-h');
   const right = b.x + b.w, aim = right - 0.3 * b.w;
   await t.eval(async ([x]) => { const c = document.createElement('canvas'); c.width = c.height = 8; c.getContext('2d').fillRect(0, 0, 8, 8); const p = window.__ls.doc.pages[0]; p.objects = [...p.objects, { kind: 'image', id: 'edge', x, y: 600, w: 30, h: 8, rot: 0, opacity: 1, canvas: c }]; }, [aim - 30]);
-  const look = () => t.eval(() => window.__lsGuides.shown());
+  await pick();
+  H = await checkHandles(t, `${tag} guides`, '.bm-sel .tb-h');
+  const look = async () => {
+    assert(!(await t.eval(() => window.__lsDragMove.last())), `${tag}: a resize, not a move`);
+    await t.win.waitForFunction(() => window.__lsGuides.shown().some((l) => l.snapped), null, { timeout: 3000, polling: 60 }).catch(() => {}); // (the preview's frame, late in a hidden window)
+    return t.eval(() => window.__lsGuides.shown());
+  };
   const near = -(0.3 * b.w) * zoom + 3; // (3 px from the image's right edge)
   let g = await drag(H.e, near, { look, end: 'Escape' });
   const edge = (g || []).find((l) => l.side === 'r');

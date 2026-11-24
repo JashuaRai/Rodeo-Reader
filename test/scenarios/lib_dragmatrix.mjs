@@ -50,13 +50,15 @@ async function state(t, x, y) {
 // one drag: press at client point P (on the thing), calibrate, carry it down (dir 1) or up (dir
 // -1) by wheel steps until the pointer is over page `to`, checking each step; release there
 export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
+  let heldFrom = false;
   const at = async (x, y, label) => {
     const s = await state(t, x, y);
     assert(s.pv && s.pv.width > 0 && s.pv.height > 0, `${what} ${label}: no preview`);
     await checkEdges(t, `${what} ${label}`, to - dir);
     const rot = s.pi < 0 ? srcRot : s.rot, [fx, fy] = turn(frac, rot - srcRot);
     const ex = s.pv.left + fx * s.pv.width, ey = s.pv.top + fy * s.pv.height;
-    const sw = s.pi >= 0 && s.rot % 180 !== 0, sn = s.last.snap || {}, gv = !!(sw ? sn.dy : sn.dx), gh = !!(sw ? sn.dx : sn.dy);
+    const sw = s.pi >= 0 && s.rot % 180 !== 0, sn = s.last.snap || {}, kp = s.last.kept, gv = !!(sw ? sn.dy : sn.dx), gh = !!(sw ? sn.dx : sn.dy);
+    if (kp || heldFrom) return s; // (text held inside its page at an edge, now or where the grab point was calibrated: p322)
     assert(Math.abs(ex - x) <= (gv ? 5.6 : 0.6) && Math.abs(ey - y) <= (gh ? 5.6 : 0.6), `${what} ${label}: the preview isn't at the pointer: grab point at ${ex.toFixed(2)},${ey.toFixed(2)}, pointer ${x},${y} (snapped v ${gv} h ${gh})`);
     return s;
   };
@@ -68,6 +70,7 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
   let x = P.x + 4, y = P.y + 4;
   await t.win.waitForFunction(() => !!window.__lsDragMove.preview(), null, { timeout: 8000, polling: 50 });
   const c = await state(t, x, y);
+  heldFrom = !!c.last?.kept;
   const frac = [(x - c.pv.left) / c.pv.width, (y - c.pv.top) / c.pv.height];
   await checkEdges(t, `${what}, Control held`, to - dir, { ctrl: true });
   await t.win.keyboard.up('Control');
@@ -212,7 +215,8 @@ export async function blockLanded(t, what, src, last, page) {
   }, page);
   assert(got, `${what}: the block isn't on page ${page + 1}`);
   const k = last.rect.w / src.box.w, want = { x: last.rect.x + (src.x - src.box.x) * k, base: last.rect.y + (src.base - src.box.y) * k };
-  assert(Math.abs(got.x - want.x) * got.zoom <= 0.5 && Math.abs(got.base - want.base) * got.zoom <= 0.5, `${what}: the block's first line at ${got.x.toFixed(2)},${got.base.toFixed(2)}, the preview put it at ${want.x.toFixed(2)},${want.base.toFixed(2)}`);
+  // (held at an edge: the text built from the block, a hair wider than its box, is brought in: up to 0.2 pt)
+  assert(Math.abs(got.x - want.x) * got.zoom <= 0.5 + (last.kept ? 0.2 * got.zoom : 0) && Math.abs(got.base - want.base) * got.zoom <= 0.5, `${what}: the block's first line at ${got.x.toFixed(2)},${got.base.toFixed(2)}, the preview put it at ${want.x.toFixed(2)},${want.base.toFixed(2)}`);
 }
 
 export async function matrix({ launch }, zooms) {
