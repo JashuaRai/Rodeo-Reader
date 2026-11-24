@@ -875,10 +875,11 @@ export class TextEditor {
     const off = new AbortController(), on = (type, fn) => window.addEventListener(type, fn, { capture: true, signal: off.signal });
     a.press = off; // (the latest press)
     const start = this.pointAt(e.clientX, e.clientY); // (now: the view may scroll while it is held)
+    let behind = false; // the last move was still queued at the release (activation.js lostRelease)
     let last = null, from = null, held = null, count = 1; // (from: where it starts, once made here; held: what the press selected or met selected)
     const put = () => {
       if (this.active !== a) off.abort();
-      if (off.signal.aborted || !last || !sel.rangeCount || (!from && el.contains(document.elementFromPoint(last.x, last.y)))) return;
+      if (off.signal.aborted || !last || !sel.rangeCount || (!from && !behind && el.contains(document.elementFromPoint(last.x, last.y)))) return;
       if (!from) {
         const r = sel.getRangeAt(0), same = held && !r.compareBoundaryPoints(Range.START_TO_START, held) && !r.compareBoundaryPoints(Range.END_TO_END, held);
         if (same && !r.collapsed && count === 1 && !e.shiftKey) return; // (a press on selected text: not yet known to be a drag of it or a new selection)
@@ -923,7 +924,7 @@ export class TextEditor {
     on('mousedown', (ev) => (own ? ev.preventDefault() : (count = ev.detail))); // (own: the focus stays in the text)
     on('pointermove', (ev) => {
       if (ev.pointerId !== id) return;
-      if (!(ev.buttons & 1)) return lostRelease(ev, off, () => off.abort()); // (a release we never saw, or right behind)
+      if (!(ev.buttons & 1)) return (behind = true), lostRelease(ev, off, () => off.abort()); // (a release we never saw, or right behind)
       if (!last && sel.rangeCount) held = sel.getRangeAt(0).cloneRange();
       last = { x: ev.clientX, y: ev.clientY };
       setTimeout(put);
@@ -932,6 +933,9 @@ export class TextEditor {
     on('scroll', () => setTimeout(put)); // (the browser scrolls while the pointer is past the view's edge)
     on('pointerup', (ev) => {
       if (ev.pointerId !== id) return;
+      // (the release is the drag's last point; the browser's own selection ends at its last move)
+      if (!last && behind && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 2 && sel.rangeCount) held = sel.getRangeAt(0).cloneRange(), (last = {});
+      if (last) last = { x: ev.clientX, y: ev.clientY };
       put();
       off.abort();
       if (!from && count === 1) setTimeout(settle); // (after the browser had the release)
