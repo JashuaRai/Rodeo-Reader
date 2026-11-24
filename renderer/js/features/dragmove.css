@@ -2,4 +2,6 @@
 .drag-layer { position: fixed; overflow: hidden; pointer-events: none; z-index: 40; }
 .drag-layer > .drag-preview { position: absolute; }
 .drag-layer > .drag-preview > canvas { outline: 1.5px solid var(--ink); outline-offset: 1px; }
-.drag-layer > .drag-preview.framed > canvas { outline: 2px solid var(--ink); outline-offset: 0; box-shadow: var(--sh-lift); }
+.drag-layer > .drag-preview.framed > canvas { outline: 1.5px solid var(--ink); outline-offset: 0; box-shadow: var(--sh-lift); }
+/* where the object came from, while its own frame is away (app.js startObjectDrag) */
+.sel-box[style*="visibility: hidden"]::after { content: ''; position: absolute; inset: -3px; border: 1.5px dashed var(--ink-rest); visibility: visible; }

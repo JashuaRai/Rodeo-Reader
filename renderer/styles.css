@@ -184,18 +184,17 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 #viewport.over-selection .page { cursor: move; }
 
 /* object selection handles */
-.sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .75px var(--ink); pointer-events: none; transform-origin: 50% 50%; }
-/* (the element is what a press hits; the white square and its ring are drawn on it) */
-.sel-box .h { position: absolute; width: 10px; height: 10px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: 0 0 0 1px var(--paper), 0 0 0 2.5px var(--ink), 0 1px 3px 2px var(--ink-band); pointer-events: auto; }
-.sel-box .h:hover { background: var(--ink); box-shadow: 0 0 0 1px var(--ink), 0 0 0 2.5px var(--ink); }
-/* (a press within 14 px squares gets the handle) */
-.sel-box .h::before { content: ''; position: absolute; inset: -3px; }
-.sel-box .h.nw { left: -6px; top: -6px; cursor: nwse-resize; }
-.sel-box .h.ne { right: -6px; top: -6px; cursor: nesw-resize; }
-.sel-box .h.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
-.sel-box .h.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
-.sel-box .h.rot { left: calc(50% - 6px); top: -30px; border-radius: 50%; cursor: grab; }
-.sel-box .h.rot::after { content: ''; position: absolute; left: 4.25px; top: 12.5px; width: 1.5px; height: 16px; background: var(--ink); pointer-events: none; }
+.sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .5px var(--ink); pointer-events: none; transform-origin: 50% 50%; }
+/* (the element is what a press hits, 15 px squares with what is round it; outside the corners) */
+.sel-box .h { position: absolute; width: 11px; height: 11px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: inset 0 0 0 1.5px var(--ink), var(--sh-h); pointer-events: auto; }
+.sel-box .h:hover { background: var(--ink); }
+.sel-box .h::before { content: ''; position: absolute; inset: -2px; }
+.sel-box .h.nw { left: -8px; top: -8px; cursor: nwse-resize; }
+.sel-box .h.ne { right: -8px; top: -8px; cursor: nesw-resize; }
+.sel-box .h.sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.sel-box .h.se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.sel-box .h.rot { left: calc(50% - 5.5px); top: -30px; border-radius: 50%; cursor: grab; }
+.sel-box .h.rot::after { content: ''; position: absolute; left: 4.75px; top: 11px; width: 1.5px; height: 18px; background: var(--ink); pointer-events: none; }
 
 /* text editor */
 .text-editor {
@@ -204,36 +203,36 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
 /* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
-   blurred, for a scan), the same on screen at every zoom (--iz) */
-.text-box { --k: var(--iz, 1); outline: calc(4px * var(--k)) solid var(--ink-band); outline-offset: calc(3.5px * var(--k)); }
-.text-box::before { content: ''; position: absolute; inset: calc(-3.5px * var(--k)); border: calc(1.5px * var(--k)) solid var(--ink); pointer-events: none; }
+   blurred, for a scan), off the letters as the resting outline is, the same on screen at every zoom (--iz) */
+.text-box { --k: var(--iz, 1); }
+.text-box::before { content: ''; position: absolute; inset: calc(-3px * var(--k)) calc(-6px * var(--k)); border: calc(1.5px * var(--k)) solid var(--ink); box-shadow: 0 0 0 calc(4px * var(--k)) var(--ink-band); pointer-events: none; }
 .text-box:has(> :is(.offpage, .overlap))::before { border-color: transparent; }
-/* Move tool: a text object's width handles */
-/* (as tall as the box leaves room for) */
-.sel-box .h.e, .sel-box .h.w { top: 50%; height: clamp(8px, calc(100% - 4px), 18px); transform: translateY(-50%); border-radius: var(--s2); cursor: ew-resize; }
-.sel-box .h.e { right: -6px; }
-.sel-box .h.w { left: -6px; }
-.sel-box.small .h.nw, .sel-box.small .h.ne { top: -17px; }
-.sel-box.small .h.sw, .sel-box.small .h.se { bottom: -17px; }
-.sel-box.small .h.nw, .sel-box.small .h.sw, .sel-box.small .h.w { left: -17px; }
-.sel-box.small .h.ne, .sel-box.small .h.se, .sel-box.small .h.e { right: -17px; }
+/* Move tool: a text object's width handles (as tall as the box leaves room for) */
+.sel-box .h.e, .sel-box .h.w { top: 50%; width: 9px; height: clamp(8px, calc(100% - 4px), 26px); transform: translateY(-50%); border-radius: 4.5px; cursor: ew-resize; }
+.sel-box .h.e { right: -8px; }
+.sel-box .h.w { left: -8px; }
+.sel-box.small .h.nw, .sel-box.small .h.ne { top: -18px; }
+.sel-box.small .h.sw, .sel-box.small .h.se { bottom: -18px; }
+.sel-box.small .h.nw, .sel-box.small .h.sw, .sel-box.small .h.w { left: -18px; }
+.sel-box.small .h.ne, .sel-box.small .h.se, .sel-box.small .h.e { right: -18px; }
 /* Text tool: what a click will open */
-.text-hover { position: absolute; outline: 1.5px solid var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 4; }
+.text-hover { position: absolute; pointer-events: none; z-index: 4; }
+.text-hover::before { content: ''; position: absolute; inset: -1px -4px; box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--ink-fill); }
 /* a text box being dragged out with the Text tool */
 .text-drag-box { position: absolute; border: 1.5px dashed var(--ink); background: var(--ink-fill); pointer-events: none; z-index: 5; }
 /* the text runs into other page content it didn't cover when it opened */
 .text-editor.offpage, .text-editor.overlap { outline: 2px solid var(--warn-paper); background: var(--warn-fill); }
 /* a text box's width handles (the open editor's, a selected block's): against the outline from
-   outside, so neither they nor their 14 px hit area cover a letter. --k: one screen px */
+   outside, so neither they nor their hit area cover a letter. --k: one screen px */
 .tb-h {
-  --k: var(--iz, 1); --o: calc(-3px - 8px * var(--k)); /* (the editor's outline is 3 of its own px out) */
-  position: absolute; box-sizing: border-box; width: calc(8px * var(--k)); height: calc(8px * var(--k));
-  background: var(--paper); box-shadow: inset 0 0 0 calc(1.5px * var(--k)) var(--ink); border-radius: calc(2px * var(--k));
+  --k: var(--iz, 1); --s: calc(11px * var(--k)); --o: calc(-3px - var(--s)); /* (the editor's outline is 3 of its own px out) */
+  position: absolute; box-sizing: border-box; width: var(--s); height: var(--s);
+  background: var(--paper); box-shadow: inset 0 0 0 calc(1.5px * var(--k)) var(--ink); border-radius: calc(3px * var(--k));
   pointer-events: auto; cursor: ew-resize;
 }
 .tb-h:hover { background: var(--ink); }
-.bm-sel > .tb-h { --o: -10px; }
-.tb-h.w, .tb-h.e { top: calc(50% - 8px * var(--k)); height: calc(16px * var(--k)); }
+.bm-sel > .tb-h { --o: calc(-2px - var(--s)); }
+.tb-h.w, .tb-h.e { --s: calc(9px * var(--k)); height: clamp(8px * var(--k), 100% - 2px * var(--k), 26px * var(--k)); top: 50%; transform: translateY(-50%); border-radius: calc(4.5px * var(--k)); }
 .tb-h.w, .tb-h.nw, .tb-h.sw { left: var(--o); }
 .tb-h.e, .tb-h.ne, .tb-h.se { right: var(--o); }
 .tb-h.nw, .tb-h.ne { top: var(--o); }
@@ -394,22 +393,28 @@ input:is([type=checkbox], [type=radio]):disabled:checked { background: var(--fil
 #status-pos { position: absolute; right: var(--s5); bottom: var(--s4); width: 66px; height: 16px; contain: strict; text-align: right; white-space: nowrap; }
 
 /* ---------- the start screen ---------- */
-#empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
-.empty-card { width: 440px; max-width: calc(100% - 64px); padding: var(--s8) 0; }
-.empty-card h1 { font-size: var(--fs-6); line-height: var(--lh-6); font-weight: 600; margin: 0 0 var(--s5); }
-.empty-card h2 { font-size: var(--fs-2); line-height: var(--lh-2); font-weight: 600; margin: var(--s7) 0 var(--s2); }
-.empty-card p { font-size: var(--fs-2); line-height: var(--lh-2); color: var(--text-2); margin: var(--s7) 0 0; }
-#recent-list { margin: 0 calc(-1 * var(--s3)); }
-.recent-row { display: flex; align-items: center; gap: var(--s3); width: 100%; height: 32px; padding: 0 var(--s3); border-radius: var(--r-c); text-align: left; }
-.recent-row svg { width: 16px; height: 16px; color: var(--text-2); }
-.recent-row:hover { background: var(--fill); }
-.recent-row:active { background: var(--fill-hover); }
-.recent-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-row .name { flex: 0 1 auto; min-width: 45%; }
-.recent-row .folder { flex: 1; text-align: right; font-size: var(--fs-2); color: var(--text-2); }
-.big { height: 32px; padding: 0 var(--s5); border-radius: var(--r-c); background: var(--accent); color: var(--on-accent); font-weight: 500; }
-.big:hover { background: var(--accent-hover); }
-.big:active { background: var(--accent-press); }
+#empty { position: absolute; inset: 0; overflow: auto; }
+.empty-card { width: 880px; max-width: calc(100% - 64px); margin: 0 auto; padding: 84px 0 var(--s8); }
+@media (min-height: 1100px) { .empty-card { padding-top: 190px; } }
+@media (max-height: 800px) { .empty-card { padding-top: 40px; } }
+.empty-card h1 { font-size: var(--fs-6); line-height: var(--lh-6); font-weight: 600; letter-spacing: -.015em; margin: 0 0 var(--s5); }
+.empty-go { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; margin-bottom: 36px; }
+.empty-go .btn { height: 40px; padding: 0 18px; border-radius: var(--r-t); font-size: 14px; }
+.empty-go .note { margin-left: var(--inset-2); font-size: var(--fs-3); }
+.empty-card h2 { font-size: var(--fs-3); line-height: var(--lh-3); font-weight: 600; margin: 0 0 var(--s3); }
+.empty-links { margin: var(--s6) 0 0; display: flex; gap: 22px; }
+#recent-list { padding: var(--gap-icon); border-radius: var(--r-w); background: var(--pane); box-shadow: 0 0 0 1px var(--line); }
+.recent-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) 110px 130px; align-items: center; width: 100%; height: 62px; padding: 0 var(--inset-2) 0 var(--inset); border-radius: var(--r-c); text-align: left; font-variant-numeric: tabular-nums; }
+.recent-row:hover { background: var(--fill-hover); }
+.recent-row:active { background: var(--fill-on); }
+.recent-pic { width: 34px; height: 44px; display: grid; place-items: center; overflow: hidden; background: var(--paper); box-shadow: var(--sh-thumb); color: var(--paper-text-2); }
+.recent-pic img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.recent-pic svg { width: 18px; height: 18px; }
+.recent-row .what { min-width: 0; }
+.recent-row :is(.name, .folder) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-row .name { font-weight: 500; font-size: 14px; line-height: var(--lh-4); }
+.recent-row .folder { font-size: var(--fs-l); line-height: 17px; color: var(--text-2); }
+.recent-row :is(.pages, .when) { color: var(--text-2); text-align: right; font-size: var(--fs-3); }
 .link { color: var(--accent-ink); border-radius: var(--r-s); }
 .link:hover { text-decoration: underline; }
 #viewport.drag-over { box-shadow: inset 0 0 0 2px var(--accent-ink); }
