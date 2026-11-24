@@ -255,6 +255,7 @@ export async function editCosts(t, pageIdx, reps = 9) {
   await finish();
   const typing = [];
   for (let r = 0; r < reps; r++) {
+    if (r) await win.keyboard.press('Enter'); // (a line each: text past the page's edge is never committed)
     const n0 = await win.evaluate(() => document.querySelector('.text-editor').innerText.split('x').length);
     await begin();
     // a key's time: from its keydown to the end of its input event's handlers (the frames the
