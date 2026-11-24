@@ -3,7 +3,7 @@
 // (ctx.pageOps) on the grid's selection, which is the sidebar's page selection, so each is
 // one Undo step and goes through the edit queue like the sidebar's. See
 // docs/briefs/W3-G-organize-combine.md.
-import { registerFeature, dialogOpen, clampMenu } from '../features.js';
+import { registerFeature, dialogOpen, pageMenu as openMenu, closeMenus } from '../features.js';
 import { renderComposite } from '../render.js';
 import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
@@ -355,42 +355,8 @@ const act = {
 };
 
 // ---------- menus ----------
-// (its items' handlers hold pages and the document; a node the browser still points at, the
-// last one under the mouse, must not keep them)
-const outsideMenu = (e) => !e.target.closest?.('.org-menu') && closeMenu();
-function closeMenu() {
-  window.removeEventListener('pointerdown', outsideMenu, true);
-  document.querySelectorAll('.org-menu').forEach((m) => {
-    for (const b of m.children) b.onclick = null;
-    m.remove();
-  });
-}
-// (`above`: the top of the control that opened it; a menu that must open upward ends above that
-// control, never over it, so a second press on the control can't land on an item)
-function menu(x, y, items, above = y) {
-  closeMenu();
-  const d = doc;
-  const m = document.createElement('div');
-  m.className = 'org-menu';
-  m.style.left = x + 'px';
-  m.style.top = y + 'px';
-  for (const [label, fn] of items) {
-    if (/^(Insert blank|Delete)/.test(label)) m.append(document.createElement('hr'));
-    const b = document.createElement('div');
-    b.textContent = label;
-    // only for the document it was opened on, while that one is in front
-    b.onclick = () => (closeMenu(), d && doc === d && app.doc === d && ctx.guard(fn)());
-    m.appendChild(b);
-  }
-  document.body.appendChild(m);
-  const r = m.getBoundingClientRect();
-  if (r.bottom > innerHeight) m.style.top = Math.max(0, above - r.height - 2) + 'px';
-  if (r.right > innerWidth) m.style.left = Math.max(0, x - r.width) + 'px';
-  clampMenu(m);
-  // (one module-level handler, removed on close: a closure made here would hold this menu's
-  // document and pages for as long as it stayed on the window)
-  setTimeout(() => document.querySelector('.org-menu') && window.addEventListener('pointerdown', outsideMenu, true), 0);
-}
+const closeMenu = closeMenus;
+const menu = (x, y, items, above = null) => openMenu(x, y, items, { cls: 'org-menu', above });
 function pageMenu(e, p) {
   e.preventDefault();
   if (!sel.has(p)) setSel([p], p, p);
@@ -400,10 +366,10 @@ function pageMenu(e, p) {
   menu(e.clientX, e.clientY, [
     [`Rotate ${s} right`, () => act.rotate(90, pages)],
     [`Rotate ${s} left`, () => act.rotate(270, pages)],
-    ['Insert blank page after', () => act.blank(after)],
+    ['Insert blank page after', () => act.blank(after), { sep: true }],
     ['Insert pages from file after…', () => act.files(after)],
     [`Extract ${s} to a new tab`, () => act.extract(pages)],
-    [`Delete ${s}`, () => act.delete(pages)],
+    [`Delete ${s}`, () => act.delete(pages), { sep: true }],
   ]);
 }
 function gapMenu(x, y, g, above = y) {
@@ -469,9 +435,9 @@ function moreMenu(p, at) {
   const beforeGap = gapRef(i0), afterGap = gapRef(i1 + 1);
   const r = at.getBoundingClientRect();
   menu(r.left, r.bottom + 2, [
-    ['Insert blank page before', () => act.blank(beforeGap)],
+    ['Insert blank page before', () => act.blank(beforeGap), { sep: true }],
     ['Insert pages from file before…', () => act.files(beforeGap)],
-    ['Insert blank page after', () => act.blank(afterGap)],
+    ['Insert blank page after', () => act.blank(afterGap), { sep: true }],
     ['Insert pages from file after…', () => act.files(afterGap)],
     [`Extract ${s} to a new tab`, () => act.extract(pages)],
     [`Replace ${s} with pages from a file…`, () => act.replace(pages)],
@@ -618,7 +584,8 @@ function onKey(e) {
   if (typing) return;
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
-  if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : document.querySelector('.org-menu') ? closeMenu() : close();
+  if (document.querySelector('.org-menu') && !mod) return; // (its keys: features.js menuKeys)
+  if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : close();
   if (e.target === slider && /^Arrow/.test(k)) return; // the slider's own keys
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
@@ -627,7 +594,9 @@ function onKey(e) {
   const h = scroller.clientHeight;
   const jumps = { Home: () => 0, End: () => scroller.scrollHeight, PageUp: () => scroller.scrollTop - h, PageDown: () => scroller.scrollTop + h };
   if (jumps[k] && !mod) return stop(), (scroller.scrollTop = jumps[k]());
-  if (k === 'Enter' && inDoc(focus)) return stop(), close(focus);
+  // (from the grid itself: Enter on a focused button is the button's)
+  const home = e.target === document.body || (scroller.contains(e.target) && !e.target.closest('button'));
+  if (k === 'Enter' && home && inDoc(focus)) return stop(), close(focus);
 }
 
 // (files from Finder: inserted at the gap under the pointer, by the shared drag, pagedrag.js)

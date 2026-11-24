@@ -468,6 +468,14 @@ whether anyone holds it.
   `.unsaved` (solid blue) while there is something to save (`renderTabs`).
 - The rail (navigator.js) is `#main`'s last column on every layout, and the only page box, zoom, Fit
   Width and lock.
+- Context menus: `pageMenu(x, y, items)` (features.js), for the sidebar and the grid. The menu in the DOM
+  is the only record of it; it closes on a press outside, a tab switch, a document closing, a change of
+  the pages or of the page selection, any command or dialog, a wheel, a resize and a window blur, and a
+  row acts only while the menu is up and its document is in front (before any file picker). A menu built
+  elsewhere gets the same closing and keys with `menuKeys(m, close)` (selbar.js).
+- The sideways lock's one rule is `acrossLeft` (app.js): onto a page of another width, one that fits is
+  shown whole, a wider one at its left edge, unless the user moved the view sideways (`uiOf(doc).panned`,
+  set by a user's scroll that changed `scrollLeft`, ended by what places a page across). p336.
 - `#panel` is the inspector (features/inspector.js): `renderPanel` fills it and says what it shows
   (`panelKind`, null for nothing); inspector.js opens and closes it through `app.relayoutHeld`, after the
   code that asked, never during a press or a drag, and pinned (`inspectorPinned`) always. The pages stay

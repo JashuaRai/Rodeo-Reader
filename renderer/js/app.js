@@ -16,7 +16,7 @@ import { PDFDocument } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
 import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
-import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, clampMenu, menuKeys } from './features.js';
+import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, pageMenu, closeMenus } from './features.js';
 import './features/index.js';
 import { startGuides, edgeLines } from './features/guides.js';
 import { moveDrag, keepOn, GRAB, boxDist, boundTo, boundStep, edgeOf } from './features/dragmove.js';
@@ -951,7 +951,7 @@ function relayout(fn, pointer, a = captureAnchor(pointer), after = null) {
   }
   if (!holdCurrent) noteCurrent();
   noteAnchor();
-  settledAt = { t: viewport.scrollTop, l: viewport.scrollLeft };
+  settledAt = { t: viewport.scrollTop, l: (leftAt = viewport.scrollLeft) };
   app.clearTextHover?.(); // (what lies under a resting pointer may have changed)
 }
 // A page view's box in client coordinates. A view on screen (shown, mounted,
@@ -1104,7 +1104,7 @@ function thumbOf(p) {
   t.el.append(t.canvas, t.label);
   t.el.classList.toggle('current', p === app.current);
   t.el.addEventListener('click', (e) => thumbClick(e, p));
-  t.el.addEventListener('contextmenu', (e) => pageMenu(e, p));
+  t.el.addEventListener('contextmenu', (e) => thumbMenu(e, p));
   // (dragging thumbnails, and files dropped between them: features/sidebar.js, the page drag
   // shared with Organize Pages)
   thumbState.set(p, t);
@@ -1298,6 +1298,7 @@ function pageSelection() {
 }
 app.pageSelection = pageSelection;
 function setPageSel(pages, anchor) {
+  closeMenus(); // (a page menu was for the old selection)
   const u = uiOf(app.doc);
   for (const p of u.sel) thumbState.get(p)?.el.classList.remove('selected');
   u.sel = new Set(pages);
@@ -1322,43 +1323,20 @@ function thumbClick(e, p) {
   scrollToPage(p, false);
 }
 
-function pageMenu(e, page) {
+function thumbMenu(e, page) {
   e.preventDefault();
-  closeMenu();
   if (!uiOf(app.doc).sel.has(page)) setPageSel([page], page);
   const pages = pageSelection();
   const n = pages.length, s = n > 1 ? `${n} pages` : 'page';
-  const m = el('div', 'ctx-menu');
-  Object.assign(m.style, { left: e.clientX + 'px', top: e.clientY + 'px' });
-  const items = [
+  pageMenu(e.clientX, e.clientY, [
     [`Rotate ${s} right`, () => rotatePages(pages, 90)],
     [`Rotate ${s} left`, () => rotatePages(pages, 270)],
-    ['Insert blank page after', () => insertBlank(pages.at(-1))],
+    ['Insert blank page after', () => insertBlank(pages.at(-1)), { sep: true }],
     ['Insert pages from file after…', () => addPagesFromFile(pages.at(-1))],
     [`Extract ${s} to a new tab`, () => extractPages(pages)],
-    ...(n === 1 ? [['Move up', () => movePage(page, -1)], ['Move down', () => movePage(page, 1)]] : []),
-    [`Delete ${s}`, () => deletePages(pages)],
-  ];
-  for (const [label, fn] of items) {
-    if (/^(Insert blank|Move up|Delete)/.test(label)) m.appendChild(el('hr'));
-    const b = el('div');
-    b.textContent = label;
-    if ((label === 'Move up' && page === app.doc.pages[0]) || (label === 'Move down' && page === app.doc.pages.at(-1))) b.classList.add('off');
-    b.onclick = () => {
-      if (b.classList.contains('off')) return;
-      closeMenu();
-      guard(fn)();
-    };
-    m.appendChild(b);
-  }
-  document.body.appendChild(m);
-  clampMenu(m);
-  menuKeys(m, closeMenu);
-  setTimeout(() => window.addEventListener('pointerdown', closeMenu, { once: true }), 0);
-}
-function closeMenu(e) {
-  if (e && e.target.closest?.('.ctx-menu')) return window.addEventListener('pointerdown', closeMenu, { once: true });
-  document.querySelectorAll('.ctx-menu').forEach((m) => m.remove());
+    ...(n === 1 ? [['Move up', () => movePage(page, -1), { sep: true, off: page === app.doc.pages[0] }], ['Move down', () => movePage(page, 1), { sep: true, off: page === app.doc.pages.at(-1) }]] : []),
+    [`Delete ${s}`, () => deletePages(pages), { sep: true }],
+  ]);
 }
 
 // ---------- zoom & scrolling ----------
@@ -1369,6 +1347,7 @@ let shownZoom = 0;
 function centreFitting(page) {
   const u = uiOf(app.doc), g = layoutOf(u), i = g.index.get(page), vr = viewportRect();
   if (i == null || g.ws[i] > vr.width) return;
+  u.panned = false;
   const b = geoRect(g, i);
   const left = clamp(viewport.scrollLeft + (b.left - vr.left) - (vr.width - b.width) / 2, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
   if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), windowChunks();
@@ -1517,7 +1496,7 @@ function scrollToPage(p, smooth = false, at = null) {
       // across: a page that fits and is cut is centred; a wider one that leaves part of the
       // view empty shows its nearer edge (sideways lock on: the lock's one rule, acrossLeft)
       const x0 = viewport.scrollLeft + (b.left - vr.left);
-      if (app.lockX) left = acrossLeft(b, vr);
+      if (app.lockX) left = acrossLeft(b, vr, lockedPage);
       else if (b.width <= vr.width) {
         if (b.left < vr.left || b.right > vr.right) left = x0 - (vr.width - b.width) / 2;
       } else if (b.left > vr.left || b.right < vr.right) {
@@ -1526,6 +1505,7 @@ function scrollToPage(p, smooth = false, at = null) {
     }
     if (area) {
       const r = areaRect(v, area, b);
+      if (app.lockX && r.left >= vr.left - 1 && r.right <= vr.right + 1) left = viewport.scrollLeft; // (locked: no further sideways than the area needs)
       if (r.top >= vr.top - 1 && r.bottom <= vr.bottom + 1) top = viewport.scrollTop;
       else top = viewport.scrollTop + (r.top - vr.top) - (r.height > vr.height ? 24 : r.height + 24 <= (vr.height * 2) / 3 ? vr.height / 3 : (vr.height - r.height) / 2);
       const x = r.left - vr.left - (left - viewport.scrollLeft), m = clamp((vr.width - r.width) / 2, 0, 24);
@@ -1536,6 +1516,7 @@ function scrollToPage(p, smooth = false, at = null) {
     return { top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)), left: Math.max(0, Math.min(left, viewport.scrollWidth - viewport.clientWidth)) };
   };
   const { top, left } = aim();
+  if (Math.abs(left - viewport.scrollLeft) >= 1) uiOf(app.doc).panned = false;
   viewport.scrollTo({ top, left, behavior: 'instant' });
   if (lastPress === 'outside' && !covered) focusView(); // (a jump a click outside the page view asked for)
   markProg(); // (the jump places itself, across too: its scroll event is the program's)
@@ -1572,7 +1553,8 @@ const unionOf = (rs) => {
 };
 // The step's change is brought into view (the program's own jump, its page held like one; not
 // while a press or drag is held) and marked for a moment. A change already in view moves nothing.
-// `c`: stepChanges. Of several pages: the first not in view, unless the current page is one.
+// `c`: stepChanges. Of several pages: the current page's own change, if it is one of them (a page
+// operation's current page stays as it is), else the first not in view.
 const MARK_MS = 600;
 function showStep(c) {
   if (!c || !app.doc) return;
@@ -1593,7 +1575,7 @@ function showStep(c) {
   }
   const cur = c.items.find((it) => it.page === app.current && visiblePage(it.page));
   const it = (c.items.length > 1 && cur) || c.items.find((x) => !x.seen) || cur || c.items[0];
-  if (!still && !(c.items.length > 1 && cur)) {
+  if (!still && !(c.whole && c.items.length > 1 && cur)) {
     if (!it.seen) scrollToPage(it.page, false, it.area || null);
     else if (it !== cur) holdCurrentPage(it.page);
   }
@@ -1623,16 +1605,27 @@ app.markChanged = (e) => {
   e._changed = setTimeout(() => e.classList.remove('changed'), MARK_MS);
 };
 // The sideways lock's one rule (navigator.js), for a page that becomes current by scrolling or
-// by a jump: the sideways position stays when the page shows across at least a third of the
-// view's width (all of it, if it is narrower than that); otherwise the view moves sideways by
-// the least amount that shows that much of it from its nearer edge. `b` is the page's box (client
-// coordinates) at the current scrollLeft; returns the scrollLeft to use.
-function acrossLeft(b, vr) {
+// by a jump from page `prev`. `b` is its box (client coordinates) at the current scrollLeft;
+// returns the scrollLeft to use. From a page of another width: one that fits the view and is cut
+// is centred; a wider one shows its left edge (where every line starts), the usual margin from the
+// view's. Unless the user's own sideways scroll left the view where it is (uiOf(doc).panned: a Hand
+// pan, the scrollbar, keys; until something places a page across). Then, and from a page of the same
+// width, the sideways position stays when the page shows across at least a third of the view's width
+// (all of it, if it is narrower than that); otherwise the view moves sideways by the least amount
+// that shows that much of it from its nearer edge.
+function acrossLeft(b, vr, prev = null) {
+  const u = uiOf(app.doc), to = (left) => clamp(left, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+  const pv = app.views.get(prev) || app.views.get(app.current);
+  if (pv && !u.panned && Math.abs(modelRect(pv).width - b.width) > 0.5) {
+    const gap = b.left - vr.left, fits = b.width <= vr.width;
+    if (fits ? gap < -0.5 || b.right > vr.right + 0.5 : gap < -0.5 || gap > PAGES_PAD + 0.5) return to(viewport.scrollLeft + gap - (fits ? (vr.width - b.width) / 2 : PAGES_PAD));
+    return viewport.scrollLeft;
+  }
   const need = Math.min(b.width, vr.width / 3);
   const shown = Math.min(b.right, vr.right) - Math.max(b.left, vr.left);
   if (shown >= need - 0.5) return viewport.scrollLeft;
   const d = b.left > vr.left ? b.left - (vr.right - need) : b.right - (vr.left + need);
-  return clamp(viewport.scrollLeft + d, 0, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+  return to(viewport.scrollLeft + d);
 }
 // Who moved the view. Code that sets the scroll position itself (a jump, Find's reveal, the
 // lock's own correction; a layout change has `settledAt`) records where it left it (markProg); a
@@ -1640,7 +1633,8 @@ function acrossLeft(b, vr) {
 // whatever made it: wheel, momentum, the scrollbar's thumb or track, keys, touch, a drag's edge
 // scrolling, for as long as it lasts.
 let progAt = null;
-const markProg = () => (progAt = { t: viewport.scrollTop, l: viewport.scrollLeft });
+const markProg = () => ((progAt = { t: viewport.scrollTop, l: viewport.scrollLeft }), (leftAt = viewport.scrollLeft));
+let leftAt = 0; // the sideways position last accounted for: another one on the user's scroll is their own (panned)
 // Locked, on each of the user's scroll events: the page a third of the way down (from the vertical
 // position alone); when it isn't the page the rule was last applied for, the rule for it (its box
 // from the layout model), remembered. A jump sets that page to its target (scrollToPage).
@@ -1667,11 +1661,12 @@ function lockAcross(program) {
   if (program) return;
   const p = thirdPage();
   if (!p || p === lockedPage) return;
+  const was = lockedPage;
   lockedPage = p;
   if (app.drag?.pan || barHeld) return;
   app.inspector?.release();
-  const left = acrossLeft(modelRect(app.views.get(p)), viewportRect());
-  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg();
+  const left = acrossLeft(modelRect(app.views.get(p)), viewportRect(), was);
+  if (Math.abs(left - viewport.scrollLeft) >= 0.5) (viewport.scrollLeft = left), markProg(), (uiOf(app.doc).panned = false);
 }
 // The keyboard goes to the page view after a jump a click outside it asked for (a thumbnail, the
 // step buttons, Organize), so ↑/↓ scroll at once; not from a text field or the text editor, nor
@@ -1752,7 +1747,11 @@ viewport.addEventListener('scroll', () => {
   const own = settledAt && viewport.scrollTop === settledAt.t && viewport.scrollLeft === settledAt.l;
   const prog = progAt && viewport.scrollTop === progAt.t && viewport.scrollLeft === progAt.l;
   settledAt = progAt = null;
-  if (!own && !prog) jumpPage = null; // (the user's scroll, whatever made it: a jump's page is no longer held)
+  if (!own && !prog) {
+    jumpPage = null; // (the user's scroll, whatever made it: a jump's page is no longer held)
+    if (app.doc && Math.abs(viewport.scrollLeft - leftAt) >= 1) uiOf(app.doc).panned = true;
+  }
+  leftAt = viewport.scrollLeft;
   lockAcross(own || prog);
   updateCurrentPage(false, own);
   noteAnchor();
@@ -1970,7 +1969,7 @@ function showTab(t) {
   }
   noteCurrent();
   noteAnchor();
-  if (t?.doc) settledAt = { t: viewport.scrollTop, l: viewport.scrollLeft }; // (its scroll event keeps the tab's current page)
+  if (t?.doc) settledAt = { t: viewport.scrollTop, l: (leftAt = viewport.scrollLeft) }; // (its scroll event keeps the tab's current page)
   emit('tab-switch', activeTab);
 }
 // Work bound to the current file (saving, OCR, importing, pasting) holds the
@@ -2447,7 +2446,6 @@ async function onPointerDown(e, live = false) {
   if (e.target.closest('.text-editor')) return;
   gesturePointer = e.pointerId;
   gestureAt = eventAt(e);
-  closeMenu();
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
   gesturePage = hit?.page || null; // what a pure drag belongs to
@@ -4725,7 +4723,7 @@ async function addPagesFromFileNow(after = app.current, { before = false, paths 
   if (!app.doc) return;
   // the target and its neighbours as they are at the command (the picker can stay open
   // while queued edits change the pages)
-  const doc = app.doc, order = doc.pages.slice();
+  const doc = app.doc, order = doc.pages.slice(), owner = here(); // (the command's: another tab can come in front of the picker)
   paths ??= await host.openDialog({ multi: true });
   if (!paths.length) return;
   app.testPicked?.(); // tests: the picker's answer is in
@@ -4771,7 +4769,7 @@ async function addPagesFromFileNow(after = app.current, { before = false, paths 
     if (gone.has(app.selObj?.page)) app.selObj = null;
     refreshAll();
     return { at, moved, replaced };
-  }, here());
+  }, owner);
   if (!done) return drop();
   const n = `${added.length} page${added.length > 1 ? 's' : ''}`;
   // where they went, numbered as before the insert; and why, if not where asked
