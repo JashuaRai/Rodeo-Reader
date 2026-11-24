@@ -26,20 +26,33 @@ const bytesOf = (v) => new TextEncoder().encode(typeof v === 'string' ? v : JSON
 
 // ---------- off the main thread ----------
 let worker = null, calls = 0;
-const waiting = new Map();
-async function png(canvas) {
+const waiting = new Map(), limits = { png: 30000 };
+// a worker that failed or went (no answer in the time a picture can take): what waits for it fails,
+// the next picture gets a new one
+function dropWorker(why) {
+  worker?.terminate();
+  worker = null;
+  for (const w of waiting.values()) w.no(new Error(why));
+  waiting.clear();
+}
+function encodePng(bmp) {
   worker ??= Object.assign(new Worker(new URL('../recovery-worker.js', import.meta.url)), {
     onmessage: ({ data }) => {
       const w = waiting.get(data.id);
       waiting.delete(data.id);
       data.error ? w.no(new Error(data.error)) : w.yes(new Uint8Array(data.bytes));
     },
+    onerror: (e) => (e.preventDefault(), dropWorker('the picture worker failed')),
+    onmessageerror: () => dropWorker('the picture worker failed'),
   });
   const bmp = await createImageBitmap(canvas);
   return new Promise((yes, no) => {
-    waiting.set(++calls, { yes, no });
-    worker.postMessage({ id: calls, bmp }, [bmp]);
+    const id = ++calls, timer = setTimeout(() => waiting.has(id) && dropWorker('the picture worker does not answer'), limits.png);
+    waiting.set(id, { yes: (v) => (clearTimeout(timer), yes(v)), no: (e) => (clearTimeout(timer), no(e)) });
+    worker.postMessage({ id, bmp }, [bmp]);
   });
+// (tried once more, with the new worker)
+const png = async (canvas) => encodePng(await createImageBitmap(canvas)).catch(async () => encodePng(await createImageBitmap(canvas)));
 }
 // the main thread's slices: at most 6 ms of work, then a turn for input and painting
 let sliceAt = 0;
@@ -515,7 +528,7 @@ registerFeature({
   init(c) {
     ctx = c;
     app = c.app;
-    app.recovery = { flush, stats, journals, sheet }; // tests
+    app.recovery = { flush, stats, journals, sheet, limits }; // tests
     for (const ev of ['history', 'page-edited', 'pages-changed', 'ocr-page']) c.on(ev, () => (soon(), tellTabs()));
     c.on('drag', (d) => !d && soon());
     for (const ev of ['page-current', 'tab-switch', 'doc-open', 'zoom']) c.on(ev, tellTabs);
