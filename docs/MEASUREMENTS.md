@@ -191,3 +191,64 @@ the following minute. At rest its footprint was 14% smaller. Three scrolled tabs
 used 21% less memory. The scan fixture used 20% less scroll CPU and 37% less memory
 across three scrolled tabs. The mixed packet's longest observed stall exceeded
 `w6/integ` by 98 ms, and the scan's exceeded `5fb6981` by 16 ms in these runs.
+
+### Edit Text on the mixed packet
+
+`p406_edit_big_packet.mjs` visits ten printed pages spread through the packet at
+100%, 150% and 700%. The hidden viewport is tall enough to show at least four
+pages. The probe clicks the printed heading immediately after navigation. It
+starts the box stopwatch at navigation, stops the caret stopwatch when the
+editor is focused with a collapsed selection, and times the typed character
+through the editor's DOM input event. It also checks automatic boxes on separate
+pages without clicking.
+
+Each run visits 40 other pages before the return sample. The 15-second,
+120-second, and minute-away waits are document-wide. The first sample after
+each wait is on the page left in view. The other nine are revisits. Each build
+has a run with the full waits at each zoom. Additional interleaved runs repeat
+the visits without the idle waits. The latency table uses the median of each
+run's ten samples, then the median across runs. The full-wait logs preserve
+the samples taken after real idle. A blank click on a table's drawn tick
+checks for unintended OCR.
+
+Time cells show boxes / caret / typed character, in milliseconds.
+| Zoom | Phase | 5fb6981 | cb4d0c4 | perf/codex |
+| --- | --- | ---: | ---: | ---: |
+| 100% | first | 1083/1891/0.5 | 349/348/0.5 | 266/217/0.5 |
+| 100% | return | 200/506/0.5 | 172/207/0.6 | 78/47/0.6 |
+| 100% | 15s | 88/238/0.6 | 176/246/0.5 | 72/64/0.6 |
+| 100% | 120s | 134/265/0.6 | 176/201/0.5 | 89/39/0.6 |
+| 100% | away | 118/211/0.6 | 158/212/0.5 | 85/50/0.6 |
+| 150% | first | 974/2177/0.5 | 344/384/0.5 | 299/215/0.6 |
+| 150% | return | 208/529/0.5 | 257/239/0.5 | 76/47/0.6 |
+| 150% | 15s | 87/482/0.5 | 195/215/0.5 | 63/46/0.5 |
+| 150% | 120s | 186/591/0.5 | 238/236/0.5 | 65/50/0.6 |
+| 150% | away | 105/510/0.6 | 261/253/0.5 | 87/49/0.6 |
+| 700% | first | 1052/2444/0.6 | 654/731/0.5 | 391/494/0.6 |
+| 700% | return | 234/624/0.6 | 465/435/0.6 | 115/91/0.5 |
+| 700% | 15s | 203/230/0.6 | 493/426/0.6 | 117/90/0.6 |
+| 700% | 120s | 204/568/0.6 | 454/419/0.7 | 128/84/0.6 |
+| 700% | away | 221/533/0.6 | 504/501/0.5 | 129/70/0.6 |
+
+Request counts below are for the ten sampled pages in each phase. Within a cell
+the order is first / return / 15 seconds / 120 seconds / one minute away.
+The display reader asks for a new render list when a page returns after its view
+was released. Display text streams and the edit reader's operator lists are
+counted separately. CPU totals include neighboring pages and the 40 intervening
+jumps. OCR request counts are shown per completed run.
+| Zoom | Build | Runs | Main reader lists | Main reader text streams | Edit reader page proxies | Edit reader lists | Edit readers opened again | OCR requests | CPU-s first + return | CPU-s rest phases |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100% | 5fb6981 | 3 | 30 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 115 | 35 |
+| 100% | cb4d0c4 | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 10 / 9 / 10 / 10 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 84 | 44 |
+| 100% | codex | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0/0 | 72 | 22 |
+| 150% | 5fb6981 | 3 | 30 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 123 | 41 |
+| 150% | cb4d0c4 | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 10 / 9 / 9 / 9 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 89 | 53 |
+| 150% | codex | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0/0 | 76 | 30 |
+| 700% | 5fb6981 | 3 | 30 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 189 | 94 |
+| 700% | cb4d0c4 | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 10 / 9 / 9 / 9 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 196 | 162 |
+| 700% | codex | 2 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0 | 137 | 75 |
+
+The candidate had no extra edit-reader requests for a sampled page on return, and
+no OCR requests on printed pages. The shipped build requested a fresh edit operator
+list on all ten first return visits at each zoom. It also requested OCR after the
+drawn-tick click. Its edit document reopened in the full-wait 150% run.
