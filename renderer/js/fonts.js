@@ -44,8 +44,10 @@ const baseName = (f) => String(f.get(N('BaseFont')) ?? '').replace(/^\//, '');
 // pair up; a pdf.js font paired with two objects, or never paired, isn't
 // known (originalFontInfo then takes the strictest same-named font).
 // One parse of the file for all of its pages' fonts (it was one per page edited), kept for a good
-// while after the last page asked. Pages keep font references and the embedding answers.
-const KEEP_PARSE = 15 * 60000;
+// while after the last page asked: a 1241-page packet of 400,000 objects takes seconds to parse and
+// 0.4 GB of heap, so the last two files' only. Pages keep font references and the embedding answers.
+const KEEP_PARSE = 15 * 60000, MAX_PARSES = 2;
+let recentParses = []; // WeakRefs of the pdfs, last used first
 const parses = new WeakMap(); // pdf -> parse and per-page resource lookups
 function parsedSource(source) {
   const pdf = source.pdf;
@@ -57,6 +59,11 @@ function parsedSource(source) {
       clearTimeout(p.timer);
       if (parses.get(pdf) === p) parses.delete(pdf);
     });
+  }
+  recentParses = [new WeakRef(pdf), ...recentParses.filter((r) => r.deref() && r.deref() !== pdf)];
+  for (const r of recentParses.splice(MAX_PARSES)) {
+    clearTimeout(parses.get(r.deref())?.timer);
+    parses.delete(r.deref());
   }
   clearTimeout(p.timer);
   p.timer = setTimeout(expireParse, KEEP_PARSE, new WeakRef(pdf));
