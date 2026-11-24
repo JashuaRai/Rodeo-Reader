@@ -143,3 +143,49 @@ Tabs: that scan document open 1, 2 and 3 times (separate files), each scrolled t
 | i 2 tabs, idle | 0.08 | 0.03 | 0.05 | 0.00 | 1025 | 45 | 687 | 286 |  |
 | i 3 tabs, the last scrolled through |  |  |  |  | 1559 | 44 | 1089 | 419 |  |
 | i 3 tabs, idle | 0.09 | 0.03 | 0.04 | 0.01 | 1354 | 44 | 971 | 333 |  |
+
+## Synthetic mixed-packet and scan measurements, 2026-11-23
+
+Hidden Electron windows on an M1 Max with 64 GB of RAM. The laptop was running other
+test jobs. The packet had 1,200 Letter pages and was 50 MiB. It had paragraph pages,
+dense tables with as many as eight separate embedded font subsets, and 36 scan pages
+in three runs. The 500-page scan file was 100 MiB and mixed grayscale JPEGs, color
+JPEGs and one-bit scans.
+
+`test/perf/packet-usage.mjs` ran at 100% zoom and device pixel ratio 2. It opened the
+document, scrolled through one screen at a time, waited 60 seconds, then entered Edit
+Text. The second and third tabs were distinct copies of the same document. Each was
+scrolled through before sampling. No garbage collection was forced. The candidate
+was `perf/codex` at `662a110`. The build-line reference was `w6/integ` at `56ccb6b`.
+
+Footprint cells show total / main / renderer / GPU / utility / OCR helper, in MiB.
+CPU cells show total / main / renderer / GPU in CPU-seconds. The longest stall is
+one renderer timer gap over a full scroll. These maxima include scheduling delays
+from other processes.
+
+| Fixture | State | `5fb6981` | `w6/integ` | `perf/codex` |
+| --- | --- | ---: | ---: | ---: |
+| Mixed packet | Open | 537 / 108 / 280 / 142 / 7 / 0 | 535 / 110 / 265 / 153 / 7 / 0 | 377 / 60 / 214 / 96 / 7 / 0 |
+| Mixed packet | After scroll | 2341 / 44 / 1666 / 624 / 7 / 0 | 2395 / 45 / 1686 / 657 / 7 / 0 | 1122 / 45 / 937 / 133 / 7 / 0 |
+| Mixed packet | After 60 s | 1303 / 44 / 1096 / 155 / 7 / 0 | 1321 / 45 / 1103 / 166 / 7 / 0 | 1119 / 45 / 941 / 126 / 7 / 0 |
+| Mixed packet | Edit Text | 1546 / 47 / 1330 / 162 / 7 / 0 | 1592 / 46 / 1333 / 206 / 7 / 0 | 1377 / 46 / 1168 / 156 / 7 / 0 |
+| Mixed packet | Two tabs | 2496 / 44 / 2238 / 207 / 7 / 0 | 2480 / 45 / 2210 / 218 / 7 / 0 | 2097 / 44 / 1916 / 130 / 7 / 0 |
+| Mixed packet | Three tabs | 4051 / 44 / 3471 / 529 / 7 / 0 | 3967 / 45 / 3375 / 539 / 7 / 0 | 3189 / 46 / 2960 / 176 / 7 / 0 |
+| Mixed packet | Full scroll CPU-s | 91.97 / 0.32 / 46.77 / 44.88 | 89.34 / 0.31 / 43.72 / 45.31 | 50.16 / 0.24 / 37.09 / 12.83 |
+| Mixed packet | Next minute CPU-s | 17.32 / 0.06 / 6.82 / 10.44 | 20.02 / 0.07 / 8.41 / 11.54 | 0.70 / 0.02 / 0.67 / 0.01 |
+| Mixed packet | Longest stall, ms | 975 | 36 | 134 |
+| Scans | Open | 944 / 153 / 418 / 366 / 7 / 0 | 873 / 156 / 447 / 263 / 7 / 0 | 651 / 154 / 314 / 176 / 7 / 0 |
+| Scans | After scroll | 891 / 42 / 433 / 409 / 7 / 0 | 904 / 44 / 458 / 395 / 7 / 0 | 544 / 44 / 311 / 182 / 7 / 0 |
+| Scans | After 60 s | 691 / 42 / 390 / 251 / 7 / 0 | 738 / 44 / 404 / 283 / 7 / 0 | 511 / 44 / 279 / 181 / 7 / 0 |
+| Scans | Edit Text | 946 / 44 / 559 / 336 / 7 / 0 | 897 / 46 / 545 / 299 / 7 / 0 | 746 / 46 / 496 / 198 / 7 / 0 |
+| Scans | Two tabs | 1348 / 42 / 860 / 439 / 7 / 0 | 1283 / 43 / 870 / 363 / 7 / 0 | 825 / 43 / 565 / 209 / 7 / 0 |
+| Scans | Three tabs | 1654 / 42 / 1224 / 381 / 7 / 0 | Timed out | 1044 / 44 / 763 / 230 / 7 / 0 |
+| Scans | Full scroll CPU-s | 67.59 / 0.27 / 56.64 / 10.68 | 69.84 / 0.28 / 58.73 / 10.83 | 54.28 / 0.56 / 41.88 / 11.84 |
+| Scans | Next minute CPU-s | 30.02 / 0.10 / 26.61 / 3.31 | 31.97 / 0.10 / 28.58 / 3.29 | 0.10 / 0.02 / 0.07 / 0.01 |
+| Scans | Longest stall, ms | 13 | 1754 | 29 |
+
+The mixed packet used 45% less CPU than `5fb6981` while scrolling and 96% less CPU in
+the following minute. At rest its footprint was 14% smaller. Three scrolled tabs
+used 21% less memory. The scan fixture used 20% less scroll CPU and 37% less memory
+across three scrolled tabs. The mixed packet's longest observed stall exceeded
+`w6/integ` by 98 ms, and the scan's exceeded `5fb6981` by 16 ms in these runs.
