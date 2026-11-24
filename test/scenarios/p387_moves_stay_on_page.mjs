@@ -137,7 +137,8 @@ export default async ({ launch }) => {
   pv = await preview();
   await drop(E);
   a1 = await objs(1);
-  assert(a1.length === 1 && near(a1[0].x, 0) && near(a1[0].y, 85) && samePlace(pv, await box(0, a1[0])), '2: a piece at the left edge of the other tab: ' + JSON.stringify({ a1, pv }));
+  // (its words are text, 5 and 4 inside the selection: p440)
+  assert(a1.length === 1 && a1[0].kind === 'text' && near(a1[0].x, 5) && near(a1[0].y, 89) && samePlace(pv, await box(0, { x: 0, y: 85, w: 185, h: 40 })), '2: a piece at the left edge of the other tab: ' + JSON.stringify({ a1, pv }));
   assert(!(await objs(0)).length && (await t.eval(() => window.__ls.tabs[0].doc.pages[0].layers.length)) === 0, '2: its own page untouched');
 
   // 3. over each edge of its page: every kind, at 100 and 300%; what shows is what is saved
@@ -185,7 +186,8 @@ export default async ({ launch }) => {
     if (kind === 'block') await t.win.waitForFunction(() => window.__ls.doc.pages[0].objects.length, null, { timeout: 20000 });
     await t.idle(200);
     o = (await objs(0))[0];
-    assert(o && near(o.x, r.x, 2.5) && near(o.y, r.y, 2.5), `${what}: landed where it showed: ${JSON.stringify({ o, r })}`);
+    const [ix, iy] = kind === 'piece' ? [5, 4] : [0, 0]; // (the words in the selection, p440)
+    assert(o && near(o.x - ix, r.x, 2.5) && near(o.y - iy, r.y, 2.5), `${what}: landed where it showed: ${JSON.stringify({ o, r })}`);
     if (kind === 'image' && z === 1) {
       const file = `${TMP}p387_saved_${side}.pdf`;
       await t.save(file);

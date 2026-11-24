@@ -181,10 +181,12 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 #viewport.tool-heal .page { cursor: none; }
 #viewport.tool-sign .page { cursor: copy; }
 #viewport.tool-hand .page, #viewport.panning .page { cursor: grab; }
-#viewport.over-selection .page { cursor: move; }
+#viewport.over-selection, #viewport.over-selection .page { cursor: move; }
 
 /* object selection handles */
 .sel-box { position: absolute; border: 1px solid var(--ink); box-shadow: 0 0 0 .5px var(--ink); pointer-events: none; transform-origin: 50% 50%; }
+/* (things selected together: each its own dashes, inside the one box) */
+.grp-box { position: absolute; border: 1px dashed var(--ink); pointer-events: none; transform-origin: 50% 50%; }
 /* (the element is what a press hits, 15 px squares with what is round it; outside the corners) */
 .sel-box .h { position: absolute; width: 11px; height: 11px; background: var(--paper); border: 0; border-radius: var(--r-h); box-shadow: inset 0 0 0 1.5px var(--ink), var(--sh-h); pointer-events: auto; }
 .sel-box .h:hover { background: var(--ink); }

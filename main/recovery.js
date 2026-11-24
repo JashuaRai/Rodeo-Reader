@@ -55,6 +55,7 @@ exports.register = (api) => {
   const ROOT = path.join(app.getPath('userData'), 'Recovery');
   const dir = (id) => path.join(ROOT, okId(id));
   const own = new Map(); // id -> the webContents id whose renderer keeps it
+  const paths = new Map(); // id -> its document's path
   const dead = new Set(); // removed for good: a write still on its way is dropped
   const chains = new Map();
   // what happens to one journal happens in order
@@ -119,6 +120,7 @@ exports.register = (api) => {
   });
   api.handle('recovery-write', (e, id, state) => {
     claim(e, id);
+    paths.set(id, state.doc?.path || null);
     return serial(id, async () => {
       if (dead.has(id)) return;
       const file = path.join(dir(id), 'state.json');
@@ -172,7 +174,7 @@ exports.register = (api) => {
       if (!st) continue;
       try {
         const s = await read(id);
-        if (!alive(s.pid)) out.push({ id, name: s.doc.name, at: st.mtimeMs, changes: s.changes, problem: await check(s) });
+        if (!alive(s.pid)) out.push({ id, name: s.doc.name, path: s.doc.path, at: st.mtimeMs, changes: s.changes, problem: await check(s) });
       } catch {
         out.push({ id, name: null, at: st.mtimeMs, problem: 'unreadable' });
       }
@@ -180,6 +182,8 @@ exports.register = (api) => {
     return out.sort((a, b) => b.at - a.at);
   };
   api.handle('recovery-list', orphans);
+  // a file just opened: does a journal hold unsaved changes to it? (test runs share a profile: LS_RECOVERY)
+  api.handle('recovery-for', async (_e, p) => (!api.HIDDEN || !!process.env.LS_RECOVERY) && (await orphans()).some((x) => x.path === p));
   api.handle('recovery-open', async (e, id) => {
     claim(e, id);
     const s = await serial(id, () => read(id)); // (after a write still under way)
@@ -225,9 +229,13 @@ exports.register = (api) => {
     for (const [id, w] of [...own]) {
       if (w !== wc.id) continue;
       own.delete(id);
-      if (!tabs.some((x) => x.id === id)) tabs.push({ id }); // (its tab not announced yet)
+      if (tabs.some((x) => x.id === id)) continue;
+      // (its tab said no journal yet: the first write came just now)
+      const tab = tabs.find((x) => !x.id && x.path && x.path === paths.get(id));
+      if (tab) tab.id = id;
+      else tabs.push({ id });
     }
-    Object.assign(win.lasso, { dirty: false, busy: false, saveClosing: false, deferred: null, quitAfter: false });
+    Object.assign(win.lasso, { dirty: false, busy: false, offPage: false, saveClosing: false, deferred: null, quitAfter: false });
     win.setDocumentEdited(false);
     // three times in two minutes: nothing is opened by itself, the sheet offers it
     const now = Date.now(), times = (win.lasso.crashes = [...(win.lasso.crashes || []).filter((x) => now - x < 120000), now]);

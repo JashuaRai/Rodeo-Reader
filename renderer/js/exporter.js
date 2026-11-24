@@ -6,6 +6,7 @@ import {
   PDFParser, PDFRawStream, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { copiesOf, renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
+import { layerCanvas, shiftsOf } from './scanwords.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropIdleEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { jsAnalyze, jsDocUnsafe, jsIdentifiers, jsIsStandard, jsRewrite } from './scripts.js';
@@ -825,7 +826,7 @@ export async function editedArea(page, R, s, { base = null, objects = false } = 
   const draw = (c, layers = true, objs = objects) => {
     const g = c.getContext('2d', { willReadFrequently: true });
     g.setTransform(1, 0, 0, 1, -R.x * s, -R.y * s);
-    if (layers) drawLayers(g, page, s);
+    if (layers) drawLayers(g, page, s, page.layers, true);
     if (objs) {
       g.scale(s, s);
       for (const o of page.objects) drawObject(g, o, s);
@@ -2146,12 +2147,18 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
   const a = ((o.rot || 0) * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const U = (x, y) => toPdf(cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
+  // (a line under three degrees off level: level words in steps, each at its own middle, as the
+  // recognized words are written, ocrlayer.js: readers and the saved scan's lines go by baselines)
+  const steps = a && Math.abs(sin) < Math.sin(Math.PI / 60) && cos > 0;
   lay.lines.forEach((ln, li) => {
     let between = '', left = null; // (the text since the last word, and that word)
     const unit = []; // (the line's words: placed as one)
     const word = (text, x0, x1, size, ids) => {
-      const y = ln.baseline, [ox, oy] = U(x0, y), [ax, ay] = U(x0 + 1, y), [bx, by] = U(x0, y - 1);
-      words.push((left = { text, ids, s: [ox, oy], e: U(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, unit, ws: !!left && /^\s+$/.test(between) }));
+      const y = ln.baseline, m = (x0 + x1) / 2;
+      const [mx, my] = [cx + (m - cx) * cos - (y - cy) * sin, cy + (m - cx) * sin + (y - cy) * cos];
+      const at = steps ? (u, v) => toPdf(mx + u - m, my + v - y) : U;
+      const [ox, oy] = at(x0, y), [ax, ay] = at(x0 + 1, y), [bx, by] = at(x0, y - 1);
+      words.push((left = { text, ids, s: [ox, oy], e: at(x1, y), ux: [ax - ox, ay - oy], vy: [bx - ox, by - oy], size, first: !left, left, unit, ws: !!left && /^\s+$/.test(between) }));
       unit.push(left);
       between = '';
     };
@@ -2159,7 +2166,7 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
       if (!r.text) return;
       if (!r.text.trim()) return void (between += r.text);
       const k = keep?.get(`${li}|${ri}`);
-      const X = ln.x + r.x, sp = r.style.spacing || 0;
+      const X = ln.x + r.x, sp = r.style.spacing || 0, by = shiftsOf(o, li, ri, r.text.length); // (by: a scan's word, where it is drawn)
       const ids = (i, j) => Array.from({ length: j - i }, (_, c) => typedCharId(o, li, ri, i + c)); // (for Find, the glyphs log)
       if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(r.text)) {
         if (!k || k.every(Boolean)) word(r.text, X, X + r.w - sp, r.style.size, ids(0, r.text.length));
@@ -2174,7 +2181,7 @@ function textLayer(page, o, toPdf, keep = null, words = []) {
         }
         let j = i;
         while (j < r.text.length && !/\s/.test(r.text[j]) && (!k || k[j])) j++;
-        word(r.text.slice(i, j), X + at(i), X + at(j) - sp, r.style.size, ids(i, j));
+        word(r.text.slice(i, j), X + at(i) + (by?.[i] ?? 0), X + at(j) - sp + (by?.[j - 1] ?? 0), r.style.size, ids(i, j));
         i = j;
       }
     });
@@ -3141,7 +3148,7 @@ async function embedOverlay(out, canvas) {
 // null, the canvas keeping its alpha.
 const PICTURE_OPS = new Set(['paintImageXObject', 'paintInlineImageXObject', 'paintInlineImageXObjectGroup', 'paintImageXObjectRepeat', 'paintImageMaskXObject', 'paintImageMaskXObjectGroup', 'paintImageMaskXObjectRepeat', 'paintSolidColorImageMask'].map((k) => OPS[k]).filter((v) => v != null));
 async function ringed(page, l) {
-  const c0 = l.canvas, w0 = c0.width, h0 = c0.height, s = w0 / l.w;
+  const c0 = layerCanvas(page, l), w0 = c0.width, h0 = c0.height, s = w0 / l.w;
   const k = 2 * Math.max(1, Math.ceil(s / (page.ptPerUnit || 1) - 1e-6)), K = k;
   // (the ring on the layer's own pixel grid, up to the page's edges)
   const room = (u) => Math.max(0, Math.min(k, Math.floor(u * s + 1e-6)));
@@ -3169,7 +3176,7 @@ async function ringed(page, l) {
   const ring = grow(grow(cov, true), false);
   // the app's picture there: the page and the layers up to this one
   const upto = page.layers.slice(0, page.layers.indexOf(l) + 1);
-  const view = Object.create(page, { layers: { value: upto.length ? upto : [l] } });
+  const view = Object.create(page, { layers: { value: upto.length ? upto : [l] }, objects: { value: page.objects } });
   let comp, vector = null;
   if (page.source.type === 'pdf') {
     comp = await renderRegion(page.pdfPage, { scale: s, rect });
@@ -3450,7 +3457,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     }
     if (page.objects.some((o) => !texts.get(o))) await rasterInfo(page);
     const overlays = [
-      ...layers.map((l) => ({ rect: l, canvas: l.canvas, layer: l })),
+      ...layers.map((l) => ({ rect: l, canvas: layerCanvas(page, l), layer: l })),
       ...page.objects.map((o) => (texts.get(o) ? { rect: paintBounds(o), obj: o, real: texts.get(o) } : { ...objectRaster(o, page), obj: o })),
     ];
     if (src) {

@@ -152,7 +152,7 @@ export async function onPage({ launch }, turns, low = false) {
       await t.eval(() => document.getElementById('viewport').focus());
       for (let k = 0; k < 4; k++) await t.key('Shift+ArrowDown');
       await t.idle(150);
-      assert((await t.eval(() => window.__ls.doc.pages[0].objects.find((o) => o.kind === 'image').y)) > 775, 'Move: a picture may hang over');
+      assert((await t.eval(() => window.__ls.doc.pages[0].objects.find((o) => o.kind === 'image').y)) <= 752.01, 'Move: arrows stop a picture there too');
     }
     const errs = t.errors();
     await t.close();

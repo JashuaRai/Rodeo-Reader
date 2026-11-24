@@ -32,7 +32,7 @@ const ordered = () => (doc ? doc.pages.filter((p) => sel.has(p)) : []);
 // ---------- open / close ----------
 async function open() {
   if (doc || !app.doc) return;
-  await ops.settleText(); // a pending or open text edit is settled before the view covers it
+  if (!(await ops.settleText())) return; // a pending or open text edit is settled before the view covers it
   if (doc || !app.doc) return;
   show(app.doc);
   scroller.focus({ preventScroll: true });

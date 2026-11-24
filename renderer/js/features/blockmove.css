@@ -3,7 +3,7 @@
 .page .bm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid transparent; pointer-events: none; }
 .bm-layer > .bm-sel::before { content: ''; position: absolute; inset: -3px -6px; box-shadow: inset 0 0 0 1.5px var(--ink); }
-#viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
+#viewport.over-block:not(.panning):not(.waiting), #viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
 /* the pointer is where a press would move this block: its band is drawn, 7 px out */
 .page .bm-hover { position: absolute; box-sizing: border-box; pointer-events: none; z-index: 5; }
 .page .bm-hover::before { content: ''; position: absolute; inset: -1px -4px; box-shadow: inset 0 0 0 1.5px var(--ink), 0 0 0 7px var(--ink-band); }

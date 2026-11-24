@@ -3,6 +3,7 @@
 import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
 import { cssFont } from './fonts.js';
+import { keptOf, layerCanvas } from './scanwords.js';
 
 // ---------- source resolution ----------
 // Edits on raster content (scans, photos) come out at the source's own
@@ -783,6 +784,14 @@ export function runWidth(r) {
   return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
 }
 
+// A run as a canvas draws it: from its first character that isn't a space (dx along; a canvas gives
+// a text's own first space no word spacing, as the editor does)
+export function drawnRun(r) {
+  const n = r.style.wordSpacing ? r.text.match(/^ */)[0].length : 0;
+  return n ? { text: r.text.slice(n), dx: runWidth({ ...r, text: r.text.slice(0, n) }) } : { text: r.text, dx: 0 };
+}
+// A run's underline: from y under its baseline, t thick (the page's own, as it was read: ulY, ulT, ulColor)
+export const underlineOf = (st) => ({ y: st.ulY ?? st.size * 0.12, t: st.ulT ?? Math.max(0.5, st.size * 0.06), color: st.ulColor || st.color || '#000' });
 // Where a run's text is drawn: in its place, and for a double strike (style.strike) its copies' offsets
 export const copiesOf = (style) => [[0, 0], ...(style.strike || [])];
 export function primaryStyle(o) {
@@ -900,10 +909,10 @@ export function drawObject(ctx, o, scale, raw = false) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(o.canvas, o.x, o.y, o.w, o.h);
   } else if (o.kind === 'text') {
-    const lay = layoutText(o);
+    const lay = layoutText(o), kept = keptOf(o); // (a scan's words the edit left as they were: their pixels are the page's own)
     if (o.softness > 0) ctx.filter = `blur(${o.softness * scale}px)`;
-    for (const ln of lay.lines) {
-      for (const r of ln.runs) {
+    for (const [li, ln] of lay.lines.entries()) {
+      for (const [ri, r0] of ln.runs.entries()) for (const r of kept ? changed(kept, li, ri, r0) : [r0]) {
         if (!r.text) continue;
         ctx.font = cssFont(r.style, r.style.size);
         ctx.fontKerning = 'none';
@@ -913,20 +922,58 @@ export function drawObject(ctx, o, scale, raw = false) {
         ctx.fillStyle = r.style.color || '#000';
         ctx.textBaseline = 'alphabetic';
         const base = ln.baseline - (r.style.rise || 0);
-        for (const [dx, dy] of copiesOf(r.style)) {
-          ctx.fillText(r.text, ln.x + r.x + dx, base + dy);
+        const dr = drawnRun(r);
+        for (const [cx, dy] of copiesOf(r.style)) {
+          const dx = cx + dr.dx;
+          if (!r.style.hollow) ctx.fillText(dr.text, ln.x + r.x + dx, base + dy);
           if (!(r.style.stroke > 0)) continue;
           ctx.lineWidth = r.style.stroke;
-          ctx.strokeStyle = r.style.color || '#000';
+          ctx.strokeStyle = r.style.strokeColor || r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
-          ctx.strokeText(r.text, ln.x + r.x + dx, base + dy);
+          ctx.strokeText(dr.text, ln.x + r.x + dx, base + dy);
         }
-        if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
+        if (r.style.underline) {
+          const u = underlineOf(r.style);
+          ctx.fillStyle = u.color;
+          ctx.fillRect(ln.x + r.x, base + u.y, r.w, u.t);
+        }
       }
     }
   }
   ctx.restore();
+}
+
+// The stretches of a run that are drawn, where (scanwords.js)
+const changed = (kept, li, ri, r) => (kept.pieces[`${li}|${ri}`] || []).filter((p) => !p[2]).map(([i, j, , dx]) => {
+  const n = { ...r, text: r.text.slice(i, j) };
+  return { ...n, x: r.x + (i ? runWidth({ ...r, text: r.text.slice(0, i) }) : 0) + dx, w: runWidth(n) };
+});
+
+// Bounds of the painted text, excluding empty line boxes and hanging spaces.
+export function textInkBounds(o) {
+  const a = ((o.rot || 0) * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const ln of layoutText(o).lines) for (const r of ln.runs) {
+    const { style: st } = r, text = r.text.trimEnd();
+    if (!text.trim() && !st.underline) continue;
+    kctx.font = cssFont(st, st.size * 10);
+    const m = kctx.measureText(text), base = ln.baseline - (st.rise || 0), x = ln.x + r.x;
+    const extra = (st.spacing || 0) * Math.max(0, [...text].length - 1) + (st.wordSpacing || 0) * countSpaces(text);
+    const pad = (st.stroke || 0) / 2;
+    const t = base - m.actualBoundingBoxAscent / 10 - pad;
+    const b = Math.max(base + m.actualBoundingBoxDescent / 10 + pad, st.underline ? base + underlineOf(st).y + underlineOf(st).t : -Infinity);
+    const l = x - m.actualBoundingBoxLeft / 10 - pad + Math.min(0, extra), h = Math.max(x + m.actualBoundingBoxRight / 10 + pad + Math.max(0, extra), st.underline ? x + r.w : -Infinity);
+    for (const [dx, dy] of copiesOf(st)) for (const px of [l, h]) for (const py of [t, b]) {
+      const u = px + dx - cx, v = py + dy - cy, X = cx + c * u - s * v, Y = cy + s * u + c * v;
+      left = Math.min(left, X);
+      right = Math.max(right, X);
+      top = Math.min(top, Y);
+      bottom = Math.max(bottom, Y);
+    }
+  }
+  return Number.isFinite(left) ? { x: left, y: top, w: right - left, h: bottom - top } : null;
 }
 
 // Render one object to its own canvas covering its rotated bounding box.
@@ -1001,7 +1048,7 @@ function toBilevel(ctx, w, h, cut, opacity) {
 // The raster-source text bitmap, cached until the object changes.
 const textRasters = new WeakMap();
 function textRaster(o) {
-  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines]);
+  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces]);
   let r = textRasters.get(o);
   if (r?.key !== key) textRasters.set(o, (r = { key, ...rasterizeObject(o, o.rasterScale, 0, true) }));
   return r;
@@ -1058,9 +1105,12 @@ export function renderPristine(page, scale) {
   return p;
 }
 
-export function drawLayers(ctx, page, scale, layers = page.layers) {
+// whole: a scan edit's patches with all their lines' ink taken out, whatever words they keep
+// (true: every one; an object's id: that one's). What decides which text an edit took (the
+// exporter's editedArea, recognition) goes by the whole patch; what is painted doesn't.
+export function drawLayers(ctx, page, scale, layers = page.layers, whole = null) {
   ctx.imageSmoothingQuality = 'high';
-  for (const l of layers) ctx.drawImage(l.canvas, l.x * scale, l.y * scale, l.w * scale, l.h * scale);
+  for (const l of layers) ctx.drawImage(layerCanvas(page, l, whole), l.x * scale, l.y * scale, l.w * scale, l.h * scale);
 }
 
 export function drawObjects(ctx, page, scale, { except } = {}) {
@@ -1108,7 +1158,7 @@ export async function areaRegion(page, r, scale, { objects = false } = {}) {
 }
 
 // A region (work pixels) of the page composite at the page's work scale.
-export async function workRegion(page, r, { objects = false } = {}) {
+export async function workRegion(page, r, { objects = false, whole = null } = {}) {
   const s = page.workScale;
   if (testGates.work) await testGates.work();
   const base = await renderPristine(page, s);
@@ -1119,7 +1169,7 @@ export async function workRegion(page, r, { objects = false } = {}) {
   ctx.drawImage(base, -r.x, -r.y);
   ctx.save();
   ctx.translate(-r.x, -r.y);
-  drawLayers(ctx, page, s);
+  drawLayers(ctx, page, s, page.layers, whole);
   if (objects) drawObjects(ctx, page, s);
   ctx.restore();
   return c;

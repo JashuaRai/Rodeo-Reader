@@ -8,11 +8,12 @@
 // it (any press elsewhere, focus leaving the page area, a tool change, a tab switch, a
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
-import { paintedBoxes } from './editboxes.js';
+import { paintedBoxes, within } from './editboxes.js';
 import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
 import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject } from '../render.js';
 import { maskFromRect, clipMask } from '../raster.js';
+import { scanTextIn, withScanText } from '../ocrpage.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
 let ctx = null, app = null, ops = null, viewport = null;
@@ -109,12 +110,12 @@ function paintSel() {
   if (!sel || own) return;
   const { page, v } = sel;
   if (!v.inner.isConnected || !app.doc?.pages.includes(page)) return void (sel = null);
-  const b = boxOf(sel), W = page.width, H = page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
+  const b = boxOf(sel);
   layer = Object.assign(document.createElement('div'), { className: 'bm-layer' });
   const o = objOf(sel);
   // (the width handles: the middle of each side and the corners, a corner its side's)
   const handles = (o ? o.kind === 'text' && !o.rot : linesOf(page, sel.ids)) ? ['w', 'e', 'nw', 'ne', 'sw', 'se'].map((at) => `<div class="tb-h bm-h ${at}" data-bm="${at.includes('w') ? 'w' : 'e'}" title="Drag to change the box width"></div>`).join('') : '';
-  layer.innerHTML = `<div class="bm-sel" style="left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)">${handles}</div>`;
+  layer.innerHTML = `<div class="bm-sel" style="${within(b, page, PAD)}">${handles}</div>`;
   v.inner.appendChild(layer);
 }
 function select(blk) {
@@ -194,8 +195,9 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
         const ws = page.workScale, b = blk.box, e = 1; // (1 unit around the ink)
         const { W, H } = ops.pageWork(page);
         const mask = clipMask(maskFromRect((b.x - e) * ws, (b.y - e) * ws, (b.w + 2 * e) * ws, (b.h + 2 * e) * ws), W, H);
+        const said = scanTextIn(page, { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e });
         o = await ops.liftSelectionNow({ page, mask }, false, { objects: false }); // (its own checkpoint; placed objects stay, r1)
-        o = { ...o, fromBlock: true };
+        o = withScanText({ ...o, fromBlock: true }, said);
         ops.replaceObj(page, o);
       } else {
         app.history.push();
@@ -291,7 +293,7 @@ function startMove(e, hit, blk, click = null) {
   const begin = () => {
     if (blk.id) {
       const o = objOf(blk), rec = v.objEls.get(blk.id);
-      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject(o, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => rec && (rec.el.style.visibility = on ? 'hidden' : '') });
+      return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject({ ...o, kept: null }, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => (rec && (rec.el.style.visibility = on ? 'hidden' : ''), v.setWhole(on ? blk.id : null)) });
     }
     const lp = linesPicture(v, r0);
     const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, text: true, picture: lp.picture, hide: lp.cover });
@@ -350,7 +352,7 @@ function press(e, hit) {
   paintHover(null);
   const g = side && sel ? { blk: sel } : grabAt(hit.v, hit.u), blk = g?.blk;
   if (!blk) return false;
-  if (app.editor.isOpen) app.commitText();
+  if (app.editor.isOpen && app.commitText() === false) return true;
   app.current = hit.page;
   viewport.focus({ preventScroll: true });
   if (side) {
@@ -394,9 +396,8 @@ function paintHover(blk) {
   hoverEl?.remove();
   (hoverEl = null), (hoverBlk = blk);
   if (!blk) return;
-  const b = boxOf(blk), W = blk.page.width, H = blk.page.height, pc = (n, d) => ((n / d) * 100).toFixed(4) + '%';
   hoverEl = Object.assign(document.createElement('div'), { className: 'bm-hover' });
-  hoverEl.style.cssText = `left:calc(${pc(b.x, W)} - ${PAD}px);top:calc(${pc(b.y, H)} - ${PAD}px);width:calc(${pc(b.w, W)} + ${2 * PAD}px);height:calc(${pc(b.h, H)} + ${2 * PAD}px)`;
+  hoverEl.style.cssText = within(boxOf(blk), blk.page, PAD);
   blk.v.inner.appendChild(hoverEl);
 }
 
@@ -445,7 +446,7 @@ function onKey(e) {
 
 // A press anywhere that is not this block's outline or handle clears the selection.
 function anyPress(e) {
-  if (e.target?.closest?.('[data-keep]')) return; // (the appearance's or the inspector's switch: nothing ends)
+  if (e.target?.closest?.('[data-keep]') || ops.onScrollbar(e)) return; // (a scrollbar, the appearance's or the inspector's switch: nothing ends)
   viewport.classList.remove('over-block');
   paintHover(null);
   if (committing) drop(); // (a press while a move is applied: nothing is selected after it)
@@ -465,6 +466,7 @@ registerFeature({
     viewport = document.getElementById('viewport');
     app.blockPress = press;
     app.blockHover = hover;
+    app.blockGrabs = (v, u) => !!grabAt(v, u); // (app.js viewFromPoint: its band reaches off the page)
     window.addEventListener('pointerdown', anyPress, true);
     window.addEventListener('keydown', onKey, true);
     // focus anywhere but the page area: no selection (its keys would go elsewhere)

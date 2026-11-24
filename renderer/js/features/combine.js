@@ -380,7 +380,7 @@ registerFeature({
   commands: {
     'combine.open': async (c, arg) => {
       if (session) return;
-      if (c.app.doc) await c.pageOps.settleText(); // the front document as shown, its text edit finished
+      if (c.app.doc && !(await c.pageOps.settleText())) return; // the front document as shown, its text edit finished (refused: it stays open)
       session = { rows: [], fromOrganize: !!arg?.fromOrganize, close: null, busy: false, cancelled: false, aside: false };
       openDialog();
     },

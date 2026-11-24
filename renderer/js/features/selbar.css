@@ -1,4 +1,5 @@
 /* the bar under a selection (selbar.js): 11 outside, 5 px inset, 6 inside */
+.page-chunk.has-bar { content-visibility: visible; }
 .sel-bar { position: absolute; z-index: 6; height: 44px; width: max-content; padding: 5px; border-radius: 11px; background: var(--pop); box-shadow: var(--sh-pop); display: flex; gap: 1px; cursor: default; color: var(--text); line-height: var(--lh-3); -webkit-font-smoothing: antialiased; }
 .sel-bar .btn { height: 34px; padding: 0 var(--s4) 0 var(--inset); border-radius: 6px; background: none; }
 .sel-bar .btn svg { color: var(--text-2); }

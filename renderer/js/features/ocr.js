@@ -10,7 +10,7 @@ import { renderRegion, textOpBoxes, hasEditDoc, dropIdleEditDoc, OPS as pdfjsOps
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
 import { writeOcrLayer, pageInfo, doName } from '../ocrlayer.js';
-import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm, ownWords } from '../ocrpage.js';
+import { addResult, current, exactView, stillShows, sourceLines, makeup, releaseMakeup, redoInfo, shrink, pageText, settleFindLines, norm, ownWords, liftedText } from '../ocrpage.js';
 
 // ---------- which pages need OCR ----------
 // skip: 'blank' | 'done' (has results for these pixels) | 'vector' (no image that could
@@ -135,7 +135,7 @@ async function grayPixels(page, s, layers) {
     if (page.source.canvas) g.drawImage(page.source.canvas, 0, 0, W, H);
   }
   const g = c.getContext('2d', { willReadFrequently: true });
-  drawLayers(g, page, s, layers);
+  drawLayers(g, page, s, layers, true);
   const w = c.width, h = c.height;
   const d = g.getImageData(0, 0, w, h).data;
   const gray = new Uint8Array(w * h);
@@ -520,22 +520,22 @@ registerFeature({
     // Save: the page's words (pageText), written as the invisible layer
     registerPageExportHook(async (a) => {
       const { out, pg, page, sourceText, toPdf } = a;
-      const R = current(page);
-      if (!R) return;
+      const R = current(page), lifted = page.objects.flatMap(liftedText); // (and the words of recognized blocks moved here)
+      if (!R && !lifted.length) return;
       // a flattened page (scanned image pages too) or the raster fallback of an encrypted
       // source: the exporter says so by giving the words it carried (sourceText)
       const flat = sourceText != null;
       // Redo removes the old layer only where Save's own read of the content matches what
       // was checked (replaceable); a flattened page has no source content left to edit
       let strip = false;
-      if (R.replaces && !flat) {
+      if (R?.replaces && !flat) {
         const info = pageInfo(out, pg, a.sourceRefs);
         strip = !!(info && !info.unreadable && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
       const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip });
       // (a normal Save keeps the page's own text beside the layer: its words, for the gaps)
       const others = flat ? [] : (await ownWords(page)).filter((w) => !(strip && w.inv)).map((w) => w.quad);
-      writeOcrLayer({ ...a, lines, strip, drop: strip ? R.drop : [], others });
+      writeOcrLayer({ ...a, lines: [...lines, ...lifted], strip, drop: strip ? R.drop : [], others });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
   },

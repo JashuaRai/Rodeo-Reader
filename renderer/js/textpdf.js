@@ -34,13 +34,12 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { copiesOf, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
-import { appFamilies, cssFont } from './fonts.js';
+import { copiesOf, drawnRun, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId, underlineOf } from './render.js';
+import { appFamilies, BUNDLED, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
 const num = (v) => String(+(+v).toFixed(4));
 const GENERIC = { serif: 'Times', 'sans-serif': 'Helvetica', monospace: 'Courier' };
-const BUNDLED = new Set(['Carlito', 'Caladea']);
 const INK = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const WORD_SEP = /[  ፡\u{10100}\u{10101}\u{1039f}\u{1091f}]/gu;
 export const MAX_GLYPHS = 3000; // per subset font (well inside opentype.js's cmap and CFF limits)
@@ -103,7 +102,7 @@ async function loadFace(fam, bold, italic) {
   if (own?.bytes) {
     // the embedding flags and names are the original font's
     const f = makeFace(fam, own.ps || fam, own.bytes, own.bold, own.italic);
-    return { ...f, fsType: own.fsType ?? f.fsType, names: own.names || f.names };
+    return { ...f, fsType: own.fsType ?? f.fsType, names: own.names || f.names, asc: own.asc, desc: own.desc };
   }
   if (BUNDLED.has(fam)) {
     const style = bold ? (italic ? 'BoldItalic' : 'Bold') : italic ? 'Italic' : 'Regular';
@@ -310,7 +309,8 @@ export async function runMatches(r, glyphs, tick = null) {
       g.wordSpacing = `${st.wordSpacing || 0}px`;
       g.fillStyle = '#000';
       g.textBaseline = 'alphabetic';
-      g.fillText(r.text, 0, base);
+      const dr = drawnRun(r);
+      g.fillText(dr.text, dr.dx, base);
     });
     const ours = draw((g, ox) => {
       g.fillStyle = '#000';
@@ -555,7 +555,7 @@ export function textWriter(out, tick = null) {
     for (const { ln, runs } of lines) {
       for (const { r, glyphs, li, ri } of runs) {
         const st = r.style, size = st.size;
-        const col = rgb(st.color).map(num).join(' ');
+        const col = rgb(st.color).map(num).join(' '), line = rgb(st.strokeColor || st.color).map(num).join(' ');
         const x0 = ln.x + r.x, base = ln.baseline - (st.rise || 0); // (a raised or lowered run: drawObject)
         // pieces of glyphs sharing a face, synthesized style and baseline offset
         // (and at most half a subset's glyphs each, so one always fits)
@@ -571,7 +571,7 @@ export function textWriter(out, tick = null) {
           used.add(e);
           const name = resName(pg, e, () => String(pg.node.newFontDictionary('LsF', e.ref)));
           const stroke = (st.stroke > 0 ? st.stroke : 0) + (pc.synthBold ? fakeBoldWidth(size) : 0);
-          body += `BT ${name} ${num(size)} Tf ${stroke ? `2 Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
+          body += `BT ${name} ${num(size)} Tf ${stroke ? `${st.hollow ? 1 : 2} Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
           body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + dx + pc.glyphs[0].x)} ${num(pc.y - base - dy)} Tm [`;
           pc.glyphs.forEach((g, k) => {
             body += `<${hex4(codeFor(e, g.gid, g.text, g.adv))}>`;
@@ -584,10 +584,10 @@ export function textWriter(out, tick = null) {
           });
           body += '] TJ ET\n';
         }
-        if (body) ops += `${col} rg ${col} RG\n${body}`;
+        if (body) ops += `${col} rg ${line} RG\n${body}`;
         if (st.underline) {
-          const t = Math.max(0.5, size * 0.06), y = base + size * 0.12;
-          ops += `${col} rg ${num(x0)} ${num(-(y + t))} ${num(r.w)} ${num(t)} re f\n`;
+          const u = underlineOf(st), t = u.t, y = base + u.y;
+          ops += `${rgb(u.color).map(num).join(' ')} rg ${num(x0)} ${num(-(y + t))} ${num(r.w)} ${num(t)} re f\n`;
         }
       }
     }
@@ -687,7 +687,7 @@ export function textWriter(out, tick = null) {
         Flags: 4 | (fixed ? 1 : 0) | (serif ? 2 : 0) | (italic ? 64 : 0),
         FontBBox: bb.map((v) => Math.round(v * k)),
         ItalicAngle: src.tables.post?.italicAngle ?? 0,
-        Ascent: Math.round(asc * k), Descent: Math.round(desc * k),
+        Ascent: f.asc ?? Math.round(asc * k), Descent: f.desc ?? Math.round(desc * k), // (an embedded face's as its file had them)
         CapHeight: Math.round((os2.sCapHeight || asc * 0.7) * k),
         StemV: f.bold ? 120 : 80,
         ...(f.bold ? { FontWeight: 700 } : {}),

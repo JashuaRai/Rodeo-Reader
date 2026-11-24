@@ -11,7 +11,7 @@ export default async ({ launch }) => {
   const long = 'A new note typed on empty paper that is long enough to need several lines.';
 
   // click: auto width, one line
-  await t.click(0, 300, 700);
+  await t.click(0, 120, 700); // (the whole line fits on the page: p404)
   let s = await shown(t);
   assert(s && !s.wrap, 'a click makes a growing box: ' + JSON.stringify(s));
   await t.type(long);

@@ -6,12 +6,13 @@
 //
 // Built from pdf.js text and the page model only (never the DOM), so pages
 // without a view are indexed too.
+import { shiftsOf } from '../scanwords.js';
 import { Util, textOpBoxes, acquireEdit, renderRegion, OPS, openPdf, baseViewport } from '../pdfengine.js';
-import { layoutText, textWidth, typedCharId } from '../render.js';
+import { layoutText, textWidth, typedCharId, objectBounds, rasterAt } from '../render.js';
 export { typedCharId };
 import { fontMetrics } from '../fonts.js';
 import { Builder, sourceRanges, wholeSpans } from './search-text.js';
-import { findLines, findOwn, settleFindLines, leftOut, glyphWidth, current as currentOcr } from '../ocrpage.js';
+import { findLines, findOwn, settleFindLines, leftOut, glyphWidth, current as currentOcr, liftedText } from '../ocrpage.js';
 import { exportPdf, hiddenGlyphs, glyphBoxes } from '../exporter.js';
 export { normalizeQuery, foldKey, compileQuery, matchEntry, snippet, sourceRanges, wholeSpans, fold, HYPH, BOUND } from './search-text.js';
 
@@ -37,7 +38,10 @@ export async function savedText(doc, page) {
   await settleFindLines(page).catch(() => {});
   const lines = findLines(page) || [], own = findOwn(page) || [];
   const typed = objects.filter((o) => o.kind === 'text');
-  const view = Object.create(page, { objects: { value: typed }, layers: { value: layers } }); // (layers: an accessor of the page itself)
+  // (a moved recognized block: for its words, its picture no larger than a dot)
+  const dot = objects.some((o) => o.scanText) && document.createElement('canvas');
+  if (dot) dot.width = dot.height = 1;
+  const view = Object.create(page, { objects: { value: objects.filter((o) => o.kind === 'text' || o.scanText).map((o) => (o.scanText ? { ...o, canvas: dot } : o)) }, layers: { value: layers } }); // (layers: an accessor of the page itself)
   // (log: what the exporter wrote after the page's own content, in order; seq: the page's own
   // glyphs it kept, in order: together, the saved form's glyphs as pdf.js reads them)
   const log = [];
@@ -166,6 +170,36 @@ function consumedTest(page) {
   };
 }
 
+// Text printed twice in one place (a double strike, a label made bold by printing it again a
+// little off) is one text: the characters of the copy are left out, item -> [from, to). A copy can
+// go on into the text after it ("Room:", then "Room: 2718") or have text before it: then the shorter
+// one is left out. Only within a fraction of a point: text laid over other text stays two.
+const STRUCK = 0.6; // page units
+function doubleStruck(raw) {
+  const out = new Map(), rows = new Map();
+  for (let i = 0; i < raw.n; i++) {
+    if (!raw.str[i].trim() || raw.flags[i] & 1) continue;
+    const o = i * G, g = raw.geo, size = Math.hypot(g[o + 2], g[o + 3]), a = Math.atan2(g[o + 1], g[o]), c = Math.cos(a), s = Math.sin(a);
+    const it = { i, size, x: g[o + 4] * c + g[o + 5] * s, y: g[o + 5] * c - g[o + 4] * s, w: g[o + 6], str: raw.str[i].replace(/\s+$/, '') };
+    const key = Math.round(a * 50);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push(it);
+  }
+  for (const list of rows.values()) {
+    list.sort((p, q) => p.y - q.y);
+    for (let j = 0; j < list.length; j++) for (let k = j + 1; k < list.length; k++) {
+      const p = list[j], q = list[k], size = Math.max(p.size, q.size);
+      if (q.y - p.y > STRUCK) break;
+      if (Math.abs(p.size - q.size) > 0.02 * size) continue;
+      const [a, b] = p.str.length <= q.str.length ? [p, q] : [q, p]; // (a: the shorter, left out)
+      if (out.has(a.i) || out.has(b.i)) continue;
+      const left = Math.abs(a.x - b.x) <= STRUCK && b.str.startsWith(a.str), right = Math.abs(a.x + a.w - b.x - b.w) <= STRUCK && b.str.endsWith(a.str);
+      if (raw.str[a.i].length === raw.str[b.i].length ? left && right : left || right) out.set(a.i, [0, a.str.length]);
+    }
+  }
+  return out;
+}
+
 // Character ranges [a, b) of item i that are consumed, word by word.
 function consumedRanges(raw, i, test) {
   const s = raw.str[i];
@@ -201,6 +235,25 @@ function objQuad(o, lay, li, ri, xa, xb) {
     q = q.map((v, k) => (k % 2 ? cy + (q[k - 1] - cx) * s + (v - cy) * c : cx + (v - cx) * c - (q[k + 1] - cy) * s));
   }
   return q;
+}
+
+// The characters of a text object that lie off the page: Save writes them, but no reader of
+// the saved file has them (ocrpage.js leftOut, pdf.js's own test), so Find hasn't either.
+// null when the whole object is on the page; else (line, run) -> (character) -> is it off.
+function offPage(page, o, lay) {
+  const b = objectBounds(o), m = 2; // (glyphs start inside the box, or a hair outside it)
+  if (b.x >= m && b.y >= m && b.x + b.w <= page.width - m && b.y + b.h <= page.height - m) return null;
+  const out = leftOut(page);
+  // (saved as a picture under invisible words, in a font whose glyphs have no width: textpdf.js)
+  const picture = o.rasterScale || o.texture || o.bilevel || o.softness > 0 || (page._infoDone && rasterAt(page, b));
+  return (li, ri) => {
+    const text = o.lines[li].runs[ri].text, xs = runOffsets(lay, li, ri, text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+    return (k) => {
+      const low = text.charCodeAt(k) >= 0xdc00 && text.charCodeAt(k) <= 0xdfff ? k - 1 : k; // (a pair is one glyph)
+      const q = objQuad(o, lay, li, ri, xs[low], xs[Math.max(k + 1, low + 1)] ?? xs[text.length]);
+      return out([q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f], picture ? 1 : Math.hypot(q[2] - q[0], q[3] - q[1]));
+    };
+  };
 }
 
 // ---------- layout: two reading orders ----------
@@ -441,12 +494,14 @@ export function buildEntry(page, raw) {
     }
     return skips.get(i);
   };
+  const struck = nItems ? (raw.struck ||= doubleStruck(raw)) : null;
+  const dropOf = (i) => { const r = struck.get(i); return r && ((k) => k >= r[0] && k < r[1]); };
   const emit = (lines) => {
     lines.forEach((line, li) => {
       if (li) b.eol();
       for (const { i, space } of line) {
         if (space) b.space(-1, 0, 0);
-        b.add(raw.str[i], i, skipOf(i));
+        b.add(raw.str[i], i, skipOf(i), dropOf(i));
       }
     });
     b.bound();
@@ -464,18 +519,27 @@ export function buildEntry(page, raw) {
     for (const { i, space } of line) {
       if (space) b.space(-1, 0, 0);
       const r = runs.get(i);
-      b.add(raw.str[i], i, skipOf(i), r && ((k) => raw.str[i][k] === ' ' && r.some((_, j) => j % 2 === 0 && k > r[j] && k < r[j + 1])));
+      const d = dropOf(i);
+      b.add(raw.str[i], i, skipOf(i), (r || d) && ((k) => d?.(k) || (r && raw.str[i][k] === ' ' && r.some((_, j) => j % 2 === 0 && k > r[j] && k < r[j + 1]))));
     }
     b.bound();
   }
   // 2. text objects (a saved form has them already, in the saved file's order); any object's textSpans
   for (const o of page.objects) {
     if (o.kind === 'text' && !raw?.saved) {
-      const lay = layoutText(o);
+      const lay = layoutText(o), off = offPage(page, o, lay);
       o.lines.forEach((ln, li) => {
         if (li) b.eol();
-        ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri })));
+        ln.runs.forEach((r, ri) => r.text && b.add(r.text, seg({ kind: 'obj', o, lay, li, ri }), off && off(li, ri)));
       });
+      b.bound();
+    }
+    // (a recognized block moved here: its words; a saved form has them already)
+    if (o.scanText && !raw?.saved) {
+      for (const l of liftedText(o)) {
+        for (const w of l.words) b.add(w.text, seg({ kind: 'span', text: w.text, quad: w.quad })), b.space(-1, 0, 0);
+        b.eol();
+      }
       b.bound();
     }
     // Extension point: objects of any kind may carry textSpans: [{ text, quad }]
@@ -520,7 +584,8 @@ export function charPoint(entry, k) {
     const x = entry.extra[sg - entry.nItems];
     if (x.kind === 'obj') {
       const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, x.o.lines[x.li].runs[x.ri].text));
-      q = objQuad(x.o, x.lay, x.li, x.ri, xs[off], xs[Math.min(off + 1, xs.length - 1)]);
+      const by = shiftsOf(x.o, x.li, x.ri, xs.length - 1)?.[off] || 0;
+      q = objQuad(x.o, x.lay, x.li, x.ri, xs[off] + by, xs[Math.min(off + 1, xs.length - 1)] + by);
       if (!x.o.rot) (bl = x.lay.lines[x.li].baseline), (size = x.lay.lines[x.li].runs[x.ri].style.size);
     } else q = x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad;
   }
@@ -725,9 +790,9 @@ function savedPositions(raw) {
     const lay = layoutText(o);
     o.lines.forEach((ln, li) => ln.runs.forEach((r, ri) => {
       if (!r.text) return;
-      const xs = runOffsets(lay, li, ri, r.text), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
+      const xs = runOffsets(lay, li, ri, r.text), by = shiftsOf(o, li, ri, r.text.length), fm = fontMetrics(lay.lines[li].runs[ri].style), f = fm.ascent / (fm.ascent + fm.descent || 1);
       for (let c = 0; c < r.text.length; c++) {
-        const q = objQuad(o, lay, li, ri, xs[c], xs[c + 1]);
+        const q = objQuad(o, lay, li, ri, xs[c] + (by?.[c] || 0), xs[c + 1] + (by?.[c] || 0));
         typed.set(typedCharId(o, li, ri, c), { q, pt: [q[0] + (q[6] - q[0]) * f, q[1] + (q[7] - q[1]) * f], line: o.rot ? { bl: null, size: null } : { bl: lay.lines[li].baseline, size: lay.lines[li].runs[ri].style.size } });
       }
     }));
@@ -1076,7 +1141,8 @@ export function matchGeometry(entry, s, e, pos, count = true) {
     if (x.kind === 'obj') {
       const text = x.o.lines[x.li].runs[x.ri].text;
       const xs = (x.xs ||= runOffsets(x.lay, x.li, x.ri, text));
-      quads.push(objQuad(x.o, x.lay, x.li, x.ri, xs[a], xs[b]));
+      const by = shiftsOf(x.o, x.li, x.ri, text.length); // (a scan's word, where it is drawn)
+      quads.push(objQuad(x.o, x.lay, x.li, x.ri, xs[a] + (by?.[a] || 0), xs[b] + (by?.[b - 1] || 0)));
     } else {
       quads.push(x.kind === 'ocr' ? [x.x, x.y, x.x + x.w, x.y, x.x + x.w, x.y + x.h, x.x, x.y + x.h] : x.quad);
       if (!(a === 0 && b === x.text.length)) exact = false;

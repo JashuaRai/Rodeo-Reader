@@ -3,7 +3,7 @@
 // between them, stronger exactly on the edges that sit on something (lib_guides.mjs checkEdges at
 // every step of every drag). Kinds: an object, a turned object, a typed box, a page's own block,
 // a marquee piece; on a page as it is and one turned 90 degrees; at 50, 100 and 237%. They are gone
-// after a release, Escape, a tool key and then Escape, and a drop in the gutter. A resize by a
+// after a release, Escape, a tool key (which cancels it), and a drop in the gutter. A resize by a
 // corner, a turned box's resize and a side handle draw the box as it lands. Off with the setting.
 import { writeFileSync } from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -97,9 +97,10 @@ export default async ({ launch }) => {
       if (end === 'tool key') {
         await t.win.keyboard.press('h');
         await t.idle(60);
-        await checkEdges(t, `${what} after the key`, 0);
+        await noLines(t, `${what} after the key`);
+        assert(await t.eval(() => window.__ls.tool) === 'hand', `${what}: the Hand tool`);
       }
-      if (end === 'Escape' || end === 'tool key') {
+      if (end === 'Escape') {
         await t.win.keyboard.press('Escape');
         await t.idle(60);
         await noLines(t, `${what} cancelled`);
@@ -111,7 +112,7 @@ export default async ({ launch }) => {
       await t.idle(80);
       await t.eval(() => window.__ls.run('deselect'));
       await t.eval(() => { window.__ls.selectObject(null); document.getElementById('viewport').scrollTop = 0; });
-      if (tool === 'text') await boxesOf(t, 0);
+      if (tool === 'text') { await t.tool('text'); await boxesOf(t, 0); } // (a tool key chose another)
       drags++;
     }
     // resizes: the lines are the box as it lands

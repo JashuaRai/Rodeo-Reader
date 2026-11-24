@@ -18,9 +18,10 @@ function styleCss(st) {
     `color:${st.color || '#000'}`,
     `letter-spacing:${st.spacing || 0}px`,
     `word-spacing:${st.wordSpacing || 0}px`,
-    st.underline ? 'text-decoration:underline' : '',
+    st.underline ? `text-decoration:underline${st.ulColor ? ' ' + st.ulColor : ''};text-underline-offset:${st.ulY != null ? st.ulY + 'px' : 'auto'};text-decoration-thickness:${st.ulT != null ? st.ulT + 'px' : 'auto'};text-decoration-skip-ink:${st.ulY != null ? 'none' : 'auto'}` : '',
     // (always said: both are inherited, and the box's own style is its first run's)
-    `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px currentColor`,
+    `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px ${st.strokeColor || 'currentColor'}`,
+    `-webkit-text-fill-color:${st.hollow ? 'transparent' : 'currentColor'}`,
     `text-shadow:${st.strike?.length ? st.strike.map(([x, y]) => `${x}px ${y}px 0 currentColor`).join(',') : 'none'}`,
     st.rise ? `vertical-align:${st.rise}px` : '',
   ].filter(Boolean).join(';');
@@ -38,7 +39,17 @@ function readStyle(el) {
     spacing: n(cs.letterSpacing),
     wordSpacing: n(cs.wordSpacing),
     underline: cs.textDecorationLine.includes('underline'),
-    ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? { stroke: parseFloat(cs.webkitTextStrokeWidth) } : {}),
+    // (an underline as the page drew it: its own place, thickness and colour)
+    ...(cs.textDecorationLine.includes('underline') && /px$/.test(cs.textUnderlineOffset) && /px$/.test(cs.textDecorationThickness) ? {
+      ulY: parseFloat(cs.textUnderlineOffset),
+      ulT: parseFloat(cs.textDecorationThickness),
+      ...(cs.textDecorationColor !== cs.color ? { ulColor: rgbToHex(cs.textDecorationColor) } : {}),
+    } : {}),
+    ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? {
+      stroke: parseFloat(cs.webkitTextStrokeWidth),
+      ...(cs.webkitTextStrokeColor !== cs.color ? { strokeColor: rgbToHex(cs.webkitTextStrokeColor) } : {}),
+      ...(cs.webkitTextFillColor === 'rgba(0, 0, 0, 0)' ? { hollow: true } : {}),
+    } : {}),
     ...(cs.textShadow !== 'none' ? { strike: [...cs.textShadow.matchAll(/(-?[\d.e-]+)px (-?[\d.e-]+)px 0px/g)].map((m) => [+m[1], +m[2]]) } : {}),
     ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
@@ -274,14 +285,33 @@ const lineRect = (ln) => {
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 };
 
+// A line's runs, cut where a marker waits in it, and the indices of the runs that start at one.
+function cutRuns(ln) {
+  const runs = [], at = [];
+  let n = 0;
+  for (const r of ln.runs) {
+    let from = 0;
+    for (const h of ln.held) {
+      const k = h.at - n;
+      if (k < 0 || k >= r.text.length) continue;
+      if (k > from) runs.push({ ...r, text: r.text.slice(from, k) });
+      at.push(runs.length);
+      from = k;
+    }
+    runs.push(from ? { ...r, text: r.text.slice(from) } : r);
+    n += r.text.length;
+  }
+  return { runs, at };
+}
+
 // The editor's content for an object: one block per hard line, or with a
 // wrap width one per paragraph (a run of soft lines and the line ending it).
 export function fillEditor(el, obj) {
   const prim = obj.style || primaryStyle(obj); // the paragraph's default, as layoutText's strut
   const just = obj.align === 'justify', left = just || obj.align === 'left';
-  // (an underline, an outline and a double strike reach every run inside: the box's own only where all its runs have it)
+  // (an underline, an outline, its colours and a double strike reach every run inside: the box's own only where all its runs have it)
   const runs = obj.lines.flatMap((l) => l.runs).filter((r) => r.text), all = (k) => runs.every((r) => String(r.style[k] || 0) === String(prim[k] || 0));
-  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') ? {} : { underline: false }), ...(all('stroke') ? {} : { stroke: 0 }), ...(all('strike') ? {} : { strike: null }) });
+  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') && all('ulY') && all('ulColor') ? {} : { underline: false }), ...(all('stroke') && all('strokeColor') && all('hollow') ? {} : { stroke: 0, strokeColor: null, hollow: false }), ...(all('strike') ? {} : { strike: null }) });
   el.style.lineHeight = obj.lineHeight + 'px';
   el.style.textAlign = obj.align;
   el.style.textAlignLast = just ? 'left' : '';
@@ -293,14 +323,17 @@ export function fillEditor(el, obj) {
   const blocks = [];
   for (const ln of obj.lines) {
     const b = blocks.at(-1);
+    // (a marker that waits inside the line: the text from there on sits in such a wrapper too)
+    const { runs: cut, at: waits } = obj.wrap && ln.held ? cutRuns(ln) : { runs: ln.runs, at: [] };
     if (obj.wrap && b?.open) {
       // (a wrapped line with its own space above it: the paragraph's text from here on sits in a
       // wrapper, inline, so the paragraph flows as one; showTails shows the space while the
       // line starts there, r4)
       if (ln.gap) b.tails.add(b.runs.length);
-      b.runs.push(...ln.runs);
+      for (const k of waits) b.tails.add(b.runs.length + k);
+      b.runs.push(...cut);
       b.open = !!ln.soft;
-    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, inset: ln.inset || 0, just: !!ln.just, soft: !!ln.soft, jw: ln.jw, lh: ln.lh || 0, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(), runs: [...ln.runs], open: !!ln.soft });
+    } else blocks.push({ dx: ln.dx || 0, rest: ln.rest ?? ln.dx ?? 0, inset: ln.inset || 0, just: !!ln.just, soft: !!ln.soft, jw: ln.jw, lh: ln.lh || 0, gap: blocks.length ? ln.gap || 0 : 0, tails: new Set(waits), runs: [...cut], open: !!ln.soft });
   }
   for (const [k, b] of blocks.entries()) {
     const d = document.createElement('div');
@@ -382,7 +415,9 @@ export function reflowLines(obj) {
 // A final line that starts exactly at a surviving marker takes that original line's own space
 // above it (`gap`) and, for fixed lines (fixed: the object has no wrap width), its own start
 // (`dx`); any other line (made by Enter, or by re-wrapping) takes the paragraph's normal
-// leading. The first line keeps the block's position. Nothing else decides a gap.
+// leading. The first line keeps the block's position. Nothing else decides a gap. A marker with a
+// gap that no line starts at (the box is narrower or wider now) waits on the line it lies in
+// (`held`: its place in that line's text), for the width where a line starts there again.
 export function mapLines(before, lines, fixed = false, tracked = null) {
   if (!before?.length) return lines;
   const text = (l) => l.runs.map((r) => r.text).join('');
@@ -430,7 +465,7 @@ export function mapLines(before, lines, fixed = false, tracked = null) {
     if (x < ta.length) same.push([ta[x].at, ta[x].at + ta[x].t.length, tb[y].at]);
     (ka = x + 1), (kb = y + 1);
   }
-  const marks = A.starts.map((p, k) => (k ? p : -1));
+  const kept = markersOf(before), marks = kept.map((m) => m.pos);
   const where = (p) => {
     for (const [a0, a1, b0, b1] of change) {
       if (a0 < p && p < a1) return -1; // (inside a deletion)
@@ -445,19 +480,32 @@ export function mapLines(before, lines, fixed = false, tracked = null) {
   // (the markers carried through the editing session itself, when it could follow every edit:
   // a text alone can't tell an Enter at a line's end from one at the next line's start)
   if (tracked) for (const m of tracked) at.set(m.pos, m);
-  else marks.forEach((p, k) => {
-    if (p < 0) return;
-    const q = where(p);
-    if (q >= 0) at.set(q, k);
-  });
+  else for (const m of kept) {
+    const q = where(m.pos);
+    if (q >= 0) at.set(q, m);
+  }
   return lines.map((ln, i) => {
-    const { gap, ...rest } = ln;
-    void gap;
-    const k = i ? at.get(B.starts[i]) : undefined;
-    if (k == null) return rest;
-    const o = typeof k === 'object' ? k : before[k], out = o.gap ? { ...rest, gap: o.gap } : rest;
+    const { gap, held, ...rest } = ln, from = B.starts[i], to = from + text(ln).length;
+    void [gap, held];
+    const wait = fixed ? [] : [...at].filter(([q, m]) => m.gap && q > from && q < to).sort((p, q) => p[0] - q[0]).map(([q, m]) => ({ at: q - from, gap: m.gap }));
+    if (wait.length) rest.held = wait;
+    const o = i ? at.get(from) : undefined;
+    if (!o) return rest;
+    const out = o.gap ? { ...rest, gap: o.gap } : rest;
     return fixed && o.dx != null ? { ...out, dx: o.dx } : out;
   });
+}
+// The markers of an object's lines: where every line but the first starts, and those that wait in
+// one (held): { k, pos, gap, dx }, by their place in the lines' joined text.
+function markersOf(lines) {
+  const out = [];
+  let n = 0;
+  lines.forEach((l, i) => {
+    if (i) out.push({ k: i, pos: n, gap: l.gap || 0, dx: l.dx ?? null });
+    for (const h of l.held || []) out.push({ k: i, pos: n + h.at, gap: h.gap, dx: null });
+    n += l.runs.reduce((s, r) => s + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0);
+  });
+  return out;
 }
 
 // The editor's text as offsets (the text mapLines compares): its blocks joined by "\n", a <br>
@@ -547,11 +595,10 @@ function flat(el) {
 function trackLines(el, lines, lineStarts, wraps, lead, blankGap, closeGap) {
   const m0 = editorModel(el);
   let t = '';
-  const marks = [];
   // (each marker carries its line's own space above it and start: nothing refers back to a line
   // array that a panel change (alignment, font, size) rebuilds, r4)
+  const marks = markersOf(lines);
   lines.forEach((l, i) => {
-    if (i) marks.push({ k: i, pos: t.length, gap: l.gap || 0, dx: l.dx ?? null });
     t += l.runs.map((r) => r.text).join('') + (i < lines.length - 1 && !l.soft ? '\n' : '');
   });
   const tr = { marks: m0.ok && m0.text === t ? marks : null, text: t, pending: null };
@@ -693,7 +740,7 @@ export class TextEditor {
     view.inner.appendChild(wrap);
     // where the text was when it opened: what it covers there isn't new
     const own = obj.w ? objectBounds(obj) : { x: obj.ax, y: obj.y, w: 0.1, h: 0.1 };
-    this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own };
+    this.active = { page, view, obj, wrap, box, el, fresh, original: obj.original, anchor: obj.rot ? anchorOf(obj) : null, own, opened: { ...obj, lines: structuredClone(obj.lines) } };
     this.updateZoom(); // (before the first reading of its lines: wraps are read from the glyph boxes, on screen)
     this.render(obj);
     if (obj.wrap && !fresh) this.keepOriginalLines();
@@ -1143,7 +1190,7 @@ export class TextEditor {
       box.style.transform = `translateX(-50%)` + (obj.rot ? ` rotate(${obj.rot}deg)` : '');
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
-    el.style.minHeight = lay.h + 'px';
+    el.style.minHeight = (obj.lines[0]?.lh || obj.lineHeight) + 'px'; // (an empty box's; its text gives it the rest)
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
@@ -1602,8 +1649,9 @@ export class TextEditor {
     return readStyle(el);
   }
 
-  // Returns {obj, changed} and tears down the DOM.
-  close(commit = true) {
+  // Returns {obj, changed} and tears down the DOM. accept(obj, active): asked about a changed object
+  // before that; on its false the editor stays open, and so does what close returns.
+  close(commit = true, accept = null) {
     const a = this.active;
     if (!a) return null;
     let obj = a.obj, parsed = null;
@@ -1614,15 +1662,17 @@ export class TextEditor {
       // (the first line's top stays where it is, as the editor shows it while typing: its baseline
       // moves only when its own line box changes, a size or a raised mark in it, r3)
     }
+    const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
+    const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
+    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
+    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps);
+    if (edited && !empty && accept && !accept(obj, a)) return false;
     a.offSel?.();
     a.wrap.remove();
     a.view.hideObject(a.obj.id, false);
     this.active = null;
-    const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
-    const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
-    const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
     // (dirtyProps: a test's "commit anyway")
-    return { obj, changed: commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps), empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
+    return { obj, changed: edited, empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
   }
 }
 

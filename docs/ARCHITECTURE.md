@@ -580,7 +580,7 @@ the box whose last line a is nearest above it when
 - they overlap sideways (30% of the narrower) and their left edges are within 3 em (4 at up to
   1.6 em of pitch, a half-inch first-line indent), or b starts within 0.5 em of an earlier line
   of the box; at that tight pitch equal right edges or centres (0.5 em) will do;
-- sizes within 15%; baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
+- sizes within 15% (or 40% between the same four walls of one cell: `inCell`); baselines 0.8 to 2.4 em apart (or 2.1 times the page's own single spacing
   when that is more, at most 3.2 em: `pitchLimit`); two amounts also need an edge in common;
 - a right-aligned or centred paragraph only meets lines on its own edge (0.8 unit);
 - nothing is drawn between them (`markBarriers`: a rule over half of what they share, or a
@@ -592,7 +592,9 @@ Fonts, weight and colour never split. Inside a block each line knows its paragra
 wrapped ones wrap in their own column (`inset`, from the box's right) and their own
 justification (`just`, when the block mixes), and the line spacing is the paragraphs' own, so
 a blank line is a `gap`. A line joined onto a paragraph by deleting its hard break loses its
-marker with the break (`moveMarks`).
+marker with the break (`moveMarks`). A marker with a gap that no line starts at any more (the box
+was made narrower) waits on the line it lies in (`ln.held`, its place in the line's text) and is a
+marker again for the next re-wrap or session (p407).
 
 **Line spacing and space before.** A line's baseline lies its line spacing plus its space before
 under the one above: `ln.lh` (a paragraph's own line spacing; the object's `lineHeight` without
@@ -603,6 +605,26 @@ and Delete before it, take the gap first; a deletion that takes the break takes 
 (half an em or more) too. Undo and Redo in an open box are the editor's own list of steps
 (`TextEditor.step`, `snapshot`, `undo`), for typing and the inspector alike; the browser's is
 not used.
+
+**What an edit of printed text keeps** (`textmodel.js` `vectorEdit`; p402, p403, p409). Every
+character stands where its operator put it: `charSpans` reads each glyph's place, `spread` turns
+them into letter spacing (Tc) and word spacing (Tw), one of each per run, and a word or a space
+set otherwise (TJ) has its own. A run's paint is its operator's: fill, outline width and colour,
+outline alone (`style.stroke`, `strokeColor`, `hollow`; the editor's `-webkit-text-stroke`, the
+canvas, Save's `Tr`), its colour the operator's own where that is what shows. ZapfDingbats codes
+are read as Unicode (`pdfengine.js` `dingbat`), so a check mark stays one in the saved text. A
+thin rule just under the baseline that starts and ends with words and touches nothing is their
+underline (`underlines`): out of the background, onto the runs (`style.underline` with `ulY`,
+`ulT`, `ulColor`). A letter typed into a squeezed face is drawn squeezed, also from a file saved
+with that face (`fonts.js` `widthRatio`).
+
+**Text outside its page is never committed** (p404). `commitText` returns false when the edit
+would put ink past an edge of the page (further than it was printed): the editor stays open with
+a warning and a message, and whatever asked for the commit (a click, a tool, Save, a page command,
+a tab switch, `pageOps.settleText`, any new checkpoint through `beforePush`, which then throws an
+error with `refused`) stops there. Cancel discards. An edit's checkpoint is provisional until it
+commits (`History.push(null, { provisional: true })`, `finishPush`), so opening and closing a box
+never evicts an Undo step.
 
 **Cells.** Lines and boxes end at cell walls, read from the page without its text (`textFree`,
 the render `visibleOnly` needs anyway). Across: `linesFrom` starts a new line where `walls` finds
@@ -725,8 +747,10 @@ A drag is live from pointer-down to pointer-up (`app.drag`). There are two kinds
   the edit queue is doing, and its edit joins the queue on release, so two quick strokes
   both land, in order. Cancelling one only drops the overlay. There is nothing to roll back,
   so an earlier stroke still in the queue is never touched. A marquee or lasso can start off
-  the page (the gutter, the gap between two): it draws on the first page it reaches over
-  (`startDrawing`, p381).
+  the page (the gutter, the gap between two): a marquee draws on the first page it reaches over, a
+  lasso on the first its stroke crosses, and selects there, or if it covers nothing there on the
+  next page it covers (`startDrawing`, p381, p389). What was selected goes at its release, not at
+  its press: Escape keeps it.
 - **Provisional.** Object move and ⌥-copy, resize and rotate handles, selection move and
   copy (the lift), and a piece carried to another page or tab. The document changes while
   the button is down, so each is a transaction. It takes a snapshot when it starts (the tab
@@ -758,10 +782,20 @@ Rules for every live drag:
 - What it puts back, or an undo or redo ends, is the selection of its own time: one drawn since,
   while the work waited in the edit queue, stays (p384).
 - What it moves lies wholly inside the page under the pointer, in the preview and in the drop (dragmove.js
-  `boundTo`; arrow keys and Duplicate, `boundStep`), and its place is worked out before anything
+  `boundTo`; arrow keys and Duplicate, `boundStep`; a resize stops at the edge, and a turned, pasted,
+  stamped, inserted or typed-in place is brought in, `keepObj`, p389; a side that hung over already
+  goes no further out), and its place is worked out before anything
   changes: a drop where no page is, here or in a tab it was carried to, changes nothing anywhere (p387).
 - A selection's erase, lift or move, and a brush stroke, bake only the objects whose painted pixels
   the mask covers (and what those pixels overlap below), never by bounding boxes (p388).
+- What a selection lifts (a move, Float, Duplicate, ⌥-drag, Copy; not an erase) is worked out by
+  `selectionParts`, with nothing on the page changed: the page's own lines whose glyph ink lies wholly
+  inside the mask (`lifttext.js maskText`, built by `buildTextEdits`, as a block move builds one) and placed text
+  wholly inside it (`textsHeld`) travel as text objects; everything else (rules, pictures, scans, lines
+  partly inside) as one picture, made of the page without that text, under them. A selection with only
+  text in it leaves no picture and paints over nothing. Several objects lifted together are a group
+  (`app.group`, `groupOf`, `selectGroup`) while one of them stays selected: one box, moved, scaled,
+  nudged, duplicated, copied and deleted together; each is on its own after that (p440).
 - It commits into the document it started in, unless the user carried it to another tab
   on purpose (hovered a tab until it came forward, or released over one). A drag whose page
   or tab is gone at mouse-up is cancelled, not committed.
@@ -781,6 +815,8 @@ context click) never sees the press, its release or its click: it only activates
 decision is `activation.passes` (app.js), made before every other listener (`activation.js`); whether
 a press activates is told from `document.hasFocus()` and from the time the button went down against
 the time the focus came, since macOS may focus the window before it hands over the press (p386).
+
+A press on a scrollbar only scrolls: nothing is deselected, drawn or committed by it (`onScrollbar`).
 
 **Waiting** has one mechanism: a set of waiters, each a condition and a callback. They are
 woken when the edit queue goes idle, when a drag ends, when a dialog closes, or when a page's
@@ -813,6 +849,7 @@ What happens when a second thing comes along (each row has a check in
 | a click (text, signature, double-click) with an edit running | handled at once, in order | "text click and typing while an edit runs", "double-click with Move while an edit runs" |
 | Escape, `pointercancel`, lost capture, a move with no button | cancels (a provisional one is restored) | "after the cancel" loop |
 | Undo / Redo (keys, native menu) | only cancels the drag, like Escape; redo branch kept | "native Redo during an ⌥-drag", "native Undo during a carry" |
+| a tool's key | cancels (a provisional one is restored), then chooses the tool | p389 section 2, p316 |
 | any other command (menu, key, button, panel button), other keys, paste, cut | refused | "commands and keys during a drag", "panel Delete during a drag" |
 | the page of a pure drag (stroke, marquee) leaves its document | the drag is discarded | "heal / marquee on a page that a queued Delete Page removed" |
 | Escape on a marquee drawing | the drawing is discarded; the selected object stays | "Escape on a marquee keeps the selected object" |
@@ -854,7 +891,7 @@ What happens when a second thing comes along (each row has a check in
   line has lost its own gap (the markers' rule).
 - Grabbing (`dragmove.js` `GRAB`, `boxDist`; screen px at any zoom): a selected object or a pixel
   selection moves from anywhere in its box and 8 px around it, before anything else there (the
-  wand's: its own pixels only); a press that doesn't travel 4 px does what a click there does
+  wand's: its own pixels only), off the page too (`viewFromPoint`, a text block's band as well); a press that doesn't travel 4 px does what a click there does
   anyway. Handles come first, 14 px squares (`.sel-box.small`: a box too small to hold them has
   them outside it). `provisionalKind` follows the same rule as the press.
 - `features/blockmove.js`: in the Text tools a press on a block's outline (as Show Editable
@@ -978,7 +1015,12 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   from: an APFS clone if the file on disk is still the one opened (size and the hashes of its first
   and last megabyte), else the bytes the renderer holds. It stays while the document is open, also
   after a Save: the pages still come from it, and the file on disk is then another one.
-- Written 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
+- `doc.disk` (path and print: size, hashes of the first and last megabyte) is the file as its tab
+  opened or last saved it. A Save over another file than that asks (`diskConflict`: Cancel, Replace,
+  Save As…), so two tabs of one file, or an older state restored, never replace newer work unasked.
+- A file opened by any way that a journal holds changes to brings the sheet (`offer`; not within a
+  minute of Not Now). A state whose file changed or went is offered as a copy: a document of no file.
+- Written 250 ms after the last key in an open text box (1 s at most); 400 ms after the last `history`, `page-edited`, `pages-changed`, `ocr-page` or end of a
   drag (2 s at most), and every 20 s. The edit queue's slot only takes references (the pages'
   arrays); encoding follows in slices of 6 ms. The history is not read, but for
   `undoStack.length` (the count of changes shown). An open text box is written as a commit would
@@ -990,7 +1032,7 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   journals are left (hidden test runs only with `LS_RECOVERY`).
 - A restored document is a tab never saved: Edited, with an empty history, writing on into the
   same journal. If its file changed or went, or a part is damaged, it is not restored, that is
-  said, and the journal stays. A password is asked for again, never stored.
+  said, and the journal stays (restored as a copy on request). A password is asked for again, never stored.
 
 ## Scenarios
 
@@ -1126,7 +1168,10 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   all. The same set of words is always the same object.
 - Results live as long as some state the undo history can still reach has their pixels.
 - When a lasso move drags a region, the words it carried are dropped at the old place
-  and not added at the new one.
+  and not added at the new one. A recognized block moved by its outline (blockmove.js) takes
+  its words along: `object.scanText` (ocrpage.js `scanTextIn`, `withScanText`), in fractions of
+  its picture's box; `liftedText` places them for Save's text layer and Find. Baked into a layer
+  (an erase over it), it is pixels, and its words are gone (p453).
 - Event `ocr-page` (args: `page`) fires when a page gets results, and after any edit,
   undo or redo that changes what `page.ocr` returns (compared with what was last
   announced, by `sig`; `page.ocr` may be undefined then).
@@ -1147,6 +1192,18 @@ has no `ocr` (`undefined`); a page that was read and had no text has `lines: []`
   quad). The second pdf.js reader this reads through closes when the run settles or its
   document closes.
   pdf.js page caches are released as each page off screen completes.
+- A scan edit redraws only what it changed (scanwords.js, p451). The edit still takes whole
+  lines: each line's patch (`layer.canvas`, unchanged, what every rule about taken text goes by)
+  has the line's ink taken out, the text object draws the line again. A word still as it was
+  opened, in its place (`keepWords` at each commit, `obj.kept`), keeps the scan's pixels: the
+  patch painted leaves them (`layerCanvas`), the object doesn't draw it (`drawObject`). `whole` in
+  `drawLayers` asks for the unkept patch (recognition, the glyph rule; a line open or dragged).
+  Lines under two degrees off level keep level boxes and are edited in their true frame
+  (textmodel.js `tilted`); the words under a picture are written level, in steps.
+- A scan this app recognized and saved has its boxes when reopened: its invisible lines
+  (glyphless font) are model lines of source `ocr`, `layer: true` (textmodel.js
+  `savedScanLines`), each word where the content stream puts it; Recognize Text's results
+  replace them. Another program's layer gives none: its pages are read at the click (p452).
 - The text tool: `ocrLines` in `textmodel.js` uses `page.ocr` when present (no helper
   call); the cached model's OCR lines are rebuilt whenever `page.ocr` changes, and layers
   that were there when the page was read don't consume its lines.
