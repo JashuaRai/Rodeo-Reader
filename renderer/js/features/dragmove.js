@@ -22,6 +22,16 @@ let app = null, layer = null, live = null;
 // caret's); a move starts once the
 // pointer has travelled `start`.
 export const GRAB = { out: 8, in: 1, start: 4 };
+// Where a text box r may lie on `page`: inside the page's box (text that isn't is lost to a reader).
+// from: the box as it was on this page, or null: what already hung over an edge may stay so, no
+// further. A box larger than the page covers it. Returns r moved in (its size as it is).
+export function keepOn(page, r, from = null) {
+  const at = (v, size, max, v0) => {
+    const e = 0.1, lo = Math.min(e, max - size - e, v0 ?? e), hi = Math.max(e, max - size - e, v0 ?? e); // (a reader may drop a glyph that ends exactly on the edge)
+    return Math.min(Math.max(v, lo), hi);
+  };
+  return { ...r, x: at(r.x, r.w, page.width, from ? from.x : null), y: at(r.y, r.h, page.height, from ? from.y : null) };
+}
 // the distance (screen px) from point u to box b's edge (both in one frame): negative inside
 export function boxDist(b, u, z) {
   const dx = Math.max(b.x - u.x, u.x - b.x - b.w), dy = Math.max(b.y - u.y, u.y - b.y - b.h);
@@ -43,7 +53,8 @@ function fitLayer() {
 // placed); grab: the pointer's point at the press (page units); base: its first baseline or
 // null; skipIds: objects that are never candidates (itself); picture: { canvas, rect } (rect in
 // page units, may differ from box), or null until setPicture; hide(on): the thing on its page
-// hidden while the preview shows; framed: a thin frame around the preview (text blocks).
+// hidden while the preview shows; framed: a thin frame around the preview (text blocks); text: it
+// is text, which stays inside the page (keepOn).
 // The drag's own copy of a picture (r4): the canvas it is given may be the source element's own
 // (a rasterized object's cached bitmap); the drag never shows, moves or frees that one.
 function ownPicture(p) {
@@ -54,7 +65,7 @@ function ownPicture(p) {
   c.getContext('2d').drawImage(p.canvas, 0, 0);
   return { ...p, canvas: c };
 }
-export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false }) {
+export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false, text = false }) {
   const fx = box.w ? (grab.x - box.x) / box.w : 0, fy = box.h ? (grab.y - box.y) / box.h : 0;
   let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false;
   // Control's state: the latest event's (a pointer event's own, or Control pressed or let go),
@@ -96,6 +107,19 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   const vp = document.getElementById('viewport');
   const stateNow = () => `${vp.scrollLeft},${vp.scrollTop},${app.zoom}`;
   // (live: guides and the preview; after the end only the place, unsnapped: nothing was shown there)
+  // (text: the frame's box brought inside the page, and what it then sits on)
+  const kept = (L, P, gg, ctrl) => {
+    if (!text) return L;
+    const r = keepOn(P, L.rect, P === page ? box : null);
+    if (r.x === L.rect.x && r.y === L.rect.y) return L;
+    L.kept = { dx: r.x - L.rect.x, dy: r.y - L.rect.y };
+    Object.assign(L.rect, r);
+    if (gg && L.hit) {
+      const h = gg.hits(r, { ctrlKey: ctrl });
+      L.hit = h && (L.locked === 'y' ? { l: h.l, cx: h.cx, r: h.r } : L.locked === 'x' ? { t: h.t, cy: h.cy, b: h.b } : h);
+    }
+    return L;
+  };
   const locked = (x, y, ctrl, live) => {
     const p = app.unitsToClient(view, grab.x, grab.y), ox = Math.abs(x - p.x), oy = Math.abs(y - p.y);
     if (!axis) axis = ox >= oy ? 'h' : 'v';
@@ -115,7 +139,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
       L.hit = s.hit && (alongX ? { l: s.hit.l, cx: s.hit.cx, r: s.hit.r } : { t: s.hit.t, cy: s.hit.cy, b: s.hit.b });
       L.snap = alongX ? { dx: s.dx, dy: 0 } : { dx: 0, dy: s.dy };
     }
-    return L;
+    return kept(L, page, gg, ctrl);
   };
   const compute = (x, y, ctrl, live) => {
     if (shiftNow) return locked(x, y, ctrl, live);
@@ -132,6 +156,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
         rect.y += s.dy;
         L = { page: P, view: hit.v, rect, k, hit: s.hit, snap: { dx: s.dx, dy: s.dy } };
       } else L = { page: P, view: hit.v, rect, k };
+      kept(L, P, gg, ctrl);
     } else {
       // (in the gutter or outside the view: no guides, no snap; the thing stays with its own page)
       if (live) guidesFor(null);
@@ -226,7 +251,7 @@ registerFeature({
     window.__lsDragMove = {
       last: () => {
         const L = live?.last;
-        return L && { page: L.page ? app.doc.pages.indexOf(L.page) : -1, rect: { ...L.rect }, snap: { ...L.snap }, locked: L.locked || null, screen: L.screen && { ...L.screen } };
+        return L && { page: L.page ? app.doc.pages.indexOf(L.page) : -1, rect: { ...L.rect }, snap: { ...L.snap }, locked: L.locked || null, kept: L.kept || null, screen: L.screen && { ...L.screen } };
       },
       preview: () => {
         const e = document.querySelector('.drag-layer .drag-preview');

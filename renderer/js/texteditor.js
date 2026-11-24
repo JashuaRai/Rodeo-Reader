@@ -160,11 +160,14 @@ export function parseEditor(root, fallbackStyle, { wrap = false, angle = 0, pitc
 }
 
 // `o` as a box with a width to wrap to. A box of fixed lines: every line stays a hard line at its
-// own start, the width its widest line's (a hair more, so that line fits its own width).
+// own start, the width its widest line's.
 export function asWrapped(o) {
   if (o.wrap) return o;
-  return { ...o, wrap: layoutText(o).w + 0.5, lines: o.lines.map(({ jw, soft, ...l }) => ({ ...l, rest: l.dx || 0 })) };
+  return { ...o, wrap: layoutText(o).w, lines: o.lines.map(({ jw, soft, ...l }) => ({ ...l, rest: l.dx || 0 })) };
 }
+// the width to wrap to for limits W apart: a box of fixed lines at its own width gets a hair more, so
+// that its widest line fits in it
+export const wrapAt = (o, W) => (!o.wrap && W > layoutText(o).w - 0.01 && W < layoutText(o).w + 0.5 ? layoutText(o).w + 0.5 : W);
 // a width drag's two edges: never narrower than minW, and (an upright box) the dragged one not past
 // the page's edge, where its handle couldn't be taken any more (a box already past it: no further)
 export function limits(side, L, R, { L0, R0, minW, page, zoom }) {
@@ -956,7 +959,7 @@ export class TextEditor {
     const o0 = a.obj, anchor0 = a.anchor, el = a.el;
     // a box of fixed lines gets a width to wrap to with the first move: the markup as it is, every
     // line a hard line at its own start (asWrapped)
-    const w = asWrapped({ ...o0, lines: this.current() }), W0 = w.wrap;
+    const fixed = { ...o0, lines: this.current() }, w = asWrapped(fixed), W0 = w.wrap;
     const L0 = w.align === 'right' ? w.ax - W0 : w.align === 'center' ? w.ax - W0 / 2 : w.ax, R0 = L0 + W0;
     const r = ((o0.rot || 0) * Math.PI) / 180;
     const minW = 3 * (primaryStyle(w).size || 10);
@@ -976,6 +979,16 @@ export class TextEditor {
       Object.assign(el.style, { whiteSpace: '', overflowWrap: '' });
       for (const b of el.children) delete b.dataset.rest;
     };
+    const setInsets = (W) => {
+      for (const [b, inset] of insets) {
+        const n = insetAt(inset, W0, W);
+        if (n) b.dataset.inset = n;
+        else delete b.dataset.inset;
+        b.style.paddingRight = n ? `max(0px, min(${n}px, calc(100% - ${(parseFloat(b.dataset.rest || '0') || 0) + 4 * (w.style?.size || 10)}px)))` : '';
+      }
+    };
+    // (the box's top, and how far down its text may reach: the page's bottom, or where it already was)
+    const top0 = w.y, floor = Math.max(a.page.height, top0 + el.offsetHeight) + 1;
     const end = () => (g?.end(), lines?.end());
     app.drag = {
       pointerId: e.pointerId,
@@ -994,16 +1007,26 @@ export class TextEditor {
         }
         const edge = (side === 'e' ? R0 : L0) + d;
         if (g) d += g.edges([edge], [], ev).dx;
-        const [L, R] = limits(side, L0 + (side === 'w' ? d : 0), R0 + (side === 'e' ? d : 0), { L0, R0, minW, page: o0.rot ? null : a.page, zoom: app.zoom });
+        // (the text at a width: its height; narrower makes it taller, and it stays on the page: the
+        // narrowest width whose text still ends there)
+        const lim = (d) => limits(side, L0 + (side === 'w' ? d : 0), R0 + (side === 'e' ? d : 0), { L0, R0, minW, page: o0.rot ? null : a.page, zoom: app.zoom });
+        const fits = (d) => {
+          const [L, R] = lim(d);
+          setInsets(R - L);
+          el.style.width = wrapAt(fixed, R - L) + 'px';
+          el.style.minHeight = '';
+          return top0 + el.offsetHeight <= floor;
+        };
+        if (!o0.rot && !fits(d)) {
+          let good = 0, bad = d;
+          for (let i = 0; i < 8; i++) (fits((good + bad) / 2) ? (good = (good + bad) / 2) : (bad = (good + bad) / 2));
+          d = good;
+        }
+        const [L, R] = lim(d);
         const ax = w.align === 'right' ? R : w.align === 'center' ? (L + R) / 2 : L;
         if (anchor0) a.anchor = { x: anchor0.x + (ax - o0.ax) * Math.cos(r), y: anchor0.y + (ax - o0.ax) * Math.sin(r) };
-        a.obj = { ...w, ax, wrap: R - L };
-        for (const [b, inset] of insets) {
-          const n = insetAt(inset, W0, R - L);
-          if (n) b.dataset.inset = n;
-          else delete b.dataset.inset;
-          b.style.paddingRight = n ? `max(0px, min(${n}px, calc(100% - ${(parseFloat(b.dataset.rest || '0') || 0) + 4 * (w.style?.size || 10)}px)))` : '';
-        }
+        a.obj = { ...w, ax, wrap: wrapAt(fixed, R - L) };
+        setInsets(R - L);
         this.reposition();
         a.track?.show(); // (re-wrapped: which lines start at a marker)
         this.checkOverlapSoon();
