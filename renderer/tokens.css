@@ -3,104 +3,107 @@
    light: js/theme.js sets data-theme) is the first group's values and nothing else. */
 :root, :root[data-theme="dark"] {
   color-scheme: dark;
-  /* surfaces, lowest first: behind the paper, sidebar and inspector, bars and columns, floating */
-  --canvas: #1c1c1e;
-  --pane: #242427;
-  --chrome: #2b2b2e;
-  --pop: #353539;
-  --well: #1f1f22;
+  /* surfaces: the tab row; behind the paper; the side panels; the command bar and the rail; floating;
+     a field */
+  --strip: #18191a;
+  --canvas: #151617;
+  --pane: #242627;
+  --chrome: #2a2c2d;
+  --pop: #353839;
+  --well: #1a1c1d;
   /* the rail's page box: lighter than the rail, its line lighter still */
   --box: #47474c;
   --box-line: #85858d;
   --box-text: #f4f4f5;
   /* edges: between regions; separators in a bar; the boundary of a field, a checkbox, a radio */
   --line: rgba(255, 255, 255, .085);
-  --line-2: rgba(255, 255, 255, .17);
-  --edge: #84848c;
+  --line-2: rgba(255, 255, 255, .15);
+  --edge: #737a7d;
   /* plates: rest, hover, pressed or on, the raised segment */
-  --fill: rgba(255, 255, 255, .065);
-  --fill-hover: rgba(255, 255, 255, .105);
-  --fill-on: rgba(255, 255, 255, .155);
-  --fill-on-hover: rgba(255, 255, 255, .2);
-  --fill-on-press: rgba(255, 255, 255, .235);
-  --thumb-on: #5d5d63;
+  --fill: rgba(255, 255, 255, .06);
+  --fill-hover: rgba(255, 255, 255, .1);
+  --fill-on: rgba(255, 255, 255, .15);
+  --fill-on-hover: rgba(255, 255, 255, .195);
+  --fill-on-press: rgba(255, 255, 255, .23);
+  --thumb-on: #5a5f61;
   /* text: primary, secondary, disabled */
-  --text: #e9e9eb;
-  --text-2: #aaaab1;
-  --text-3: #74747c;
+  --text: #ecedee;
+  --text-2: #a6abad;
+  --text-3: #6c7173;
   /* the one accent: fill under white text, ink for what is on, soft for what is selected */
-  --accent: #2c6bd9;
-  --accent-hover: #2f6fdf;
-  --accent-press: #235cc0;
-  --accent-ink: #93bcff;
-  --accent-soft: rgba(96, 156, 255, .2);
+  --accent: #147a87;
+  --accent-hover: #178795;
+  --accent-press: #106874;
+  --accent-ink: #6fd0d9;
+  --accent-soft: rgba(84, 196, 206, .19);
   --on-accent: #fff;
   --on-accent-2: rgba(255, 255, 255, .8);
-  --focus: #6aa3ff;
+  --focus: #58bfca;
   --danger-ink: #ff8a82;
   --warn-ink: #f0b44c;
-  --knob: #e9e9eb;
-  --scroll: rgba(255, 255, 255, .24);
-  --scroll-hover: rgba(255, 255, 255, .4);
+  --knob: #ececee;
+  --scroll: rgba(255, 255, 255, .26);
+  --scroll-hover: rgba(255, 255, 255, .42);
   --scrim: rgba(0, 0, 0, .45);
   --scrim-light: rgba(0, 0, 0, .12);
-  --sh-page: 0 0 0 .5px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35), 0 6px 18px rgba(0, 0, 0, .3);
-  --sh-thumb: 0 0 0 .5px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .4);
-  --sh-pop: 0 0 0 .5px rgba(0, 0, 0, .6), inset 0 0 0 .5px rgba(255, 255, 255, .12), 0 2px 6px rgba(0, 0, 0, .25), 0 10px 28px rgba(0, 0, 0, .4);
-  --sh-dialog: 0 0 0 .5px rgba(0, 0, 0, .7), inset 0 0 0 .5px rgba(255, 255, 255, .12), 0 24px 64px rgba(0, 0, 0, .5);
-  --sh-seg: 0 .5px 1.5px rgba(0, 0, 0, .22);
+  --sh-page: 0 0 0 .5px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .28);
+  --sh-thumb: 0 0 0 .5px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .4);
+  --sh-pop: 0 0 0 .5px rgba(0, 0, 0, .65), inset 0 0 0 .5px rgba(255, 255, 255, .14), 0 2px 6px rgba(0, 0, 0, .25), 0 10px 28px rgba(0, 0, 0, .4);
+  --sh-dialog: 0 0 0 .5px rgba(0, 0, 0, .7), inset 0 0 0 .5px rgba(255, 255, 255, .14), 0 24px 64px rgba(0, 0, 0, .5);
+  --sh-seg: 0 .5px 1.5px rgba(0, 0, 0, .25);
   --sh-knob: 0 0 0 .5px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .3);
-  --sh-swatch: inset 0 0 0 .5px rgba(255, 255, 255, .25);
+  --sh-swatch: inset 0 0 0 .5px rgba(255, 255, 255, .3);
   /* glyphs a native control can only take as a picture (a menu's arrows, a number's steps) */
-  --img-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%23aaaab1'%3E%3Cpath d='M181.66,170.34a8,8,0,0,1,0,11.32l-48,48a8,8,0,0,1-11.32,0l-48-48a8,8,0,0,1,11.32-11.32L128,212.69l42.34-42.35A8,8,0,0,1,181.66,170.34Zm-96-84.68L128,43.31l42.34,42.35a8,8,0,0,0,11.32-11.32l-48-48a8,8,0,0,0-11.32,0l-48,48A8,8,0,0,0,85.66,85.66Z'/%3E%3C/svg%3E");
-  --img-steps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24' fill='none' stroke='%23aaaab1' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 7.8 9 4.8 12 7.8M6 16.2 9 19.2 12 16.2'/%3E%3C/svg%3E");
+  --img-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%23a6abad'%3E%3Cpath d='M181.66,170.34a8,8,0,0,1,0,11.32l-48,48a8,8,0,0,1-11.32,0l-48-48a8,8,0,0,1,11.32-11.32L128,212.69l42.34-42.35A8,8,0,0,1,181.66,170.34Zm-96-84.68L128,43.31l42.34,42.35a8,8,0,0,0,11.32-11.32l-48-48a8,8,0,0,0-11.32,0l-48,48A8,8,0,0,0,85.66,85.66Z'/%3E%3C/svg%3E");
+  --img-steps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24' fill='none' stroke='%23a6abad' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 7.8 9 4.8 12 7.8M6 16.2 9 19.2 12 16.2'/%3E%3C/svg%3E");
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --canvas: #d9d9dd;
-  --pane: #eeeef0;
-  --chrome: #f7f7f8;
+  --strip: #d9dedf;
+  --canvas: #d0d5d6;
+  --pane: #f3f5f5;
+  --chrome: #fbfcfc;
   --pop: #ffffff;
   --well: #ffffff;
   --box: #ffffff;
   --box-line: #85858c;
   --box-text: #1d1d20;
-  --line: rgba(20, 20, 30, .115);
-  --line-2: rgba(20, 20, 30, .22);
-  --edge: #85858c;
-  --fill: rgba(20, 20, 30, .05);
-  --fill-hover: rgba(20, 20, 30, .085);
-  --fill-on: rgba(20, 20, 30, .125);
-  --fill-on-hover: rgba(20, 20, 30, .165);
-  --fill-on-press: rgba(20, 20, 30, .21);
+  --line: rgba(16, 24, 28, .11);
+  --line-2: rgba(16, 24, 28, .17);
+  --edge: #858d90;
+  --fill: rgba(16, 24, 28, .05);
+  --fill-hover: rgba(16, 24, 28, .085);
+  --fill-on: rgba(16, 24, 28, .125);
+  --fill-on-hover: rgba(16, 24, 28, .165);
+  --fill-on-press: rgba(16, 24, 28, .21);
   --thumb-on: #ffffff;
-  --text: #1d1d20;
-  --text-2: #58585f;
-  --text-3: #94949b;
-  --accent: #1f62d0;
-  --accent-hover: #2a6fe0;
-  --accent-press: #1853b4;
-  --accent-ink: #1a56bd;
-  --accent-soft: rgba(31, 98, 208, .14);
+  --text: #17191a;
+  --text-2: #545b5e;
+  --text-3: #959c9f;
+  --accent: #0b6b76;
+  --accent-hover: #0e7a87;
+  --accent-press: #095a63;
+  --accent-ink: #075f6a;
+  --accent-soft: rgba(11, 107, 118, .14);
   --on-accent: #fff;
   --on-accent-2: rgba(255, 255, 255, .8);
-  --focus: #3b7fe8;
+  --focus: #1692a0;
   --danger-ink: #b3231b;
   --warn-ink: #8a5a00;
   --knob: #ffffff;
-  --scroll: rgba(20, 20, 30, .28);
-  --scroll-hover: rgba(20, 20, 30, .45);
+  --scroll: rgba(20, 22, 26, .28);
+  --scroll-hover: rgba(20, 22, 26, .45);
   --scrim: rgba(20, 20, 30, .28);
   --scrim-light: rgba(20, 20, 30, .08);
-  --sh-page: 0 0 0 .5px rgba(20, 20, 30, .16), 0 1px 2px rgba(20, 20, 30, .10), 0 6px 16px rgba(20, 20, 30, .10);
-  --sh-thumb: 0 0 0 .5px rgba(20, 20, 30, .2), 0 1px 3px rgba(20, 20, 30, .14);
-  --sh-pop: 0 0 0 .5px rgba(20, 20, 30, .2), 0 2px 6px rgba(20, 20, 30, .08), 0 10px 28px rgba(20, 20, 30, .18);
+  --sh-page: 0 0 0 .5px rgba(20, 22, 26, .16), 0 1px 2px rgba(20, 22, 26, .10), 0 6px 18px rgba(20, 22, 26, .10);
+  --sh-thumb: 0 0 0 .5px rgba(20, 22, 26, .22), 0 1px 3px rgba(20, 22, 26, .14);
+  --sh-pop: 0 0 0 .5px rgba(20, 22, 26, .2), 0 2px 6px rgba(20, 22, 26, .08), 0 10px 28px rgba(20, 22, 26, .18);
   --sh-dialog: 0 0 0 .5px rgba(20, 20, 30, .24), 0 24px 64px rgba(20, 20, 30, .28);
-  --sh-seg: 0 .5px 1.5px rgba(0, 0, 0, .22);
+  --sh-seg: 0 .5px 1.5px rgba(0, 0, 0, .25);
   --sh-knob: 0 0 0 .5px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .3);
-  --sh-swatch: inset 0 0 0 .5px rgba(20, 20, 30, .25);
-  --img-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%2358585f'%3E%3Cpath d='M181.66,170.34a8,8,0,0,1,0,11.32l-48,48a8,8,0,0,1-11.32,0l-48-48a8,8,0,0,1,11.32-11.32L128,212.69l42.34-42.35A8,8,0,0,1,181.66,170.34Zm-96-84.68L128,43.31l42.34,42.35a8,8,0,0,0,11.32-11.32l-48-48a8,8,0,0,0-11.32,0l-48,48A8,8,0,0,0,85.66,85.66Z'/%3E%3C/svg%3E");
-  --img-steps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24' fill='none' stroke='%2358585f' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 7.8 9 4.8 12 7.8M6 16.2 9 19.2 12 16.2'/%3E%3C/svg%3E");
+  --sh-swatch: inset 0 0 0 .5px rgba(0, 0, 0, .25);
+  --img-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%23545b5e'%3E%3Cpath d='M181.66,170.34a8,8,0,0,1,0,11.32l-48,48a8,8,0,0,1-11.32,0l-48-48a8,8,0,0,1,11.32-11.32L128,212.69l42.34-42.35A8,8,0,0,1,181.66,170.34Zm-96-84.68L128,43.31l42.34,42.35a8,8,0,0,0,11.32-11.32l-48-48a8,8,0,0,0-11.32,0l-48,48A8,8,0,0,0,85.66,85.66Z'/%3E%3C/svg%3E");
+  --img-steps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24' fill='none' stroke='%23545b5e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 7.8 9 4.8 12 7.8M6 16.2 9 19.2 12 16.2'/%3E%3C/svg%3E");
 }
 :root {
   /* spacing */
@@ -109,15 +112,16 @@
   --inset: 10px; /* a worded button's sides */
   --inset-2: 14px; /* a wider one's: Save, a dialog's buttons, a group in the inspector */
   /* radius: paper, a handle on it, small (inside a tray), control, 40 px target, group and menu, window */
-  --r-paper: 0; --r-h: 3px; --r-s: 4px; --r-c: 6px; --r-t: 8px; --r-g: 10px; --r-w: 12px;
+  --r-paper: 0; --r-h: 3px; --r-s: 5px; --r-c: 7px; --r-t: 9px; --r-g: 10px; --r-w: 12px;
   /* type, size / line */
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   --fs-1: 11px; --lh-1: 14px;
   --fs-2: 12px; --lh-2: 16px;
   --fs-3: 13px; --lh-3: 18px;
+  --fs-l: 12.5px; /* labels beside a control, notes under one */
   --fs-4: 15px; --lh-4: 20px;
   --fs-5: 17px; --lh-5: 22px;
-  --fs-6: 20px; --lh-6: 26px;
+  --fs-6: 24px; --lh-6: 30px;
   /* the frame */
   --h-bar: 48px; --h-status: 24px; --w-tools: 56px; --w-rail: 68px; --w-panel: 272px;
   /* what lies on the paper is the same in every appearance: paper is white (the colours drawn on
@@ -126,10 +130,10 @@
   --paper-text: #111;
   --paper-text-2: #666;
   --paper-check: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 50% / 16px 16px;
-  --ink-rest: rgba(72, 98, 142, .68);
-  --ink: #1f66d6;
-  --ink-fill: rgba(31, 102, 214, .07);
-  --ink-band: rgba(31, 102, 214, .16);
+  --ink-rest: rgba(52, 100, 110, .55);
+  --ink: #0b6f7d;
+  --ink-fill: rgba(11, 111, 125, .06);
+  --ink-band: rgba(11, 111, 125, .16);
   --ink-light: rgba(255, 255, 255, .4); /* beside a resting line: what holds it on a dark part of a page */
   --caret: #e0245e;
   --warn-paper: rgba(184, 104, 0, .85);

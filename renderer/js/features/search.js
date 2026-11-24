@@ -786,18 +786,26 @@ function paint(g, page, view) {
   const m = S.res.get(page);
   if (!m || !e) return;
   const c = pathsFor(page, e, m);
+  const j = S.cur?.page === page ? indexOfStart(m, S.cur.s) : -1;
+  if (j < 0) {
+    g.fillStyle = PAPER.found;
+    g.fill(c.path);
+    return;
+  }
+  // the current match: its own fill alone (two over each other hide the letters), its ring outside it
+  const out = new Path2D(), cur = new Path2D();
+  out.rect(-page.width, -page.height, 3 * page.width, 3 * page.height);
+  for (const q of c.list[j / 2]) poly(out, q), poly(cur, q);
+  g.save();
+  g.clip(out, 'evenodd');
   g.fillStyle = PAPER.found;
   g.fill(c.path);
-  const j = S.cur?.page === page ? indexOfStart(m, S.cur.s) : -1;
-  if (j >= 0) {
-    g.beginPath();
-    for (const q of c.list[j / 2]) poly(g, q);
-    g.fillStyle = PAPER.foundCur;
-    g.fill();
-    g.strokeStyle = PAPER.foundCurLine;
-    g.lineWidth = (1.5 * page.width) / view.overlay.width;
-    g.stroke();
-  }
+  g.strokeStyle = PAPER.foundCurLine;
+  g.lineWidth = (4 * devicePixelRatio * page.width) / view.overlay.width;
+  g.stroke(cur);
+  g.restore();
+  g.fillStyle = PAPER.foundCur;
+  g.fill(cur);
 }
 
 // ---------- find bar ----------

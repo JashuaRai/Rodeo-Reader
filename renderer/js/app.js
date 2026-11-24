@@ -2229,7 +2229,8 @@ function renderTabs() {
     b.classList.toggle('dirty', tabDirty(t));
     b.title = t.doc ? t.doc.path || t.doc.name : 'New tab: open or drop a file';
     const name = el('span', 'name');
-    name.textContent = t.doc ? t.doc.name : 'New Tab';
+    const full = t.doc ? t.doc.name : 'New Tab', end = t.doc ? Math.max(1, full.replace(/\.[^.]*$/, '').length - 4) : full.length;
+    name.append(Object.assign(el('b'), { textContent: full.slice(0, end) }), Object.assign(el('i'), { textContent: full.slice(end) })); // (a name too long is cut before its last letters and its type)
     const x = el('button', 'x');
     x.title = 'Close tab (⌘W)';
     x.setAttribute('aria-label', 'Close tab');
