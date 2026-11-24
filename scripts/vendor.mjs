@@ -101,11 +101,12 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
       } catch (reason) {`);
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
-  // page's own paint has already decoded it once.
+  // page's own paint has already decoded it once. (cacheGlobally: one repeated on many pages is
+  // asked for among the document's objects; answered among the page's, the analysis waited for ever)
   patch('    this._streamSink = streamSink;\n    this.fnArray = [];', '    this._streamSink = streamSink;\n    this.lsNoPixels = (intent & (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING)) === (RenderingIntentFlag.OPLIST | RenderingIntentFlag.IS_EDITING);\n    this.fnArray = [];');
   patch('    operatorList.addImageOps(fn, args, optionalContent, hasMask);\n    if (cacheGlobally) {', `    operatorList.addImageOps(fn, args, optionalContent, hasMask);
     if (!hasMask && !isInline && !this.parsingType3Font && operatorList.lsNoPixels && !(image instanceof JpxStream)) {
-      this._sendImgData(objId, null);
+      this._sendImgData(objId, null, cacheGlobally);
       return;
     }
     if (cacheGlobally) {`);

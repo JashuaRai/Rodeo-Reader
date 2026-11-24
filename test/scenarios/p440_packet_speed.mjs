@@ -123,6 +123,9 @@ export default async ({ launch }) => {
     await t.eval((n) => { const a = window.__ls; a.scrollToPage(a.doc.pages[n], false); }, 860 + ((k * 41) % 140));
     await quiet();
   }
+  // (the last of them is read once the view rests, 200 ms after the scroll: not a page of this phase)
+  await t.win.waitForTimeout(600);
+  await quiet();
   await phase('return', PAGES, {}, { ...AGAIN, cpu: 10 });
   // the last page is in view during a rest, and is clicked first after it
   const top = async (n) => { await t.eval((n) => { const a = window.__ls, vp = document.getElementById('viewport'); a.scrollToPage(a.doc.pages[n], false); vp.scrollTop += a.toClient(n, 0, 0).y - vp.getBoundingClientRect().top - 12; }, n); await quiet(); };

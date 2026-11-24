@@ -85,7 +85,8 @@ exports.register = (api) => {
     return serial(id, async () => {
       if (dead.has(id)) return; // (its renderer may be gone by now: what it handed over still counts)
       const file = path.join(dir(id), okRef(ref));
-      await fsp.rename(await put(file, buf(bytes)), file);
+      // (its tab closed meanwhile: the folder went under it, and nothing of it is wanted)
+      await put(file, buf(bytes)).then((tmp) => fsp.rename(tmp, file)).catch((err) => { if (!dead.has(id)) throw err; });
     });
   });
   // a file the document's pages come from, cloned from disk if it is still the one that was

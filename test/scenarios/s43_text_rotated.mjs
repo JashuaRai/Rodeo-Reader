@@ -27,10 +27,12 @@ export default async ({ launch }) => {
       return { x: cx * Math.cos(A) - cy * Math.sin(A), y: cx * Math.sin(A) + cy * Math.cos(A), src: l.source, angle: (A * 180) / Math.PI };
     }, [p, text]);
     assert(ln, `p${p} "${text}" found`);
-    // dark pixels under the line, base + erase patches only
+    // dark pixels under the line, base + erase patches only (whole: on a scan the words the edit left as
+    // they were keep their own ink, p451; what the edit took is the whole patch)
     const ink = () => t.eval(async ([p, x, y]) => {
-      const { renderComposite } = await import('./js/render.js');
-      const s = 2, c = await renderComposite(window.__ls.doc.pages[p], s, { objects: false });
+      const { renderFresh, drawLayers } = await import('./js/render.js');
+      const s = 2, pg = window.__ls.doc.pages[p], c = await renderFresh(pg, s);
+      drawLayers(c.getContext('2d'), pg, s, pg.layers, true);
       const d = c.getContext('2d').getImageData((x - 70) * s, (y - 14) * s, 140 * s, 28 * s).data;
       let n = 0;
       for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;

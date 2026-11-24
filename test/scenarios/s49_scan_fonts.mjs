@@ -68,9 +68,11 @@ export default async ({ launch }) => {
     const below = [72, 792 - mixed.y + mixed.size * 0.5, 280, mixed.size * 0.45];
     const ownBand = [70, 792 - mixed.y - mixed.size * 0.8, 290, mixed.size * 0.95];
     const ink = (box = below) => t.eval(async (r) => {
-      const { areaRegion } = await import('./js/render.js');
-      const c = await areaRegion(window.__ls.doc.pages[0], { x: r[0], y: r[1], w: r[2], h: r[3] }, 4, { objects: false });
-      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      // (the whole patches: an untouched scan word keeps its own ink on the page, p451)
+      const { renderFresh, drawLayers } = await import('./js/render.js');
+      const p = window.__ls.doc.pages[0], c = await renderFresh(p, 4);
+      drawLayers(c.getContext('2d'), p, 4, p.layers, true);
+      const d = c.getContext('2d').getImageData(r[0] * 4, r[1] * 4, r[2] * 4, r[3] * 4).data;
       let n = 0;
       for (let i = 0; i < d.length; i += 4) if (d[i] < 150) n++;
       return n;
@@ -108,9 +110,11 @@ export default async ({ launch }) => {
   // (`objects`: with the retyped text drawn)
   const dark = async (r, objects = false) => { if (!Array.isArray(r[0])) return darkIn(r, objects); let n = 0; for (const q of r) n += await darkIn(q, objects); return n; };
   const darkIn = (r, objects) => t.eval(async ([r, objects]) => {
-    const { areaRegion } = await import('./js/render.js');
-    const c = await areaRegion(window.__ls.doc.pages[1], { x: r[0], y: r[1], w: r[2], h: r[3] }, 3, { objects });
-    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const { renderFresh, drawLayers, drawObjects } = await import('./js/render.js');
+    const p = window.__ls.doc.pages[1], c = await renderFresh(p, 3), g = c.getContext('2d');
+    drawLayers(g, p, 3, p.layers, objects ? null : true);
+    if (objects) drawObjects(g, p, 3);
+    const d = g.getImageData(r[0] * 3, r[1] * 3, r[2] * 3, r[3] * 3).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) if (d[i] < 160) n++;
     return n;
