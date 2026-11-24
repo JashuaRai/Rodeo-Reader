@@ -29,6 +29,8 @@ const inkIn = (t) => t.eval(async (boxes) => {
 
 export default async ({ launch, OUT }) => {
   const t = await launch('test/fixtures/scanned_ocr.pdf');
+  await t.eval(() => window.__ls.setZoom(1)); // (a wand click lands on its letter's pixel: one zoom, whatever the view's height)
+  await t.idle(300);
   const before = await inkIn(t);
   // "Commerce": x 95-143, y 105.5-114.5 (points from the top)
   const blobs = await t.eval(async (r) => {
