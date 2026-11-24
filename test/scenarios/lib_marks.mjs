@@ -17,25 +17,24 @@ export const ink = (t, p) => t.eval(async (p) => {
   (window.__ink ||= {})[p] = { W: c.width, H: c.height, o };
   return [c.width, c.height];
 }, p);
-// the page as it is now against `ref` (a picture kept with keep()): pixels of ink it has too many
-// and too few, inside the box and elsewhere (units)
+// the page as it is now against `ref` (a picture kept with keep()): pixels with too much ink (left),
+// with too little (lost); those in one of the rects `skip` (units) are counted apart
 export const keep = async (t, p, name) => { await ink(t, p); await t.eval(([p, n]) => ((window.__kept ||= {})[n] = window.__ink[p]), [p, name]); };
-export const against = async (t, p, name, box) => {
+export const against = async (t, p, name, skip = []) => {
   await ink(t, p);
-  return t.eval(([p, n, b]) => {
-    const A = window.__ink[p], R = window.__kept[n], s = 300 / 72, dark = 150, r = { left: 0, lost: 0, off: 0, worst: 0, at: [] };
+  return t.eval(([p, n, skip]) => {
+    const A = window.__ink[p], R = window.__kept[n], s = 300 / 72, r = { left: 0, lost: 0, skipped: 0, skippedLost: 0, at: [] };
     for (let y = 0; y < A.H; y++) for (let x = 0; x < A.W; x++) {
       const i = y * A.W + x, a = A.o[i], q = R.o[i];
-      if (Math.abs(a - q) > 60) {
-        if (r.at.length < 12) r.at.push([+(x / s).toFixed(1), +(y / s).toFixed(1), a, q]);
-        const inside = x >= b[0] * s && x <= (b[0] + b[2]) * s && y >= b[1] * s && y <= (b[1] + b[3]) * s;
-        if (!inside) r.off++;
-        else if (a < q) r.left++;
-        else r.lost++;
-      }
+      if (Math.abs(a - q) <= 60) continue;
+      const out = skip.some((b) => x >= b[0] * s && x <= (b[0] + b[2]) * s && y >= b[1] * s && y <= (b[1] + b[3]) * s);
+      if (out) a < q ? r.skipped++ : r.skippedLost++;
+      else if (a < q) r.left++;
+      else r.lost++;
+      if (!out && r.at.length < 6) r.at.push([+(x / s).toFixed(1), +(y / s).toFixed(1), a, q]);
     }
     return r;
-  }, [p, name, box]);
+  }, [p, name, skip]);
 };
 export const mark = (t) => t.eval(() => { const s = window.__ls.eraseMark.shown(); return s && { page: window.__ls.doc.pages.indexOf(s.page), obj: !!s.obj, x: s.x, y: s.y, w: s.w, h: s.h, n: s.mask?.data.reduce((n, v) => n + (v > 100), 0) }; });
 // the pointer there, and what it shows once the page's ink is read: { ms, mark }

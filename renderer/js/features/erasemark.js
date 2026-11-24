@@ -55,6 +55,7 @@ function show(next, much = false) {
   if (next === shown && much === tooMuch) return;
   const pages = new Set([shown?.page, next?.page].filter(Boolean));
   shown = next;
+  stats.shownAt = performance.now();
   if (next && !unpaint) unpaint = ctx.addOverlayPainter(paint);
   else for (const p of pages) ctx.redrawOverlays(p);
   if (!next && unpaint) (unpaint(), (unpaint = null));
