@@ -82,7 +82,7 @@ function collect(page, view, r0, skipIds) {
 // ---------- the moving box's lines ----------
 // one fixed layer over the pages, the view's size (its box read when a drag starts and when the
 // window resizes, never on a move)
-const SIDES = ['l', 'r', 't', 'b', 'cx', 'cy'];
+const SIDES = ['l', 'r', 't', 'b', 'cx', 'cy', 'base'];
 let layer = null, lineOf = {}, at = null, linesLive = null;
 function fitLayer() {
   const vp = document.getElementById('viewport'), r = vp.getBoundingClientRect();
@@ -130,6 +130,10 @@ export function edgeLines() {
       const X0 = Math.min(a.x, b.x) - at.x - 8, X1 = Math.max(a.x, b.x) - at.x + 8, Y0 = Math.min(a.y, b.y) - at.y - 8, Y1 = Math.max(a.y, b.y) - at.y + 8;
       layer.style.clipPath = clear ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${X0}px ${Y0}px, ${X1}px ${Y0}px, ${X1}px ${Y1}px, ${X0}px ${Y1}px, ${X0}px ${Y0}px)` : '';
       line('cy', turned, (y0 + y1) / 2, true, !!hit?.cy && !hit.t && !hit.b);
+      if (hit?.base != null) {
+        const p = app.unitsToClient(v, r.x, hit.base);
+        line('base', turned, turned ? p.x : p.y, true);
+      } else lineOf.base.remove();
     },
     again: () => last && me.place(last.v, last.r, last.hit, last.clear),
     end() {
@@ -189,14 +193,15 @@ export function startGuides(page, v, r0 = null, skipIds = null) {
       const fy = [y, y + r.h / 2, y + r.h];
       if (base != null) fy.push(base + dy);
       const s = snapFeatures([x, x + r.w / 2, x + r.w], fy, ev);
-      return { dx: dx + s.dx, dy: dy + s.dy, hit: g.hits({ x: x + s.dx, y: y + s.dy, w: r.w, h: r.h }, ev) };
+      return { dx: dx + s.dx, dy: dy + s.dy, hit: g.hits({ x: x + s.dx, y: y + s.dy, w: r.w, h: r.h }, ev, SIDES, base == null ? null : base + dy + s.dy) };
     },
     edges: (fx, fy, ev) => snapFeatures(fx, fy, ev),
-    hits(r, ev, moving = SIDES) {
+    hits(r, ev, moving = SIDES, base = null) {
       if (off(ev)) return null;
       const f = { l: r.x, cx: r.x + r.w / 2, r: r.x + r.w }, h = { t: r.y, cy: r.y + r.h / 2, b: r.y + r.h }, out = {};
       for (const k in f) out[k] = moving.includes(k) && meets(cand.xs, f[k]);
       for (const k in h) out[k] = moving.includes(k) && meets(cand.ys, h[k]);
+      if (base != null && moving.includes('base') && meets(cand.ys, base)) out.base = base;
       return out;
     },
     end() {
@@ -263,7 +268,7 @@ registerFeature({
     // (whatever moves the pages under a still pointer moves the lines with the box)
     document.getElementById('viewport').addEventListener('scroll', () => linesLive?.again(), { passive: true });
     window.addEventListener('resize', () => layer && (fitLayer(), linesLive?.again()));
-    c.on('zoom', () => setTimeout(() => linesLive?.again(), 0));
+    c.on('zoom', () => setTimeout(() => layer && (fitLayer(), linesLive?.again()), 0));
     // (the sidebar's place or width, changed from another window: the view moves, no window resize, w6)
     c.on('sidebar-layout', () => setTimeout(() => layer && (fitLayer(), linesLive?.again()), 0));
     window.addEventListener('pointermove', hoverWarm, { passive: true });

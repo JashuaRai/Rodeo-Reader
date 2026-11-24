@@ -71,7 +71,7 @@ async function pagesPart({ launch, Y }) {
   console.log('pasted external', JSON.stringify(pasted));
   // knockout on a lasso piece taken from a colored area
   await t.tool('lasso');
-  await t.lassoRect(0, 70, 75, 260, 24);
+  await t.lassoRect(0, 70, 75, 230, 24); // (the heading cut short: a picture, p440)
   await t.dragTo(0, [200, 87], 0, [200, 600]);
   await t.eval(() => window.__ls.run('noop'));
   await t.win.click('[data-pcmd=objKnockout]');

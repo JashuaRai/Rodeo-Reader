@@ -35,13 +35,16 @@ export function boxDist(b, u, z) {
 // tabs: wholly inside its page's own box (a saved file shows no more); on an axis it is larger
 // than the page, over all of it. The correction to a box r (the page's units).
 // Text keeps `edge` (TEXT_EDGE) clear of it: a reader may drop a glyph that ends exactly there. `from`:
-// the box before a step (arrows, a resize): what already hung over may stay so, no further out.
+// the box before a step (arrows, a resize): a side that already hung over may stay so, no further out.
 // boundTo: the correction to box r (the page's units); every path goes through it, the drag's
 // preview and drop, another page's or tab's, arrows, and the check before anything changes.
 export const TEXT_EDGE = 0.1;
-const bound = (v, w, W, e, v0 = e) => Math.min(Math.max(v, Math.min(e, W - w - e, v0)), Math.max(e, W - w - e, v0)) - v;
+const bound = (v, w, W, e, lo = e, hi = W - e) => Math.min(Math.max(v, Math.min(e, W - w - e, lo)), Math.max(e, W - w - e, hi - w)) - v;
 export const edgeOf = (o) => (o?.kind === 'text' ? TEXT_EDGE : 0);
-export const boundTo = (P, r, edge = 0, from = null) => ({ dx: bound(r.x, r.w, P.width, edge, from?.x), dy: bound(r.y, r.h, P.height, edge, from?.y) });
+export const boundTo = (P, r, edge = 0, from = null) => ({
+  dx: bound(r.x, r.w, P.width, edge, from?.x, from ? from.x + from.w : undefined),
+  dy: bound(r.y, r.h, P.height, edge, from?.y, from ? from.y + from.h : undefined),
+});
 // A step (arrow keys) from box r: no further out than that, nor than it already is.
 export function boundStep(P, r, dx, dy, edge = 0) {
   const d = boundTo(P, { ...r, x: r.x + dx, y: r.y + dy }, edge, r);
@@ -82,7 +85,7 @@ function ownPicture(p) {
 }
 export function moveDrag({ page, view, box, grab, base = null, skipIds = null, picture = null, hide = () => {}, framed = false, text = false }) {
   const fx = box.w ? (grab.x - box.x) / box.w : 0, fy = box.h ? (grab.y - box.y) / box.h : 0;
-  let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false;
+  let g = null, gp = undefined, pt = null, pic = ownPicture(picture), el = null, done = false, held = false;
   const away = !app.doc.pages.includes(page); // (carried to another tab: the page in front there is the frame off every page)
   // Control's state: the latest event's (a pointer event's own, or Control pressed or let go),
   // read by every frame, the ones a scroll or zoom runs too (r4: a guide session or not)
@@ -112,9 +115,11 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     if (!el) {
       el = Object.assign(document.createElement('div'), { className: 'drag-preview' + (framed ? ' framed' : '') });
       layer.appendChild(el);
+    }
+    if (el.firstChild !== pic.canvas) {
+      el.replaceChildren(pic.canvas);
       hide(true);
     }
-    if (el.firstChild !== pic.canvas) el.replaceChildren(pic.canvas);
     const W = r.w * app.zoom, H = r.h * app.zoom, rot = P.userRotation || 0;
     Object.assign(el.style, { left: s.left - lr.left + 'px', top: s.top - lr.top + 'px', width: s.right - s.left + 'px', height: s.bottom - s.top + 'px' });
     Object.assign(pic.canvas.style, { position: 'absolute', width: W + 'px', height: H + 'px', left: (s.right - s.left - W) / 2 + 'px', top: (s.bottom - s.top - H) / 2 + 'px', transform: rot ? `rotate(${rot}deg)` : '' });
@@ -123,6 +128,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
   const vp = document.getElementById('viewport');
   const stateNow = () => `${vp.scrollLeft},${vp.scrollTop},${app.zoom}`;
   // the box of L inside its page (boundTo; a locked one along its axis), its snap off where that moved it
+  const baseline = (L) => base == null || L.locked === 'y' ? null : L.rect.y + (base - box.y) * L.k;
   const inside = (L, gg, ctrl) => {
     const d = boundTo(L.page, L.rect, text ? TEXT_EDGE : 0);
     for (const [k, dk] of [['x', 'dx'], ['y', 'dy']]) {
@@ -130,8 +136,8 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
       L.rect[k] += d[dk];
       (L.kept ||= { dx: 0, dy: 0 })[dk] = d[dk];
       if (L.snap) L.snap[dk] = 0;
-      if (L.hit) L.hit = gg.hits(L.rect, { ctrlKey: ctrl });
     }
+    if (L.kept && L.hit) L.hit = gg.hits(L.rect, { ctrlKey: ctrl }, undefined, baseline(L));
     return L;
   };
   // (live: guides and the preview; after the end only the place, unsnapped: nothing was shown there)
@@ -146,7 +152,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     else rect.y = u.y - fy * box.h;
     const gg = live ? guidesFor(page, view) : null, L = { page, view, rect, k: 1, locked: alongX ? 'y' : 'x' };
     if (gg) {
-      const s = gg.move(rect, 0, 0, { ctrlKey: ctrl });
+      const s = gg.move(rect, 0, 0, { ctrlKey: ctrl }, baseline(L));
       if (alongX) rect.x += s.dx;
       else rect.y += s.dy;
       L.hit = s.hit;
@@ -154,7 +160,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     }
     inside(L, gg, ctrl);
     // (the held axis doesn't snap: its edges stay where they were)
-    if (L.hit) L.hit = alongX ? { l: L.hit.l, cx: L.hit.cx, r: L.hit.r } : { t: L.hit.t, cy: L.hit.cy, b: L.hit.b };
+    if (L.hit) L.hit = alongX ? { l: L.hit.l, cx: L.hit.cx, r: L.hit.r } : { t: L.hit.t, cy: L.hit.cy, b: L.hit.b, base: L.hit.base };
     return L;
   };
   const compute = (x, y, ctrl, live) => {
@@ -238,7 +244,7 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     done = true;
     g?.end();
     lines.end();
-    el?.remove();
+    if (!held) el?.remove();
     hide(false);
     vp.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onResize);
@@ -246,6 +252,8 @@ export function moveDrag({ page, view, box, grab, base = null, skipIds = null, p
     window.removeEventListener('keyup', onKey, true);
     if (live === md) live = null;
   };
+  // the picture stays where it is after the end, till the function this gives is called (what lands is still being made)
+  md.hold = () => ((held = true), () => el?.remove());
   md.again = again;
   live?.end();
   live = md;

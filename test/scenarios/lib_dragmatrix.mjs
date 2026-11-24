@@ -285,9 +285,9 @@ export async function matrix({ launch }, zooms) {
           const src = kind === 'block' && dir > 0 && (await t.eval(([i, id]) => { const l = window.__ls.doc.pages[i]._textModel.lines.find((x) => x.id === id); return { x: l.x, base: l.baseline }; }, [a, bx.ids[0]]));
           find = kind === 'block' && dir > 0 ? { ink: true, src: { ...src, box: bx }, page: b } : { rect: `(() => { const a = window.__ls, p = a.doc.pages[${b}], o = p.objects.filter((x) => x.kind === 'text').at(-1), q = o && [a.toClient(${b}, o.x, o.y), a.toClient(${b}, o.x + o.w, o.y + o.h)]; if (!q) return null; return { left: Math.min(q[0].x, q[1].x), top: Math.min(q[0].y, q[1].y), width: Math.abs(q[1].x - q[0].x), height: Math.abs(q[1].y - q[0].y) }; })()` };
         } else {
-          // a lasso piece: a marquee around the printed line, then a drag from inside it
+          // a lasso piece: a marquee that cuts the printed line (whole, its words would go as text: p440), then a drag from inside it
           await t.tool('marquee');
-          await t.drag(a, [[S.w * 0.48, S.h * 0.6], [S.w * 0.8, S.h * 0.64]]);
+          await t.drag(a, [[S.w * 0.53, S.h * 0.6], [S.w * 0.8, S.h * 0.64]]);
           P = await clientOf(a, S.w * 0.6, S.h * 0.62);
           find = { rect: `(() => { const a = window.__ls, p = a.doc.pages[${b}], o = p.objects.filter((x) => x.kind === 'image').at(-1), q = o && [a.toClient(${b}, o.x, o.y), a.toClient(${b}, o.x + o.w, o.y + o.h)]; if (!q) return null; return { left: Math.min(q[0].x, q[1].x), top: Math.min(q[0].y, q[1].y), width: Math.abs(q[1].x - q[0].x), height: Math.abs(q[1].y - q[0].y) }; })()` };
         }

@@ -50,7 +50,7 @@ export default async ({ launch }) => {
 
   // keystroke path
   await t.tool('marquee');
-  await t.drag(0, [[60, 470], [600, 560]]);
+  await t.drag(0, [[60, 455], [600, 480]]); // (no whole line of words in it: one picture, p440)
   await t.key('Meta+c');
   await t.move(0, 300, 300);
   await t.key('Meta+v');

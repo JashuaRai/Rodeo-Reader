@@ -645,7 +645,7 @@ export default async ({ launch, OUT }) => {
   {
     const before = await startLift(false);
     await t.eval(() => { for (const c of ['rotatePage', 'deletePage', 'blankPage', 'duplicate', 'delete', 'selectAll', 'tool:move', 'zoomIn']) window.__ls.run(c); });
-    for (const k of ['v', 'ArrowLeft', 'Backspace', 'Meta+d']) await t.win.keyboard.press(k);
+    for (const k of ['ArrowLeft', 'Backspace', 'Meta+d']) /* (a tool's key cancels: p389) */ await t.win.keyboard.press(k);
     await t.idle();
     const mid = await st(dp);
     same([mid.rot, mid.pages, await t.eval(() => window.__ls.tool), await dragOn()], [before.rot, before.pages, 'marquee', true], 'commands and keys during a drag');
@@ -1214,7 +1214,7 @@ export default async ({ launch, OUT }) => {
     const tc = await t.eval((i) => { const o = window.__ls.doc.pages[i].objects.find((x) => x.kind === 'text'); return [o.x + o.w / 2, o.y + o.h / 2]; }, dp);
     await t.click(dp, tc[0], tc[1]);
     await t.key('Meta+c'); // copies the text object
-    same(await t.eval(() => window.__ls.clip?.obj?.kind), 'text', 'the text object was copied');
+    same(await t.eval(() => window.__ls.clip?.objs?.[0]?.kind), 'text', 'the text object was copied');
     const n0 = await t.eval((i) => window.__ls.doc.pages[i].objects.length, dp);
     await hold(false);
     await t.move(dp, 300, 450);

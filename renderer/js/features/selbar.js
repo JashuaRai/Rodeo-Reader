@@ -8,7 +8,7 @@ import { registerFeature, clampMenu, menuKeys } from '../features.js';
 import { ICONS } from '../icons.js';
 
 const TOOLS = ['lasso', 'marquee', 'wand'], OFF = 12, H = 40, EDGE = 8;
-let ctx, app, vp, bar, dragging = false, at = null;
+let ctx, app, vp, bar, dragging = false, at = null, open = null;
 
 function build() {
   bar = document.createElement('div');
@@ -61,6 +61,9 @@ function update() {
   if (!bar) build();
   if (at?.sel !== sel) closeMenu();
   if (bar.parentNode !== v.el) v.el.append(bar);
+  const chunk = v.el.closest('.page-chunk'); // (not clipped to its pages while the bar sticks out of one)
+  if (chunk !== open) open?.classList.remove('has-bar'), (open = chunk);
+  open?.classList.add('has-bar');
   at = { sel, v };
   place();
 }
@@ -79,6 +82,8 @@ function place() {
 }
 function hide() {
   at = null;
+  open?.classList.remove('has-bar');
+  open = null;
   bar?.remove();
   closeMenu();
 }

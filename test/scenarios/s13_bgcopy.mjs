@@ -16,20 +16,20 @@ export default async ({ launch }) => {
     }
     return n / (d.length / 4);
   }, [rect, kind]);
-  const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.map((o) => ({ knock: !!o.knock, x: o.x, y: o.y, w: o.w, h: o.h })));
+  const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.map((o) => ({ kind: o.kind, knock: !!o.knock, x: o.x, y: o.y, w: o.w, h: o.h })));
   await t.tool('marquee');
   // white text inside the navy NOTICE box -> drop on white paper below the table
   await t.drag(0, [[78, 363], [450, 389]]);
   await t.dragTo(0, [200, 376], 0, [300, 660]);
   let o = (await objs()).at(-1);
   console.log('navy piece', o);
-  assert(o.knock, 'background removal applied to the navy piece');
+  assert(o.kind === 'text', 'the printed words came along as text (p440), the box stays'); // (before: as a picture without its background)
   const navyLeft = await count([o.x, o.y, o.w, o.h], 'navy');
   console.log('navy left around moved white text:', navyLeft.toFixed(4));
   assert(navyLeft < 0.01, 'navy box color came along: ' + navyLeft);
   await t.shot('s13a_navy_moved');
-  // dark text inside the yellow box -> drop onto the navy box
-  await t.drag(0, [[78, 413], [425, 440]]);
+  // dark text inside the yellow box, its line cut (so it is a picture) -> drop onto the navy box
+  await t.drag(0, [[100, 413], [425, 440]]);
   await t.dragTo(0, [200, 427], 0, [300, 376]);
   o = (await objs()).at(-1);
   console.log('yellow piece', o);

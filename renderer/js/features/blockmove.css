@@ -1,7 +1,7 @@
 /* a selected text block (blockmove.js): a stronger outline, side handles on a text object */
 .page .bm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .bm-layer > .bm-sel { position: absolute; box-sizing: border-box; border: 2px solid var(--ink); pointer-events: none; }
-#viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
+#viewport.over-block:not(.panning):not(.waiting), #viewport.over-block:not(.panning):not(.waiting) .page, #viewport.over-block:not(.panning):not(.waiting) .page * { cursor: move !important; }
 /* the pointer is where a press would move this block: its band is drawn, 8 px out */
 .page .bm-hover { position: absolute; box-sizing: border-box; box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 8px var(--ink-band); pointer-events: none; z-index: 5; }
 /* the block being dragged: its place covered with paper (its picture: dragmove.js) and dashed */

@@ -5,8 +5,9 @@ export default async ({ launch }) => {
   const t = await launch('test/fixtures/word_letter.pdf');
   const objs = () => t.eval(() => window.__ls.doc.pages[0].objects.map((o) => ({ id: o.id, x: o.x, y: o.y, w: o.w, h: o.h })));
   const sel = () => t.eval(() => window.__ls.selObj?.id || null);
+  await t.eval(() => window.__lsGuides.set(false));
   await t.tool('lasso');
-  await t.lassoRect(0, 66, 70, 270, 32); // the heading
+  await t.lassoRect(0, 66, 70, 240, 32); // the heading, cut short (whole, its words would go as text: p440)
   await t.dragTo(0, [200, 85], 0, [330, 740]);
   let [o] = await objs();
   assert(o, 'piece placed');

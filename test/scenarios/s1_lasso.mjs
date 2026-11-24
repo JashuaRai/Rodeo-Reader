@@ -34,7 +34,7 @@ export default async ({ launch }) => {
   await t.shot('s1c_pasted');
   const st2 = await t.eval(() => ({ p2objs: window.__ls.doc.pages[1].objects.length }));
   console.log('after paste', st2);
-  if (st2.p2objs !== 1) throw new Error('paste did not land on page 2');
+  if (st2.p2objs < 1) throw /* (its rules a picture, its words text: p440) */ new Error('paste did not land on page 2');
   // undo twice, redo once
   await t.win.keyboard.press('Meta+z');
   await t.idle();

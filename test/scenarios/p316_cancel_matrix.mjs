@@ -1,8 +1,7 @@
 // W5-I review round 4, finding 3 over every kind: a drag cancelled or dropped where no page is
 // leaves everything as it was. Four kinds (a typed note by Move, the same note by its outline in
 // Edit Text, the page's own block by its outline, a marquee piece) on three pages (vector, a
-// scanned PDF and an image, both recognized), each ended four ways: Escape; a tool key (ignored
-// mid-drag) then Escape; a pointer cancel (what a lost window ends a drag with); a release in
+// scanned PDF and an image, both recognized), each ended four ways: Escape; a tool key; a pointer cancel (what a lost window ends a drag with); a release in
 // the gutter beside the page. After each: the page's state and pixels as before, the note's own
 // element shown with its picture, nothing left in the drag layer, no console error.
 // (C_ONLY=vector,scan,image runs some pages.)
@@ -92,8 +91,7 @@ export default async ({ launch }) => {
       if (end === 'escape') await t.win.keyboard.press('Escape');
       if (end === 'toolkey') {
         await t.win.keyboard.press('h');
-        assert(await t.eval(() => !!window.__ls.drag), `${P.name} ${K.name}: a tool key ended the drag`);
-        await t.win.keyboard.press('Escape');
+        await t.win.waitForFunction(() => !window.__ls.drag && window.__ls.tool === 'hand', null, { polling: 15 });
       }
       if (end === 'pointercancel') await t.eval(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.__ls.drag.pointerId ?? 1 })));
       if (end === 'gutter') {
