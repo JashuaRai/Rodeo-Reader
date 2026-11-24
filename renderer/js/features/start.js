@@ -11,7 +11,7 @@ const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; }
 
 // the first page as its thumbnail already shows it: nothing is drawn for this
 function picture(doc) {
-  const t = doc === ctx.app.doc && document.querySelector('#thumbs .thumb'), c = t?._thumb.page === doc.pages[0] && t.querySelector('canvas');
+  const t = doc === ctx.app.doc && document.querySelector('#thumbs .thumb'), c = t?._thumb?.page === doc.pages[0] && t.querySelector('canvas');
   if (!c || c.width < 20) return null;
   const out = document.createElement('canvas');
   out.width = W;
