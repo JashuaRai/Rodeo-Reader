@@ -109,7 +109,7 @@ export default async ({ launch }) => {
   // the editor's selection dragged out over the rail and over a thumbnail
   await m.zoom(1);
   await t.idle(200);
-  for (const [over, sel, side] of [['the rail', '#page-rail', 'end'], ['a thumbnail', '#thumbs', 'start']]) {
+  for (const [over, sel] of [['the rail', '#page-rail'], ['a thumbnail', '#thumbs']]) {
     await t.tool('text');
     const o = await obj();
     await t.win.mouse.click((o.l + o.r) / 2, (o.t + o.b) / 2);
@@ -118,6 +118,7 @@ export default async ({ launch }) => {
     const R = await t.eval(() => { const r = document.querySelector('.text-editor').getBoundingClientRect(); return { l: r.left, r: r.right, y: (r.top + r.bottom) / 2 }; });
     const cur0 = await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current));
     const at = await mid(sel), x0 = R.l + (R.r - R.l) * 0.5;
+    const side = at[0] > x0 ? 'end' : 'start'; // (the page list is on the right in the Bench layout, on the left before it)
     await t.win.mouse.move(x0, R.y);
     await t.win.mouse.down();
     await t.win.mouse.move(at[0], R.y, { steps: 12 });
