@@ -186,8 +186,7 @@ function createWindow(paths = []) {
       buttons: ['Save…', "Don't Save", 'Cancel'],
       defaultId: 0,
       cancelId: 2,
-      message: 'Save changes before closing?',
-      detail: 'Your edits will be lost if you don\'t save them.',
+      ...closeQuestion(win.lasso.dirtyNames || []),
     });
     if (choice === 0) {
       win.lasso.saveClosing = true;
@@ -407,6 +406,12 @@ function validFeatureMenu(items) {
     .map((f) => ({ menu: f.menu, label: f.label, accelerator: f.accelerator == null ? null : parseAccel(f.accelerator).electron, cmd: f.cmd, separatorBefore: !!f.separatorBefore, ...(f.checked != null && { checked: f.checked }), ...(f.submenu != null && { submenu: f.submenu }) }));
 }
 
+// what a window's close prompt says: the documents with unsaved changes, by name
+function closeQuestion(names) {
+  const lost = 'Your edits will be lost if you don\'t save them.', more = names.length - 12;
+  if (names.length < 2) return { message: names.length ? `Save changes to "${names[0]}" before closing?` : 'Save changes before closing?', detail: lost };
+  return { message: `Save changes to ${names.length} documents before closing?`, detail: names.slice(0, more > 0 ? 12 : undefined).join('\n') + (more > 0 ? `\nand ${more} more` : '') + '\n\n' + lost };
+}
 let tutorialWin = null;
 function openTutorial() {
   if (tutorialWin) return tutorialWin.focus();

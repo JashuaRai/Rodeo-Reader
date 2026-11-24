@@ -183,6 +183,9 @@ export default async ({ launch }) => {
           const post = await across(t, n - 1), need = Math.min(post.w, post.vw / 3);
           check((await cur(t)) === n || n >= 6, `M3 ${how} from ${start} to ${n}: current ${await cur(t)}`);
           check(post.shown >= need - 1.5, `M3 ${how} from ${start} to ${n}: shows ${Math.round(post.shown)} of the ${Math.round(need)} needed: ` + JSON.stringify({ pre, post }));
+          // (from a page of another width the view had not been moved off by hand, its place being 0
+          // already: one that fits is centred, a wider one shows its left edge; p336)
+          if (post.sl !== pre.sl && (post.w <= post.vw ? Math.abs(post.gapL - post.gapR) <= 1.5 : post.gapL >= -0.5 && post.gapL <= 32.5)) continue;
           if (pre.shown >= need - 0.5) check(post.sl === pre.sl, `M3 ${how} from ${start} to ${n}: it showed enough, yet the view moved: ` + JSON.stringify({ pre, post }));
           else check(Math.abs(post.shown - need) <= 2, `M3 ${how} from ${start} to ${n}: moved more than needed: ` + JSON.stringify({ pre, post }));
         }

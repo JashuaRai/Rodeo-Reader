@@ -22,7 +22,7 @@
 /* a plate round the whole cell: it shows however the page fills its box */
 .org-cell.selected, .org-cell.selected:hover { background-color: var(--accent-soft); }
 .org-cell.selected span { color: var(--text); }
-.org-cell.current canvas { box-shadow: 0 0 0 2px var(--accent-ink); }
+.org-cell.current canvas { box-shadow: 0 0 0 2px var(--edge); } /* (neutral: the accent is the selection's and the cursor's) */
 .org-cell.current span { color: var(--text); font-weight: 600; }
 .org-cell.focus { box-shadow: inset 0 0 0 2px var(--accent-ink); }
 .org-cell.moving { opacity: .45; }

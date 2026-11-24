@@ -134,6 +134,7 @@ export function startFeatures(c) {
     for (const m of menuItems) if (m.cmd === cmd && m.checked != null) m.checked = !!on;
     sendMenu();
   };
+  menuEnds();
   for (const def of features) install(def);
   sendMenu();
 }
@@ -211,23 +212,74 @@ export function clampMenu(m) {
   m.style.top = Math.max(4, Math.min(r.top, innerHeight - r.height - 4)) + 'px';
 }
 
-// A context menu's keys while it is open: ↑ ↓ choose a row, Return or Space takes it, Escape closes
-// (the focus stays where it is: nothing selected on the page ends for a menu)
-export function menuKeys(m, close) {
-  const rows = () => [...m.children].filter((x) => x.tagName === 'DIV' && !x.classList.contains('off'));
-  const key = (e) => {
-    if (!m.isConnected) return window.removeEventListener('keydown', key, true);
-    const all = rows(), i = all.findIndex((x) => x.classList.contains('hover'));
-    if (e.key === 'Escape') close();
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      const n = i < 0 ? (e.key === 'ArrowDown' ? 0 : all.length - 1) : (i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length;
-      all.forEach((x, k) => x.classList.toggle('hover', k === n));
-    } else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) all[i].click();
-    else return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  window.addEventListener('keydown', key, true);
+// One context menu at a time, and it goes with what it was opened on: a press outside it, a tab
+// switch, a document closing, a change of the pages, any command or dialog (`stage`), a wheel or a
+// resize outside it, or the window losing the focus closes it. The menu in the DOM is the only
+// record of it (`_close`): nothing here keeps its document or pages once it is gone.
+const openMenus = () => [...document.querySelectorAll('.ctx-menu, .org-menu')];
+export const closeMenus = () => openMenus().forEach((m) => m._close?.());
+const outsideMenu = (e) => openMenus().forEach((m) => m.contains(e.target) || m._close?.());
+function menuEnds() {
+  for (const ev of ['stage', 'tab-switch', 'doc-close', 'pages-changed']) on(ev, closeMenus);
+  window.addEventListener('blur', (e) => e.target === window && closeMenus());
+  window.addEventListener('resize', closeMenus);
+  window.addEventListener('pointerdown', outsideMenu, true);
+  window.addEventListener('wheel', outsideMenu, { passive: true, capture: true });
+  window.addEventListener('keydown', menuKey, true);
+}
+// A page menu at a client point. `items`: [label, fn, { sep, off }]. Its rows act only while the
+// menu is up and the document it was opened on is in front, before any file picker.
+// (`above`: the top of the control that opened it; a menu that must open upward ends above it, so a
+// second press on the control can't land on an item)
+export function pageMenu(x, y, items, { cls = 'ctx-menu', above = null } = {}) {
+  closeMenus();
+  const doc = ctx.app.doc, m = document.createElement('div');
+  m.className = cls;
+  m.setAttribute('role', 'menu');
+  m.style.left = x + 'px';
+  m.style.top = y + 'px';
+  for (const [label, fn, o] of items) {
+    if (o?.sep) m.append(document.createElement('hr'));
+    const b = document.createElement('div');
+    b.textContent = label;
+    b.setAttribute('role', 'menuitem');
+    if (o?.off) b.classList.add('off'), b.setAttribute('aria-disabled', 'true');
+    b.onclick = () => {
+      if (o?.off || !m.isConnected) return;
+      m._close();
+      if (doc && ctx.app.doc === doc) ctx.guard(fn)();
+    };
+    m.append(b);
+  }
+  // (a row the browser still points at, the last one under the mouse, holds no pages)
+  menuKeys(m, () => {
+    for (const b of m.children) b.onclick = null;
+    m._close = null;
+    m.remove();
+  });
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  if (above != null && r.bottom > innerHeight) m.style.top = Math.max(0, above - r.height - 2) + 'px';
+  clampMenu(m);
+  return m;
+}
+// a context menu takes the keys (menuKey) and the closing (menuEnds) while it is in the document
+export const menuKeys = (m, close) => void (m._close = close);
+// ↑ ↓ choose a row, Return or Space takes it, any other key closes; a shortcut goes on (its command
+// closes the menu), nothing else typed goes past it (the focus stays where it is: nothing selected
+// on the page ends for a menu)
+function menuKey(e) {
+  const m = openMenus().find((x) => x._close);
+  if (!m || /^(Shift|Meta|Control|Alt|CapsLock|Fn)$/.test(e.key) || e.metaKey || e.ctrlKey) return;
+  const all = [...m.children].filter((x) => x.tagName === 'DIV' && !x.classList.contains('off'));
+  const i = all.findIndex((x) => x.classList.contains('hover'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const n = i < 0 ? (e.key === 'ArrowDown' ? 0 : all.length - 1) : (i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length;
+    all.forEach((x, k) => x.classList.toggle('hover', k === n));
+  } else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) all[i].click();
+  else m._close();
+  e.preventDefault();
+  e.stopImmediatePropagation();
 }
 
 // ---------- dialogs ----------

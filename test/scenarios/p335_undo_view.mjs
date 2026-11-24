@@ -204,11 +204,15 @@ export default async ({ launch }) => {
     await many();
     let s = await step('undo');
     check(s.cur === 6, 'seven pages changed, seen from page 30: the first one: ' + s.cur);
+    // the current page is one of them: its own change, scrolled to if it is off screen
     await go(9, 400);
-    const v0 = await t.eval(() => window.__view());
+    const v0 = await t.eval(() => window.__view()), r0 = await t.eval((c) => window.__rect(c, { x: 60, y: 20, w: 200, h: 20 }), 9);
     s = await step('redo');
-    check(s.after.t === v0.t && s.after.cur === v0.cur && v0.cur >= 6 && v0.cur <= 12, 'the current page is one of them: it stays: ' + JSON.stringify([v0, s.after]));
-    await step('undo');
+    const r9 = await t.eval((c) => window.__rect(c, { x: 60, y: 20, w: 200, h: 20 }), 9);
+    check(v0.cur === 9 && !r0.inView && s.after.cur === 9 && r9.inView && s.marks.some((x) => x.page === 9), 'the current page is one of them, its change above the view: the view goes to it, on that page: ' + JSON.stringify([v0, r0, s.after, r9]));
+    const v9 = await t.eval(() => window.__view());
+    s = await step('undo');
+    check(s.after.t === v9.t && s.after.cur === 9, 'its change in view: nothing scrolls: ' + JSON.stringify([v9, s.after]));
   }
   // ---------- the sideways lock and a wide page ----------
   {

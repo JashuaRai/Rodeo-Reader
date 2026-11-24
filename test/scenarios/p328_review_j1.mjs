@@ -240,8 +240,8 @@ export default async ({ launch }) => {
   await t4.idle(300);
   const p4 = await across(t4, 1), cur4 = await t4.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current) + 1);
   check(z4 > 2.5 && cur4 === 2 && p4.shown >= Math.min(p4.w, p4.vw / 3) - 1, `4: locked, scrolled down into page 2 at ${Math.round(z4 * 100)}%: it shows across ${Math.round(p4.shown)} of ${Math.round(p4.w)} px: ` + JSON.stringify(p4));
-  // the least move: it shows from its nearer edge, no more than needed
-  check(Math.abs(p4.shown - Math.min(p4.w, p4.vw / 3)) <= 2, '4: moved by the least amount: ' + JSON.stringify(p4));
+  // (a page of another width that fits the view is centred: the rule since batch C, p336)
+  check(Math.abs(p4.left - (p4.vw - p4.w) / 2) <= 1.5, '4: centred: ' + JSON.stringify(p4));
   // 8. the wheel, locked on a page wider than the view: fractions add up, lines and pages,
   // Shift+wheel ignored, pinch zoom kept
   await t4.eval(() => window.__ls.goToPage(1));
