@@ -555,7 +555,7 @@ export function textWriter(out, tick = null) {
     for (const { ln, runs } of lines) {
       for (const { r, glyphs, li, ri } of runs) {
         const st = r.style, size = st.size;
-        const col = rgb(st.color).map(num).join(' ');
+        const col = rgb(st.color).map(num).join(' '), line = rgb(st.strokeColor || st.color).map(num).join(' ');
         const x0 = ln.x + r.x, base = ln.baseline - (st.rise || 0); // (a raised or lowered run: drawObject)
         // pieces of glyphs sharing a face, synthesized style and baseline offset
         // (and at most half a subset's glyphs each, so one always fits)
@@ -571,7 +571,7 @@ export function textWriter(out, tick = null) {
           used.add(e);
           const name = resName(pg, e, () => String(pg.node.newFontDictionary('LsF', e.ref)));
           const stroke = (st.stroke > 0 ? st.stroke : 0) + (pc.synthBold ? fakeBoldWidth(size) : 0);
-          body += `BT ${name} ${num(size)} Tf ${stroke ? `2 Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
+          body += `BT ${name} ${num(size)} Tf ${stroke ? `${st.hollow ? 1 : 2} Tr ${num(stroke)} w 10 M 0 j ` : '0 Tr '}`;
           body += `1 0 ${pc.synthItalic ? '0.25' : '0'} 1 ${num(x0 + dx + pc.glyphs[0].x)} ${num(pc.y - base - dy)} Tm [`;
           pc.glyphs.forEach((g, k) => {
             body += `<${hex4(codeFor(e, g.gid, g.text, g.adv))}>`;
@@ -584,7 +584,7 @@ export function textWriter(out, tick = null) {
           });
           body += '] TJ ET\n';
         }
-        if (body) ops += `${col} rg ${col} RG\n${body}`;
+        if (body) ops += `${col} rg ${line} RG\n${body}`;
         if (st.underline) {
           const t = Math.max(0.5, size * 0.06), y = base + size * 0.12;
           ops += `${col} rg ${num(x0)} ${num(-(y + t))} ${num(r.w)} ${num(t)} re f\n`;

@@ -908,10 +908,10 @@ export function drawObject(ctx, o, scale, raw = false) {
         const dr = drawnRun(r);
         for (const [cx, dy] of copiesOf(r.style)) {
           const dx = cx + dr.dx;
-          ctx.fillText(dr.text, ln.x + r.x + dx, base + dy);
+          if (!r.style.hollow) ctx.fillText(dr.text, ln.x + r.x + dx, base + dy);
           if (!(r.style.stroke > 0)) continue;
           ctx.lineWidth = r.style.stroke;
-          ctx.strokeStyle = r.style.color || '#000';
+          ctx.strokeStyle = r.style.strokeColor || r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
           ctx.strokeText(dr.text, ln.x + r.x + dx, base + dy);

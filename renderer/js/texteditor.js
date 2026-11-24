@@ -20,7 +20,8 @@ function styleCss(st) {
     `word-spacing:${st.wordSpacing || 0}px`,
     st.underline ? 'text-decoration:underline' : '',
     // (always said: both are inherited, and the box's own style is its first run's)
-    `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px currentColor`,
+    `-webkit-text-stroke:${st.stroke > 0 ? st.stroke : 0}px ${st.strokeColor || 'currentColor'}`,
+    `-webkit-text-fill-color:${st.hollow ? 'transparent' : 'currentColor'}`,
     `text-shadow:${st.strike?.length ? st.strike.map(([x, y]) => `${x}px ${y}px 0 currentColor`).join(',') : 'none'}`,
     st.rise ? `vertical-align:${st.rise}px` : '',
   ].filter(Boolean).join(';');
@@ -38,7 +39,11 @@ function readStyle(el) {
     spacing: n(cs.letterSpacing),
     wordSpacing: n(cs.wordSpacing),
     underline: cs.textDecorationLine.includes('underline'),
-    ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? { stroke: parseFloat(cs.webkitTextStrokeWidth) } : {}),
+    ...(parseFloat(cs.webkitTextStrokeWidth) > 0 ? {
+      stroke: parseFloat(cs.webkitTextStrokeWidth),
+      ...(cs.webkitTextStrokeColor !== cs.color ? { strokeColor: rgbToHex(cs.webkitTextStrokeColor) } : {}),
+      ...(cs.webkitTextFillColor === 'rgba(0, 0, 0, 0)' ? { hollow: true } : {}),
+    } : {}),
     ...(cs.textShadow !== 'none' ? { strike: [...cs.textShadow.matchAll(/(-?[\d.e-]+)px (-?[\d.e-]+)px 0px/g)].map((m) => [+m[1], +m[2]]) } : {}),
     ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
@@ -279,9 +284,9 @@ const lineRect = (ln) => {
 export function fillEditor(el, obj) {
   const prim = obj.style || primaryStyle(obj); // the paragraph's default, as layoutText's strut
   const just = obj.align === 'justify', left = just || obj.align === 'left';
-  // (an underline, an outline and a double strike reach every run inside: the box's own only where all its runs have it)
+  // (an underline, an outline, its colours and a double strike reach every run inside: the box's own only where all its runs have it)
   const runs = obj.lines.flatMap((l) => l.runs).filter((r) => r.text), all = (k) => runs.every((r) => String(r.style[k] || 0) === String(prim[k] || 0));
-  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') ? {} : { underline: false }), ...(all('stroke') ? {} : { stroke: 0 }), ...(all('strike') ? {} : { strike: null }) });
+  el.style.cssText += ';' + styleCss({ ...prim, ...(all('underline') ? {} : { underline: false }), ...(all('stroke') && all('strokeColor') && all('hollow') ? {} : { stroke: 0, strokeColor: null, hollow: false }), ...(all('strike') ? {} : { strike: null }) });
   el.style.lineHeight = obj.lineHeight + 'px';
   el.style.textAlign = obj.align;
   el.style.textAlignLast = just ? 'left' : '';

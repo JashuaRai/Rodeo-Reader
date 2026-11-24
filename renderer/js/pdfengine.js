@@ -283,7 +283,7 @@ function textOpBoxesOf(p2) {
     // in printed PDFs as a slightly heavier weight), in page units.
     // ctm / th (horizontal scale) / rise / leading: graphics state; T: where
     // the text is (matrix and pen, text space), as pdf.js keeps it
-    let st = { tr: 0, lw: 1, lj: 0, ml: 10, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0 };
+    let st = { tr: 0, lw: 1, lj: 0, ml: 10, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0, fill: '#000000', stroke: '#000000' };
     let T = { m: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lx: 0, ly: 0 };
     const stack = [];
     const ts = newTextState(), tstack = [];
@@ -307,6 +307,11 @@ function textOpBoxesOf(p2) {
           if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
+        // (the colours text is painted in; null: not one plain colour)
+        else if (fn === OPS.setFillRGBColor) st = { ...st, fill: args[0] };
+        else if (fn === OPS.setStrokeRGBColor) st = { ...st, stroke: args[0] };
+        else if (fn === OPS.setFillColorN || fn === OPS.setFillTransparent) st = { ...st, fill: null };
+        else if (fn === OPS.setStrokeColorN || fn === OPS.setStrokeTransparent) st = { ...st, stroke: null };
         else if (fn === OPS.setHScale) st = { ...st, th: args[0] / 100 };
         else if (fn === OPS.setTextRise) st = { ...st, rise: args[0] };
         else if (fn === OPS.setLeading) st = { ...st, leading: -args[0] };
@@ -325,6 +330,8 @@ function textOpBoxesOf(p2) {
           for (const [k, v] of args[0] || []) if (k === 'LW') st = { ...st, lw: v };
           else if (k === 'LJ') st = { ...st, lj: v };
           else if (k === 'ML') st = { ...st, ml: v };
+          else if (k === 'ca') st = { ...st, ca: v };
+          else if (k === 'CA') st = { ...st, CA: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
         const ord = !annots && st.depth <= FORM_DEPTH ? shows[st.form + 1]++ : -1;
@@ -366,7 +373,7 @@ function textOpBoxesOf(p2) {
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
         const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * widthUnit(f) : null)), font: f } : null;
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, allUni: all ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, fillColor: (st.ca ?? 1) < 1 ? null : st.fill, strokeColor: (st.CA ?? 1) < 1 ? null : st.stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, allUni: all ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
       }
     }
     boxes.shows = shows;

@@ -1604,6 +1604,12 @@ function opsForLines(ops, lines, allLines) {
 
 const colorDist = (a, b) => [1, 3, 5].reduce((s, i) => s + Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)), 0);
 
+// How an op's glyphs are painted: its outline's width (0: none), whether only the outline is
+// (hollow), and the colours of its fill and its outline (null: not plain colours).
+function paintOf(b) {
+  const stroke = b.stroke || 0, hollow = stroke > 0 && (b.tr === 1 || b.tr === 5);
+  return { stroke, hollow, fill: (hollow ? b.strokeColor : b.fillColor) || null, line: stroke > 0 && !hollow && b.strokeColor && b.strokeColor !== b.fillColor ? b.strokeColor : null };
+}
 // A line's text ops in its own frame, left to right: { b, x0, x1 (its glyphs), pen, base, text,
 // stroke, strike }. A copy drawn over another (a double strike: the same text in the same face, at
 // most an eighth of an em away) is no op of its own: its offset goes to the op under it (strike).
@@ -1611,7 +1617,7 @@ function opsOfLine(ops, ln) {
   const list = ops.map((b) => {
     const sp = opSpan(b), f = sp ? [sp.first, sp.last, sp.pen].map((p) => deskew(p[0], p[1], ln.angle)) : null;
     const c = f ? null : deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
-    return { b, x0: f ? f[0].x : ln.angle ? c.x : b.x0, x1: f ? f[1].x : ln.angle ? c.x : b.x1, pen: f ? f[2].x : null, base: f ? f[0].y : null, size: sp?.size, glyphs: sp?.glyphs.map((q) => ({ u: q.u, x: deskew(q.at[0], q.at[1], ln.angle).x, w: q.w })), text: (b.allUni || []).map((u) => u || '').join(''), stroke: b.stroke || 0, strike: [] };
+    return { b, x0: f ? f[0].x : ln.angle ? c.x : b.x0, x1: f ? f[1].x : ln.angle ? c.x : b.x1, pen: f ? f[2].x : null, base: f ? f[0].y : null, size: sp?.size, glyphs: sp?.glyphs.map((q) => ({ u: q.u, x: deskew(q.at[0], q.at[1], ln.angle).x, w: q.w })), text: (b.allUni || []).map((u) => u || '').join(''), ...paintOf(b), strike: [] };
   }).sort((p, q) => p.x0 - q.x0 || p.b.op - q.b.op);
   const out = [];
   for (const o of list) {
@@ -1633,14 +1639,20 @@ const STRIKE = 0.125; // em: how far a copy drawn over its text to make it bold 
 // width spread over the characters like Tc. null: no ops known.
 // ponytail: rotated lines get one color per run (their outlines and copies are cut as any line's)
 function paintCuts(ln, lineOps, colorOf, styles) {
-  const same = (p, q) => Math.abs(p.stroke - q.stroke) < 0.01 && p.strike.length === q.strike.length && p.strike.every((d, i) => Math.hypot(d[0] - q.strike[i][0], d[1] - q.strike[i][1]) < 0.02);
+  const same = (p, q) => Math.abs(p.stroke - q.stroke) < 0.01 && p.hollow === q.hollow && p.line === q.line && p.strike.length === q.strike.length && p.strike.every((d, i) => Math.hypot(d[0] - q.strike[i][0], d[1] - q.strike[i][1]) < 0.02);
   const segs = [];
   let before = 0;
   const shows = lineOps.filter((o) => o.text.trim());
-  const ownColor = (o) => (ln.angle ? null : colorOf(o.x0, o.x1));
+  // (the colour the op says, where that is what shows: no opacity, nothing painted over it. An
+  // outlined one's fill is hard to see, so its own word counts)
+  const ownColor = (o) => {
+    const seen = colorOf(ln.angle ? ln.x : o.x0, ln.angle ? ln.x + ln.w : o.x1);
+    if (o.fill && (o.stroke || !seen || colorDist(o.fill, seen) < 60)) return o.fill;
+    return ln.angle ? null : seen;
+  };
   for (const o of shows) {
     const color = ownColor(o), last = segs.at(-1);
-    if (!last || (color && last.color && colorDist(color, last.color) >= 60) || !same(o, last)) segs.push({ o, color, stroke: o.stroke, strike: o.strike, before });
+    if (!last || (color && last.color && colorDist(color, last.color) >= 60) || !same(o, last)) segs.push({ o, color, stroke: o.stroke, hollow: o.hollow, line: o.line, strike: o.strike, before });
     else last.color ||= color;
     before += o.text.replace(/\s/g, '').length;
   }
@@ -1663,10 +1675,9 @@ function paintCuts(ln, lineOps, colorOf, styles) {
     });
     at = (g) => xs.reduce((best, x, k) => (Math.abs(x - g.o.x0) < Math.abs(xs[best] - g.o.x0) ? k : best), 0);
   }
-  // (one look: the runs' own colors; else each stretch's)
   return segs.map((g, i) => {
     const k = i ? at(g) : 0;
-    return { at: k, x: i && /^\s/.test(g.o.text) && /\s/.test(chars[k] || '') ? g.o.pen : g.o.x0, color: segs.length > 1 ? g.color : null, stroke: g.stroke, strike: g.strike };
+    return { at: k, x: i && /^\s/.test(g.o.text) && /\s/.test(chars[k] || '') ? g.o.pen : g.o.x0, color: g.color, stroke: g.stroke, hollow: g.hollow, line: g.line, strike: g.strike };
   });
 }
 
@@ -1748,7 +1759,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       for (const pc of pieces) {
         const style = { ...base, size: run.size, color: pc.color || (run.gap && runs.at(-1)?.style.color) || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
         // the same glyph outline as the original (fill and stroke text looks heavier), and its copies
-        if (pc.stroke > 0) style.stroke = pc.stroke;
+        if (pc.stroke > 0) Object.assign(style, { stroke: pc.stroke, ...(pc.line ? { strokeColor: pc.line } : {}), ...(pc.hollow ? { hollow: true } : {}) });
         if (pc.strike?.length) style.strike = pc.strike;
         // (a face standing in for one the page doesn't carry, with other widths: drawn at the width
         // the page gives these letters; what is left is the page's own spacing)
