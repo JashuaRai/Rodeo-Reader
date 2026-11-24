@@ -368,9 +368,11 @@ async function findColumns(page, bands) {
     if (!near.length) continue;
     band.items = await splitAtOps(page, band, 0.1);
     const its = words(band);
+    // (a line set word by word: each of its words starts an op, and one can start at that x; only a gap wider than its word spaces cuts it)
+    const gaps = its.slice(1).map((it, k) => it.x - (its[k].x + its[k].w)), usual = gaps.length > 4 ? 1.2 * median(gaps) : 0;
     for (let k = 1; k < its.length; k++) {
-      const it = its[k], gap = it.x - (its[k - 1].x + its[k - 1].w);
-      if (gap > 0.1 * it.size && near.some((c) => Math.abs(c.x - it.x) < 0.35 * c.size && Math.abs(c.left - its[0].x) < 0.35 * c.size)) cuts.add(it);
+      const it = its[k], gap = gaps[k - 1];
+      if (gap > Math.max(0.1 * it.size, usual) && near.some((c) => Math.abs(c.x - it.x) < 0.35 * c.size && Math.abs(c.left - its[0].x) < 0.35 * c.size)) cuts.add(it);
     }
   }
   return cuts;

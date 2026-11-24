@@ -142,7 +142,9 @@ ITEMS = [
  ('6.', 'Social service notes, the care plan conference record and the attendance sheet for at least 5 of the persons invited'),
 ]
 # (way, the items' column width, the gap between the two columns, the space between items)
-PAGES = [('tw', 240, 24, 4), ('tj', 240, 24, 4), ('words', 240, 24, 4), ('cut', 240, 24, 4), ('tw', 150, 18, 26), ('tj', 150, 18, 26), ('words', 150, 18, 26), ('cut', 150, 18, 26)]
+PAGES = [('tw', 240, 24, 4), ('tj', 240, 24, 4), ('words', 240, 24, 4), ('cut', 240, 24, 4), ('tw', 150, 18, 26), ('tj', 150, 18, 26), ('words', 150, 18, 26), ('cut', 150, 18, 26),
+  # (the second column starts at the x of a word of the line above the items)
+  ('words', 230.17, 20, 4)]
 for way, cw, gutter, between in PAGES:
     truth.append([])
     y = heading(way, 'head1', 'NOTICE OF REQUEST FOR ADDITIONAL RECORDS AND|INFORMATION ABOUT THE REVIEW', 54, 730)

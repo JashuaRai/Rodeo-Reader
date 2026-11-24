@@ -34,12 +34,13 @@ export default async ({ launch }) => {
       ok(ids.every(Boolean), `page ${i}, ${p.name}: every line read whole`);
       ok(boxes.filter((b) => ids.some((id) => b.ids.includes(id))).length === 1 && boxes.some((b) => ids.every((id) => b.ids.includes(id))), `page ${i}, ${p.name}: one box`);
     }
-    const n = i < 4 ? 4 : 8; // (what stacks in one column is one box: the text over the columns, each column's items; items far apart each their own)
+    const n = i < 4 || i > 7 ? 4 : 8; // (what stacks in one column is one box: the text over the columns, each column's items; items far apart each their own)
     ok(boxes.length === n, `page ${i}: ${boxes.length} boxes, want ${n}`);
     boxes.forEach((a, j) => boxes.slice(j + 1).forEach((b) => ok(Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) < 0.1 || Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) < 0.1, `page ${i}: boxes overlap: ${JSON.stringify([a, b].map(({ x, y, w, h }) => [x, y, w, h].map(Math.round)))}`)));
 
     // [text to find, its character replaced, with what, in a line's middle of other width?]
     for (const [find, k, put, wide] of [['by 2 staff', 3, '3'], ['least 5 of', 6, '8'], ['service notes', 8, 'm', true]]) {
+      if (wide && i > 7) continue; // (that line has no room for a wider letter there: it wraps)
       const g0 = glyphs(file, i);
       const s0 = g0.map((g) => g[0]).join(''), tight = find.replace(/ /g, ''), at = s0.indexOf(tight) + find.slice(0, k).replace(/ /g, '').length;
       ok(s0.includes(tight), `page ${i}: "${find}" is printed`);
