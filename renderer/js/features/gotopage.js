@@ -32,8 +32,7 @@ function request(kind, n) {
   showSteps();
   const run = navQueue.then(async () => {
     if (!app.doc) return;
-    await ctx.pageOps.settleText();
-    if (!app.doc) return;
+    if (!(await ctx.pageOps.settleText()) || !app.doc) return;
     const to = kind === 'step' ? clampPage(pageNo() + n) : n;
     if (to >= 1 && to <= pageCount()) app.goToPage(to);
   }).finally(() => {

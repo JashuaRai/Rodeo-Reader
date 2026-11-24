@@ -235,7 +235,7 @@ exports.register = (api) => {
       if (tab) tab.id = id;
       else tabs.push({ id });
     }
-    Object.assign(win.lasso, { dirty: false, busy: false, saveClosing: false, deferred: null, quitAfter: false });
+    Object.assign(win.lasso, { dirty: false, busy: false, offPage: false, saveClosing: false, deferred: null, quitAfter: false });
     win.setDocumentEdited(false);
     // three times in two minutes: nothing is opened by itself, the sheet offers it
     const now = Date.now(), times = (win.lasso.crashes = [...(win.lasso.crashes || []).filter((x) => now - x < 120000), now]);

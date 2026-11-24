@@ -356,6 +356,13 @@ export async function sessions({ launch }, variant, perLayout = 9, seed0 = 1) {
         const live = await editorText(t);
         assert(live === st.text, `${where} [${ops}]: setup: the editor's text ${JSON.stringify(live)} vs the model ${JSON.stringify(st.text)}`);
         await t.key('Escape');
+        // (a session that typed past the page's edge: refused, p404; cancelled)
+        if (await t.eval(() => window.__ls.editor.isOpen)) {
+          assert(await t.eval(async () => { const { textInkBounds } = await import('./js/render.js'), a = window.__ls.editor.active, b = textInkBounds({ ...a.obj, lines: window.__ls.editor.current() }); return b.x < -0.5 || b.y < -0.5 || b.x + b.w > a.page.width + 0.5 || b.y + b.h > a.page.height + 0.5; }), `${where} [${ops}]: refused on the page`);
+          await t.eval(() => document.querySelector('#panel [data-pcmd=textCancel]').click());
+          await t.idle(50);
+          continue;
+        }
         let c = await committed(t);
         if (!c || !st.text.trim()) continue; // (emptied: nothing to check)
         assert((await t.eval(() => window.__ls.editor.lastMapping)) === 'tracked', `${where} [${ops}]: the session's markers were lost (the texts were compared instead)`);

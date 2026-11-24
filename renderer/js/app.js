@@ -7,9 +7,9 @@ import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth } from './render.js';
+import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
-import { FONT_CHOICES, familyStyle, quote, preloadFonts } from './fonts.js';
+import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
@@ -115,6 +115,7 @@ function toast(msg, ms = 2600) {
 }
 app.toast = toast;
 function fail(e) {
+  if (e?.refused) return toast(e.refused, 6000);
   console.error(e);
   toast('Something went wrong: ' + (e?.message || e), 5000);
 }
@@ -1993,7 +1994,7 @@ async function loadDocument(f) {
   // any new checkpoint while text is open finishes that edit first, so a later
   // "no change" rollback can't take other actions with it
   // (only the open editor of this document: the editor is only ever open in the front tab)
-  history.beforePush = () => editor.isOpen && app.doc === doc && commitText();
+  history.beforePush = () => !(editor.isOpen && app.doc === doc && commitText() === false);
   const t = { doc, history, savedTop: 0, savedSnap: null, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
   // it comes forward only when no drag is live and no dialog is open, checked again at the
   // moment of the switch (one can start while the file loads)
@@ -2033,7 +2034,7 @@ function stashTab() {
 }
 function showTab(t) {
   newGesture();
-  if (editor.isOpen) commitText();
+  if (editor.isOpen && commitText() === false) return false;
   if (app.drag && !app.drag.carry) cancelDrag();
   stashTab();
   holdCurrent++;
@@ -2292,7 +2293,7 @@ async function closeTabNow(t) {
   // hold the lock through the prompt and save so no other tab can come forward
   const outcome = await withTabLock(async () => {
     if (t !== activeTab) return null;
-    if (editor.isOpen) commitText();
+    if (editor.isOpen && commitText() === false) return null;
     await queue;
     if (!tabDirty(t)) return 'clean';
     const choice = await host.confirmClose(t.doc.name);
@@ -2453,7 +2454,7 @@ const isTextTool = (t = app.tool) => t === 'text' || t === 'addtext';
 app.isTextTool = isTextTool;
 function setTool(t) {
   if (t !== app.tool) newGesture();
-  if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool()))) commitText();
+  if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool())) && commitText() === false) return;
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
   if (isTextTool(t) && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks)
@@ -2569,7 +2570,7 @@ async function onPointerDown(e, live = false) {
   // (an object's own handle first)
   if (isTextTool() && hit && !(handle && app.selObj) && app.blockPress?.(e, hit)) return;
   if (editor.isOpen) {
-    commitText();
+    if (commitText() === false) return;
     // Text tools: the click is a Text click like any other (other text opens; Edit Text
     // makes nothing elsewhere, Add Text a box whose keys follow, gone again if none do)
     if (isTextTool()) {
@@ -2877,7 +2878,7 @@ function placeAt(o, k, x, y) {
   return withBox(o.kind === 'text' ? scaleText({ ...o, kept: null, scan: null }, k, x, y) : { ...o, x, y, w: o.w * k, h: o.h * k });
 }
 function scaleText(o, k, x, y) {
-  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.inset ? { inset: l.inset * k } : {}), ...(l.lh ? { lh: l.lh * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k } })) }));
+  const lines = o.lines.map((l) => ({ ...l, dx: (l.dx || 0) * k, ...(l.gap ? { gap: l.gap * k } : {}), ...(l.held ? { held: l.held.map((h) => ({ ...h, gap: h.gap * k })) } : {}), ...(l.rest != null ? { rest: l.rest * k } : {}), ...(l.inset ? { inset: l.inset * k } : {}), ...(l.lh ? { lh: l.lh * k } : {}), ...(l.jw ? { jw: l.jw * k } : {}), runs: l.runs.map((r) => ({ ...r, style: { ...r.style, size: r.style.size * k, spacing: (r.style.spacing || 0) * k, wordSpacing: (r.style.wordSpacing || 0) * k, ...(r.style.stroke ? { stroke: r.style.stroke * k } : {}), ...(r.style.strike ? { strike: r.style.strike.map((d) => d.map((v) => v * k)) } : {}), ...(r.style.rise ? { rise: r.style.rise * k } : {}), ...(r.style.ulY != null ? { ulY: r.style.ulY * k, ulT: r.style.ulT * k } : {}) } })) }));
   const out = { ...o, lines, lineHeight: o.lineHeight * k, style: { ...o.style, size: o.style.size * k }, softness: (o.softness || 0) * k, ...(o.wrap ? { wrap: o.wrap * k } : {}) };
   const lay = layoutText({ ...out, y: 0, ax: 0 });
   const ax = o.align === 'right' ? x + lay.w : o.align === 'center' ? x + lay.w / 2 : x;
@@ -3538,7 +3539,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
       // (a control outside the page holding the keyboard when the editor opens keeps it:
       // the editor commits at once and gives the focus back, w4-h)
       stolenControl = null;
-      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : fn()), owner);
+      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : editor.isOpen && commitText() === false ? 'none' : fn()), owner);
       // (the control the editor took the focus from as it opened, captured at that moment,
       // whatever stage the click was in: stolenControl)
       const ctl = stolenControl;
@@ -3572,7 +3573,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
       // its turn: an earlier click may have made a text box here meanwhile:
       // open that one, the caret at this click's point (its keys go there)
       if (textAt()) return openTextObject(page, textAt(), req.ops, u, burst(textAt()));
-      app.history.push();
+      app.history.push(null, { provisional: true });
       page.objects = [...page.objects, obj];
       refresh(page);
       editor.open(page, editView(page), obj, { fresh: true });
@@ -3632,7 +3633,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
       // this click is dropped)
       if (!lines) return req.ops.splice(0), clearSelection(), 'none';
       if (!holds(lines)) return 'none';
-      app.history.push();
+      app.history.push(null, { provisional: true });
       try {
         const { patches, obj } = await busy('Matching the font…', async () => (app.textMatchDelay && (await new Promise((r) => setTimeout(r, app.textMatchDelay))), buildTextEdit(page, lines, e.altKey ? null : at))); // (tests: a slow match)
         if (!live() || !holds(lines)) return app.history.revertLast();
@@ -4268,7 +4269,7 @@ function openTextObject(page, o, ops, at = null, amend = false) {
   const cur = o && page.objects.find((x) => x.id === o.id);
   if (!cur || !app.views.get(page)) return;
   // (amend: it continues the edit before it, under that edit's checkpoint)
-  if (!amend) app.history.push();
+  if (!amend) app.history.push(null, { provisional: true });
   selectObject(null);
   editor.open(page, app.views.get(page), { ...cur, original: JSON.stringify(cur.lines) });
   if (amend) Object.assign(editor.active, { amend: true, amendFrom: cur, amendFresh: !!req0Fresh(o.id) });
@@ -4316,18 +4317,40 @@ function editTextObject(page, o) {
   const ops = startTypeAhead([]);
   return mutate(() => {
     const cur = page.objects.find((x) => x.id === o.id);
-    if (!cur) return;
-    app.history.push();
+    if (!cur || (editor.isOpen && commitText() === false)) return;
+    app.history.push(null, { provisional: true });
     selectObject(null);
     editor.open(page, editView(page), { ...cur, original: JSON.stringify(cur.lines) });
     flushTypeAhead(ops);
   }, here(page)).finally(endTypeAhead);
 }
 
+// How far an object's painted text reaches past each edge of its page (left, top, right, bottom).
+function pastEdges(o, page) {
+  const b = textInkBounds(o);
+  return b ? [-b.x, -b.y, b.x + b.w - page.width, b.y + b.h - page.height] : [0, 0, 0, 0];
+}
+const OFF_PAGE = 'The text runs past the edge of the page. Drag a side handle to wrap it, or use smaller type or less text; Cancel drops the edit.';
+// Finish the open text edit. false: refused, the editor stays open (its text would land outside
+// the page, where no reader shows it); whatever asked for it stops there.
 function commitText() {
-  const res = editor.close(true);
-  if (!res) return;
+  let next;
+  const res = editor.close(true, (obj, a) => {
+    next = withBox(rejustify(obj));
+    if (a.anchor) next = keepAnchor(next, a.anchor);
+    // (text that ran past the edge as it was printed may go on doing so, no further)
+    const past = pastEdges(next, a.page), was = pastEdges(a.opened, a.page);
+    if (past.every((v, i) => v <= Math.max(0, was[i]) + 0.5)) return true;
+    a.offPage = true;
+    a.el.classList.add('offpage');
+    renderPanel();
+    editor.refocus();
+    toast(OFF_PAGE, 6000);
+    return false;
+  });
+  if (!res) return res;
   const { obj, changed, empty, page } = res;
+  if (changed && !res.amend) app.history.finishPush();
   if (!changed) {
     if (!res.amend) app.history.revertLast(); // (an amending edit has no checkpoint of its own)
   } else if (empty && res.amend && res.amendFresh) {
@@ -4336,11 +4359,9 @@ function commitText() {
   } else if (empty) {
     page.objects = page.objects.filter((o) => o.id !== obj.id);
   } else {
-    let n = withBox(rejustify(obj));
-    if (res.anchor) n = keepAnchor(n, res.anchor);
-    n = keepWords(n); // (a scan's line: the words it didn't change stay the scan's)
-    replaceObj(page, n);
-    app.lastTextStyle = { ...primaryStyle(n) };
+    next = keepWords(next); // (a scan's line: the words it didn't change stay the scan's)
+    replaceObj(page, next);
+    app.lastTextStyle = { ...primaryStyle(next) };
   }
   refresh(page);
   renderPanel();
@@ -4689,7 +4710,7 @@ async function insertImageFileNow() {
 // typed meanwhile goes into its editor), then finish the open text edit, so
 // what they copy or move is the edited page (its own undo step, before the
 // action's). The pages are rechecked after the wait.
-const finishEdit = () => editor.isOpen && commitText();
+const finishEdit = () => !editor.isOpen || commitText() !== false;
 // (f-textedit's pending clicks first: those with keys open and take them, the
 // others are dropped; see settlePendingText)
 const textSettled = async () => {
@@ -4701,11 +4722,11 @@ const textSettled = async () => {
 // later Undo or page edit queues behind it. Only a text click still loading goes first: it
 // was the earlier action, and its open needs a slot of its own.
 const pageSlot = (fn, owner) => (textLoad ? textSettled().then(() => mutate(fn, owner)) : mutate(fn, owner));
-const pageOp = (fn) => (page, ...a) => pageSlot(() => (finishEdit(), app.doc?.pages.includes(page) && fn(page, ...a)), here(page));
+const pageOp = (fn) => (page, ...a) => pageSlot(() => (finishEdit() && app.doc?.pages.includes(page) && fn(page, ...a)), here(page));
 // the same for a list of pages: the ones still in the document, in document order
 const pagesOp = (fn) => (pages, ...a) =>
   pageSlot(() => {
-    finishEdit();
+    if (!finishEdit()) return;
     if (!app.doc) return;
     const set = new Set(pages);
     const live = app.doc.pages.filter((p) => set.has(p));
@@ -4749,7 +4770,7 @@ const movePage = pageOp((page, dir) => {
 // move `pages` (in document order) in front of `before` (null: to the end)
 const movePagesTo = (pages, before) =>
   pageSlot(() => {
-    finishEdit();
+    if (!finishEdit()) return;
     if (!app.doc || !pages.every((p) => app.doc.pages.includes(p)) || (before && !app.doc.pages.includes(before))) return;
     const moving = new Set(pages);
     if (moving.has(before)) return;
@@ -4804,7 +4825,7 @@ function copyPage(p) {
 // forward like an opened file: when no drag is live and no dialog is open.
 async function extractPages(pages) {
   const t = await pageSlot(() => {
-    finishEdit();
+    if (!finishEdit()) return;
     const doc = app.doc;
     const live = doc ? doc.pages.filter((p) => pages.includes(p)) : [];
     if (!live.length) return null;
@@ -4827,7 +4848,7 @@ async function extractPages(pages) {
 // inside the slot; bringForward(t) then shows it like an opened file.
 function addBuiltTab(nd) {
   const history = new History(nd, onHistory);
-  history.beforePush = () => editor.isOpen && app.doc === nd && commitText(); // (as loadDocument: only this document's editor)
+  history.beforePush = () => !(editor.isOpen && app.doc === nd && commitText() === false); // (as loadDocument: only this document's editor)
   // savedTop -1: never saved, so closing it asks first
   const t = { doc: nd, history, savedTop: -1, savedSnap: null, current: nd.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
   tabs.push(t);
@@ -4875,7 +4896,7 @@ async function addPagesFromFileNow(after = app.current, { before = false, paths 
       drop();
       throw err;
     }
-    finishEdit();
+    if (!finishEdit()) return drop();
     // after the target; if it is gone by now, after the nearest of its earlier neighbours
     // (at the command) that is left, else before the nearest later one, else at the end
     const all = doc.pages.slice(), t = order.indexOf(after);
@@ -4925,7 +4946,7 @@ function dirOf(p) {
 async function saveNow(as = false) {
   if (!app.doc) return;
   await settlePendingText(app.doc);
-  if (editor.isOpen) commitText();
+  if (editor.isOpen && commitText() === false) return false;
   const d = app.doc;
   let path = !as && d.savePath, asked = false;
   for (;;) {
@@ -4938,7 +4959,7 @@ async function saveNow(as = false) {
     // the file gets exactly this state (a frozen copy), and it's what gets marked
     // clean: edits that land while it's written make the tab dirty again
     await queue;
-    if (editor.isOpen) commitText(); // its object is edited in place while open
+    if (editor.isOpen && commitText() === false) return false; // its object is edited in place while open
     const top = historyTop(), snap = app.history.snap(), side = d.sideChanges ?? 0;
     const frozen = frozenDoc(d, snap);
     // checked against that state, not the one before the dialog (pages can be
@@ -5070,7 +5091,7 @@ function note(message) {
 }
 app.note = note; // test hook
 async function exportFlatNow() {
-  if (editor.isOpen) commitText();
+  if (editor.isOpen && commitText() === false) return false;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return;
   if (await writeOrSay(path, { flatten: true })) toast('Exported ' + path.split('/').pop());
@@ -5087,7 +5108,7 @@ async function writeOrSay(path, opts) {
   }
 }
 async function exportPageImageNow() {
-  if (editor.isOpen) commitText();
+  if (editor.isOpen && commitText() === false) return false;
   const idx = app.doc.pages.indexOf(app.current) + 1;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} page ${idx}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg'] }] });
   if (!path) return;
@@ -5149,7 +5170,7 @@ const commands = {
     const pending = settlePendingText(app.doc);
     if (pending) await pending; // (then ⌘Z undoes the keys typed for it, in its editor)
     if (editor.isOpen && document.activeElement?.closest('.text-editor')) return editor.undo();
-    if (editor.isOpen) commitText();
+    if (editor.isOpen && commitText() === false) return false;
     return historyStep('undo', sel);
   },
   redo: async () => {
@@ -5404,6 +5425,10 @@ const historyStep = (way, sel) => mutate(() => {
 // the edited state they leave. Escape cancels the close or quit; main cancels the wait when
 // that quit ends elsewhere (another window's Cancel, a failed save): `wait-cancel`.
 let closeWait = null;
+// main.js asks here first while the open editor's text reaches past its page
+function tellOffPage(off) {
+  if (off !== !!tellOffPage.told) host.setState({ offPage: (tellOffPage.told = off) });
+}
 async function waitIdleForClose(ask) {
   if (closeWait) closeWait.cancelled = 'replaced';
   const w = (closeWait = { ask, cancelled: false });
@@ -5420,7 +5445,11 @@ async function waitIdleForClose(ask) {
   closeWait = null;
   if (w.cancelled === 'user') return host.cancelClose(ask);
   if (w.cancelled) return; // main ended it
+  // text open in the editor that would land outside its page: the close stops here with that
+  // warning, before any question about saving, and the editor stays open
+  if (editor.isOpen && editor.active.offPage && commitText() === false) return host.cancelClose(ask);
   updateTitle(); // the edited state the close decides on
+  host.setState({ offPage: (tellOffPage.told = false) });
   host.idleForClose(ask, busySeq);
 }
 // commands that run with no file open (features add theirs with `noDoc`)
@@ -5653,6 +5682,7 @@ function panelKind() {
   return { wand: 'wand', heal: 'heal', sign: 'sign', text: 'text', addtext: 'text' }[app.tool] || null;
 }
 function renderPanel() {
+  tellOffPage(!!editor.active?.offPage);
   const kind = panelKind();
   if (!app.doc) panel.innerHTML = '';
   else if (editor.isOpen) textPanel();
@@ -5929,7 +5959,7 @@ function spacingFields({ lh, sb, size, first }) {
 function textPanel() {
   const a = editor.active;
   const st = editor.currentStyle() || a.obj.style;
-  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : null;
+  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : faceName(st.family);
   const families = [...FONT_CHOICES];
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
@@ -5945,7 +5975,7 @@ function textPanel() {
       align: a.obj.align, ...spacingFields(editor.spacingState()), spacing: (st.spacing || 0) / st.size, soft: a.obj.softness || 0, unit,
     })
     + inSec(`<div class="btn-grid"><button class="btn" data-pcmd="textCancel">Cancel</button><button class="btn" data-pcmd="textDone">Done</button></div>
-    ${a.offPage ? '<div class="note warn" data-offpage>Text runs past the bottom of the page. Make the box wider or the type smaller to show all of it.</div>' : ''}
+    ${a.offPage ? `<div class="note warn" data-offpage>${OFF_PAGE}</div>` : ''}
     <div class="note">${a.obj.matched ? `Matched <b>${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))}</b> at ${Math.round(a.obj.style.size * 10) / 10} ${unit}. ` : ''}Select some of the text to style only that part.</div>`);
   const q = (s) => panel.querySelector(s);
   // keep the editor's selection when using the panel

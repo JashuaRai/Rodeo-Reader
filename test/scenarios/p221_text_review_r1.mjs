@@ -187,6 +187,12 @@ export default async ({ launch }) => {
   await t.idle(200);
   assert(await t.eval(() => window.__ls.editor.active.el.classList.contains('offpage') && !!document.querySelector('#panel [data-offpage]')), 'flagged in the editor and the panel');
   await t.key('Escape');
+  // (text past the edge isn't committed: p404. An object that is there anyway, as an older session's, is saved whole)
+  assert(await t.eval(() => window.__ls.editor.isOpen), 'refused: the editor stays open');
+  await t.eval(() => (window.__ls.editor.active.page.height += 400));
+  await t.key('Escape');
+  await t.eval((i) => (window.__ls.doc.pages[i].height -= 400), P);
+  assert(await t.eval(() => !window.__ls.editor.isOpen), 'committed on a page that holds it');
   const pdf = TMP + 'p221.pdf';
   const warnings = await t.eval((p) => window.__ls.writeDoc(p), pdf);
   assert(warnings.some((w) => /past the edge of page 6/.test(w)), 'the save warns: ' + JSON.stringify(warnings));

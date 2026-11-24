@@ -152,7 +152,8 @@ function createWindow(paths = []) {
     // its busy indicator), then decide with the state it leaves (idle-for-close)
     // A close deferred this way belongs to the quit attempt that asked for it (or is a plain
     // close); cancelling that attempt anywhere drops it (cancelQuit).
-    if (win.lasso.busy) {
+    // (so is open text that reaches past its page: the renderer says whether it may be left)
+    if (win.lasso.busy || win.lasso.offPage) {
       e.preventDefault();
       const q = quitPass; // the quit whose windows are being closed in this pass, if any
       if (q && cancelledQuits.has(q)) return; // cancelled in another window already: stays open
@@ -163,7 +164,7 @@ function createWindow(paths = []) {
     // a quit closes no window, and asks none, while another window is still busy: this one
     // waits with it (deferred, not asked) and stays open if the quit is cancelled; the quit
     // goes on once the busy window is done (idle-for-close)
-    if (quitPass && !cancelledQuits.has(quitPass) && [...windows].some((w) => w.lasso.busy)) {
+    if (quitPass && !cancelledQuits.has(quitPass) && [...windows].some((w) => w.lasso.busy || w.lasso.offPage)) {
       e.preventDefault();
       win.lasso.deferred = quitPass;
       return;

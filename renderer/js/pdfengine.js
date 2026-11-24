@@ -357,6 +357,21 @@ const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2
 // reader of a glyph's width takes it from here.
 export const widthUnit = (f) => (f?.fontMatrix ? f.fontMatrix[0] * 1000 : 1);
 
+// What a glyph reads as: pdf.js gives ZapfDingbats' own codes as Latin letters (a check mark as
+// "3"); as characters they are Unicode's Dingbats block, in the same order, with those Unicode
+// had already.
+const DING = { 0x25: 0x260e, 0x2a: 0x261b, 0x2b: 0x261e, 0x48: 0x2605, 0x6c: 0x25cf, 0x6e: 0x25a0, 0x73: 0x25b2, 0x74: 0x25bc, 0x75: 0x25c6, 0x77: 0x25d7, 0xa8: 0x2663, 0xa9: 0x2666, 0xaa: 0x2665, 0xab: 0x2660, 0xd5: 0x2192, 0xd6: 0x2194, 0xd7: 0x2195 };
+export const isDingbats = (f) => !!f && !f.composite && /^(?:[A-Z]{6}\+)?(?:ITC)?Zapf ?Dingbats/i.test(f.name || '');
+export function dingbat(ch) {
+  const c = ch === '\u03bc' ? 0xb5 : ch.codePointAt(0);
+  if (DING[c]) return String.fromCodePoint(DING[c]);
+  if (c > 0x20 && c < 0x7f) return String.fromCodePoint(0x2700 + c - 0x20);
+  if (c >= 0x80 && c <= 0x8d) return String.fromCodePoint(0x2768 + c - 0x80);
+  if (c >= 0xac && c <= 0xb5) return String.fromCodePoint(0x2460 + c - 0xac);
+  return c > 0xa0 && c < 0xff && c !== 0xf0 ? String.fromCodePoint(0x2761 + c - 0xa1) : ch;
+}
+const readsAs = (f, g) => (g.unicode && isDingbats(f) ? [...g.unicode].map(dingbat).join('') : g.unicode);
+
 // TJ numbers that advance the pen exactly like `glyphs` without painting.
 function blankGlyphs(pdfPage, glyphs, st) {
   const f = fontObject(pdfPage, st.font);
@@ -414,7 +429,7 @@ function textOpBoxesOf(p2) {
     // in printed PDFs as a slightly heavier weight), in page units.
     // ctm / th (horizontal scale) / rise / leading: graphics state; T: where
     // the text is (matrix and pen, text space), as pdf.js keeps it
-    let st = { tr: 0, lw: 1, lj: 0, ml: 10, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0 };
+    let st = { tr: 0, lw: 1, lj: 0, ml: 10, s: 1, depth: 0, form: -1, ctm: [1, 0, 0, 1, 0, 0], th: 1, rise: 0, leading: 0, fill: '#000000', stroke: '#000000' };
     let T = { m: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lx: 0, ly: 0 };
     const stack = [];
     const ts = newTextState(), tstack = [];
@@ -438,6 +453,11 @@ function textOpBoxesOf(p2) {
           if (args?.[0]?.length === 6) st.s *= scaleOf(args[0]), (st.ctm = mul([...args[0]], st.ctm));
         } else if (fn === OPS.paintFormXObjectEnd) st = stack.pop() || st;
         else if (fn === OPS.transform) st = { ...st, s: st.s * scaleOf(args), ctm: mul(args, st.ctm) };
+        // (the colours text is painted in; null: not one plain colour)
+        else if (fn === OPS.setFillRGBColor) st = { ...st, fill: args[0] };
+        else if (fn === OPS.setStrokeRGBColor) st = { ...st, stroke: args[0] };
+        else if (fn === OPS.setFillColorN || fn === OPS.setFillTransparent) st = { ...st, fill: null };
+        else if (fn === OPS.setStrokeColorN || fn === OPS.setStrokeTransparent) st = { ...st, stroke: null };
         else if (fn === OPS.setHScale) st = { ...st, th: args[0] / 100 };
         else if (fn === OPS.setTextRise) st = { ...st, rise: args[0] };
         else if (fn === OPS.setLeading) st = { ...st, leading: -args[0] };
@@ -456,6 +476,8 @@ function textOpBoxesOf(p2) {
           for (const [k, v] of args[0] || []) if (k === 'LW') st = { ...st, lw: v };
           else if (k === 'LJ') st = { ...st, lj: v };
           else if (k === 'ML') st = { ...st, ml: v };
+          else if (k === 'ca') st = { ...st, ca: v };
+          else if (k === 'CA') st = { ...st, CA: v };
         } else if (fn === OPS.setTextRenderingMode) st = { ...st, tr: args[0] };
         if (fn !== OPS.showText) continue;
         const ord = !annots && st.depth <= FORM_DEPTH ? shows[st.form + 1]++ : -1;
@@ -497,7 +519,7 @@ function textOpBoxesOf(p2) {
         // (every glyph's pen position and font character, whatever the mode: where its outline sits)
         // (and for a Type3 glyph its procedure's operator list, which may paint nothing)
         const gl = all && !f?.vertical ? { parts: all, chars: args[0].map((g) => (g && typeof g === 'object' ? g.fontChar : null)), procs: args[0].map((g) => (g && typeof g === 'object' && f?.charProcOperatorList?.get?.(g.operatorListId)) || null), widths: args[0].map((g) => (g && typeof g === 'object' && !g.isSpace ? (g.width || 0) * widthUnit(f) : null)), font: f } : null;
-        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, allUni: all ? args[0].map((g) => (g && typeof g === 'object' ? g.unicode ?? '' : null)) : null, gl });
+        boxes.push({ op: i, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), stroke, fillColor: (st.ca ?? 1) < 1 ? null : st.fill, strokeColor: (st.CA ?? 1) < 1 ? null : st.stroke, form: st.form, ord, adv, parts, glyph, geo, annot: annots, tr: st.tr, font: ts.font, allParts: f?.vertical ? null : all, allGlyph, uni: ok ? args[0].map((g) => (g && typeof g === 'object' ? readsAs(f, g) ?? '' : null)) : null, allUni: all ? args[0].map((g) => (g && typeof g === 'object' ? readsAs(f, g) ?? '' : null)) : null, gl });
       }
     }
     boxes.shows = shows;
@@ -584,10 +606,11 @@ export async function glyphMaps(pdfPage) {
     else if (fn === OPS.showText && font && Array.isArray(args?.[0])) {
       let m = maps.get(font);
       if (!m) maps.set(font, (m = new Map()));
-      const unit = widthUnit(fontObject(pdfPage, font));
+      const fo = fontObject(pdfPage, font), unit = widthUnit(fo);
       for (const g of args[0]) {
         if (!g || typeof g !== 'object' || !g.unicode || g.fontChar == null) continue;
-        if (!m.has(g.unicode)) m.set(g.unicode, { fontChar: g.fontChar, width: g.width * unit }); // (1/1000 em)
+        const uni = readsAs(fo, g);
+        if (!m.has(uni)) m.set(uni, { fontChar: g.fontChar, width: g.width * unit }); // (1/1000 em)
       }
     }
   }
