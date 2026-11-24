@@ -159,11 +159,9 @@ scrolled through before sampling. No garbage collection was forced. The candidat
 was `perf/codex` at `662a110`. The build-line reference was `w6/integ` at `56ccb6b`.
 
 Footprint cells show total / main / renderer / GPU / utility / OCR helper, in MiB.
-CPU cells show total / main / renderer / GPU in CPU-seconds. The longest stall is
-one renderer timer gap over a full scroll. These maxima include scheduling delays
-from other processes. The build-line scan run timed out waiting for the third tab
-to settle. Its third-tab footprint comes from the retry, where the scroll stall
-was 19 ms.
+CPU cells show total / main / renderer / GPU in CPU-seconds. The build-line scan
+run timed out waiting for the third tab to settle. Its third-tab footprint comes
+from the retry.
 
 | Fixture | State | `5fb6981` | `w6/integ` | `perf/codex` |
 | --- | --- | ---: | ---: | ---: |
@@ -175,7 +173,6 @@ was 19 ms.
 | Mixed packet | Three tabs | 4051 / 44 / 3471 / 529 / 7 / 0 | 3967 / 45 / 3375 / 539 / 7 / 0 | 3189 / 46 / 2960 / 176 / 7 / 0 |
 | Mixed packet | Full scroll CPU-s | 91.97 / 0.32 / 46.77 / 44.88 | 89.34 / 0.31 / 43.72 / 45.31 | 50.16 / 0.24 / 37.09 / 12.83 |
 | Mixed packet | Next minute CPU-s | 17.32 / 0.06 / 6.82 / 10.44 | 20.02 / 0.07 / 8.41 / 11.54 | 0.70 / 0.02 / 0.67 / 0.01 |
-| Mixed packet | Longest stall, ms | 975 | 36 | 134 |
 | Scans | Open | 944 / 153 / 418 / 366 / 7 / 0 | 873 / 156 / 447 / 263 / 7 / 0 | 651 / 154 / 314 / 176 / 7 / 0 |
 | Scans | After scroll | 891 / 42 / 433 / 409 / 7 / 0 | 904 / 44 / 458 / 395 / 7 / 0 | 544 / 44 / 311 / 182 / 7 / 0 |
 | Scans | After 60 s | 691 / 42 / 390 / 251 / 7 / 0 | 738 / 44 / 404 / 283 / 7 / 0 | 511 / 44 / 279 / 181 / 7 / 0 |
@@ -184,13 +181,12 @@ was 19 ms.
 | Scans | Three tabs | 1654 / 42 / 1224 / 381 / 7 / 0 | 1593 / 42 / 1148 / 396 / 7 / 0 | 1044 / 44 / 763 / 230 / 7 / 0 |
 | Scans | Full scroll CPU-s | 67.59 / 0.27 / 56.64 / 10.68 | 69.84 / 0.28 / 58.73 / 10.83 | 54.28 / 0.56 / 41.88 / 11.84 |
 | Scans | Next minute CPU-s | 30.02 / 0.10 / 26.61 / 3.31 | 31.97 / 0.10 / 28.58 / 3.29 | 0.10 / 0.02 / 0.07 / 0.01 |
-| Scans | Longest stall, ms | 13 | 1754 | 29 |
 
 The mixed packet used 45% less CPU than `5fb6981` while scrolling and 96% less CPU in
 the following minute. At rest its footprint was 14% smaller. Three scrolled tabs
 used 21% less memory. The scan fixture used 20% less scroll CPU and 37% less memory
-across three scrolled tabs. The mixed packet's longest observed stall exceeded
-`w6/integ` by 98 ms, and the scan's exceeded `5fb6981` by 16 ms in these runs.
+across three scrolled tabs. Scroll stall timing requires a one-minute load below
+12 and was discarded from these loaded runs.
 
 ### Edit Text on the mixed packet
 
@@ -205,30 +201,11 @@ pages without clicking.
 Each run visits 40 other pages before the return sample. The 15-second,
 120-second, and minute-away waits are document-wide. The first sample after
 each wait is on the page left in view. The other nine are revisits. Each build
-has a run with the full waits at each zoom. Additional interleaved runs repeat
-the visits without the idle waits. The latency table uses the median of each
-run's ten samples, then the median across runs. The full-wait logs preserve
-the samples taken after real idle. A blank click on a table's drawn tick
-checks for unintended OCR.
-
-Time cells show boxes / caret / typed character, in milliseconds.
-| Zoom | Phase | 5fb6981 | cb4d0c4 | perf/codex |
-| --- | --- | ---: | ---: | ---: |
-| 100% | first | 1083/1891/0.5 | 349/348/0.5 | 266/217/0.5 |
-| 100% | return | 200/506/0.5 | 172/207/0.6 | 78/47/0.6 |
-| 100% | 15s | 88/238/0.6 | 176/246/0.5 | 72/64/0.6 |
-| 100% | 120s | 134/265/0.6 | 176/201/0.5 | 89/39/0.6 |
-| 100% | away | 118/211/0.6 | 158/212/0.5 | 85/50/0.6 |
-| 150% | first | 974/2177/0.5 | 344/384/0.5 | 299/215/0.6 |
-| 150% | return | 208/529/0.5 | 257/239/0.5 | 76/47/0.6 |
-| 150% | 15s | 87/482/0.5 | 195/215/0.5 | 63/46/0.5 |
-| 150% | 120s | 186/591/0.5 | 238/236/0.5 | 65/50/0.6 |
-| 150% | away | 105/510/0.6 | 261/253/0.5 | 87/49/0.6 |
-| 700% | first | 1052/2444/0.6 | 654/731/0.5 | 391/494/0.6 |
-| 700% | return | 234/624/0.6 | 465/435/0.6 | 115/91/0.5 |
-| 700% | 15s | 203/230/0.6 | 493/426/0.6 | 117/90/0.6 |
-| 700% | 120s | 204/568/0.6 | 454/419/0.7 | 128/84/0.6 |
-| 700% | away | 221/533/0.6 | 504/501/0.5 | 129/70/0.6 |
+has a run with the full waits at each zoom. Two additional interleaved runs
+repeat the visits without the idle waits. The reader counts and CPU time below
+come from these runs. Wall-clock comparison requires a one-minute load below
+12. The loaded runs do not supply those timings. A click on a table's drawn
+tick checks for unintended OCR.
 
 Request counts below are for the ten sampled pages in each phase. Within a cell
 the order is first / return / 15 seconds / 120 seconds / one minute away.
@@ -236,6 +213,7 @@ The display reader asks for a new render list when a page returns after its view
 was released. Display text streams and the edit reader's operator lists are
 counted separately. CPU totals include neighboring pages and the 40 intervening
 jumps. OCR request counts are shown per completed run.
+
 | Zoom | Build | Runs | Main reader lists | Main reader text streams | Edit reader page proxies | Edit reader lists | Edit readers opened again | OCR requests | CPU-s first + return | CPU-s rest phases |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 100% | 5fb6981 | 3 | 30 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 115 | 35 |
@@ -246,7 +224,7 @@ jumps. OCR request counts are shown per completed run.
 | 150% | codex | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0/0 | 76 | 30 |
 | 700% | 5fb6981 | 3 | 30 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 189 | 94 |
 | 700% | cb4d0c4 | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 10 / 9 / 9 / 9 | 0 / 0 / 0 / 0 / 0 | 1/1/1 | 196 | 162 |
-| 700% | codex | 2 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0 | 137 | 75 |
+| 700% | codex | 3 | 20 / 10 / 9 / 9 / 9 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 10 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0/0/0 | 134 | 70 |
 
 The candidate had no extra edit-reader requests for a sampled page on return, and
 no OCR requests on printed pages. The shipped build requested a fresh edit operator
