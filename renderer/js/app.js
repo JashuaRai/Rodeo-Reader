@@ -4202,7 +4202,7 @@ function pastEdges(o, page) {
   const b = textInkBounds(o);
   return b ? [-b.x, -b.y, b.x + b.w - page.width, b.y + b.h - page.height] : [0, 0, 0, 0];
 }
-const OFF_PAGE = 'The text runs past the edge of the page. Make it fit (a wider box, smaller type, less text), or Cancel the edit.';
+const OFF_PAGE = 'The text runs past the edge of the page. Drag a side handle to wrap it, or use smaller type or less text; Cancel drops the edit.';
 // Finish the open text edit. false: refused, the editor stays open (its text would land outside
 // the page, where no reader shows it); whatever asked for it stops there.
 function commitText() {
