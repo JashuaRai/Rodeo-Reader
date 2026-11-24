@@ -92,6 +92,7 @@ export default async ({ launch, OUT }) => {
       const steep = page === 2 ? 4 : 0; // (the sloping line's own height)
       const box = pad(e.alone ? b.word : [b.word[0], b.line[1], Math.max(b.line[2], b.word[2]) + 20, b.line[3]], 3.5 + (e.alone ? 0 : steep));
       (box[1] -= 2), (box[3] += 2); // (the specks a JPEG leaves above and below its letters go with them: p454)
+      if (e.name === 'the first word') box[0] -= 2.3; // (and left of a line's first letter: 9 scan pixels and the patch's ring; which of them are specks depends on the decoder, libjpeg's since perf/ready)
       await edit(e.line, e.from, e.to);
       await shot();
       await keep('edited');
