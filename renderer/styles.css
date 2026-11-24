@@ -246,6 +246,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tb-h.nw, .tb-h.ne { top: var(--oy); }
 .tb-h.sw, .tb-h.se { bottom: var(--oy); }
 .tb-h::before { content: ''; position: absolute; inset: 0; } /* (its line is a shadow: a border is rounded to whole pixels before the zoom) */
+.tb-h:is(.nw, .ne, .sw, .se)::before { inset: calc(-1px * var(--k)); }
 .tb-h.w::before, .tb-h.e::before { top: calc(-3px * var(--k)); bottom: calc(-3px * var(--k)); }
 .tb-h.w::before, .tb-h.nw::before, .tb-h.sw::before { left: calc(-6px * var(--k)); }
 .tb-h.e::before, .tb-h.ne::before, .tb-h.se::before { right: calc(-6px * var(--k)); }

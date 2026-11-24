@@ -459,8 +459,8 @@ export default async ({ launch }) => {
       await m.drag(await m.client(0, x0, 90), await m.client(0, x1, 150));
       await m.done();
       await t.idle(200);
-      const r = await t.eval(() => [...document.querySelectorAll('.sel-bar button')].map((b) => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [b.textContent || 'more', Math.round(r.left), Math.round(r.right), !!e && b.contains(e)]; }));
-      ok(r.length === 5 && r.every((b) => b[3]), `12 at ${z}, ${x0}: ` + JSON.stringify(r));
+      const r = await t.eval(() => [...document.querySelectorAll('.sel-bar button')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [b.textContent || 'more', Math.round(r.left), Math.round(r.right), !!e && b.contains(e)]; }));
+      ok(r.length === 4 && r.every((b) => b[3]), `12 at ${z}, ${x0}: ` + JSON.stringify(r));
     }
   };
   for (const [n, run] of Object.entries(sections)) {

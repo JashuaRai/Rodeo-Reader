@@ -1,5 +1,5 @@
 // No outline of a box reaches past its page's edge: at rest, under the pointer, selected, at 50, 100
-// and 300%; a box away from the edge has its outline 2 px around as before.
+// and 300%; a box away from the edge has its outline off its letters, 6 px out to the sides and 3 above and below.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { assert, showPage } from './lib_editboxes.mjs';
@@ -20,8 +20,8 @@ export default async ({ launch }) => {
     const L = await t.eval(() => window.__ls.doc.pages[0]._textModel.lines.map((l) => ({ text: l.text, x: l.x, w: l.w, top: l.top, bottom: l.bottom, base: l.baseline })));
     const rest = await outlines('.eb-text');
     assert(rest.length === 3 && rest.every((o) => o.slice(0, 4).every((v) => v >= -0.05)), `${z}, at rest: ${JSON.stringify(rest)}`);
-    const m = L.find((l) => /Middle/.test(l.text)), mo = rest.find((o) => Math.abs(o[0] - (m.x * z - 2)) < 1);
-    assert(mo && Math.abs(mo[4] - m.w * z - 4) < 0.1 && Math.abs(mo[5] - (m.bottom - m.top) * z - 4) < 0.1, `${z}: the middle one 2 px around: ${mo}`);
+    const m = L.find((l) => /Middle/.test(l.text)), mo = rest.find((o) => Math.abs(o[0] - (m.x * z - 6)) < 1);
+    assert(mo && Math.abs(mo[4] - m.w * z - 12) < 0.1 && Math.abs(mo[5] - (m.bottom - m.top) * z - 6) < 0.1, `${z}: the middle one off its letters: ${mo}`);
     for (const s of ['Top left', 'Bottom right']) {
       const l = L.find((l) => l.text.startsWith(s));
       const g = await t.eval(([l]) => { const a = window.__ls, r = a.views.get(a.doc.pages[0]).inner.getBoundingClientRect(), z = a.zoom; const right = l.x < 100; return { x: r.left + (right ? (l.x + l.w) * z + 3 : l.x * z - 3), y: r.top + ((l.top + l.bottom) / 2) * z }; }, [l]);
