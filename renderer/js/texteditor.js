@@ -2,7 +2,7 @@
 // wrapper scaled by the zoom, so computed styles read back directly in units.
 import { lostRelease } from './activation.js';
 import { layoutText, leadGap, withBox, primaryStyle, renderPristine, objectBounds, runWidth } from './render.js';
-import { quote } from './fonts.js';
+import { quote, restyled } from './fonts.js';
 
 const rgbToHex = (s) => {
   const m = s.match(/\d+(\.\d+)?/g);
@@ -1408,6 +1408,9 @@ export class TextEditor {
   // Put the editor's last selection back (a panel field took the focus).
   restoreSelection() {
     const a = this.active;
+    // (the text has the focus: its selection now is the one, the last saved may be older: a
+    // selection's event comes a frame later, or late in a busy page)
+    if (document.activeElement === a.el && getSelection().rangeCount && a.el.contains(getSelection().anchorNode)) return this.saveSelection();
     a.el.focus({ preventScroll: true });
     if (a.range && a.el.contains(a.range.startContainer)) {
       const sel = getSelection();
@@ -1439,7 +1442,8 @@ export class TextEditor {
     if (patch.color) document.execCommand('foreColor', false, patch.color);
     if (patch.bold) document.execCommand('bold');
     if (patch.italic) document.execCommand('italic');
-    if (patch.underline) document.execCommand('underline');
+    if (patch.underline) this.ownUnderlines(), document.execCommand('underline');
+    if (patch.bold || patch.italic) this.refit();
     if (patch.size) {
       // (the browser only knows seven sizes: mark with one, then set ours)
       // (set first: the command's own input event already converts)
@@ -1451,6 +1455,64 @@ export class TextEditor {
     a.track?.show();
     this.saveSelection();
     this.checkOverlapSoon();
+  }
+
+  // (a box that is all underlined has the line itself too, and no run could be without: onto the runs)
+  ownUnderlines() {
+    const { el } = this.active, css = /underline/.test(el.style.textDecorationLine) && el.style.textDecoration;
+    if (!css) return;
+    const bare = this.textNodes().filter((n) => { for (let p = n.parentElement; p !== el; p = p.parentElement) if (/underline/.test(p.style.textDecorationLine)) return false; return true; });
+    el.style.textDecoration = '';
+    this.styleNodes(bare.map((n) => [n, { textDecoration: css }]));
+  }
+  textNodes() {
+    const w = document.createTreeWalker(this.active.el, NodeFilter.SHOW_TEXT), out = [];
+    while (w.nextNode()) out.push(w.currentNode);
+    return out;
+  }
+  // [[text node, styles]]: each on an element of its own, the selection kept
+  styleNodes(list) {
+    const { el } = this.active, sel = getSelection(), at = el.contains(sel.anchorNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
+    let moved = false;
+    for (const [n, css] of list) {
+      let s = n.parentElement;
+      if (s.childNodes.length > 1 || s === el || /^(DIV|P)$/.test(s.tagName) || s.className === 'ln-tail') {
+        s = document.createElement('span');
+        n.replaceWith(s);
+        s.append(n);
+        moved = true;
+      }
+      Object.assign(s.style, css);
+    }
+    if (moved && at && document.activeElement === el) sel.setBaseAndExtent(...at);
+  }
+
+  // After bold or italic went on or off: text in a face that has the one style only (a page's own)
+  // gets the stack that draws it in the new one, text the change didn't touch has its own already.
+  // With no selection what is typed next the same. The first time the faces are looked for, and
+  // this runs again when they are here.
+  refit() {
+    const a = this.active, wait = [], hits = [], sel = getSelection();
+    for (const n of this.textNodes()) {
+      const cs = getComputedStyle(n.parentElement), f = restyled(cs.fontFamily, parseInt(cs.fontWeight, 10) >= 600, cs.fontStyle !== 'normal');
+      if (f?.then) wait.push(f);
+      // (an outline or a second strike in its own colour was its bold too)
+      else if (f) hits.push([n, { fontFamily: f.of(n.data), ...(f.unbold && cs.webkitTextFillColor !== 'rgba(0, 0, 0, 0)' ? { webkitTextStrokeWidth: '0px', textShadow: 'none' } : {}) }]);
+    }
+    if (hits.length) {
+      a.track?.flat();
+      this.styleNodes(hits);
+      a.track?.show();
+      this.saveSelection();
+      this.reposition();
+      this.checkOverlapSoon();
+    }
+    if (sel.isCollapsed && document.activeElement === a.el && a.el.contains(sel.anchorNode)) {
+      const f = restyled(document.queryCommandValue('fontName'), document.queryCommandState('bold'), document.queryCommandState('italic'));
+      if (f?.then) wait.push(f);
+      else if (f) document.execCommand('styleWithCSS', false, true), document.execCommand('fontName', false, f.of());
+    }
+    if (wait.length) Promise.all(wait).then(() => this.active === a && (this.refit(), this.app.renderPanel()));
   }
 
   // Text marked with the browser's size 7 gets the size asked for.
@@ -1675,10 +1737,13 @@ export class TextEditor {
   currentStyle() {
     const a = this.active;
     if (!a) return null;
-    const s = getSelection();
+    const s = getSelection(), run = this.selectionRuns()?.find((r) => r.style && r.text.trim());
+    if (run) return run.style; // (a selection may start at the end of the run before)
     let el = a.el.querySelector('span') || a.el;
     if (s.rangeCount && a.el.contains(s.anchorNode)) el = s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement;
-    return readStyle(el);
+    const st = readStyle(el);
+    // (with the caret in the text, the font of what is typed next)
+    return document.activeElement === a.el && s.isCollapsed ? { ...st, family: document.queryCommandValue('fontName') || st.family } : st;
   }
 
   // Returns {obj, changed} and tears down the DOM. accept(obj, active): asked about a changed object

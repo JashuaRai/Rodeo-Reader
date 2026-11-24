@@ -506,16 +506,74 @@ export async function pdfFontStyle(page, loadedName, hs = 1) {
     const set = hs * (rebuilt ? widthRatio(glyphMap, exact || subst, bold, italic) : 1);
     const wide = set === 1 ? null : await squeezedFace(info.name, subst, bold, italic, set, glyphMap.keys());
     const stack = [rebuilt?.family, wide, exact, subst, generic].filter(Boolean);
+    const family = [...new Set(stack)].map(quote).join(', '), label = styleName(info.family || subst, bold, italic);
+    stacks.set(stackKey(family), { page: new WeakRef(page), hs, info, bold, italic, label, family, own: rebuilt?.family, subst, generic, set });
     return {
-      family: [...new Set(stack)].map(quote).join(', '),
+      family,
       weight: bold ? 700 : 400,
       italic,
-      label: (info.family || subst) + (bold ? ' Bold' : '') + (italic ? ' Italic' : ''),
+      label,
       source: rebuilt ? 'embedded' : exact ? 'installed' : 'substitute',
     };
   })();
   page._fontStyles.set(key, p);
   return p;
+}
+
+// ---------- a page's text in another weight or slant ----------
+// A stack pdfFontStyle made starts with faces of one weight and slant: they draw the same glyphs
+// whatever weight is asked of them. Each stack is known by what it was made from, so the text can
+// be given the stack of the same family in another style, and the first one back (restyled).
+const stacks = new Map(); // a stack without its quotes -> what it is, or { of: the one it was restyled from, bold, italic, label }
+const stackKey = (css) => String(css).replace(/["']/g, '').replace(/\s*,\s*/g, ',');
+const styleName = (family, bold, italic) => family + (bold ? ' Bold' : '') + (italic ? ' Italic' : '');
+const familyKey = (info) => info.key.replace(/(bold|italic|oblique|regular)+$/, '');
+export const stackLabel = (css) => stacks.get(stackKey(css))?.label || null;
+// (a stack of an earlier session, recovered: known by its first face's name)
+function knownStack(css) {
+  const k = stackKey(css), fams = k.split(','), own = appFamilies.get(fams[0]);
+  if (!stacks.has(k) && own) {
+    const info = parseFontName(own.ps || own.name), generic = fams.find((f) => /^(serif|sans-serif|monospace)$/.test(f)) || 'sans-serif';
+    stacks.set(k, { hs: 1, info, bold: !!own.bold, italic: !!own.italic, label: styleName(info.family, own.bold, own.italic), family: css, own: fams[0], subst: fams.find((f) => !/^ls[rx]-/.test(f) && f !== generic) || 'Helvetica', generic, set: 1 });
+  }
+  return stacks.get(k);
+}
+// The stack `css` is drawn with in `bold` and `italic`: null when it has that style already or
+// any system font's, else { of(text): the stack for that text, or for what is typed next }, or
+// the first time a promise of it.
+export function restyled(css, bold, italic) {
+  const rec = knownStack(css);
+  if (!rec || (rec.bold === bold && rec.italic === italic)) return null;
+  const org = rec.of || rec, unbold = rec.bold && !bold;
+  if (org.bold === bold && org.italic === italic) return { of: () => org.family, unbold };
+  if (/wingding|webding|dingbat|symbol|marlett|barcode/i.test(org.info.name)) return null; // (its letters are pictures: no other face has them)
+  const k = `${bold}|${italic}`, styles = (org.styles ||= new Map());
+  if (!styles.has(k)) styles.set(k, styledStacks(org, bold, italic).catch(() => null).then((v) => (styles.set(k, v), v)));
+  const v = styles.get(k);
+  return v?.then ? v : v && { of: v, unbold };
+}
+// The faces for it, in this order: the family's own face in that style embedded on the page (all
+// its subsets), for a text it has every character of; the family's installed face; the app's face for the
+// family, as wide as the page's. What none of them has the text's own face draws, as ever.
+async function styledStacks(org, bold, italic) {
+  const page = org.page?.deref(), key = familyKey(org.info), own = [], maps = page ? await glyphMaps(page.pdfPage) : new Map();
+  for (const n of key ? maps.keys() : []) {
+    const r = stacks.get(stackKey((await pdfFontStyle(page, n, org.hs)).family));
+    if (r?.own && r !== org && r.bold === bold && r.italic === italic && familyKey(r.info) === key) own.push(r.own);
+  }
+  const base = org.info.family.replace(/[\s_]?(bold|italic|oblique|regular)+$/i, ''), same = org.subst.toLowerCase().replace(/[^a-z0-9]/g, '') === key;
+  const tails = bold ? (italic ? ['-BoldItalic', '-BoldOblique'] : ['-Bold']) : italic ? ['-Italic', '-Oblique'] : ['-Regular', '', '-Roman'];
+  let exact = null;
+  for (const t of key && !same ? tails : []) exact ||= await localFace(base + t, bold, italic);
+  const wide = org.set === 1 ? null : await squeezedFace(exact && appFamilies.get(exact).name, org.subst, bold, italic, org.set, [...maps.values()].flatMap((m) => [...m.keys()]));
+  const make = (first) => {
+    const family = [...new Set([...first, wide, exact, org.subst, org.generic, org.own].filter(Boolean))].map(quote).join(', ');
+    stacks.set(stackKey(family), { of: org, bold, italic, label: styleName(first.length || exact ? base : org.subst, bold, italic) });
+    return family;
+  };
+  const rest = make([]), first = own.length ? make(own) : rest;
+  const cmaps = own.map((f) => opentype.parse(toArrayBuffer(appFamilies.get(f).bytes)));
+  return (text) => (!text || [...text].every((c) => /\s/.test(c) || cmaps.some((f) => f.charToGlyphIndex(c)))) ? first : rest;
 }
 
 export function familyStyle(fam, bold = false, italic = false) {

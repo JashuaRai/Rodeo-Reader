@@ -9,7 +9,7 @@ import {
 } from './raster.js';
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
-import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName } from './fonts.js';
+import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName, stackLabel } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
@@ -6236,7 +6236,7 @@ function spacingFields({ lh, sb, size, first }) {
 function textPanel() {
   const a = editor.active;
   const st = editor.currentStyle() || a.obj.style;
-  const famLabel = a.obj.matched ? (a.obj.style.label || 'Matched font') : faceName(st.family);
+  const famLabel = stackLabel(st.family) || (a.obj.matched ? a.obj.style.label || 'Matched font' : faceName(st.family));
   const families = [...FONT_CHOICES];
   const curFam = st.family;
   const isChoice = families.some((f) => curFam.replace(/"/g, '').split(',')[0].trim() === f);
@@ -6245,7 +6245,7 @@ function textPanel() {
   const unit = a.page.source.type === 'image' ? 'px' : 'pt';
   panel.innerHTML = inHead('Text')
     + textForm({
-      fontTitle: a.obj.matched ? `Matched ${escapeHtml(a.obj.style.label || curFam.split(',')[0].replace(/"/g, ''))} at ${Math.round(a.obj.style.size * 10) / 10} ${unit}` : '',
+      fontTitle: a.obj.matched ? `Matched ${escapeHtml(famLabel)} at ${Math.round(a.obj.style.size * 10) / 10} ${unit}` : '',
       options: (!isChoice ? `<option value="${escapeHtml(curFam)}" selected>${escapeHtml(famLabel || curFam.replace(/"/g, '').split(',')[0])} (matched)</option>` : '')
         + families.map((f) => `<option value="${escapeHtml(familyStyle(f).family)}" ${isChoice && curFam.replace(/"/g, '').split(',')[0].trim() === f ? 'selected' : ''}>${f}</option>`).join(''),
       size: Math.round(st.size * 10) / 10, color: st.color,
