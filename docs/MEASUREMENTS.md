@@ -261,3 +261,16 @@ there were repeated samples.
 The candidate's return boxes took 1–2 ms longer at 100% and 150% in these
 samples. The 700% return boxes took 3 ms less. The candidate reached the caret
 sooner in every phase. Most low-load cells have ten samples from one run.
+
+#### Full-scroll reruns below the load limit
+
+These six single-instance runs stopped after the full scroll. Their highest
+one-minute load was 7.36. The stall is the largest renderer timer gap above the
+5 ms interval.
+
+| Fixture and measure | `5fb6981` | `w6/integ` | `perf/codex` |
+| --- | ---: | ---: | ---: |
+| Mixed packet, longest stall in ms | 33 | 29 | 17 |
+| Mixed packet, full-scroll CPU-s | 80.58 | 79.01 | 30.13 |
+| Scans, longest stall in ms | 10 | 10 | 5 |
+| Scans, full-scroll CPU-s | 51.80 | 52.06 | 29.18 |
