@@ -1,6 +1,6 @@
 // Finding text on a page (PDF text layer or OCR) and turning it into an
 // editable text object that matches the original font, size, color and spacing.
-import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, Util, OPS } from './pdfengine.js';
+import { textContent, baseViewport, textOpBoxes, renderRegion, renderWithout, acquireEdit, forgetEditPage, Util, OPS } from './pdfengine.js';
 import { pdfFontStyle, familyStyle, matchScannedFont, measure, cssFont, preloadFonts, glyphBox } from './fonts.js';
 import { workRegion, renderPristine, layoutText, withBox, drawLayers, rasterScaleAt, rasterAt, atSourceScale, primaryStyle, runWidth, textWidth } from './render.js';
 import { makeCanvas, ctxOf, otsu, dilate, fillHole, hex } from './raster.js';
@@ -638,6 +638,7 @@ export function warmText(app, page) {
         if (old.layers.some((l) => l.srcLines) || old === app.current || app.editor?.active?.page === old || old._tmBusy) continue;
         old._textModel = null;
         old._textWarmed = false;
+        forgetEditPage(old);
       }
     })().catch(() => {}).finally(() => (page._textWarm = warming = null));
   }

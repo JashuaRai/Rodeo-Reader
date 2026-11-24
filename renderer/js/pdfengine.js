@@ -174,6 +174,19 @@ export function cleanEditDoc(pdf) {
     if (!e.users) await (await e.doc).cleanup().catch(() => {});
   });
 }
+// Free what the edit copy keeps of one page (its text operators' boxes, its operator list, megabytes
+// for a dense page): they come back when it is read again. Not while anyone holds the copy.
+export function forgetEditPage(page) {
+  const e = editDocs.get(page.source.pdf);
+  if (!e || e.users) return;
+  serial(async () => {
+    if (e.users || editDocs.get(page.source.pdf) !== e) return;
+    const p2 = await (await e.doc).getPage(page.index + 1);
+    if (e.users) return;
+    delete p2._lsTextOps;
+    p2.cleanup();
+  }).catch(() => {});
+}
 // (also when the last tab showing `pdf` closes: app.js forgetDoc)
 export function dropEditDoc(pdf) {
   const e = editDocs.get(pdf);
