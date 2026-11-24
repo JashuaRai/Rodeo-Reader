@@ -7,11 +7,11 @@ import { TMP } from '../tmp.mjs';
 
 const FONTS = new URL('../../renderer/', import.meta.url).pathname;
 const face = (file) => { const b = readFileSync(FONTS + file); return { b, f: opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)) }; };
-const R = face('fonts/Carlito-Regular.ttf'), B = face('fonts/Carlito-Bold.ttf'), L = face('vendor/standard_fonts/LiberationSans-Regular.ttf');
+export const R = face('fonts/Carlito-Regular.ttf'), B = face('fonts/Carlito-Bold.ttf'), L = face('vendor/standard_fonts/LiberationSans-Regular.ttf');
 const adv = (fc, s) => [...s].reduce((w, c) => w + fc.f.charToGlyph(c).advanceWidth, 0) / fc.f.unitsPerEm;
 
 // a simple TrueType font, embedded (the whole program) or only named
-function ttf(d, fc, name, { embed = true, flags = 32, stem = 80 } = {}) {
+export function ttf(d, fc, name, { embed = true, flags = 32, stem = 80 } = {}) {
   const u = 1000 / fc.f.unitsPerEm, ctx = d.context;
   const desc = { Type: 'FontDescriptor', FontName: name, Flags: flags, FontBBox: [-500, -300, 1300, 1000], ItalicAngle: 0, Ascent: Math.round(fc.f.ascender * u), Descent: Math.round(fc.f.descender * u), CapHeight: 650, StemV: stem };
   if (embed) desc.FontFile2 = ctx.register(ctx.flateStream(fc.b, { Length1: fc.b.length }));

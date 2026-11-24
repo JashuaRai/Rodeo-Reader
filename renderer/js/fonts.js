@@ -317,11 +317,13 @@ function squeeze(path, hs) {
 // An installed face drawn at `hs` times its width, as a family of its own (for text the page
 // sets squeezed or stretched in a face it doesn't carry), or null.
 const squeezed = new Map();
+export const BUNDLED = new Set(['Carlito', 'Caladea']); // (renderer/fonts)
 const LATIN = [[0x20, 0x17f], [0x2010, 0x2044], [0x20ac, 0x20ac], [0x2122, 0x2122]];
 function squeezedFace(name, family, bold, italic, hs, chars) {
   const key = [name, family, bold, italic, hs].join('|');
   if (!squeezed.has(key)) squeezed.set(key, (async () => {
-    const info = (name && (await window.host.feat('font-name', name))) || (family && (await window.host.feat('font-face', family, bold, italic)));
+    const bundled = BUNDLED.has(family) && (await fetch(`fonts/${family}-${bold ? (italic ? 'BoldItalic' : 'Bold') : italic ? 'Italic' : 'Regular'}.ttf`).catch(() => null));
+    const info = (name && (await window.host.feat('font-name', name))) || (bundled?.ok ? { bytes: new Uint8Array(await bundled.arrayBuffer()), ps: name || family } : family && (await window.host.feat('font-face', family, bold, italic)));
     if (!info?.bytes) return null;
     const map = new Map([...chars, ...LATIN.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => String.fromCodePoint(a + i)))].map((c) => [c, { fontChar: c, width: 0 }]));
     const made = await rebuildFont({ data: info.bytes }, map, `lsr-squeezed-${squeezed.size}`, bold, italic, hs);
@@ -342,6 +344,18 @@ export async function pdfTextWidth(page, loadedName, text) {
     w += g.width / 1000;
   }
   return w;
+}
+
+// How many times as wide a font's letters are as `family`'s, when one factor says it for all (else 1).
+function widthRatio(glyphMap, family, bold, italic) {
+  const st = { family: quote(family), weight: bold ? 700 : 400, italic, size: 1 }, r = [];
+  for (const [c, g] of glyphMap) {
+    const w = g.width && c.trim() && measure(c, st);
+    if (w) r.push(g.width / 1000 / w);
+  }
+  r.sort((a, b) => a - b);
+  const m = r[r.length >> 1];
+  return r.length < 4 || Math.abs(m - 1) < 0.03 || r.filter((v) => Math.abs(v / m - 1) < 0.015).length < 0.9 * r.length ? 1 : Math.round(m * 1000) / 1000;
 }
 
 async function rebuildFont(fo, glyphMap, family, bold, italic, hs = 1) {
@@ -447,7 +461,10 @@ export async function pdfFontStyle(page, loadedName, hs = 1) {
         if (orig) Object.assign(own, { fsType: orig.fsType, ...(orig.names ? { names: orig.names } : {}) });
       }
     }
-    const wide = hs === 1 ? null : await squeezedFace(info.name, subst, bold, italic, hs, glyphMap.keys());
+    // (the page's own letters narrower or wider than that face's, all by one factor: a squeezed face
+    // saved in the file. What its subset lacks is drawn at that width too)
+    const set = hs * (rebuilt ? widthRatio(glyphMap, exact || subst, bold, italic) : 1);
+    const wide = set === 1 ? null : await squeezedFace(info.name, subst, bold, italic, set, glyphMap.keys());
     const stack = [rebuilt?.family, wide, exact, subst, generic].filter(Boolean);
     return {
       family: [...new Set(stack)].map(quote).join(', '),

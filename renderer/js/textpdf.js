@@ -34,13 +34,12 @@
 // objects whose font fails the check are drawn as pictures instead.
 import * as opentype from '../vendor/opentype.mjs';
 import { PDFName, PDFString, PDFDict } from '../vendor/pdf-lib.mjs';
-import { copiesOf, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
-import { appFamilies, cssFont } from './fonts.js';
+import { copiesOf, drawnRun, layoutText, objectBounds, rasterAt, rasterInfo, runWidth, textWidth, typedCharId } from './render.js';
+import { appFamilies, BUNDLED, cssFont } from './fonts.js';
 
 const N = (k) => PDFName.of(k);
 const num = (v) => String(+(+v).toFixed(4));
 const GENERIC = { serif: 'Times', 'sans-serif': 'Helvetica', monospace: 'Courier' };
-const BUNDLED = new Set(['Carlito', 'Caladea']);
 const INK = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const WORD_SEP = /[  ፡\u{10100}\u{10101}\u{1039f}\u{1091f}]/gu;
 export const MAX_GLYPHS = 3000; // per subset font (well inside opentype.js's cmap and CFF limits)
@@ -310,7 +309,8 @@ export async function runMatches(r, glyphs, tick = null) {
       g.wordSpacing = `${st.wordSpacing || 0}px`;
       g.fillStyle = '#000';
       g.textBaseline = 'alphabetic';
-      g.fillText(r.text, 0, base);
+      const dr = drawnRun(r);
+      g.fillText(dr.text, dr.dx, base);
     });
     const ours = draw((g, ox) => {
       g.fillStyle = '#000';

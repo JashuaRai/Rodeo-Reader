@@ -1433,6 +1433,64 @@ function spacingFor(text, style, targetW, justified = false) {
   return { spacing: extra / n };
 }
 
+// The runs that put `text` (characters at xs along the line, null for spaces) where it is printed,
+// from `pen` on, in a face drawn at its own widths: [{ text, spacing, wordSpacing }]. The letters'
+// own spacing (Tc) and the spaces' (Tw) are told apart, one of each for the whole text; a word or a
+// space set otherwise (a TJ displacement, kerned pairs) has its own, so no word starts or ends more
+// than `tol` from its place. end: where what follows starts, when nothing lies between (else null).
+function spread(text, style, xs, pen, end) {
+  const ch = [...text], adv = ch.map((c) => textWidth(c, style)), tol = Math.max(0.05, 0.006 * style.size);
+  const median = (v) => v.sort((a, b) => a - b)[v.length >> 1] ?? 0, near0 = (v) => (Math.abs(v) < 0.002 * style.size ? 0 : v);
+  const toks = [];
+  ch.forEach((c, i) => (toks.length && toks.at(-1).sp === (xs[i] == null) ? (toks.at(-1).e = i + 1) : toks.push({ sp: xs[i] == null, s: i, e: i + 1 })));
+  for (const t of toks) {
+    t.n = t.e - t.s;
+    t.w = adv.slice(t.s, t.e).reduce((a, b) => a + b, 0);
+    if (!t.sp && t.n > 1) t.tc = (xs[t.e - 1] - xs[t.s] - (t.w - adv[t.e - 1])) / (t.n - 1);
+  }
+  const tc = near0(median(toks.flatMap((t) => (t.tc != null ? Array(t.n - 1).fill(t.tc) : []))));
+  // (where the token after these spaces starts; null: nothing to reach)
+  const goal = (k) => (toks[k + 1] ? xs[toks[k + 1].s] : end);
+  const tw = near0(median(toks.flatMap((t, k) => {
+    const p = toks[k - 1];
+    return t.sp && p && goal(k) != null ? [(goal(k) - xs[p.e - 1] - adv[p.e - 1] - tc - t.w) / t.n - tc] : [];
+  })));
+  const out = [];
+  const emit = (t, spacing, wordSpacing) => {
+    const part = ch.slice(t.s, t.e).join(''), last = out.at(-1);
+    if (last && last.spacing === spacing && (!t.sp || last.wordSpacing === wordSpacing || !last.sp)) (last.text += part), t.sp && ((last.wordSpacing = wordSpacing), (last.sp = true));
+    else out.push({ text: part, spacing, wordSpacing: t.sp ? wordSpacing : tw, sp: t.sp });
+    pen += t.w + t.n * (spacing + (t.sp ? wordSpacing : 0));
+  };
+  toks.forEach((t, k) => {
+    if (t.sp) {
+      const to = goal(k), w = t.w + t.n * (tc + tw);
+      emit(t, tc, to == null || Math.abs(to - pen - w) <= tol ? tw : (to - pen - t.w) / t.n - tc);
+      return;
+    }
+    emit(t, t.tc == null || Math.abs((t.tc - tc) * (t.n - 1)) <= tol ? tc : t.tc, 0);
+    // (what follows with no space between: the last letter's own spacing reaches it)
+    if (k === toks.length - 1 && end != null && Math.abs(end - pen) > tol) {
+      const last = out.at(-1), c = [...last.text], l = c.pop();
+      if (c.length) last.text = c.join('');
+      else out.pop();
+      out.push({ text: l, spacing: last.spacing + end - pen, wordSpacing: tw });
+    }
+  });
+  return out;
+}
+// Where each character of a line (by index into its text; null for spaces) is drawn, from its ops'
+// glyphs; null when they don't read as the line does.
+function charXs(ln, lineOps) {
+  const at = lineOps.flatMap((o) => o.glyphs || [{ u: o.text, x: NaN, w: 0 }]).flatMap(({ u, x, w }) => {
+    const c = [...u].filter((k) => /\S/.test(k));
+    return c.map((k, i) => ({ k, x: x + (w * i) / c.length }));
+  });
+  let n = 0;
+  const xs = [...ln.text].map((c) => (/\s/.test(c) ? null : at[n]?.k === c && Number.isFinite(at[n].x) ? at[n++].x : (n = Infinity)));
+  return n === at.length ? xs : null;
+}
+
 // Each text op belongs to the vector line whose middle is closest to it
 // (on a tie, the one it overlaps most: neighbors across a narrow gutter).
 // The line whose attached mark (raised or lowered) this text is, or null:
@@ -1455,14 +1513,16 @@ function opSpan(b) {
   if (!g || !b.gl?.widths) return null;
   const at = (u) => [u * g.m[0] + g.y * g.m[2] + g.m[4], u * g.m[1] + g.y * g.m[3] + g.m[5]];
   let first = null, last = null, pen = 0;
+  const glyphs = []; // (every glyph's pen position and width, page points, and what it reads as)
   b.gl.parts.forEach((part, k) => {
-    const u0 = g.x + (pen / 1000) * g.fs * g.th, wd = b.gl.widths[k];
+    const u0 = g.x + (pen / 1000) * g.fs * g.th, wd = b.gl.widths[k], u = b.allUni?.[k];
     pen -= part;
+    if (u) glyphs.push({ u, at: at(u0), w: ((wd || 0) / 1000) * Math.abs(g.fs * g.th) * Math.hypot(g.m[0], g.m[1]) });
     if (!wd) return;
     if (first === null) first = u0;
     last = u0 + (wd / 1000) * g.fs * g.th;
   });
-  return first === null ? null : { first: at(first), last: at(last), pen: b.els ? at(first) : at(g.x), size: Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]) };
+  return first === null ? null : { first: at(first), last: at(last), pen: b.els ? at(first) : at(g.x), glyphs, size: Math.abs(g.fs) * Math.hypot(g.m[2], g.m[3]) };
 }
 // One text operator can draw the words of several lines (a row's cells in one string, with wide
 // spaces or a TJ's moves between): each line's glyphs are then an op of their own here, `els` the
@@ -1551,7 +1611,7 @@ function opsOfLine(ops, ln) {
   const list = ops.map((b) => {
     const sp = opSpan(b), f = sp ? [sp.first, sp.last, sp.pen].map((p) => deskew(p[0], p[1], ln.angle)) : null;
     const c = f ? null : deskew((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ln.angle);
-    return { b, x0: f ? f[0].x : ln.angle ? c.x : b.x0, x1: f ? f[1].x : ln.angle ? c.x : b.x1, pen: f ? f[2].x : null, base: f ? f[0].y : null, size: sp?.size, text: (b.allUni || []).map((u) => u || '').join(''), stroke: b.stroke || 0, strike: [] };
+    return { b, x0: f ? f[0].x : ln.angle ? c.x : b.x0, x1: f ? f[1].x : ln.angle ? c.x : b.x1, pen: f ? f[2].x : null, base: f ? f[0].y : null, size: sp?.size, glyphs: sp?.glyphs.map((q) => ({ u: q.u, x: deskew(q.at[0], q.at[1], ln.angle).x, w: q.w })), text: (b.allUni || []).map((u) => u || '').join(''), stroke: b.stroke || 0, strike: [] };
   }).sort((p, q) => p.x0 - q.x0 || p.b.op - q.b.op);
   const out = [];
   for (const o of list) {
@@ -1672,8 +1732,9 @@ async function vectorEdit(page, lines, allLines, justified) {
     const lineOps = opsOfLine(ops.filter((b) => skipAll.get(b) === ln), ln);
     const bases = await Promise.all(ln.runs.map((run) => pdfFontStyle(page, run.font, run.hs)));
     const cuts = paintCuts(ln, lineOps, colorOf, bases);
-    const runs = [];
-    let off = 0;
+    const runs = [], xs = justified.has(ln) ? null : charXs(ln, lineOps);
+    let off = 0, pen = ln.x;
+    const push = (text, style) => (runs.push({ text, style }), (pen += runWidth(runs.at(-1))));
     for (const [ri, run] of ln.runs.entries()) {
       // (the space before another face is the face's that drew it: the one before, when its string ends with it)
       const base = run.gap && ri && lineOps.some((o) => /\s$/.test(o.text) && Math.abs(o.x1 - run.x) < 0.05 * run.size) ? bases[ri - 1] : bases[ri];
@@ -1682,7 +1743,7 @@ async function vectorEdit(page, lines, allLines, justified) {
       const inRun = cuts ? cuts.filter((c, i) => c.at > off && c.at < end && c.at > (cuts[i - 1]?.at ?? -1)) : [];
       const first = cuts ? [...cuts].reverse().find((c) => c.at <= off) : null;
       const bounds = [{ ...first, at: off, x: run.x, color: first?.color ?? colorOf(run.x, run.x + run.w) }, ...inRun, { at: end, x: run.x + run.w }];
-      const pieces = bounds.slice(0, -1).map((c, i) => ({ ...c, text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), w: bounds[i + 1].x - c.x })).filter((pc) => pc.text);
+      const pieces = bounds.slice(0, -1).map((c, i) => ({ ...c, text: rc.slice(c.at - off, bounds[i + 1].at - off).join(''), end: bounds[i + 1].x, w: bounds[i + 1].x - c.x, last: i === bounds.length - 2 })).filter((pc) => pc.text);
       off = end;
       for (const pc of pieces) {
         const style = { ...base, size: run.size, color: pc.color || (run.gap && runs.at(-1)?.style.color) || '#000000', ...(run.rise ? { rise: run.rise } : {}) };
@@ -1697,8 +1758,10 @@ async function vectorEdit(page, lines, allLines, justified) {
         }
         // (a gap is its space's word spacing, so what is typed after it isn't spread out; a justified
         // line's word spacing is its stretch)
-        Object.assign(style, run.gap ? { [justified.has(ln) ? 'spacing' : 'wordSpacing']: pc.w - textWidth(' ', style) } : spacingFor(pc.text, style, pc.w, justified.has(ln)));
-        runs.push({ text: pc.text, style });
+        const next = ln.runs[ri + 1], px = xs?.slice(pc.at, pc.at + [...pc.text].length);
+        if (run.gap) push(pc.text, { ...style, ...(justified.has(ln) ? { spacing: pc.w - textWidth(' ', style) } : { wordSpacing: (xs ? pc.end - pen : pc.w) - textWidth(' ', style) }) });
+        else if (px?.some((x) => x != null)) for (const q of spread(pc.text, style, px, pen, pc.last ? (next && !next.gap ? next.x : null) : pc.end)) push(q.text, { ...style, ...(q.spacing ? { spacing: q.spacing } : {}), ...(q.wordSpacing ? { wordSpacing: q.wordSpacing } : {}) });
+        else push(pc.text, { ...style, ...spacingFor(pc.text, style, pc.w, justified.has(ln)) });
       }
     }
     // earlier edits in this area still apply on top of the cleaned background

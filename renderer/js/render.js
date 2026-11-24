@@ -769,6 +769,12 @@ export function runWidth(r) {
   return textWidth(r.text, r.style) + (r.style.spacing || 0) * [...r.text].length + (r.style.wordSpacing || 0) * countSpaces(r.text);
 }
 
+// A run as a canvas draws it: from its first character that isn't a space (dx along; a canvas gives
+// a text's own first space no word spacing, as the editor does)
+export function drawnRun(r) {
+  const n = r.style.wordSpacing ? r.text.match(/^ */)[0].length : 0;
+  return n ? { text: r.text.slice(n), dx: runWidth({ ...r, text: r.text.slice(0, n) }) } : { text: r.text, dx: 0 };
+}
 // Where a run's text is drawn: in its place, and for a double strike (style.strike) its copies' offsets
 export const copiesOf = (style) => [[0, 0], ...(style.strike || [])];
 export function primaryStyle(o) {
@@ -899,14 +905,16 @@ export function drawObject(ctx, o, scale, raw = false) {
         ctx.fillStyle = r.style.color || '#000';
         ctx.textBaseline = 'alphabetic';
         const base = ln.baseline - (r.style.rise || 0);
-        for (const [dx, dy] of copiesOf(r.style)) {
-          ctx.fillText(r.text, ln.x + r.x + dx, base + dy);
+        const dr = drawnRun(r);
+        for (const [cx, dy] of copiesOf(r.style)) {
+          const dx = cx + dr.dx;
+          ctx.fillText(dr.text, ln.x + r.x + dx, base + dy);
           if (!(r.style.stroke > 0)) continue;
           ctx.lineWidth = r.style.stroke;
           ctx.strokeStyle = r.style.color || '#000';
           ctx.lineJoin = 'miter';
           ctx.miterLimit = 10;
-          ctx.strokeText(r.text, ln.x + r.x + dx, base + dy);
+          ctx.strokeText(dr.text, ln.x + r.x + dx, base + dy);
         }
         if (r.style.underline) ctx.fillRect(ln.x + r.x, base + r.style.size * 0.12, r.w, Math.max(0.5, r.style.size * 0.06));
       }
