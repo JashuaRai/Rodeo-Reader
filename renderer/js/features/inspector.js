@@ -28,7 +28,7 @@ function hint() {
   if (app.drag) return 'carry' in app.drag ? 'Shift keeps it on one line. Option leaves a copy.' : null;
   if (app.editor.isOpen) return 'Esc finishes. Drag an edge to move.';
   if (app.sel && selTool()) return 'Drag inside to move it, or onto another page or tab to copy it.';
-  return null;
+  return app.eraseMark?.hint() ?? null;
 }
 
 // ---------- a selection's own page ----------
@@ -103,7 +103,7 @@ const keys = (s) => s.split(' ').map((k) => `<kbd class="kbd">${k}</kbd>`).join(
 const line = ([k, what]) => `<div class="kr"><span>${what}</span><span>${/[▸]/.test(k) ? k : keys(k)}</span></div>`;
 const part = (title, rows) => `<h4>${title}</h4>${rows.map(line).join('')}`;
 const SHEET = `<div class="keys"><div>${part('Tools', [
-  ['V', 'Select'], ['L', 'Lasso anything, drag it to move'], ['M', 'Rectangle select'], ['W', 'Magic wand'], ['B', 'Brush away marks'],
+  ['V', 'Select'], ['L', 'Lasso anything, drag it to move'], ['M', 'Rectangle select'], ['W', 'Magic wand'], ['B', 'Brush away marks'], ['⇧ B', 'Brush or whole mark'],
   ['T', 'Click text to edit the paragraph'], ['⇧ T', 'Add a new text box'], ['S', 'Stamp your signature'], ['H', 'Hand (or hold Space)'],
 ])}${part('Editing', [['⌘ C', 'Copy'], ['⌘ V', 'Paste'], ['⌫', 'Erase or delete'], ['⇧', 'Free aspect while resizing an image']])}</div><div>${part('Pages and view', [
   ['⌥ ⌘ G', 'Type a page number'], ['⌥ ⌘ L', 'Lock sideways scrolling'], ['⌘ 2', 'Fit Width'], ['⌘ 0', 'Fit Page'],

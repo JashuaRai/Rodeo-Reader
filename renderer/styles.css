@@ -183,6 +183,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 #viewport.tool-lasso .page, #viewport.tool-marquee .page, #viewport.tool-wand .page { cursor: crosshair; }
 #viewport.tool-text .page, #viewport.tool-addtext .page { cursor: text; }
 #viewport.tool-heal .page { cursor: none; }
+#viewport.tool-heal[data-erase=mark] .page { cursor: crosshair; }
 #viewport.tool-sign .page { cursor: copy; }
 #viewport.tool-hand .page, #viewport.panning .page { cursor: grab; }
 #viewport.over-selection, #viewport.over-selection .page { cursor: move; }
@@ -291,7 +292,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .note.warn { color: var(--warn-ink); }
 .note.keyed { line-height: 25px; }
 .note.keyed .kbd { margin-right: var(--gap-icon); }
-.btn-grid + .note, .note + .note { margin-top: var(--s4); }
+.btn-grid + .note, .note + .note, .seg + .note, .seg + .row { margin-top: var(--s4); }
 
 /* ---------- controls ---------- */
 /* a 30 px icon button in a pane */

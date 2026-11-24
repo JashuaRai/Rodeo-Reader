@@ -1101,6 +1101,19 @@ Other renderer files: `pdfengine.js` (pdf.js open), `model.js` (`Doc`, `Page`,
 lines, font matching), `texteditor.js` (the inline editor), `exporter.js` (saving PDF
 and images), `fonts.js`, `raster.js` (masks, inpaint), `signature.js`.
 
+## The Remove tool's two modes
+
+`app.opts.eraseMode`: `brush` (healDown's stroke) or `mark` (Whole mark, features/erasemark.js; ⇧B
+switches while Remove is active). Both end in `removeNow(page, mask, keep)`: one fill patch, one history
+step. Whole mark reads the page's ink once when the pointer comes over it (inkmark.js `readInk`, the page
+without its objects at the work scale, one page kept), and `markAt` grows the mark from the pixel pointed
+at: the wand's flood (`floodSpans`) over ink, across gaps of `GAP_STROKES` stroke widths up to `GAP_PT`.
+Never taken: ruled lines (long straight thin runs, the part under a crossing too), ink in the boxes of
+text lines the page knows (its own text, visible or not, `page.ocr`, placed objects) unless the click was
+in that box, and letters in a row that nobody recognized. A mark whose box is over `MAX_SHARE` of the page
+removes nothing. A click on a placed picture or signature deletes that object.
+p460_erase_whole_mark, p461_erase_whole_mark_limits.
+
 ## What removes text
 
 One rule for every kind of text (the file's own, visible or invisible, and recognized

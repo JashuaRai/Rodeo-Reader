@@ -826,30 +826,36 @@ export function wandMask(img, sx, sy, tol, contiguous = true) {
   if (!contiguous) {
     for (let i = 0; i < W * H; i++) if (match(i)) out[i] = 255;
   } else {
-    const stack = [sx, sy];
-    while (stack.length) {
-      const y = stack.pop(), x0 = stack.pop();
-      let x = x0;
-      while (x >= 0 && !out[y * W + x] && match(y * W + x)) x--;
-      x++;
-      let up = false, down = false;
-      while (x < W && !out[y * W + x] && match(y * W + x)) {
-        out[y * W + x] = 255;
-        if (y > 0) {
-          const m = !out[(y - 1) * W + x] && match((y - 1) * W + x);
-          if (m && !up) stack.push(x, y - 1);
-          up = m;
-        }
-        if (y < H - 1) {
-          const m = !out[(y + 1) * W + x] && match((y + 1) * W + x);
-          if (m && !down) stack.push(x, y + 1);
-          down = m;
-        }
-        x++;
-      }
-    }
+    floodSpans(W, H, match, out, sx, sy);
   }
   return trimMask({ x: 0, y: 0, w: W, h: H, data: out });
+}
+// The connected pixels round (sx, sy) that match(index), set to 255 in `out`, span by span.
+// `span(y, x0, x1)`: told each one (x1 included); true stops it there.
+export function floodSpans(W, H, match, out, sx, sy, span = null) {
+  const stack = [sx, sy];
+  while (stack.length) {
+    const y = stack.pop(), x0 = stack.pop();
+    let x = x0;
+    while (x >= 0 && !out[y * W + x] && match(y * W + x)) x--;
+    const from = ++x;
+    let up = false, down = false;
+    while (x < W && !out[y * W + x] && match(y * W + x)) {
+      out[y * W + x] = 255;
+      if (y > 0) {
+        const m = !out[(y - 1) * W + x] && match((y - 1) * W + x);
+        if (m && !up) stack.push(x, y - 1);
+        up = m;
+      }
+      if (y < H - 1) {
+        const m = !out[(y + 1) * W + x] && match((y + 1) * W + x);
+        if (m && !down) stack.push(x, y + 1);
+        down = m;
+      }
+      x++;
+    }
+    if (span && x > from && span(y, from, x - 1)) return;
+  }
 }
 
 // ---------- texture-aware fill (PatchMatch in a worker) ----------

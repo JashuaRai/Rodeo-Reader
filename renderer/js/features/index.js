@@ -3,6 +3,7 @@ import './blockmove.js';
 import './combine.js';
 import './dragmove.js';
 import './editboxes.js';
+import './erasemark.js';
 import './gotopage.js';
 import './guides.js';
 import './inspector.js';
