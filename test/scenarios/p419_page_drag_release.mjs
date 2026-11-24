@@ -5,6 +5,8 @@
 // 4. a key between a move with no button down and its release cancels, as before it. (Before: the list no
 //    longer held the keyboard: Escape in the page list cancelled nothing, Delete in Organize deleted.)
 //    The list holds the keyboard until that release, or until it is known not to come.
+// 5. the release is the drag's last point: the pages go where it lies, over a boundary its last move
+//    with the button down had not crossed or back over one it had. (Before: into that move's gap.)
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync } from 'node:fs';
 import { assert } from './lib_editboxes.mjs';
@@ -86,6 +88,21 @@ export default async ({ launch }) => {
       check(!s.live && !s.held, `4 ${where}: let go when no release follows the ${how}: ${JSON.stringify(s)}`);
       await reset();
     }
+
+    // 5
+    for (const [from, to, want] of [[-0.3, 0.4, '102'], [0.4, -0.3, '012']]) {
+      await start(from);
+      await t.upLate(at(1, to).x, at(1, to).y);
+      await t.idle(400);
+      check((await order()) === want, `5 ${where}: released at ${to} after a last move at ${from}: ${await order()}, wanted ${want}`);
+      await reset();
+    }
+    // (off the pages: nothing moves)
+    await start(0.4);
+    await t.upLate(other.x, other.y);
+    await t.idle(400);
+    check((await order()) === '012' && !(await state(where)).live, `5 ${where}: released off the pages: ${await order()}`);
+    await reset();
   }
   await t.close();
   assert(!bad.length, bad.join('\n'));

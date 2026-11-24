@@ -122,8 +122,9 @@ export class PageDrag {
     o.layer.appendChild(this.marker);
     // One gap for the marker and the drop: aim() works it out from the pointer's last screen
     // point (a page drag's or a Finder file drag's) on every pointer move, every dragover and
-    // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel);
-    // the release commits the gap the marker shows (`shown`), nothing is worked out again then.
+    // every scroll of the list (its own edge scrolling, Chromium's during a file drag, a wheel).
+    // A page drag's release is its last point (its last move can have been one with no button down):
+    // aimed once more there. Both commit the gap the marker then shows (`shown`).
     this.point = null; // { x, y } of the pointer, while a page or file drag is over the list
     this.shown = null; // the gap the marker shows (null: none)
     o.scroller.addEventListener('scroll', () => this.point && this.aim(), { passive: true });
@@ -226,6 +227,8 @@ export class PageDrag {
     this.press = null;
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return false;
+    d.client = { clientX: e.clientX, clientY: e.clientY };
+    this.track();
     const gap = this.committed(e);
     this.end();
     if (gap != null) this.o.drop(d.pages, gap);
