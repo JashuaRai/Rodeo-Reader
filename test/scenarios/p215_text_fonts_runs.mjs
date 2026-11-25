@@ -106,8 +106,9 @@ export default async ({ launch }) => {
   runs = await runsOf(t, id3);
   const black = runs.find((r) => r.text.includes('Whitfield')).color;
   // The PDF can place each word in its own run even when the colour is identical.
-  const textByColor = runs.map((r) => (r.color === blue ? r.text : '\n')).join('');
-  assert(textByColor.includes('Marcus Delgado') && blue !== black, 'pasted words kept their colour: ' + JSON.stringify(runs));
+  const pasteEnd = runs.findIndex((r) => r.text.includes('Eleplain anor'));
+  const paste = runs.slice(0, pasteEnd).map((r) => (r.color === blue ? r.text : '\n')).join('');
+  assert(pasteEnd > 0 && paste.endsWith('Marcus Delgado') && blue !== black, 'pasted words kept their colour: ' + JSON.stringify(runs));
   assert(runs.some((r) => r.text.includes('Eleplain anor') && r.color === black), 'plain paste took the style at the caret: ' + JSON.stringify(runs));
   assert(runs.every((r) => !r.text.includes('Marcus Delgadoplain')), 'not in the pasted run');
   console.log(t.errors().join('\n'));
