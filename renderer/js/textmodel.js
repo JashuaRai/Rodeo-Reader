@@ -2480,7 +2480,7 @@ function likeBits(obj, bits, patches, of) {
       wide += any;
       if (any) (first = Math.min(first, i)), (last = i);
     }
-    return { n, wide, span: last - first + 1, weight: n / Math.max(1, wide), steps: steps / Math.max(1, n) };
+    return { n, wide, span: last - first + 1, steps: steps / Math.max(1, n) };
   };
   // the ink of the lines: each one's own (its mask: not specks round it, nor its neighbours'); with
   // `boxed` all its recognized box has
@@ -2500,23 +2500,64 @@ function likeBits(obj, bits, patches, of) {
     const n = all.reduce((v, q) => v + q.n, 0);
     return { n, wide: Math.max(...all.map((q) => q.wide)), span: Math.max(...all.map((q) => q.span)), steps: all.reduce((v, q) => v + q.steps * q.n, 0) / Math.max(1, n) };
   };
-  const drawn = (cut, rag) => read(K.w, K.h, (i, j) => (inkCell(K.cov[j * K.w + i], K.i0 + i, K.j0 + j, cut, rag) ? 1 : 0));
+  // the drawn glyphs' cells, read once for every cut: how many are ink up to exactly each, the same for
+  // the heaviest cell of each column, and how wide they are at 0.5
+  const cuts = [], rags = [];
+  for (let c = 0.04; c <= 0.95; c += 0.02) cuts.push(c);
+  for (let r = 0; r <= 0.5; r += 0.05) rags.push(r);
+  const reached = (v) => {
+    let lo = 0, hi = cuts.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (v >= cuts[m]) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  };
+  const cells = new Uint32Array(cuts.length + 1), columns = new Uint32Array(cuts.length + 1), top = new Float32Array(K.w);
+  for (let j = 1; j < K.h; j++) for (let i = 1; i < K.w; i++) {
+    const v = K.cov[j * K.w + i];
+    cells[v ? reached(v) : 0]++;
+    if (v > top[i]) top[i] = v;
+  }
+  let first = K.w, last = 0;
+  for (let i = 1; i < K.w; i++) {
+    columns[reached(top[i])]++;
+    if (top[i] >= 0.5) (first = Math.min(first, i)), (last = i);
+  }
   // as much ink; from a face that came out another width than the line (its ink was read wrong), as
   // much for each of its columns
   let want = scanned(false);
-  const fits = Math.abs(drawn(0.5, 0).span / Math.max(1, want.span) - 1) < 0.1;
+  const fits = Math.abs((last - first + 1) / Math.max(1, want.span) - 1) < 0.1;
   if (!fits) want = scanned(true);
   if (!want.n) return { bilevel: 0.5, rag: 0 };
-  let cut = 0.5, rag = 0, err = Infinity;
-  for (let c = 0.04; c <= 0.95; c += 0.02) {
-    const q = drawn(c, 0), e = fits ? Math.abs(q.n - want.n) : Math.abs(q.weight - want.n / want.wide);
+  let cut = 0.5, rag = 0, err = Infinity, n = (K.w - 1) * (K.h - 1), wide = K.w - 1;
+  cuts.forEach((c, k) => {
+    n -= cells[k];
+    wide -= columns[k];
+    const e = fits ? Math.abs(n - want.n) : Math.abs(n / Math.max(1, wide) - want.n / want.wide);
     if (e < err) (err = e), (cut = c);
+  });
+  // and once for every rag: a bit of each cell's mask for each (a whole or an empty cell never wanders),
+  // and how many cells, and steps between two, have each mask
+  const masks = new Uint16Array(K.cov.length), all = (1 << rags.length) - 1, inks = new Uint32Array(all + 1), steps = new Uint32Array(all + 1);
+  for (let j = 0, at = 0; j < K.h; j++) for (let i = 0; i < K.w; i++, at++) {
+    const v = K.cov[at];
+    let m = v >= 1 ? all : 0;
+    if (v > 0 && v < 1) rags.forEach((r, k) => { if (inkCell(v, K.i0 + i, K.j0 + j, cut, r)) m |= 1 << k; });
+    masks[at] = m;
+    if (!i || !j) continue;
+    inks[m]++;
+    steps[m ^ masks[at - 1]]++;
+    steps[m ^ masks[at - K.w]]++;
   }
   err = Infinity;
-  for (let r = 0; r <= 0.5; r += 0.05) {
-    const e = Math.abs(drawn(cut, r).steps - want.steps);
+  rags.forEach((r, k) => {
+    let n = 0, s = 0;
+    for (let m = 1; m <= all; m++) if ((m >> k) & 1) (n += inks[m]), (s += steps[m]);
+    const e = Math.abs(s / Math.max(1, n) - want.steps);
     if (e < err) (err = e), (rag = r);
-  }
+  });
   return { bilevel: cut, rag };
 }
 // The blur (px) at which `text` drawn in `style` is as steep for its darkness as the scan's line in a
