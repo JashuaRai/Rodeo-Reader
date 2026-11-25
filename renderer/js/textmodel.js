@@ -900,18 +900,32 @@ function chainBlocks(lines, marked) {
       prev.set(best, a);
     }
   }
-  const blocks = [];
-  for (const ln of sorted) {
-    if (prev.has(ln)) continue;
+  const chains = sorted.filter((ln) => !prev.has(ln)).map((ln) => {
     const chain = [ln];
     while (next.has(chain[chain.length - 1])) chain.push(next.get(chain[chain.length - 1]));
+    return chain;
+  });
+  // A full-width scan line can touch two columns. Require three left-aligned
+  // lines in each column so split rows and paragraphs around quotes stay whole.
+  const column = (lines) => lines.length > 2 && lines.every((l) => Math.abs(l.x - lines[0].x) < 0.6 * lines[0].size);
+  const spans = (wide, line, own, end) => column(own) && chains.some((c) => {
+    const other = c.at(end ? -1 : 0);
+    return !c.includes(line) && other.angle === line.angle && Math.abs(other.baseline - line.baseline) < 0.7 * line.size &&
+      (other.x >= line.x + line.w || other.x + other.w <= line.x) &&
+      Math.min(wide.x + wide.w, other.x + other.w) - Math.max(wide.x, other.x) >= 0.3 * other.w &&
+      column(end ? c.slice(-3) : c.slice(0, 3));
+  });
+  const blocks = [];
+  for (const chain of chains) {
+    const ln = chain[0];
     const gaps = chain.slice(1).map((l, i) => l.baseline - chain[i].baseline);
     const minGap = Math.min(...gaps), typical = ln.source === 'ocr' ? median(gaps) : minGap;
     let cur = [chain[0]];
     for (let i = 1; i < chain.length; i++) {
       const a = chain[i - 1], b = chain[i];
       const scanProse = a.source === 'ocr' && Math.abs(a.x - b.x) < 0.6 * a.size && a.w >= 8 * a.size;
-      if (gaps[i - 1] > (scanProse ? Math.max(1.45 * minGap, 1.25 * typical) : 1.3 * minGap) || marked.has(b)) {
+      if (gaps[i - 1] > (scanProse ? Math.max(1.45 * minGap, 1.25 * typical) : 1.3 * minGap) || marked.has(b) ||
+          (a.source === 'ocr' && (spans(a, b, chain.slice(i, i + 3), false) || spans(b, a, chain.slice(Math.max(0, i - 3), i), true)))) {
         blocks.push({ lines: cur });
         cur = [];
       }
