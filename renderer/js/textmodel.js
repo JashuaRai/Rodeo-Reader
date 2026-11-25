@@ -3276,7 +3276,7 @@ async function isJustified(page, lines, vector) {
 // clicked line's own, smaller, box opens.
 export const printedTest = { off: null }; // (tests: line text -> points its drawn width is off)
 export async function buildTextEdit(page, lines, at = null) {
-  const made = await buildEdit(page, lines);
+  const made = await buildEdit(page, lines, null, at);
   if (!at || lines.length < 2 || lines[0].source !== 'vector' || !page._textModel) return made;
   const w = shownWidths(made.obj);
   const bad = lines.filter((l, i) => Math.abs(w[i] + (printedTest.off?.(l.text) || 0) - l.w) > 1);
@@ -3299,9 +3299,10 @@ export async function buildTextEdits(page, runs) {
   for (const big of [group.bare, group.whole]) if (big) (await big).width = 0;
   return out;
 }
-async function buildEdit(page, lines, group = null) {
+async function buildEdit(page, lines, group = null, clicked = null) {
   const vector = lines[0].source === 'vector';
   const allLines = page._textModel?.lines || lines;
+  const sourceLines = lines;
   if (!vector) lines = tilted(lines);
   // the paragraphs of the block (l.para, stackBlocks), each justified or not
   const groups = [];
@@ -3315,6 +3316,15 @@ async function buildEdit(page, lines, group = null) {
   const align = lines.length === (block?.lines.length || 1) ? block?.align || 'left' : 'left';
   const baselines = outLines.map((o) => o.ln.baseline);
   const gaps = baselines.slice(1).map((b, i) => b - baselines[i]);
+  // A false OCR line can match ink on or below the following line. Keep the
+  // clicked line with its neighbours only when their fitted baselines separate.
+  const i = clicked ? sourceLines.indexOf(clicked) : -1;
+  if (!vector && i >= 0) {
+    const overlaps = (gap, k) => gap < 0.5 * Math.min(sourceLines[k].size, sourceLines[k + 1].size);
+    const start = gaps.slice(0, i).findLastIndex(overlaps) + 1;
+    const end = gaps.findIndex((gap, k) => k >= i && overlaps(gap, k));
+    if (start || end >= 0) return buildEdit(page, sourceLines.slice(start, end < 0 ? undefined : end + 1), group, clicked);
+  }
   const size0 = outLines[0].runs[0].style.size;
   const lefts = outLines.map((o) => o.ln.x);
   const rights = outLines.map((o) => o.ln.x + o.ln.w);
