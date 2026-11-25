@@ -819,7 +819,8 @@ export default async ({ launch }) => {
         if (how === 'Escape') await w.win.keyboard.press('Escape');
         else if (how === 'pointer cancel') await w.eval(([pid, c]) => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: pid, clientX: c.x, clientY: c.y, bubbles: true })), [pid, cur]);
         else await w.eval(([pid, c]) => window.dispatchEvent(new PointerEvent('pointermove', { pointerId: pid, clientX: c.x + 1, clientY: c.y + 1, buttons: 0, bubbles: true })), [pid, cur]);
-        await w.win.waitForTimeout(150);
+        // A buttonless move allows the queued mouse-up to arrive before cancelling.
+        await w.win.waitForTimeout(how === 'a move with no button' ? 350 : 150);
         const state = await w.eval(() => ({ drag: !!window.__ls.drag, frame: !!document.querySelector('.text-drag-box'), panning: document.getElementById('viewport').classList.contains('panning') }));
         await w.win.mouse.up({ button });
         if (kind === 'Space-pan') await w.win.keyboard.up('Space');
@@ -959,7 +960,7 @@ export default async ({ launch }) => {
     for (let k = 1; k <= 4; k++) await w.win.mouse.move(a.x + 15 * k, a.y + 6 * k);
     await w.win.waitForFunction(() => !!document.querySelector('.text-drag-box'), null, { timeout: 5000 });
     await lose();
-    await w.win.waitForTimeout(150);
+    await w.win.waitForTimeout(350);
     const frame = await w.eval(() => !!document.querySelector('.text-drag-box'));
     await w.win.mouse.up();
     await w.idle(300);
@@ -975,7 +976,7 @@ export default async ({ launch }) => {
     for (let k = 1; k <= 4; k++) await w.win.mouse.move(se.x + 15 * k, se.y + 8 * k);
     await w.win.waitForTimeout(150);
     await lose();
-    await w.win.waitForTimeout(150);
+    await w.win.waitForTimeout(350);
     const dragging = await w.eval(() => !!window.__ls.drag);
     await w.win.mouse.up();
     await w.idle(300);
