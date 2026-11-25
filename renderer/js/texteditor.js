@@ -29,9 +29,11 @@ function styleCss(st) {
 }
 
 function readStyle(el) {
+  const editor = el.closest('.raster-editor:not(.read-native-ink)');
+  editor?.classList.add('read-native-ink');
   const cs = getComputedStyle(el);
   const n = (v) => (v === 'normal' ? 0 : parseFloat(v) || 0);
-  return {
+  const style = {
     family: cs.fontFamily,
     size: parseFloat(cs.fontSize),
     weight: parseInt(cs.fontWeight, 10) || 400,
@@ -54,6 +56,8 @@ function readStyle(el) {
     ...(cs.textShadow !== 'none' ? { strike: [...cs.textShadow.matchAll(/(-?[\d.e-]+)px (-?[\d.e-]+)px 0px/g)].map((m) => [+m[1], +m[2]]) } : {}),
     ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
+  editor?.classList.remove('read-native-ink');
+  return style;
 }
 
 const MAC = /Mac/.test(navigator.platform);
@@ -758,7 +762,7 @@ export class TextEditor {
     return !!this.active;
   }
 
-  open(page, view, obj, { fresh = false } = {}) {
+  open(page, view, obj, { fresh = false, source = null } = {}) {
     this.close(true);
     const wrap = document.createElement('div');
     wrap.className = 'editor-wrap';
@@ -839,7 +843,12 @@ export class TextEditor {
     el.addEventListener('compositionend', () => this.endStep());
     for (const type of ['paste', 'cut']) el.addEventListener(type, () => (this.step(type), this.endStep()), true);
     this.updateZoom();
-    view.hideObject(obj.id, true);
+    if (obj.rasterScale && !fresh) {
+      this.active.raster = true;
+      this.active.source = source;
+      el.classList.add('raster-editor');
+      this.updateRasterPreview();
+    } else view.hideObject(obj.id, true);
     el.addEventListener('input', () => {
       if (this.active?.pendingSize) this.fixSizes();
       if (this.active?.steps) this.active.steps.at = this.selKey();
@@ -1164,8 +1173,13 @@ export class TextEditor {
     // an editor that isn't laid out (its page view hidden) has no glyph boxes
     // to read wraps from: its paragraphs are wrapped by canvas widths instead
     const blind = a.obj.wrap && !a.el.getClientRects().length;
-    const lines = parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap && !blind, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom, lead: a.obj.lineHeight });
-    return blind ? greedyWrap(lines, a.obj.wrap) : lines;
+    a.el.classList.toggle('read-native-ink', !!a.raster);
+    try {
+      const lines = parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap && !blind, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom, lead: a.obj.lineHeight });
+      return blind ? greedyWrap(lines, a.obj.wrap) : lines;
+    } finally {
+      if (a.raster) a.el.classList.remove('read-native-ink');
+    }
   }
 
   // Opening a paragraph must not move its text: where the browser wraps a
@@ -1250,8 +1264,7 @@ export class TextEditor {
     const { el } = this.active;
     const keep = this.selOffsets();
     fillEditor(el, obj);
-    // (a scan's blur is put on what Done draws; the open text is sharp, to be read, unless its amount is being set)
-    el.style.filter = obj.softness > 0 && obj.softness !== (this.active.opened.softness || 0) ? `blur(${obj.softness}px)` : '';
+    el.style.filter = !this.active.raster && obj.softness > 0 && obj.softness !== (this.active.opened.softness || 0) ? `blur(${obj.softness}px)` : '';
     this.active.track?.show(); // (each block's own space from the markers, r4)
     if (keep) this.setSelOffsets(keep);
     this.reposition();
@@ -1276,6 +1289,22 @@ export class TextEditor {
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
     el.style.minHeight = (obj.lines[0]?.lh || obj.lineHeight) + 'px'; // (an empty box's; its text gives it the rest)
+    if (a.raster && !a.previewFrame) a.previewFrame = requestAnimationFrame(() => {
+      a.previewFrame = 0;
+      if (this.active === a) this.updateRasterPreview();
+    });
+  }
+
+  updateRasterPreview() {
+    const a = this.active, parsed = this.parse();
+    const unchanged = JSON.stringify(parsed) === a.baseline && !this.propsChanged();
+    if (unchanged) {
+      a.view.showTextPreview(a.source ? (a.pristinePreview ||= { id: a.obj.id, obj: null, source: a.source }) : null);
+    } else {
+      const draft = this.draftObject(parsed);
+      const obj = draft.lines.some((l) => l.runs.some((r) => r.text.trim())) ? this.app.rasterDraft(draft, a.anchor) : null;
+      a.view.showTextPreview({ id: a.obj.id, obj });
+    }
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
@@ -1799,6 +1828,16 @@ export class TextEditor {
     return document.activeElement === a.el && s.isCollapsed ? { ...st, family: document.queryCommandValue('fontName') || st.family } : st;
   }
 
+  draftObject(parsed) {
+    const a = this.active, draft = withBox({ ...a.obj, lines: this.current(parsed) });
+    return a.anchor ? keepAnchor(draft, a.anchor) : draft;
+  }
+
+  propsChanged() {
+    const a = this.active;
+    return propsOf(a.obj) !== a.props0 || !!a.dirtyProps || (!!a.at0 && (a.obj.ax !== a.at0[0] || a.obj.y !== a.at0[1]));
+  }
+
   // Returns {obj, changed} and tears down the DOM. accept(obj, active): asked about a changed object
   // before that; on its false the editor stays open, and so does what close returns.
   close(commit = true, accept = null) {
@@ -1807,19 +1846,21 @@ export class TextEditor {
     let obj = a.obj, parsed = null;
     if (commit) {
       parsed = this.parse();
-      obj = withBox({ ...a.obj, lines: this.current(parsed) });
-      if (a.anchor) obj = keepAnchor(obj, a.anchor);
+      obj = this.draftObject(parsed);
       // (the first line's top stays where it is, as the editor shows it while typing: its baseline
       // moves only when its own line box changes, a size or a raised mark in it, r3)
     }
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
-    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps || (!!a.at0 && (a.obj.ax !== a.at0[0] || a.obj.y !== a.at0[1])));
+    const edited = commit && (changed || this.propsChanged());
     if (edited && !empty && accept && !accept(obj, a)) return false;
     a.offSel?.();
     a.wrap.remove();
-    a.view.hideObject(a.obj.id, false);
+    if (a.raster) {
+      if (a.previewFrame) cancelAnimationFrame(a.previewFrame);
+      a.view.showTextPreview(null);
+    } else a.view.hideObject(a.obj.id, false);
     this.active = null;
     // (dirtyProps: a test's "commit anyway")
     return { obj, changed: edited, empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };

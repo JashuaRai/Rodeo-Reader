@@ -17,7 +17,7 @@
 //   layer.scan { of: the object's id, line, angle, mask, w, h: the pixels its ink took }
 import { layoutText, runWidth } from './render.js';
 import { makeCanvas, ctxOf } from './raster.js';
-import { cssFont } from './fonts.js';
+import { cssFont, isScriptFace } from './fonts.js';
 
 const round = (v, k) => Math.round((v || 0) * k) / k;
 const styleKey = (s) => [cssFont(s, round(s.size, 20)).replace(/["']/g, ''), String(s.color).toLowerCase(), !!s.underline, round(s.rise, 20), round(s.stroke, 50), round(s.spacing, 50)].join('|');
@@ -182,7 +182,9 @@ export function keepWords(o) {
     else {
       const v = was.get(at);
       let p = 0, q = 0;
-      if (v && v.st === w.st && w.pieces.length === 1 && v.line === L) {
+      // A script joins letters. Cut its edited word at the spaces so both
+      // ends of a join come from the same rendering.
+      if (v && v.st === w.st && w.pieces.length === 1 && v.line === L && !isScriptFace(w.style.family)) {
         while (p < Math.min(v.t.length, w.t.length) && v.t[p] === w.t[p]) p++;
         while (q < Math.min(v.t.length, w.t.length) - p && v.t[v.t.length - 1 - q] === w.t[w.t.length - 1 - q]) q++;
         if (/[\ud800-\udfff]/.test(v.t + w.t)) p = q = 0;

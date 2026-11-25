@@ -1,7 +1,8 @@
+import { fileURLToPath } from 'node:url';
 // Checks on saved PDFs: qpdf, Ghostscript renders, pdftotext and pikepdf (test venv).
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const PY = root + 'test/.venv/bin/python';
 
 export function qpdfCheck(pdf) {

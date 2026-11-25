@@ -8,10 +8,11 @@
   "scripts": {
     "vendor": "node scripts/vendor.mjs",
     "ocr": "swiftc -O native/ocr.swift -o bin/lsocr",
-    "start": "npm run vendor && env -u ELECTRON_RUN_AS_NODE electron .",
-    "dist": "npm run vendor && npm run ocr && npm run fonthelper && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
+    "start": "npm run vendor && npm run mousehelper && env -u ELECTRON_RUN_AS_NODE electron .",
+    "dist": "npm run vendor && npm run ocr && npm run fonthelper && npm run mousehelper && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
     "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs",
-    "fonthelper": "swiftc -O native/font.swift -o bin/lsfont"
+    "fonthelper": "swiftc -O native/font.swift -o bin/lsfont",
+    "mousehelper": "cc -O2 -framework CoreGraphics -framework CoreFoundation native/middle-scroll.c -o bin/lsmouse"
   },
   "devDependencies": {
     "acorn": "8.19.0",
@@ -46,6 +47,10 @@
       {
         "from": "bin/lsfont",
         "to": "lsfont"
+      },
+      {
+        "from": "bin/lsmouse",
+        "to": "lsmouse"
       }
     ],
     "mac": {

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // Runs every scenario in test/scenarios (s* and p*; not dbg_*/tut_*) and reports pass/fail.
 // node test/run.mjs [--shard i/n] [name-substring ...]
 //   --shard i/n   run every n-th scenario starting at the i-th (1-based), with its own
@@ -7,7 +8,7 @@
 //                 probes, to run alone).
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-const dir = new URL('./scenarios/', import.meta.url).pathname;
+const dir = fileURLToPath(new URL('./scenarios/', import.meta.url));
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const args = process.argv.slice(2);
@@ -35,7 +36,7 @@ if (!files.length) {
 let failed = 0;
 for (const f of files) {
   const t0 = Date.now();
-  const r = spawnSync('node', [new URL('./driver.mjs', import.meta.url).pathname, dir + f], { env, encoding: 'utf8', timeout: 1800000 });
+  const r = spawnSync('node', [fileURLToPath(new URL('./driver.mjs', import.meta.url)), dir + f], { env, encoding: 'utf8', timeout: 1800000 });
   const bad = r.status !== 0 || /SCENARIO FAILED|pageerror|\[error\]/.test(r.stdout + r.stderr);
   if (bad) failed++;
   console.log(`${bad ? 'FAIL' : 'ok  '} ${f} (${((Date.now() - t0) / 1000).toFixed(0)}s)`);

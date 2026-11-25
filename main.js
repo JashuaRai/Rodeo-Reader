@@ -428,6 +428,7 @@ function openTutorial() {
 
 // ---------- IPC ----------
 const fromWin = (e) => BrowserWindow.fromWebContents(e.sender);
+require('./main/middle-scroll.js').register({ app, ipcMain, fromWin, resourcePath, hidden: HIDDEN });
 
 ipcMain.handle('load-file', (_e, p) => loadFile(p));
 ipcMain.handle('open-dialog', async (e, opts = {}) => {

@@ -8,12 +8,12 @@
 // it (any press elsewhere, focus leaving the page area, a tool change, a tab switch, a
 // checkpoint, an edit of its page, another drag).
 import { registerFeature, dialogOpen } from '../features.js';
-import { paintedBoxes, within, OUT } from './editboxes.js';
+import { boxesOf, paintedBoxes, within, OUT } from './editboxes.js';
 import { moveDrag, GRAB, boxDist, TEXT_EDGE } from './dragmove.js';
-import { freshModel, buildTextEdit, isConsumed, linesBox } from '../textmodel.js';
+import { freshModel, textModelFor, buildTextEdit, buildTextEdits, isConsumed, linesBox } from '../textmodel.js';
 import { objectBounds, layoutText, areaRegion, rasterizeObject, withBox } from '../render.js';
 import { keepAnchor } from '../texteditor.js';
-import { maskFromRect, clipMask } from '../raster.js';
+import { makeCanvas, maskFromRect, clipMask } from '../raster.js';
 import { scanTextIn, withScanText } from '../ocrpage.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
@@ -25,8 +25,10 @@ let cur = null; // the block a move or nudge being applied started from (its vie
 let committing = false; // a move or nudge is being applied (its own events don't clear; keys wait)
 let interrupted = false; // something that clears the selection happened while it was applied: nothing is selected after
 const nudge = { dx: 0, dy: 0 }; // arrows pressed meanwhile, applied once it is in
+const blockTool = () => app.rectangleBlocks();
+const canSelect = () => blockTool() || app.isTextTool?.();
 
-const same = (a, b) => !!a && !!b && a.page === b.page && (a.id ? a.id === b.id : !b.id && String(a.ids) === String(b.ids));
+const same = (a, b) => a === b || (!!a && !!b && a.page === b.page && (a.id ? a.id === b.id : !b.id && String(a.ids) === String(b.ids)));
 
 // is page point u on a glyph box (a line of the page's text, a line of a text object)? The
 // caret's: a press there never grabs an outline.
@@ -72,7 +74,7 @@ function outlineAt(v, u) {
 // (another box's glyph there is still the caret's), else the block whose outline is there.
 // { blk, inside: the selected block's interior, where a press that doesn't travel is a Text click }
 function grabAt(v, u) {
-  if (sel && v && sel.page === v.page && app.isTextTool?.() && (app.tool !== 'addtext' || sel.id)) {
+  if (sel && v && sel.page === v.page && canSelect() && (app.tool !== 'addtext' || sel.id)) {
     const s = boxDist(padded(boxOf(sel)), u, app.zoom);
     if (s <= 0) return { blk: sel, inside: s <= -GRAB.in || onGlyphs(v.page, u) };
     if (s <= GRAB.out && !onGlyphs(v.page, u)) return { blk: sel, inside: false };
@@ -122,6 +124,25 @@ function paintSel() {
 function select(blk) {
   sel = blk;
   paintSel();
+}
+async function selectRange(v, area, live) {
+  const { page } = v;
+  const model = page.source.type === 'pdf' || page.ocr ? await textModelFor(app, page) : null;
+  if (!live() || !v.visible) return;
+  const pad = 1 / app.zoom;
+  const x0 = area.x - pad, y0 = area.y - pad, x1 = area.x + area.w + pad, y1 = area.y + area.h + pad;
+  const items = boxesOf(page, model, false, true)
+    .filter((b) => b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0)
+    .map((b) => blockOf(v, b)).filter(Boolean);
+  select(selectionOf(items));
+}
+
+function selectionOf(items) {
+  if (items.length <= 1) return items[0] || null;
+  const { page, v } = items[0], boxes = items.map(boxOf);
+  const x = Math.min(...boxes.map((b) => b.x)), y = Math.min(...boxes.map((b) => b.y));
+  const box = { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+  return { page, v, box, items };
 }
 function clear() {
   if (!sel && !layer) return;
@@ -185,6 +206,7 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
       const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
       ops.assertOnPage(P, { kind: 'shape', x, y, w: b.w * k, h: b.h * k }, { from: P === page ? b : null });
     }
+    if (blk.items) return commitGroup(blk, dx, dy, to, u0, gone);
     let o = objOf(blk);
     if (blk.id) {
       if (!o) return;
@@ -240,9 +262,11 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   }, ops.here(page)).then((at) => new Promise((done) => setTimeout(() => {
     // (selected again once the edit's own events are out)
     committing = false;
-    const v = at && app.views.get(at.page), o = at && at.page.objects.find((x) => x.id === at.id);
-    if (!interrupted && v?.visible && o && app.isTextTool?.() && !app.drag && document.activeElement === viewport) select({ page: at.page, v, box: objectBounds(o), id: at.id });
-    else clear();
+    const v = at && app.views.get(at.page);
+    if (!interrupted && v?.visible && canSelect() && !app.drag && document.activeElement === viewport) {
+      const ids = new Set(at.ids || [at.id]);
+      select(selectionOf(at.page.objects.filter((o) => ids.has(o.id)).map((o) => ({ page: at.page, v, box: objectBounds(o), id: o.id }))));
+    } else clear();
     const { dx: nx, dy: ny } = nudge;
     nudge.dx = nudge.dy = 0;
     if (sel && (nx || ny)) nudgeBy(sel, nx, ny);
@@ -252,6 +276,47 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
     clear();
     throw err;
   });
+}
+
+async function commitGroup({ page, items }, dx, dy, to, u0, gone) {
+  const runs = items.filter((b) => !b.id && !b.scan).map((b) => linesOf(page, b.ids));
+  if (runs.includes(null) || items.some((b) => b.id ? !objOf(b) : !linesOf(page, b.ids))) return;
+  const layers = [...page.layers], objects = [], taken = new Set();
+  if (runs.length) {
+    const built = await ops.busy('Moving the text…', () => buildTextEdits(page, runs));
+    for (const { patches, obj } of built) layers.push(...patches), objects.push(obj);
+  }
+  for (const block of items) {
+    if (block.id) {
+      objects.push(objOf(block));
+      taken.add(block.id);
+    } else if (block.scan) {
+      const b = block.box, ws = page.workScale, e = 1, { W, H } = ops.pageWork(page);
+      const rect = { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e };
+      const mask = clipMask(maskFromRect(rect.x * ws, rect.y * ws, rect.w * ws, rect.h * ws), W, H);
+      const bare = { ...page, layers };
+      const { piece } = await ops.selectionParts({ page: bare, mask }, false, { objects: false });
+      layers.push(await ops.fillPatch(bare, mask));
+      objects.push(withScanText({ ...piece, fromBlock: true }, scanTextIn(page, rect)));
+    }
+  }
+  const target = to?.page || page, k = page.ptPerUnit / target.ptPerUnit;
+  const moved = gone ? [] : objects.map((o) => target === page
+    ? ops.translateObj(o, dx, dy)
+    : ops.placeAt(o, k, to.u.x - (u0.x - o.x) * k, to.u.y - (u0.y - o.y) * k));
+  app.history.push();
+  page.layers = layers;
+  if (target === page) {
+    const movedById = new Map(moved.map((o) => [o.id, o]));
+    page.objects = page.objects.flatMap((o) => taken.has(o.id) ? (movedById.has(o.id) ? [movedById.get(o.id)] : []) : [o]);
+    page.objects.push(...moved.filter((o) => !taken.has(o.id)));
+  } else {
+    page.objects = page.objects.filter((o) => !taken.has(o.id));
+    target.objects = [...target.objects, ...moved];
+  }
+  ops.refresh(page);
+  if (target !== page) ops.refresh(target);
+  return moved.length ? { page: target, ids: moved.map((o) => o.id) } : null;
 }
 
 // The picture of the page's own lines while they are dragged: cut from the rendered page, then
@@ -283,6 +348,30 @@ function linesPicture(v, b) {
   };
 }
 
+function groupPicture(blk) {
+  const { v } = blk, scale = app.zoom * (window.devicePixelRatio || 1), e = 2 / app.zoom;
+  const b = boxOf(blk), rect = { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e };
+  const parts = blk.items.map((block) => {
+    const o = objOf(block);
+    if (!o) return linesPicture(v, boxOf(block));
+    const el = v.objEls.get(o.id)?.el;
+    return { picture: rasterizeObject({ ...o, kept: null }, scale), cover: (on) => { if (el) el.style.visibility = on ? 'hidden' : ''; } };
+  });
+  const combine = (pictures) => {
+    const canvas = makeCanvas(Math.max(1, Math.ceil(rect.w * scale)), Math.max(1, Math.ceil(rect.h * scale)));
+    const g = canvas.getContext('2d');
+    for (const p of pictures) g.drawImage(p.canvas, (p.rect.x - rect.x) * scale, (p.rect.y - rect.y) * scale, p.rect.w * scale, p.rect.h * scale);
+    return { canvas, rect };
+  };
+  return {
+    picture: combine(parts.map((p) => p.picture)),
+    sharp: Promise.all(parts.map((p) => p.sharp || p.picture)).then(combine),
+    cover: (on) => {
+      parts.forEach((p) => p.cover(on));
+      if (blk.items.some((block) => block.id)) v.setWhole(on || null);
+    },
+  };
+}
 // A press on a block's outline: a pure drag (nothing changes until release; a cancel only
 // drops the preview). Moved less than 4 px: a click, which selects the block (inside the selected
 // one: a Text click there). The move across
@@ -296,8 +385,8 @@ function startMove(e, hit, blk, click = null) {
       const o = objOf(blk), rec = v.objEls.get(blk.id);
       return moveDrag({ page, view: v, box: r0, grab: u0, base, skipIds: new Set([blk.id]), framed: true, text: true, picture: rasterizeObject({ ...o, kept: null }, app.zoom * (window.devicePixelRatio || 1)), hide: (on) => (rec && (rec.el.style.visibility = on ? 'hidden' : ''), v.setWhole(on ? blk.id : null)) });
     }
-    const lp = linesPicture(v, r0);
-    const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, text: true, picture: lp.picture, hide: lp.cover });
+    const lp = blk.items ? groupPicture(blk) : linesPicture(v, r0);
+    const d = moveDrag({ page, view: v, box: r0, grab: u0, base, framed: true, text: true, skipIds: new Set(blk.items?.map((b) => b.id).filter(Boolean)), picture: lp.picture, hide: lp.cover });
     lp.sharp.then((p) => app.drag && d.setPicture(p), () => {});
     return d;
   };
@@ -409,7 +498,7 @@ function press(e, hit) {
     paintSel();
     const done = (page, r) => setTimeout(() => {
       const v = app.views.get(page);
-      if (!interrupted && v?.visible && app.isTextTool?.() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
+      if (!interrupted && v?.visible && canSelect() && document.activeElement === viewport) select({ page, v, box: objectBounds(r), id: r.id });
     }, 0);
     ops.startWrapDrag(e, hit, side, target, done, blk.id ? null : linesWidth(blk, done));
     if (!app.drag) return (own = false), paintSel(), true;
@@ -424,7 +513,7 @@ function press(e, hit) {
     };
     return true;
   }
-  startMove(e, hit, blk, g.inside ? () => ops.textToolDown(e, hit, { released: true }) : null);
+  startMove(e, hit, blk, g.inside && !blockTool() ? () => ops.textToolDown(e, hit, { released: true }) : null);
   return true;
 }
 // a pointer move in a Text tool, no button down (app.js onPointerMove): over an outline or
@@ -514,6 +603,7 @@ registerFeature({
     ops = app.blockOps;
     viewport = document.getElementById('viewport');
     app.blockPress = press;
+    app.selectBlockRange = selectRange;
     app.openPress = openPress;
     app.blockHover = hover;
     app.blockGrabs = (v, u) => !!grabAt(v, u); // (app.js viewFromPoint: its band reaches off the page)
@@ -536,7 +626,7 @@ registerFeature({
     app.blockClear = () => drop();
     // tests
     window.__lsBlocks = {
-      selected: () => sel && { page: app.doc.pages.indexOf(sel.page), id: sel.id || null, ids: sel.ids || null, box: { ...boxOf(sel) }, shown: shown() },
+      selected: () => sel && { page: app.doc.pages.indexOf(sel.page), id: sel.id || null, ids: sel.ids || null, box: { ...boxOf(sel) }, items: sel.items?.length, shown: shown() },
       grabAt: (i, x, y) => {
         const g = grabAt(app.views.get(app.doc.pages[i]), { x, y });
         return g && { id: g.blk.id || null, ids: g.blk.ids || null, inside: !!g.inside };

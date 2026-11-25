@@ -153,6 +153,8 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 /* ---------- the view ---------- */
 #viewport { flex: 1; min-width: 0; overflow: auto; background: var(--canvas); position: relative; outline: none; overflow-anchor: none; } /* app.js places the pages itself (page groups come and go as spacers) */
 #viewport:focus-visible { box-shadow: none; }
+#autoscroll-marker { position: fixed; z-index: 10; width: 28px; height: 28px; transform: translate(-50%, -50%); pointer-events: none; border: 1px solid var(--line-2); border-radius: 50%; background: var(--pane); color: var(--text); font: 18px/26px system-ui; text-align: center; }
+#viewport.autoscrolling, #viewport.autoscrolling * { cursor: ns-resize !important; }
 /* always drawn, whatever the system's scrollbar setting: with the sideways lock on, wheel and
    trackpad never make an auto-hiding horizontal scrollbar appear (same size as the classic one) */
 #viewport::-webkit-scrollbar { width: 15px; height: 15px; }
@@ -210,6 +212,12 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
 :is(.text-editor, .text-editor *)::selection { background: var(--paper-sel); }
+.raster-editor:not(.read-native-ink), .raster-editor:not(.read-native-ink) * {
+  -webkit-text-fill-color: transparent !important;
+  -webkit-text-stroke-color: transparent !important;
+  text-decoration-color: transparent !important;
+  text-shadow: none !important;
+}
 /* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
    blurred, for a scan), off the letters as the resting outline is, the same on screen at every zoom (--iz) */
 .text-box { --k: var(--iz, 1); }
@@ -265,6 +273,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .in-sec + .in-sec:has(> .acts) { padding-top: 14px; padding-bottom: var(--s3); }
 .in-sec:has(> .btn-grid) { border-top: 0; padding-top: var(--s1); }
 .in-sec h4 { margin: 0 0 var(--s3); font-size: var(--fs-3); line-height: var(--lh-3); font-weight: 600; }
+.in-sec.rectangle-mode { padding-top: 14px; border-bottom: 1px solid var(--line); }
 .in-sec dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: var(--gap-icon) var(--s3); font-size: var(--fs-l); line-height: 17px; font-variant-numeric: tabular-nums; }
 .in-sec dt { color: var(--text-2); }
 .in-sec dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
