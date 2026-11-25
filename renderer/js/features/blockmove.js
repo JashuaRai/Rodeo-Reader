@@ -448,7 +448,7 @@ function openPress(e, hit) {
       md?.end();
       if (ed.active !== a) return;
       a.el.focus({ preventScroll: true });
-      if (!md) return ed.placeCaret(at.x, at.y, extend);
+      if (!md) return app.openOtherTextAt(e, a) ?? ed.placeCaret(at.x, at.y, extend);
       ed.restoreSelection();
       if (!L || L.page === page) return L && ed.moveBy(L.rect.x - box.x, L.rect.y - box.y);
       // (dropped on another page: the edit is committed, then the box moved there, as a box not open)

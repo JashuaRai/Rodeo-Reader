@@ -33,9 +33,20 @@ export default async ({ launch }) => {
       await t.idle(400);
       for (const i of ROWS.keys()) {
         await t.click(0, 110, y(i) - 3);
-        const css = await t.eval(() => [...document.querySelectorAll('.text-editor span')].map((s) => { const c = getComputedStyle(s); return [c.webkitTextStrokeWidth, c.webkitTextFillColor, c.webkitTextStrokeColor]; }));
-        if (i === 0) assert(css.every((c) => parseFloat(c[0]) > 0 && c[1] === 'rgba(0, 0, 0, 0)'), `${face}: the editor shows hollow letters: ${JSON.stringify(css)}`);
-        if (i === 1) assert(css.every((c) => c[1] !== c[2]), `${face}: the editor shows two colours: ${JSON.stringify(css)}`);
+        const css = await t.eval(() => {
+          const editor = window.__ls.editor.active.el;
+          editor.classList.add('read-native-ink');
+          try {
+            return [...editor.querySelectorAll('span')].map((s) => {
+              const c = getComputedStyle(s);
+              return [parseFloat(c.webkitTextStrokeWidth), c.webkitTextFillColor, c.webkitTextStrokeColor];
+            });
+          } finally {
+            editor.classList.remove('read-native-ink');
+          }
+        });
+        if (i === 0) assert(css.length && css.every(([w, fill, stroke]) => w > 0 && fill === 'rgba(0, 0, 0, 0)' && stroke === 'rgb(5, 102, 38)'), `${face}: the editor shows hollow letters: ${JSON.stringify(css)}`);
+        if (i === 1) assert(css.length && css.every(([w, fill, stroke]) => w > 0 && fill === 'rgb(10, 79, 173)' && stroke === 'rgb(163, 15, 5)'), `${face}: the editor shows two colours: ${JSON.stringify(css)}`);
         await replaceIn(t, 110, y(i), round === 1 ? '2268' : '9268', round === 1 ? '9' : '7');
       }
       const out = TMP + `p403_${face}_${round}.pdf`;

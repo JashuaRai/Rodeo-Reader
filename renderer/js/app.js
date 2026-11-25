@@ -2270,9 +2270,9 @@ async function activate(t, ok = () => true) {
     await whenTabFree();
     // every edit queued before the switch lands in the tab it was made in; a drag started
     // meanwhile ends first (unless it is the carry this switch serves)
-    await whenP(() => !editsQueued && !waitingDrag && (!app.drag || !!app.drag.carry));
+    await whenP(() => !editsQueued && !waitingDrag && !editor.active?.fontRefit && (!app.drag || !!app.drag.carry));
     const done = await mutate(() => {
-      if (tabLock) return false;
+      if (tabLock || editor.active?.fontRefit) return false;
       if (ok() && (t ? tabs.includes(t) && t !== activeTab : activeTab) && showTab(t) === false) return 'refused';
       return true;
     }, null);
@@ -2340,19 +2340,18 @@ function newTextRequest() {
   reportBusy();
   return r;
 }
-const textWaiting = () => [...pendingText].some((r) => !r.cancelled);
-// Every pending text click of `doc` settled: the ones with keys opened, their
-// keys applied (committed by the next checkpoint, i.e. the caller's own edit),
-// the others cancelled. Structural and history edits, save and tab close call
-// this before they take their snapshot, outside the edit queue. Nothing
-// pending: null, so the caller queues its edit at once, in order.
+const textWaiting = () => !!editor.active?.fontRefit || [...pendingText].some((r) => !r.cancelled);
+// Wait for a pending font fit and for text clicks in this document. Clicks with
+// keys open and apply their text, ready for the next checkpoint. The others
+// are cancelled. A null lets the caller queue its edit immediately.
 function settlePendingText(doc) {
   const mine = [...pendingText].filter((r) => r.doc === doc);
-  if (!mine.length) return null;
+  const font = doc === app.doc ? editor.waitForFont() : null;
+  if (!mine.length) return font;
   for (const r of mine) if (!r.ops.length) r.cancelled = true;
   else (r.urgent = true), r.press?.stop(); // no longer waits for a dialog, nor for its button (its release may never come)
   wake();
-  return Promise.all(mine.map((r) => r.done));
+  return Promise.all([font, ...mine.map((r) => r.done)]);
 }
 app.settlePendingText = settlePendingText;
 // Edit Text: a click that the page's model, already read, says opens nothing does nothing
@@ -2364,7 +2363,10 @@ function editOpensNothing(hit, alt) {
   return m.ocrDone || (page.source.type === 'pdf' && !page.images?.length && m.lines.length > 0);
 }
 async function textToolDown(e, hit, opts) {
-  if (editOpensNothing(hit, e.altKey)) return void clearSelection(); // (a click that opens nothing ends a pixel selection, as with those tools, r1)
+  if (editOpensNothing(hit, e.altKey)) {
+    if (editor.active?.fontRefit && await app.finishText() === false) return;
+    return void clearSelection();
+  }
   const req = newTextRequest();
   // (a cancelled press makes nothing; released: the button is already up, nothing of the press is
   // left to follow, a click on a selected block that didn't travel)
@@ -2648,7 +2650,11 @@ function setTool(t) {
     stopAutoscroll();
     newGesture();
   }
-  if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool())) && commitText() === false) return;
+  if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool()))) {
+    const font = editor.waitForFont();
+    if (font) return font.then(() => setTool(t));
+    if (commitText() === false) return;
+  }
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
   if ((isTextTool(t) || rectangleBlocks(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the new tool's clicks)
@@ -2775,7 +2781,8 @@ async function onPointerDown(e, live = false) {
   // (an object's own handle first)
   if ((isTextTool() || rectangleBlocks()) && hit && !(handle && app.selObj) && app.blockPress?.(e, hit)) return;
   if (editor.isOpen) {
-    if (commitText() === false) return;
+    const pendingClick = editor.active.fontRefit && hit && isTextTool();
+    if (!pendingClick && commitText() === false) return;
     // Text tools: the click is a Text click like any other (other text opens; Edit Text
     // makes nothing elsewhere, Add Text a box whose keys follow, gone again if none do)
     if (isTextTool()) {
@@ -3936,11 +3943,15 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
   const openNow = async (fn) => {
     for (;;) {
       await req.prev?.done;
-      await whenP(() => !dialogOpen() || req.urgent || req.cancelled);
+      await whenP(() => req.cancelled || (!editor.active?.fontRefit && (!dialogOpen() || req.urgent)));
       // (a control outside the page holding the keyboard when the editor opens keeps it:
       // the editor commits at once and gives the focus back, w4-h)
       stolenControl = null;
-      const r = await mutate(() => (!live() ? null : blocked() ? 'wait' : editor.isOpen && commitText() === false ? 'none' : fn()), owner);
+      const r = await mutate(() => {
+        if (!live()) return null;
+        if (blocked() || editor.active?.fontRefit) return 'wait';
+        return editor.isOpen && commitText() === false ? 'none' : fn();
+      }, owner);
       // (the control the editor took the focus from as it opened, captured at that moment,
       // whatever stage the click was in: stolenControl)
       const ctl = stolenControl;
@@ -4225,6 +4236,19 @@ function onOpenText(e, hit) {
   const o = app.tool === 'addtext' ? hitObject(hit.page, hit.u, (x) => x.kind === 'text') : textTarget(hit.page, freshModel(hit.page), hit.u, e.altKey)?.obj;
   return o?.id === a.obj.id;
 }
+// An editor's handles and outline can cross nearby text. A drag still moves or resizes
+// the open box. A click there can open the other text.
+app.openOtherTextAt = (e, a) => {
+  if (app.tool !== 'text' || editor.active !== a) return;
+  const hit = pagePoint(e);
+  if (!hit || hit.page !== a.page) return;
+  const t = textTarget(hit.page, freshModel(hit.page), hit.u, e.altKey);
+  if (!t || t.obj?.id === a.obj.id) return;
+  if (!a.fontRefit && commitText() === false) return false;
+  app.current = hit.page;
+  viewport.focus({ preventScroll: true });
+  return textToolDown(e, hit, { released: true });
+};
 function hideTextHover() {
   if (hoverBox) hoverBox.hidden = true;
 }
@@ -4757,14 +4781,15 @@ app.openDraft = (page, obj) => {
   commitText(); // (refused again, with the warning; a page that can hold it after all has it)
   return true;
 };
-// Finish the open text edit. false: refused, the editor stays open (its text would land outside
-// the page, where no reader shows it); whatever asked for it stops there.
+// Finish the open text edit. If its font is still loading or its text would
+// land outside the page, return false and keep the editor open.
 function layOutDraft(obj, anchor) {
   const next = withBox(rejustify(obj));
   return anchor ? keepAnchor(next, anchor) : next;
 }
 app.rasterDraft = (obj, anchor) => keepWords(layOutDraft(obj, anchor));
 function commitText() {
+  if (editor.active?.fontRefit) return false;
   let next;
   const res = editor.close(true, (obj, a) => {
     next = layOutDraft(obj, a.anchor);
@@ -4795,7 +4820,12 @@ function commitText() {
   renderPanel();
   refreshPins();
 }
+app.textFontChanged = () => { reportBusy(); wake(); };
 app.commitText = commitText;
+app.finishText = () => {
+  const a = editor.active, font = editor.waitForFont();
+  return font ? font.then(() => editor.active === a && commitText()).catch(fail) : commitText();
+};
 function cancelText() {
   const res = editor.close(false);
   if (!res) return;
@@ -5159,7 +5189,7 @@ const textSettled = async () => {
 // was asked in), so the document is busy from then on (Close and Quit wait for it) and a
 // later Undo or page edit queues behind it. Only a text click still loading goes first: it
 // was the earlier action, and its open needs a slot of its own.
-const pageSlot = (fn, owner) => (textLoad ? textSettled().then(() => mutate(fn, owner)) : mutate(fn, owner));
+const pageSlot = (fn, owner) => (textLoad || editor.active?.fontRefit ? textSettled().then(() => mutate(fn, owner)) : mutate(fn, owner));
 const pageOp = (fn) => (page, ...a) => pageSlot(() => (finishEdit() && app.doc?.pages.includes(page) && fn(page, ...a)), here(page));
 // the same for a list of pages: the ones still in the document, in document order
 const pagesOp = (fn) => (pages, ...a) =>
@@ -5393,6 +5423,8 @@ async function saveNow(as = false) {
     // the file gets exactly this state (a frozen copy), and it's what gets marked
     // clean: edits that land while it's written make the tab dirty again
     await queue;
+    const font = editor.waitForFont();
+    if (font) await font;
     if (editor.isOpen && commitText() === false) return false; // its object is edited in place while open
     const top = historyTop(), snap = app.history.snap(), side = d.sideChanges ?? 0;
     const frozen = frozenDoc(d, snap);
@@ -5525,6 +5557,8 @@ function note(message) {
 }
 app.note = note; // test hook
 async function exportFlatNow() {
+  const font = editor.waitForFont();
+  if (font) await font;
   if (editor.isOpen && commitText() === false) return false;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return;
@@ -5542,6 +5576,8 @@ async function writeOrSay(path, opts) {
   }
 }
 async function exportPageImageNow() {
+  const font = editor.waitForFont();
+  if (font) await font;
   if (editor.isOpen && commitText() === false) return false;
   const idx = app.doc.pages.indexOf(app.current) + 1;
   const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} page ${idx}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg'] }] });
@@ -6013,7 +6049,7 @@ window.addEventListener('keydown', (e) => {
   // Editing text: plain keys are typing even if the box lost focus, so send
   // them back to it instead of switching tools.
   if (editor.isOpen && !e.metaKey && !e.ctrlKey) {
-    if (e.key === 'Escape') return commitText();
+    if (e.key === 'Escape') return app.finishText();
     editor.refocus();
     return;
   }
@@ -6029,7 +6065,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey) {
-    if (k === 'enter' && editor.isOpen) commitText();
+    if (k === 'enter' && editor.isOpen) app.finishText();
     if (k === 'z') {
       e.preventDefault();
       runCommand(e.shiftKey ? 'redo' : 'undo');
@@ -6261,7 +6297,7 @@ const panelActions = {
   copy: () => copySelection(false),
   cut: () => copySelection(true),
   newSig: () => newSignature(),
-  textDone: () => commitText(),
+  textDone: () => app.finishText(),
   textCancel: () => cancelText(),
   objDelete: () => deleteSelectedObject(),
   objFlatten: () => editSelected((o, page) => {

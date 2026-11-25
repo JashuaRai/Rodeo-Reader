@@ -222,7 +222,9 @@ function asSet(lines, set, parsed) {
   return lines.map((ln, i) => {
     if (i < p) return back(ln, set.lines[i]);
     if (i >= m - e) return back(ln, set.lines[n - m + i]);
-    const o = i === p && p < n - e ? set.lines[p] : null;
+    // A rewrap stretches the affected lines as a group. Keep the printed prefix only
+    // for an edit confined to a single line.
+    const o = i === p && p === n - e - 1 && p === m - e - 1 ? set.lines[p] : null;
     return o?.tw != null && ln.jw && ln.soft ? partSet(ln, o, set.parsed[p], parsed[p]) : ln;
   });
 }
@@ -885,7 +887,7 @@ export class TextEditor {
       if (!ime && (e.key === 'Escape' || (e.key === 'Enter' && e.metaKey))) {
         e.preventDefault();
         e.stopPropagation();
-        this.app.commitText();
+        this.app.finishText();
       }
       if (!ime && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z') (e.preventDefault(), this.undo(e.shiftKey, true));
       // ⌘B ⌘I ⌘U, ⌘⇧> and ⌘⇧< (size): the selection, or what is typed next
@@ -1419,7 +1421,11 @@ export class TextEditor {
         const b = o0.rot ? { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) } : { x: L, y: Math.min(p.y, q.y), w: R - L, h: Math.abs(q.y - p.y) };
         lines?.place(a.view, b, g?.hits(b, ev, [side === 'w' ? 'l' : 'r']) || null, true);
       },
-      up: () => (end(), this.endStep()), // the editor already has the width; its commit saves it
+      up: (ev) => {
+        end();
+        this.endStep();
+        if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return app.openOtherTextAt?.(e, a);
+      },
       cancel: () => {
         end();
         if (this.active !== a || !moved) return;
@@ -1617,7 +1623,29 @@ export class TextEditor {
       if (f?.then) wait.push(f);
       else if (f) document.execCommand('styleWithCSS', false, true), document.execCommand('fontName', false, f.of());
     }
-    if (wait.length) Promise.all(wait).then(() => this.active === a && (this.refit(), this.app.renderPanel()));
+    const wasPending = !!a.fontRefit;
+    if (wait.length) {
+      const fitting = Promise.all(wait).then(() => {
+        if (this.active !== a || a.fontRefit !== fitting) return;
+        this.refit();
+        this.app.renderPanel();
+      }).finally(() => {
+        if (this.active === a && a.fontRefit === fitting) {
+          a.fontRefit = null;
+          this.app.textFontChanged();
+        }
+      });
+      a.fontRefit = fitting;
+    } else a.fontRefit = null;
+    if (wasPending !== !!a.fontRefit) this.app.textFontChanged();
+  }
+
+  waitForFont() {
+    const a = this.active;
+    if (a?.fontRefit) return (async () => {
+      while (this.active === a && a.fontRefit) await a.fontRefit;
+    })();
+    return null;
   }
 
   // Text marked with the browser's size 7 gets the size asked for.
@@ -1884,6 +1912,7 @@ export class TextEditor {
     if (a.preserveInk) a.view.showTextPreview(null);
     if (!a.raster) a.view.hideObject(a.obj.id, false);
     this.active = null;
+    if (a.fontRefit) this.app.textFontChanged();
     // (dirtyProps: a test's "commit anyway")
     return { obj, changed: edited, empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };
   }

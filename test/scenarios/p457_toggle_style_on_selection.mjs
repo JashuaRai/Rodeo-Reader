@@ -194,6 +194,16 @@ export default async ({ launch }) => {
   const w0 = await wide();
   assert(await select(t, 'garden'), 'select');
   await button(t, '[data-t=bold]');
+  // The fitted face is built and loaded asynchronously on its first use.
+  await t.win.waitForFunction(() => {
+    const el = window.__ls.editor.active.el;
+    const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      const node = nodes.currentNode;
+      if (node.data === 'garden') return /^["']?lsr-squeezed-/.test(getComputedStyle(node.parentElement).fontFamily);
+    }
+    return false;
+  }, null, { polling: 30, timeout: 5000 });
   r = await run(t, 'garden');
   // (Georgia's regular is 0.849 times as wide as its bold here)
   ok(r.own === 'fitted' && r.face === 'Georgia' && r.weight === 400 && !r.faceBold && Math.abs((await wide()) / w0 - 0.849) < 0.01, `a narrow bold, off: ${JSON.stringify([r.own, r.face, r.faceBold, (await wide()) / w0])}`);
@@ -213,5 +223,50 @@ export default async ({ launch }) => {
   }
   assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
   await t.close();
+  for (const action of ['Done', 'Next text box', 'Save']) {
+    t = await launch(F);
+    await t.tool('text');
+    await open(t, 3, 392);
+    await t.eval(() => {
+      const load = FontFace.prototype.load;
+      const gate = new Promise((resolve) => (window.releaseFittedFace = resolve));
+      FontFace.prototype.load = function () {
+        if (!this.family.startsWith('lsr-squeezed-') || this.weight !== '400') return load.call(this);
+        FontFace.prototype.load = load;
+        window.fittedFaceWaiting = true;
+        return gate.then(() => load.call(this));
+      };
+    });
+    assert(await select(t, 'garden'), 'select in the narrow bold face');
+    await button(t, '[data-t=bold]');
+    await t.win.waitForFunction(() => window.fittedFaceWaiting, null, { polling: 30, timeout: 5000 });
+    const id = await t.eval(() => window.__ls.editor.active.obj.id);
+    if (action === 'Save') await t.win.locator('[data-cmd=save]').click();
+    else if (action === 'Done') await t.win.keyboard.press('Meta+Enter');
+    else {
+      const point = await t.pt(3, 66, 289);
+      await t.win.mouse.click(point.x, point.y);
+      await t.win.keyboard.type('FAST');
+    }
+    assert(await t.eval(() => window.__ls.editor.active?.el.textContent.includes('garden')), action + ' waits for the fitted face');
+    await t.eval(() => window.releaseFittedFace());
+    if (action === 'Next text box') {
+      await t.win.waitForFunction((prior) => {
+        const active = window.__ls.editor.active;
+        return active && active.obj.id !== prior && active.el.textContent.includes('FAST');
+      }, id, { polling: 30, timeout: 5000 });
+      await t.key('Meta+Enter');
+    } else {
+      await t.win.waitForFunction(() => !window.__ls.editor.isOpen, null, { polling: 30, timeout: 5000 });
+    }
+    if (action === 'Save') await t.idle();
+    else await t.save(out);
+    now = read(action === 'Save' ? F : out);
+    const row = now[3].chars.filter((c) => Math.abs(c[2] - 384) < 2);
+    const changed = word({ chars: row }, 'garden');
+    ok(changed?.length === 6 && changed.every((c) => /^Georgia(?:-Regular)?$/.test(c[3])), action + ' saved the regular narrow face: ' + JSON.stringify(changed));
+    assert(!t.errors().length, 'console errors: ' + t.errors().join('\n'));
+    await t.close();
+  }
   assert(!bad.length, bad.length + ' faults:\n' + bad.join('\n'));
 };

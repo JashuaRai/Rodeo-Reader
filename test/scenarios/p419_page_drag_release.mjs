@@ -99,7 +99,18 @@ export default async ({ launch }) => {
     }
     // (off the pages: nothing moves)
     await start(0.4);
+    await t.eval(([s, where]) => {
+      const scroller = document.querySelector(s);
+      const drag = where === 'list' ? window.__lsSidebar.dnd() : window.__lsOrganize.dnd();
+      scroller.releasePointerCapture(1);
+      window.addEventListener('pointerup', (e) => {
+        window.outsideRelease = { x: e.clientX, y: e.clientY, outside: !scroller.contains(e.target), live: drag.dragging, held: window.__ls.pageHold() };
+      }, { once: true, capture: true });
+    }, [scroller, where]);
     await t.upLate(other.x, other.y);
+    const release = await t.eval(() => window.outsideRelease);
+    check(release?.outside && Math.hypot(release.x - other.x, release.y - other.y) < 1 && !release.live && !release.held,
+      `5 ${where}: actual outside release ends the drag immediately: ${JSON.stringify(release)}`);
     await t.idle(400);
     check((await order()) === '012' && !(await state(where)).live, `5 ${where}: released off the pages: ${await order()}`);
     await reset();

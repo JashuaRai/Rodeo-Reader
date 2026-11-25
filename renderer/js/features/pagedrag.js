@@ -91,7 +91,13 @@ function wire(ctx) {
   window.addEventListener('blur', () => (eaten.clear(), stage())); // (a Finder drag already over the list is refused too)
   // the click a started drag's release would make (cancelled or not) is nobody's
   window.addEventListener('pointerdown', () => all.forEach((d) => (d.eat = false)), true);
-  window.addEventListener('pointerup', () => setTimeout(() => all.forEach((d) => (d.eat = false)), 0), true);
+  window.addEventListener('pointerup', (e) => {
+    // A release can follow a loss of capture and land outside the scroller.
+    for (const d of all) {
+      if (d.drag?.pointerId === e.pointerId && !e.composedPath().includes(d.o.scroller)) d.up(e);
+    }
+    setTimeout(() => all.forEach((d) => (d.eat = false)), 0);
+  }, true);
   window.addEventListener('click', (e) => {
     if (!e.isTrusted || ![...all].some((d) => d.eat)) return;
     e.preventDefault();

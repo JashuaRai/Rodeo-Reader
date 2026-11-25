@@ -24,6 +24,21 @@ export default async ({ launch }) => {
   assert((await objs()).length === 2, 'no new text box: ' + JSON.stringify(await objs()));
   // clicking an edited text object again reopens it in one click too
   await t.click(0, 80, 158);
+  const left = await t.eval(() => {
+    const r = document.querySelector('.ed-h.w').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await t.win.mouse.click(left.x, left.y);
+  assert((await t.editorText())[0] === 'Left column first line', 'a handle click over blank paper keeps the editor open');
+  const right = await t.pt(0, 210, 158);
+  assert(await t.eval(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ed-h.e'), right), 'the width handle is over the right column');
+  await t.win.mouse.move(right.x, right.y);
+  await t.win.mouse.down();
+  await t.win.mouse.move(right.x + 20, right.y, { steps: 3 });
+  assert(await t.eval(() => window.__ls.editor.active?.obj.wrap > 0), 'the overlapping handle still resizes');
+  await t.win.keyboard.press('Escape');
+  await t.win.mouse.up();
+  assert((await t.editorText())[0] === 'Left column first line', 'cancelling the resize keeps the editor open');
   await t.click(0, 210, 158);
   assert((await t.editorText())[0] === 'Right column first line', 'switched to the right column: ' + JSON.stringify(await t.editorText()));
   await t.key('Escape');

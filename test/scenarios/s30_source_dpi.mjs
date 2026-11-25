@@ -2,11 +2,12 @@
 // vector pages at the high-resolution policy: retyped text, lifted piece,
 // erase, heal, signature and inserted image, measured in the saved PDF
 // (retyped text on a vector page is real text, so no image there).
+import { fileURLToPath } from 'node:url';
 import { newImages } from '../dpi.mjs';
 import { TMP } from '../tmp.mjs';
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const near = (v, want, tol, what) => assert(Math.abs(v - want) <= tol, `${what}: ${v.toFixed(1)} dpi, want ${want}`);
-const root = new URL('../..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../..', import.meta.url));
 
 export default async ({ launch }) => {
   for (const [file, scan] of [['test/fixtures/scanned.pdf', true], ['test/fixtures/word_letter.pdf', false]]) {
@@ -36,13 +37,15 @@ export default async ({ launch }) => {
     got.text = dpis('text');
     await reset();
     // small lifted piece (+ the patch where it was)
-    await t.eval(async () => {
+    const kind = await t.eval(async (width) => {
       const a = window.__ls, p = a.current, ws = p.workScale;
       const { maskFromRect } = await import('./js/raster.js');
-      a.setSelection(p, maskFromRect(68 * ws, 72 * ws, 265 * ws, 28 * ws));
+      a.setSelection(p, maskFromRect(68 * ws, 72 * ws, width * ws, 28 * ws));
       const o = await a.liftSelection(false);
-      p.objects = p.objects.map((x) => (x.id === o.id ? { ...x, x: x.x + 10 } : x));
-    });
+      if (o) p.objects = p.objects.map((x) => (x.id === o.id ? { ...x, x: x.x + 10 } : x));
+      return o?.kind;
+    }, scan ? 265 : 120); // cut through the vector heading so it stays a pixel selection
+    assert(kind === 'image', name + ' pixel selection lifted as ' + kind);
     await t.save(out('lasso'));
     got.lasso = dpis('lasso');
     await reset();
