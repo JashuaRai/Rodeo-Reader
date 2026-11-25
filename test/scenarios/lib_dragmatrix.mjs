@@ -150,7 +150,16 @@ export async function carry(t, what, P, to, dir, { srcRot, step = 300 } = {}) {
   await at(x, y, 'Control down');
   await t.win.keyboard.up('Control');
   await t.idle(30);
-  const fin = await at(x, y, 'Control up');
+  let fin = await at(x, y, 'Control up');
+  // The extra move can take the grab point off a page when it reached the
+  // destination at its edge. Test the drop from the last point on the page.
+  if (fin.last.page !== to) {
+    x -= 7;
+    y -= 5;
+    await t.win.mouse.move(x, y, { steps: 2 });
+    fin = await at(x, y, 'back on the destination');
+  }
+  assert(fin.last.page === to, `${what}: expected a drop on page ${to + 1}, got ${fin.last.page + 1}`);
   return { last: fin, gutter, x, y };
 }
 
