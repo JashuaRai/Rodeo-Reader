@@ -2441,7 +2441,11 @@ async function bitPrint(page, lines) {
   if (span < 80 || !nd || !nl) return null;
   let grey = 0;
   for (let v = Math.ceil(dark + 0.25 * span); v <= light - 0.25 * span; v++) grey += hist[v];
-  return grey <= 0.08 * Math.min(nd, nl) ? { scale, grid: g, canvas, k, box, thr: (dark + light) / 2, darkInk: nd < nl } : null;
+  // PDF image masks are already one bit. PDF rendering can add gray around a
+  // stencil's edges and its paper can be a separate grayscale image.
+  const darkCore = hist.slice(Math.max(0, dark - 5), dark + 6).reduce((a, b) => a + b, 0);
+  const stencil = ra.bilevel && nd < nl && darkCore >= 0.7 * nd && grey <= 0.45 * nd;
+  return stencil || grey <= 0.08 * Math.min(nd, nl) ? { scale, grid: g, canvas, k, box, thr: (dark + light) / 2, darkInk: nd < nl } : null;
 }
 // (the page's pixels at the work scale of 1-bit print, from that)
 async function bitRegion(page, bits, reg, ws) {
