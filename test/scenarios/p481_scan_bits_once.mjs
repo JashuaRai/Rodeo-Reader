@@ -12,7 +12,7 @@ const fit = new Function('scanCoverage', 'inkCell', 'ctxOf', 'lumaOf', source('t
 
 // what an image's inked cells add up to (its first row and column are only the others' neighbours)
 const read = (w, h, on) => {
-  let n = 0, wide = 0, steps = 0, first = w, last = 0;
+  let n = 0, wide = 0, steps = 0, turns = 0, first = w, last = 0;
   for (let i = 1; i < w; i++) {
     let any = 0;
     for (let j = 1; j < h; j++) {
@@ -20,11 +20,12 @@ const read = (w, h, on) => {
       any |= v;
       n += v;
       steps += (v !== on(i - 1, j)) + (v !== on(i, j - 1));
+      turns += (v + on(i - 1, j) + on(i, j - 1) + on(i - 1, j - 1)) % 2;
     }
     wide += any;
     if (any) (first = Math.min(first, i)), (last = i);
   }
-  return { n, wide, span: last - first + 1, weight: n / Math.max(1, wide), steps: steps / Math.max(1, n) };
+  return { n, wide, span: last - first + 1, weight: n / Math.max(1, wide), steps: steps / Math.max(1, n), turns: turns / Math.max(1, steps) };
 };
 const CUTS = [], RAGS = [];
 for (let c = 0.04; c <= 0.95; c += 0.02) CUTS.push(c);
@@ -40,7 +41,11 @@ const tried = (K, { w, h, dark, mask, box }) => {
   if (!want.n) return { way: fits ? 'fits' : box ? 'boxed' : 'turned', none: true, bilevel: 0.5, rag: 0 };
   const best = (list, of, or) => list.reduce(([b, e], v) => (of(v) < e ? [v, of(v)] : [b, e]), [or, Infinity])[0];
   const cut = best(CUTS, (c) => { const q = drawn(c, 0); return fits ? Math.abs(q.n - want.n) : Math.abs(q.weight - want.n / want.wide); }, 0.5);
-  return { way: fits ? 'fits' : box ? 'boxed' : 'turned', bilevel: cut, rag: best(RAGS, (r) => Math.abs(drawn(cut, r).steps - want.steps), 0) };
+  const rag = best(RAGS, (r) => {
+    const q = drawn(cut, r);
+    return Math.abs(q.steps - want.steps) + 0.6 * Math.abs(q.turns - want.turns);
+  }, 0);
+  return { way: fits ? 'fits' : box ? 'boxed' : 'turned', bilevel: cut, rag };
 };
 
 let seed = 481;

@@ -2491,19 +2491,21 @@ async function bitRegion(page, bits, reg, ws) {
 function likeBits(obj, bits, patches, of) {
   const K = scanCoverage(obj), g = bits.grid, d = ctxOf(bits.canvas).getImageData(0, 0, bits.canvas.width, bits.canvas.height).data;
   const read = (w, h, on) => {
-    let n = 0, steps = 0, wide = 0, first = w, last = 0;
+    let n = 0, steps = 0, turns = 0, wide = 0, first = w, last = 0;
     for (let i = 1; i < w; i++) {
       let any = 0;
       for (let j = 1; j < h; j++) {
         const v = on(i, j);
         any |= v;
         n += v;
-        steps += (v !== on(i - 1, j)) + (v !== on(i, j - 1));
+        const left = on(i - 1, j), up = on(i, j - 1);
+        steps += (v !== left) + (v !== up);
+        turns += v ^ left ^ up ^ on(i - 1, j - 1);
       }
       wide += any;
       if (any) (first = Math.min(first, i)), (last = i);
     }
-    return { n, wide, span: last - first + 1, steps: steps / Math.max(1, n) };
+    return { n, wide, span: last - first + 1, steps, turns };
   };
   // the ink of the lines: each one's own (its mask: not specks round it, nor its neighbours'); with
   // `boxed` all its recognized box has
@@ -2521,7 +2523,8 @@ function likeBits(obj, bits, patches, of) {
       return read(w, h, (i, j) => scan[j * w + i]);
     });
     const n = all.reduce((v, q) => v + q.n, 0);
-    return { n, wide: Math.max(...all.map((q) => q.wide)), span: Math.max(...all.map((q) => q.span)), steps: all.reduce((v, q) => v + q.steps * q.n, 0) / Math.max(1, n) };
+    const steps = all.reduce((v, q) => v + q.steps, 0), turns = all.reduce((v, q) => v + q.turns, 0);
+    return { n, wide: Math.max(...all.map((q) => q.wide)), span: Math.max(...all.map((q) => q.span)), steps: steps / Math.max(1, n), turns: turns / Math.max(1, steps) };
   };
   // the drawn glyphs' cells, read once for every cut: how many are ink up to exactly each, the same for
   // the heaviest cell of each column, and how wide they are at 0.5
@@ -2561,9 +2564,9 @@ function likeBits(obj, bits, patches, of) {
     const e = fits ? Math.abs(n - want.n) : Math.abs(n / Math.max(1, wide) - want.n / want.wide);
     if (e < err) (err = e), (cut = c);
   });
-  // and once for every rag: a bit of each cell's mask for each (a whole or an empty cell never wanders),
-  // and how many cells, and steps between two, have each mask
-  const masks = new Uint16Array(K.cov.length), all = (1 << rags.length) - 1, inks = new Uint32Array(all + 1), steps = new Uint32Array(all + 1);
+  // Count ink, edges and corners for every rag in one pass. An odd number of
+  // inked cells in a 2×2 square marks a corner rather than a straight edge.
+  const masks = new Uint16Array(K.cov.length), all = (1 << rags.length) - 1, inks = new Uint32Array(all + 1), steps = new Uint32Array(all + 1), turns = new Uint32Array(all + 1);
   for (let j = 0, at = 0; j < K.h; j++) for (let i = 0; i < K.w; i++, at++) {
     const v = K.cov[at];
     let m = v >= 1 ? all : 0;
@@ -2571,14 +2574,17 @@ function likeBits(obj, bits, patches, of) {
     masks[at] = m;
     if (!i || !j) continue;
     inks[m]++;
-    steps[m ^ masks[at - 1]]++;
-    steps[m ^ masks[at - K.w]]++;
+    const left = masks[at - 1], up = masks[at - K.w];
+    steps[m ^ left]++;
+    steps[m ^ up]++;
+    turns[m ^ left ^ up ^ masks[at - K.w - 1]]++;
   }
   err = Infinity;
   rags.forEach((r, k) => {
-    let n = 0, s = 0;
-    for (let m = 1; m <= all; m++) if ((m >> k) & 1) (n += inks[m]), (s += steps[m]);
-    const e = Math.abs(s / Math.max(1, n) - want.steps);
+    let n = 0, s = 0, t = 0;
+    for (let m = 1; m <= all; m++) if ((m >> k) & 1) (n += inks[m]), (s += steps[m]), (t += turns[m]);
+    const step = s / Math.max(1, n), turn = t / Math.max(1, s);
+    const e = Math.abs(step - want.steps) + 0.6 * Math.abs(turn - want.turns);
     if (e < err) (err = e), (rag = r);
   });
   return { bilevel: cut, rag };
