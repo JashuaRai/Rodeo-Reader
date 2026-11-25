@@ -4,7 +4,7 @@
 // slope, 1-bit. The boxes, shown without any recognition, are where the recognized lines' were;
 // a click opens its line at once, with its words; an edit of it is in the saved file once, the
 // old word gone, the other lines as they were; after a third opening the edited line opens the
-// same way. A layer another program wrote (scanned_ocr.pdf) has no boxes. Fails on ec6985c.
+// same way. A layer another program wrote also opens without running OCR again.
 import { execFileSync } from 'node:child_process';
 import { showPage } from './lib_editboxes.mjs';
 import { findCount } from './lib_find.mjs';
@@ -86,8 +86,15 @@ export default async ({ launch, OUT }) => {
   check('nothing was recognized, reopened', (await ocr(v)) === 0, await ocr(v));
   await v.close();
   const w = await launch('test/fixtures/scanned_ocr.pdf');
+  await count(w);
   const other = await boxes(w, 0);
-  check("another program's layer: no boxes", other.length === 0, other.length);
+  check("another program's layer has boxes", other.length > 0, other.length);
+  if (other.length) {
+    const [x, y, right, bottom] = other.find(([x, y, right]) => right - x > 60) || other[0];
+    await w.click(0, x + (right - x) / 2, (y + bottom) / 2);
+    const open = await w.eval(() => window.__ls.editor.isOpen);
+    check("another program's layer opens without OCR", open && (await ocr(w)) === 0, { open, calls: await ocr(w) });
+  }
   await w.close();
   if (fails.length) throw new Error(fails.join('\n'));
   console.log('p452 ok');

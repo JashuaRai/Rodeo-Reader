@@ -1,6 +1,7 @@
 // Compositing: base page + patches + objects. Display, export and pixel tools
 // all go through these functions so what you see is what you save.
 import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
+import { OutputScale, PixelsPerInch } from '../vendor/pdf.mjs';
 import { makeCanvas, ctxOf, crossMin } from './raster.js';
 import { cssFont } from './fonts.js';
 import { keptOf, layerCanvas } from './scanwords.js';
@@ -913,7 +914,7 @@ export function drawObject(ctx, o, scale, raw = false) {
     const { canvas, rect } = textRaster(o), m = ctx.getTransform();
     ctx.save();
     ctx.imageSmoothingQuality = 'high';
-    if (o.bilevel && Math.hypot(m.a, m.b) > 1.4 * o.rasterScale) ctx.imageSmoothingEnabled = false; // (hard edges, as the scan's are drawn then)
+    if (o.bilevel) scanSmoothing(ctx, o, Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
     if (o.bilevel && !m.b && !m.c && m.a > 0 && m.d > 0 &&
         (o.gridAligned || canvas.width > 2 * rect.w * m.a || canvas.height > 2 * rect.h * m.d)) {
       const { x, y, w, h } = gridPlacement(rect, o.grid, m.a, m.d, m.e, m.f);
@@ -1050,7 +1051,7 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
       const x = Math.floor(b.x + 1e-8), y = Math.floor(b.y + 1e-8);
       const canvas = makeCanvas(Math.max(1, Math.ceil(b.x + b.w - 1e-8) - x), Math.max(1, Math.ceil(b.y + b.h - 1e-8) - y));
       const ctx = ctxOf(canvas);
-      ctx.imageSmoothingEnabled = scale <= 1.4 * o.rasterScale;
+      scanSmoothing(ctx, o, scale, scale);
       drawScanMask(ctx, r.canvas, b.x - x, b.y - y, b.w, b.h);
       return { canvas, rect: { x: x / scale, y: y / scale, w: canvas.width / scale, h: canvas.height / scale } };
     }
@@ -1058,6 +1059,7 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
     const c = makeCanvas(Math.max(1, Math.round(r.rect.w * scale)), Math.max(1, Math.round(r.rect.h * scale)));
     const ctx = c.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
+    if (o.bilevel) scanSmoothing(ctx, o, scale, scale);
     ctx.drawImage(r.canvas, 0, 0, c.width, c.height);
     return { canvas: c, rect: r.rect };
   }
@@ -1093,6 +1095,14 @@ function gridPlacement(rect, g, sx, sy, tx = 0, ty = 0) {
   const x = g ? Math.round(g.ox * sx + tx) + (rect.x - g.ox) * sx : rect.x * sx + tx;
   const y = g ? Math.round(g.oy * sy + ty) + (rect.y - g.oy) * sy : rect.y * sy + ty;
   return { x, y, w: rect.w * sx, h: rect.h * sy };
+}
+
+// PDF.js smooths most magnified masks, switching to hard pixels only past
+// the display's own pixel ratio times the PDF-to-CSS unit conversion.
+function scanSmoothing(ctx, o, sx, sy) {
+  const zoom = Math.max(sx / (o.grid?.sx || o.rasterScale), sy / (o.grid?.sy || o.rasterScale));
+  ctx.imageSmoothingEnabled = zoom <= Math.fround(OutputScale.pixelRatio * PixelsPerInch.PDF_TO_CSS_UNITS);
+  if (zoom > 1) ctx.imageSmoothingQuality = 'low';
 }
 
 // The PDF renderer halves a mask's bitmap first when the display is under

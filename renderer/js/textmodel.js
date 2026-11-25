@@ -854,7 +854,7 @@ function compatible(a, b) {
   const gap = b.baseline - a.baseline;
   if (gap < 0.8 * size || gap > (scanProse && a.external ? 2.65 : 2.3) * size) return false;
   if (a.source === 'ocr' && /[.!?:]$/.test(a.text) &&
-      (a.w < 16 * size || (a.external && a.w < 0.5 * b.w && a.words.length <= 7))) return false;
+      (a.w < 16 * size || (!a.external && gap > 2 * size) || (a.external && a.w < 0.5 * b.w && a.words.length <= 7))) return false;
   const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
   if (overlap < Math.min(a.w, b.w) * 0.3) return false;
   const leftOk = Math.abs(a.x - b.x) < 4 * size;
@@ -2467,7 +2467,7 @@ async function bitPrint(page, lines) {
   // PDF image masks are already one bit. PDF rendering can add gray around a
   // stencil's edges and its paper can be a separate grayscale image.
   const darkCore = hist.slice(Math.max(0, dark - 5), dark + 6).reduce((a, b) => a + b, 0);
-  const stencil = ra.bilevel && nd < nl && darkCore >= 0.7 * nd && grey <= 0.45 * nd;
+  const stencil = ra.bilevel && nd < nl && darkCore >= 0.65 * nd && grey <= 0.45 * nd;
   return stencil || grey <= 0.08 * Math.min(nd, nl) ? { scale, grid: g, canvas, k, box, thr: (dark + light) / 2, darkInk: nd < nl } : null;
 }
 // (the page's pixels at the work scale of 1-bit print, from that)

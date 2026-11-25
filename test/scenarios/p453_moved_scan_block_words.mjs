@@ -10,7 +10,8 @@ import { showPage } from './lib_editboxes.mjs';
 import { grabPoint, dragBy } from './lib_blocks.mjs';
 import { findCount, settled } from './lib_find.mjs';
 const FILE = 'test/fixtures/post_scan_edits.pdf', N = 3; // (page 4: 1-bit, level)
-const PARA = ['resident', 'covering', 'nurse', 'morning', 'answered', 'question'], REST = ['Scanned', 'intake', 'Floor', 'approved', 'assessment', '0723', 'steady', 'dining'];
+const PARA = ['resident', 'covering', 'nurse', 'morning', 'answered', 'question', 'asked', 'steady', 'dining', 'residents'];
+const REST = ['Scanned', 'intake', 'Floor', 'approved', 'assessment', '0723'];
 const boxesOf = (f, n) => [...execFileSync('pdftotext', ['-f', String(n + 1), '-l', String(n + 1), '-bbox', f, '-'], { encoding: 'utf8' }).matchAll(/xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" yMax="([\d.-]+)">([^<]*)</g)].map((m) => ({ x: +m[1], y: +m[2], x1: +m[3], y1: +m[4], t: m[5] }));
 
 export default async ({ launch, OUT }) => {
@@ -77,7 +78,7 @@ export default async ({ launch, OUT }) => {
     await dragBy(t, N, g, [30, 180], { after: ['Control'] });
     const st = () => t.eval((n) => { const o = window.__ls.doc.pages[n].objects.find((o) => o.scanText) || window.__ls.doc.pages[n].objects[0]; return o && { id: o.id, x: o.x, y: o.y, w: o.w, h: o.h, words: (o.scanText || []).flatMap((l) => l.words.map((w) => w.text)).length }; }, N);
     const o1 = await st();
-    check(`${from}: moved, with its words`, !!o1 && o1.words === 18 && Math.abs(o1.y - box.y - 180) < 8, { o1, box });
+    check(`${from}: moved the whole four-line paragraph with its words`, !!o1 && o1.words === 34 && box.ids.length === 4 && Math.abs(o1.y - box.y - 180) < 8, { o1, box });
     if (!o1) { await t.close(); continue; }
     const by = async (k = 1) => { const o = await st(); return ([x, y]) => [x + (o1.x - box.x - dx0) * 1 + (o.x - o1.x), y + (o1.y - box.y - dy0) + (o.y - o1.y)]; };
     const dx0 = o1.x - box.x - 30, dy0 = o1.y - box.y - 180;

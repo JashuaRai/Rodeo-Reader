@@ -5,6 +5,7 @@ import { appRender, pdftext, py } from '../pdfcheck.mjs';
 export default async ({ launch }) => {
   const file = TMP + 'stencil-scan.pdf', before = TMP + 'stencil-before.png', after = TMP + 'stencil-after.png';
   const zoomBefore = TMP + 'stencil-zoom-before.png', zoomAfter = TMP + 'stencil-zoom-after.png';
+  const highBefore = TMP + 'stencil-high-before.png', highAfter = TMP + 'stencil-high-after.png';
   py(`import json,sys
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
@@ -36,10 +37,11 @@ page.Resources=Dictionary(XObject=Dictionary(B=bg,M=fg),Font=Dictionary(F=Dictio
 page.Contents=Stream(p,('q 480 0 0 360 0 0 cm /B Do Q q 0.27 g 480 0 0 360 .11 -.11 cm /M Do Q\\n'+'\\n'.join(ops)).encode())
 p.save(sys.argv[1])
 print(json.dumps(True))`, file);
-  const t = await launch(file);
+  const t = await launch(file, { dpr: 2 });
   await t.tool('text');
   await appRender(t, 0, 300 / 72, before);
   await appRender(t, 0, 1.55, zoomBefore);
+  await appRender(t, 0, 6, highBefore);
   await t.click(0, 63, 121);
   assert.ok(await t.selectText('panel.'));
   const opened = await t.eval(() => {
@@ -51,6 +53,7 @@ print(json.dumps(True))`, file);
   await t.key('Meta+Enter');
   await appRender(t, 0, 300 / 72, after);
   await appRender(t, 0, 1.55, zoomAfter);
+  await appRender(t, 0, 6, highAfter);
   const stats = py(`import json,sys,numpy as np
 from PIL import Image
 a,b=[np.asarray(Image.open(f).convert('L')) for f in sys.argv[1:3]]
@@ -69,19 +72,21 @@ def overlap(dx,dy):
     v=np.roll(b,(dy,dx),axis=(0,1))
     return float((v&a).sum()/(v|a).sum())
 shape=max(overlap(dx,dy) for dx in range(-2,3) for dy in range(-2,3))
-factor=1.55*72/300
-x0,x1,y0,y1=[round(p*factor) for p in (180,620,487,533)]
-p,q=[np.asarray(Image.open(f).convert('L'),dtype=float)[y0:y1,x0:x1] for f in sys.argv[3:]]
-changed=np.flatnonzero((np.abs(q-p)>20).any(axis=0))
-start,end=[round((180+p)*factor)-x0 for p in (left,right)]
 def edges(v):
     alpha=(249-v)/180
     return float(((alpha>.15)&(alpha<.60)).sum()/alpha[alpha>.07].sum())
-edgeDifference=abs(edges(p[:,start-1:end+2])-edges(q[:,changed[0]-1:changed[-1]+2]))
-print(json.dumps(dict(relative=added/mass, retained=bool(np.array_equal(old[:,:right+1],new[:,:right+1])),shape=shape,edgeDifference=edgeDifference)))`, before, after, zoomBefore, zoomAfter);
+def pair(scale, files):
+    factor=scale*72/300
+    x0,x1,y0,y1=[round(p*factor) for p in (180,620,487,533)]
+    p,q=[np.asarray(Image.open(f).convert('L'),dtype=float)[y0:y1,x0:x1] for f in files]
+    changed=np.flatnonzero((np.abs(q-p)>20).any(axis=0))
+    start,end=[round((180+p)*factor)-x0 for p in (left,right)]
+    return [edges(p[:,start-1:end+2]),edges(q[:,changed[0]-1:changed[-1]+2])]
+print(json.dumps(dict(relative=added/mass, retained=bool(np.array_equal(old[:,:right+1],new[:,:right+1])),shape=shape,low=pair(1.55,sys.argv[3:5]),high=pair(6,sys.argv[5:7]))))`, before, after, zoomBefore, zoomAfter, highBefore, highAfter);
   assert.ok(opened.grid, 'the new ink uses the existing 300 dpi stencil grid');
   assert.ok(stats.retained && Math.abs(stats.relative - 1) < 0.08, JSON.stringify(stats));
-  assert.ok(stats.edgeDifference < 0.25, 'the new ink has soft edges at smaller zooms: ' + JSON.stringify(stats));
+  assert.ok(Math.abs(stats.low[0] - stats.low[1]) < 0.25, 'the new ink has soft edges at smaller zooms: ' + JSON.stringify(stats));
+  assert.ok(Math.min(...stats.high) > 0.10 && Math.abs(stats.high[0] - stats.high[1]) < 0.15, 'the old and new ink both have antialiased edges when magnified: ' + JSON.stringify(stats));
   assert.ok(stats.shape > 0.795, 'a repeated word matches the original ink contours: ' + JSON.stringify(stats));
   const saved = TMP + 'stencil-edited.pdf';
   await t.save(saved);
