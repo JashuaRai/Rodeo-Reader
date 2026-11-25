@@ -745,6 +745,7 @@ export function objectScale(o, page) {
 // native resolution is its own canvas, pixel for pixel.
 export function objectRaster(o, page) {
   const s = objectScale(o, page);
+  if (o.kind === 'text' && o.gridAligned && o.bilevel) return textRaster(o);
   if (o.kind === 'image' && !o.rot && (o.opacity ?? 1) === 1 && Math.abs(s * o.w - o.canvas.width) < 0.5) return { canvas: o.canvas, rect: { x: o.x, y: o.y, w: o.w, h: o.h } };
   return rasterizeObject(o, s);
 }
@@ -913,7 +914,12 @@ export function drawObject(ctx, o, scale, raw = false) {
     ctx.save();
     ctx.imageSmoothingQuality = 'high';
     if (o.bilevel && Math.hypot(m.a, m.b) > 1.4 * o.rasterScale) ctx.imageSmoothingEnabled = false; // (hard edges, as the scan's are drawn then)
-    ctx.drawImage(canvas, rect.x, rect.y, rect.w, rect.h);
+    if (o.bilevel && !m.b && !m.c && m.a > 0 && m.d > 0 &&
+        (o.gridAligned || canvas.width > 2 * rect.w * m.a || canvas.height > 2 * rect.h * m.d)) {
+      const { x, y, w, h } = gridPlacement(rect, o.grid, m.a, m.d, m.e, m.f);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      drawScanMask(ctx, canvas, x, y, w, h);
+    } else ctx.drawImage(canvas, rect.x, rect.y, rect.w, rect.h);
     return ctx.restore();
   }
   ctx.save();
@@ -1039,6 +1045,15 @@ export function paintBounds(o) {
 export function rasterizeObject(o, scale, pad = 0, raw = false) {
   if (o.kind === 'text' && o.rasterScale && !raw) {
     const r = textRaster(o);
+    if (o.bilevel && (o.gridAligned || r.canvas.width > 2 * r.rect.w * scale || r.canvas.height > 2 * r.rect.h * scale)) {
+      const b = gridPlacement(r.rect, o.grid, scale, scale);
+      const x = Math.floor(b.x + 1e-8), y = Math.floor(b.y + 1e-8);
+      const canvas = makeCanvas(Math.max(1, Math.ceil(b.x + b.w - 1e-8) - x), Math.max(1, Math.ceil(b.y + b.h - 1e-8) - y));
+      const ctx = ctxOf(canvas);
+      ctx.imageSmoothingEnabled = scale <= 1.4 * o.rasterScale;
+      drawScanMask(ctx, r.canvas, b.x - x, b.y - y, b.w, b.h);
+      return { canvas, rect: { x: x / scale, y: y / scale, w: canvas.width / scale, h: canvas.height / scale } };
+    }
     if (Math.abs(scale - o.rasterScale) < 1e-6) return r;
     const c = makeCanvas(Math.max(1, Math.round(r.rect.w * scale)), Math.max(1, Math.round(r.rect.h * scale)));
     const ctx = c.getContext('2d');
@@ -1072,11 +1087,54 @@ function cellsOf(g, w, h, x0, y0, scale) {
   const cx = at(w, x0 / scale, 0), cy = at(h, y0 / scale, 1), i0 = cx[0], j0 = cy[0];
   return { cx: cx.map((v) => v - i0), cy: cy.map((v) => v - j0), i0, j0, w: cx[w - 1] - i0 + 1, h: cy[h - 1] - j0 + 1 };
 }
+// PDF image masks round the scan's origin to the display pixel. Round the
+// same origin for new ink so the two images land on the same cells.
+function gridPlacement(rect, g, sx, sy, tx = 0, ty = 0) {
+  const x = g ? Math.round(g.ox * sx + tx) + (rect.x - g.ox) * sx : rect.x * sx + tx;
+  const y = g ? Math.round(g.oy * sy + ty) + (rect.y - g.oy) * sy : rect.y * sy + ty;
+  return { x, y, w: rect.w * sx, h: rect.h * sy };
+}
+
+// The PDF renderer halves a mask's bitmap first when the display is under
+// half its resolution. Match that averaging so thin strokes don't look crisp
+// beside the scan at smaller zooms.
+function drawScanMask(ctx, canvas, x, y, w, h) {
+  let source = canvas;
+  while ((source.width > 1 && source.width > 2 * w) || (source.height > 1 && source.height > 2 * h)) {
+    const half = (n, target) => n > 2 * target ? Math.ceil(n / 2) : n;
+    const smaller = makeCanvas(half(source.width, w), half(source.height, h));
+    ctxOf(smaller).drawImage(source, 0, 0, smaller.width, smaller.height);
+    if (source !== canvas) source.width = source.height = 0;
+    source = smaller;
+  }
+  ctx.imageSmoothingQuality = 'low';
+  ctx.drawImage(source, x, y, w, h);
+  if (source !== canvas) source.width = source.height = 0;
+}
+
+// Sample the glyph in the scan's cells, including its offset from the page grid.
+function gridRaster(o) {
+  const g = o.grid, b = paintBounds(o);
+  const i0 = Math.floor((b.x - g.ox) * g.sx), j0 = Math.floor((b.y - g.oy) * g.sy);
+  const w = Math.max(1, Math.ceil((b.x + b.w - g.ox) * g.sx) - i0), h = Math.max(1, Math.ceil((b.y + b.h - g.oy) * g.sy) - j0);
+  const rect = { x: g.ox + i0 / g.sx, y: g.oy + j0 / g.sy, w: w / g.sx, h: h / g.sy };
+  const canvas = makeCanvas(w, h), ctx = ctxOf(canvas);
+  ctx.setTransform(g.sx, 0, 0, g.sy, -rect.x * g.sx, -rect.y * g.sy);
+  drawObject(ctx, o, o.rasterScale, true);
+  return { canvas, rect, i0, j0, w, h };
+}
 // How much of each of those pixels an object's glyphs cover (0-1), as drawn before the threshold.
 export function scanCoverage(o) {
-  const { canvas: c, rect: r } = rasterizeObject({ ...o, kept: null, opacity: 1, bilevel: null, texture: null, softness: 0 }, o.rasterScale, 0, true);
-  const K = cellsOf(o.grid, c.width, c.height, Math.round(r.x * o.rasterScale), Math.round(r.y * o.rasterScale), o.rasterScale);
-  return { ...K, cov: cellMeans(ctxOf(c).getImageData(0, 0, c.width, c.height).data, c.width, c.height, K) };
+  const plain = { ...o, kept: null, opacity: 1, bilevel: null, texture: null, softness: 0 };
+  if (!o.gridAligned) {
+    const { canvas: c, rect: r } = rasterizeObject(plain, o.rasterScale, 0, true);
+    const K = cellsOf(o.grid, c.width, c.height, Math.round(r.x * o.rasterScale), Math.round(r.y * o.rasterScale), o.rasterScale);
+    return { ...K, cov: cellMeans(ctxOf(c).getImageData(0, 0, c.width, c.height).data, c.width, c.height, K) };
+  }
+  const { canvas, i0, j0, w, h } = gridRaster(plain);
+  const d = ctxOf(canvas).getImageData(0, 0, w, h).data;
+  canvas.width = canvas.height = 0;
+  return { i0, j0, w, h, cov: Float32Array.from({ length: w * h }, (_, i) => d[i * 4 + 3] / 255) };
 }
 function cellMeans(d, w, h, K) {
   const sum = new Float32Array(K.w * K.h), n = new Uint16Array(K.w * K.h);
@@ -1144,12 +1202,22 @@ function toBilevel(ctx, w, h, o, K) {
   ctx.putImageData(im, 0, 0);
 }
 
+function gridTextRaster(o) {
+  const { canvas, rect, i0, j0, w, h } = gridRaster({ ...o, opacity: 1 });
+  const ctx = ctxOf(canvas), im = ctx.getImageData(0, 0, w, h), d = im.data, on = 255 * (o.opacity ?? 1);
+  for (let y = 0, k = 3; y < h; y++) for (let x = 0; x < w; x++, k += 4) d[k] = inkCell(Math.fround(d[k] / 255), i0 + x, j0 + y, o.bilevel, o.rag) ? on : 0;
+  ctx.putImageData(im, 0, 0);
+  ctx.setTransform(o.grid.sx, 0, 0, o.grid.sy, -rect.x * o.grid.sx, -rect.y * o.grid.sy);
+  drawMoved(ctx, o);
+  return { canvas, rect };
+}
+
 // The raster-source text bitmap, cached until the object changes.
 const textRasters = new WeakMap();
 function textRaster(o) {
-  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces, keptOf(o)?.moved, o.rag]);
+  const key = JSON.stringify([o.x, o.y, o.ax, o.rot, o.opacity, o.softness, o.rasterScale, o.texture, o.bilevel, o.grid, o.gridAligned, o.lineHeight, o.align, o.lines, keptOf(o)?.pieces, keptOf(o)?.moved, o.rag]);
   let r = textRasters.get(o);
-  if (r?.key !== key) textRasters.set(o, (r = { key, ...rasterizeObject(o, o.rasterScale, 0, true) }));
+  if (r?.key !== key) textRasters.set(o, (r = { key, ...(o.gridAligned && o.bilevel ? gridTextRaster(o) : rasterizeObject(o, o.rasterScale, 0, true)) }));
   return r;
 }
 

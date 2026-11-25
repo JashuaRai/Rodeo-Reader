@@ -3235,7 +3235,7 @@ export async function scanLook(page, at, style) {
   if (!ra) return {};
   const dist = (o) => Math.hypot(o.x + o.w / 2 - at.x, o.y + o.h / 2 - at.y);
   const near = page.objects.filter((o) => o.kind === 'text' && o.rasterScale).sort((a, b) => dist(a) - dist(b))[0];
-  if (near) return { rasterScale: near.grid ? near.rasterScale : ra.scale, ...(near.grid && { grid: near.grid, rag: near.rag }), softness: near.softness || 0, texture: near.texture || null, bilevel: near.bilevel || null, color: primaryStyle(near).color };
+  if (near) return { rasterScale: near.grid ? near.rasterScale : ra.scale, ...(near.grid && { grid: near.grid, gridAligned: near.gridAligned, rag: near.rag }), softness: near.softness || 0, texture: near.texture || null, bilevel: near.bilevel || null, color: primaryStyle(near).color };
   const t = (await scanTiles(page, rect)) || (await scanTiles(page, { x: 0, y: 0, w: page.width, h: page.height }));
   if (ra.bilevel) return { rasterScale: ra.scale, bilevel: 0.5, color: t?.color };
   if (!t) return { rasterScale: ra.scale };
@@ -3316,6 +3316,9 @@ async function buildEdit(page, lines, group = null) {
   const just = (i) => align === 'left' && justLines.has(lines[i]);
   const ax = align === 'right' ? Math.max(...rights) : align === 'center' ? (Math.min(...lefts) + Math.max(...rights)) / 2 : Math.min(...lefts);
   const angle = outLines[0].ln.angle || 0;
+  const grid = bits?.grid;
+  const fractional = (v) => Math.abs(v - Math.round(v)) > 1e-5;
+  const gridAligned = grid && Math.max(grid.sx, grid.sy) <= rasterScale * 1.000001 && (fractional(grid.ox * grid.sx) || fractional(grid.oy * grid.sy));
   let obj = {
     kind: 'text',
     id: uid(),
@@ -3329,7 +3332,8 @@ async function buildEdit(page, lines, group = null) {
     rasterScale,
     texture,
     bilevel,
-    ...(bits && { grid: bits.grid, rag: 0 }),
+    ...(grid && { grid, rag: 0 }),
+    ...(gridAligned && { gridAligned: true }),
     rot: (angle * 180) / Math.PI,
     opacity: 1,
     matched: true,
