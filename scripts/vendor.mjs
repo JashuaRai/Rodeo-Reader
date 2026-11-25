@@ -84,23 +84,44 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
   for (const was of ['  createBitmap(kind, width, height, src) {\n    const canvas = new OffscreenCanvas(width, height);\n    const ctx = canvas.', '      canvas = new OffscreenCanvas(drawWidth, drawHeight);\n      ctx = canvas.'])
     patch(was + 'getContext("2d");', was + SOFT + ';');
   patch('      const ctx = canvas.getContext("2d");\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({', `      const ctx = canvas.${SOFT};\n      const imgData = ctx.createImageData(width, height);\n      convertBlackAndWhiteToRGBA({`);
-  // An OCR layer's font maps 65,536 codes one by one, 2 MB of it on every page of a packet that has
-  // one per page: the one map from every code to itself, which each such font had its own copy
-  // of, is shared (nothing is ever added to a full one)
-  patch('        return new ToUnicodeMap(map);\n      } catch (reason) {', `        if (map.size === 65536) {
-          let same = true;
-          for (const [code, text] of map) {
-            if (text.length !== 1 || text.charCodeAt(0) !== code) {
-              same = false;
+  // Merged OCR packets can repeat a complete Unicode map on every page. Check the
+  // decoded entries, including surrogate handling, and keep one identical copy.
+  // For a short, standalone Flate stream, compare the exact compressed bytes first.
+  patch('class ToUnicodeMap {', 'let lsFullUnicode, lsFullUnicodeBytes;\nclass ToUnicodeMap {');
+  patch('  amend(map) {\n    for (const [charCode, entry] of map) {', `  amend(map) {
+    if (map.size && this.#map === lsFullUnicode) {
+      this.#map = new Map(this.#map);
+    }
+    for (const [charCode, entry] of map) {`);
+  patch('    if (cmapObj instanceof BaseStream) {\n      try {\n        const cmap = ', `    if (cmapObj instanceof BaseStream) {
+      try {
+        const raw = cmapObj instanceof FlateStream && cmapObj.isAsync ? cmapObj.stream : null;
+        const key = raw?.constructor === Stream && raw.length <= 1024
+          ? bytesToString(raw.bytes.subarray(raw.start, raw.end))
+          : null;
+        if (key !== null && key === lsFullUnicodeBytes) {
+          raw.pos = raw.end;
+          return new ToUnicodeMap(lsFullUnicode);
+        }
+        const cmap = `);
+  patch('        return new ToUnicodeMap(map);\n      } catch (reason) {', `        if (map.size === 0x10000) {
+          let code = 0;
+          for (const [key, text] of map) {
+            if (key !== code || (lsFullUnicode && lsFullUnicode.get(key) !== text)) {
               break;
             }
+            code++;
           }
-          if (same) {
-            return globalThis.lsEveryCode ||= new ToUnicodeMap(map);
+          if (code === 0x10000) {
+            if (key !== null && cmapObj.isAsync && !cmap.useCMap) lsFullUnicodeBytes = key;
+            return new ToUnicodeMap(lsFullUnicode ||= map);
           }
         }
         return new ToUnicodeMap(map);
       } catch (reason) {`);
+  // The viewer uses the already mapped glyphs in each operator list. It does not
+  // use the font's full conversion table, which the worker keeps for those lists.
+  patch('"seacMap", "subtype", "toFontChar", "type", "vmetrics", "widths"', '"seacMap", "subtype", "type", "vmetrics", "widths"');
   // The raster analysis (render.js rasterInfo: the operator list alone, asked for with isEditing)
   // gets no pixels for an opaque image: it only needs where the image is and its size, and the
   // page's own paint has already decoded it once. (cacheGlobally: one repeated on many pages is

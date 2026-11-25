@@ -20723,6 +20723,7 @@ function pruneCompositeGlyphCycles(glyfTable, locaEntries, numGlyphs) {
 
 ;// ./src/core/to_unicode_map.js
 
+let lsFullUnicode, lsFullUnicodeBytes;
 class ToUnicodeMap {
   #map;
   constructor(cmap) {
@@ -20751,6 +20752,9 @@ class ToUnicodeMap {
     return -1;
   }
   amend(map) {
+    if (map.size && this.#map === lsFullUnicode) {
+      this.#map = new Map(this.#map);
+    }
     for (const [charCode, entry] of map) {
       this.#map.set(charCode, entry);
     }
@@ -26133,7 +26137,7 @@ class Type1Font {
 const PRIVATE_USE_AREAS = [[0xe000, 0xf8ff], [0x100000, 0x10fffd]];
 const PDF_GLYPH_SPACE_UNITS = 1000;
 const EXPORT_DATA_PROPERTIES = ["bbox", "black", "bold", "cssFontInfo", "data", "disableFontFace", "fallbackName", "fontExtraProperties", "fontMatrix", "isInvalidPDFjsFont", "isType3Font", "italic", "loadedName", "missingFile", "remeasure", "systemFontInfo", "vertical"];
-const EXPORT_DATA_EXTRA_PROPERTIES = ["ascent", "composite", "defaultEncoding", "defaultVMetrics", "defaultWidth", "descent", "differences", "isMonospace", "isSerifFont", "isSymbolicFont", "name", "seacMap", "subtype", "toFontChar", "type", "vmetrics", "widths"];
+const EXPORT_DATA_EXTRA_PROPERTIES = ["ascent", "composite", "defaultEncoding", "defaultVMetrics", "defaultWidth", "descent", "differences", "isMonospace", "isSerifFont", "isSymbolicFont", "name", "seacMap", "subtype", "type", "vmetrics", "widths"];
 function adjustWidths(properties) {
   if (!properties.fontMatrix || properties.fontMatrix[0] === FONT_IDENTITY_MATRIX[0]) {
     return;
@@ -36648,6 +36652,14 @@ class PartialEvaluator {
     }
     if (cmapObj instanceof BaseStream) {
       try {
+        const raw = cmapObj instanceof FlateStream && cmapObj.isAsync ? cmapObj.stream : null;
+        const key = raw?.constructor === Stream && raw.length <= 1024
+          ? bytesToString(raw.bytes.subarray(raw.start, raw.end))
+          : null;
+        if (key !== null && key === lsFullUnicodeBytes) {
+          raw.pos = raw.end;
+          return new ToUnicodeMap(lsFullUnicode);
+        }
         const cmap = await CMapFactory.create({
           encoding: cmapObj,
           fetchBuiltInCMap: this._fetchBuiltInCMapBound,
@@ -36678,16 +36690,17 @@ class PartialEvaluator {
           }
           map.set(charCode, String.fromCodePoint(...str));
         });
-        if (map.size === 65536) {
-          let same = true;
-          for (const [code, text] of map) {
-            if (text.length !== 1 || text.charCodeAt(0) !== code) {
-              same = false;
+        if (map.size === 0x10000) {
+          let code = 0;
+          for (const [key, text] of map) {
+            if (key !== code || (lsFullUnicode && lsFullUnicode.get(key) !== text)) {
               break;
             }
+            code++;
           }
-          if (same) {
-            return globalThis.lsEveryCode ||= new ToUnicodeMap(map);
+          if (code === 0x10000) {
+            if (key !== null && cmapObj.isAsync && !cmap.useCMap) lsFullUnicodeBytes = key;
+            return new ToUnicodeMap(lsFullUnicode ||= map);
           }
         }
         return new ToUnicodeMap(map);
