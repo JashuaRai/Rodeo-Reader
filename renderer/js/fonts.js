@@ -602,7 +602,7 @@ export function preloadFonts() {
 // monospaced from proportional text and the ink mass tells the weight.
 // Returns the face, its size (px) and the text with the scan's spacing.
 const MONO = new Set(['Courier New', 'Courier', 'Menlo']);
-export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box, inkH = Infinity }) {
+export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTop, gray, box, inkH = Infinity, preferred }) {
   // OCR reads a double quote as two singles ('') and drops the space after a
   // closing quote ("Yes"more): undo both
   const t = text.trim().replace(/''/g, '"').replace(/(?<=[\p{L}\d.,!?])(["”])(?=\p{L})/gu, '$1 ');
@@ -632,12 +632,10 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   // compare at ~10 px cap height, about what a 150-200 dpi scan has
   const k = Math.max(1, Math.round(asc / 10));
   const pw = Math.ceil(bw / k), ph = Math.ceil(bh / k);
-  const pool = (v) => {
-    const out = new Float32Array(pw * ph);
-    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) out[Math.floor(y / k) * pw + Math.floor(x / k)] += v[y * bw + x];
-    return out;
-  };
-  const target = pool(dark);
+  const col = Uint32Array.from({ length: bw }, (_, x) => Math.floor(x / k));
+  const row = Uint32Array.from({ length: bh }, (_, y) => Math.floor(y / k) * pw);
+  const target = new Float32Array(pw * ph), pooled = new Float32Array(target.length);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) target[row[y] + col[x]] += dark[y * bw + x];
   const corr = (a, b) => {
     let ma = 0, mb = 0;
     for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
@@ -651,15 +649,17 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   // both in between (faces without an italic get the browser's oblique, as
   // the editor does)
   const slantIn = (cx0, cx1) => {
-    let slant = 0, sharpest = -1, n = 0;
+    const points = [];
+    for (let y = y0; y < y1; y++) for (let x = cx0; x < cx1; x++) if (ink[y * w + x]) points.push(x - cx0, baseline - y);
+    const colsAt = new Float64Array(cx1 - cx0 + Math.ceil(0.5 * bh) + 2);
+    let slant = 0, sharpest = -1;
     for (let sh = -0.1; sh <= 0.401; sh += 0.025) {
-      const colsAt = new Float64Array(cx1 - cx0 + Math.ceil(0.5 * bh) + 2);
-      n = 0;
-      for (let y = y0; y < y1; y++) for (let x = cx0; x < cx1; x++) if (ink[y * w + x]) (colsAt[Math.round(x - cx0 - sh * (baseline - y) + 0.1 * bh)]++, n++);
+      colsAt.fill(0);
+      for (let i = 0; i < points.length; i += 2) colsAt[Math.round(points[i] - sh * points[i + 1] + 0.1 * bh)]++;
       const v = colsAt.reduce((a, b) => a + b * b, 0);
       if (v > sharpest) (sharpest = v), (slant = sh);
     }
-    return { slant, n };
+    return { slant, n: points.length / 2 };
   };
   const { slant } = slantIn(x0, x1);
   // ink blobs: columns of ink split by clear gaps, as seen upright or (for
@@ -733,12 +733,15 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   }
   // Script faces already lean in their normal style.
   if (slant >= 0.18 && /\p{Ll}/u.test(t)) tries.push(...SCRIPT_FONTS.map((fam) => ({ fam, bold: false, italic: false })));
+  const uprightOnly = styles.length === 1 && !styles[0];
+  const first = uprightOnly && preferred && tries.find((t) => t.fam === preferred.family && t.bold === preferred.bold);
   const tried = new Set();
   for (let pass = 0; pass < 2; pass++) {
     // pass 2: when the ink leans, the six best faces upright too, so the
     // rendering can overrule the estimate (/, A, V, 7 lean without being italic)
-    const list = pass ? [...all].sort((p, q) => q.score - p.score).slice(0, 6).map((r) => ({ ...r, italic: false })) : tries;
-    for (const { fam, bold, italic } of list) {
+    const list = pass ? [...all].sort((p, q) => q.score - p.score).slice(0, 6).map((r) => ({ ...r, italic: false })) : first ? [first, ...tries] : tries;
+    for (const candidate of list) {
+      const { fam, bold, italic } = candidate;
       if (tried.has(`${fam}|${bold}|${italic}`)) continue;
       tried.add(`${fam}|${bold}|${italic}`);
       const style = familyStyle(fam, bold, italic);
@@ -768,18 +771,26 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       const lift = symbols ? (m100.actualBoundingBoxDescent * size) / 100 : 0;
       // per-word width error, in em
       const rms = Math.sqrt(inkW.reduce((e, v, i) => e + ((v * size) / 100 - scanW[i]) ** 2, 0) / inkW.length) / size;
+      const heightPenalty = 0.5 * Math.abs(Math.log(size / sizeV)), widthPenalty = 1.5 * rms;
+      // Correlation is at most 1, and comparing ink mass can only lower the score.
+      if (uprightOnly && best && 1 - heightPenalty - widthPenalty < best.score - 1e-9) continue;
       ctx.clearRect(0, 0, w, h);
       ctx.font = cssFont(style, size);
       ctx.fillStyle = '#000';
       (spans ? wds : [tt]).forEach((wd, i) => ctx.fillText(wd, (spans ? spans[i][0] : left) + ctx.measureText(wd).actualBoundingBoxLeft, baseline - lift));
       const a = ctx.getImageData(x0, y0, bw, bh).data;
-      const alpha = new Float32Array(bw * bh);
+      pooled.fill(0);
       let mass = 0;
-      for (let i = 0; i < bw * bh; i++) mass += alpha[i] = a[i * 4 + 3] / 255;
-      const cc = corr(pool(alpha), target);
-      const score = cc - 0.5 * Math.abs(Math.log(size / sizeV)) - 1.5 * rms - 0.6 * Math.abs(Math.log((mass || 1) / massScan));
+      for (let y = 0, i = 3; y < bh; y++) for (let x = 0; x < bw; x++, i += 4) {
+        const alpha = a[i] / 255;
+        mass += alpha;
+        pooled[row[y] + col[x]] += Math.fround(alpha);
+      }
+      const cc = corr(pooled, target);
+      const score = cc - heightPenalty - widthPenalty - 0.6 * Math.abs(Math.log((mass || 1) / massScan));
       all.push({ fam, bold, italic, slant, size: +size.toFixed(2), sizeV: +sizeV.toFixed(2), blobs: blobs.length, words: words.length, score: +score.toFixed(3), cc: +cc.toFixed(3), v: +(size / sizeV).toFixed(3), rms: +rms.toFixed(3), mass: +(mass / massScan).toFixed(2) });
-      if (!best || score > best.score) best = { family: fam, bold, italic, sizePx: size, score, spans, rms, liftPx: lift };
+      const rank = first ? tries.indexOf(candidate) : 0;
+      if (!best || score > best.score || (score === best.score && rank < best.rank)) best = { family: fam, bold, italic, sizePx: size, score, spans, rms, liftPx: lift, rank };
     }
   }
   if (!best) return null;

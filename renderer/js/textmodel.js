@@ -2145,7 +2145,13 @@ function matchScanLabel(ln, ink, r, ws, options, match) {
 
 async function rasterEdit(page, lines) {
   await preloadFonts();
-  lines = await refineAngle(page, lines);
+  let lastYield = performance.now();
+  const breathe = async () => {
+    if (performance.now() - lastYield < 25) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    lastYield = performance.now();
+  };
+  lines = await refineAngle(page, lines, breathe);
   // 1-bit print (a fax, a black-and-white scan, whatever its picture's format): redrawn on its own
   // pixels, and read from them where the page's work scale is coarser one way (a fax's: 204 x 98 dpi)
   const bits = await bitPrint(page, lines), own = bits && Math.max(bits.grid.sx / bits.grid.sy, bits.grid.sy / bits.grid.sx) > 1.3 && bits.scale > 1.05 * page.workScale;
@@ -2153,9 +2159,11 @@ async function rasterEdit(page, lines) {
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const patches = [];
   const outLines = [], scanLines = [];
+  let preferred = null;
   let softSum = 0, rasterScale = null, bilevel = null, insetLines = 0;
   const grain = { sigma: 0, lift: 0 };
   for (const ln of lines) {
+    await breathe();
     const lh = ln.bottom - ln.top;
     const box = { x: ln.x - 0.15 * lh, y: ln.top - 0.3 * lh, w: ln.w + 0.3 * lh, h: lh * 1.6 };
     const pb = pageRect(box.x, box.y, box.w, box.h, ln.angle);
@@ -2293,8 +2301,9 @@ async function rasterEdit(page, lines) {
     while (inkLo < inkHi && !rows[inkLo]) inkLo++;
     while (inkHi > inkLo && !rows[inkHi]) inkHi--;
     const inkH = Math.max(inkHi + 1 - inkLo, (ln.bottom - ln.top) * ws);
-    const fontSample = { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox, inkH };
+    const fontSample = { left, right: right + 1, baseline, inkTop: capTop, gray: d, box: textBox, inkH, preferred };
     const match = matchScanLabel(ln, ink, r, ws, fontSample, matchScannedFont(ink, r.w, r.h, ln.text, fontSample));
+    if (match) preferred = match;
     const famStyle = match ? familyStyle(match.family, match.bold, match.italic) : familyStyle('Helvetica');
     // the retyped line's pen (symbols sit on their ink's bottom), and its size
     // kept clear of the neighbors' bodies
@@ -2846,12 +2855,13 @@ async function inkAngle(page, ln) {
 
 // OCR quads of rotated text can be degrees off. The true angle is the one whose
 // deskewed ink piles up in the fewest rows; the block's lines share it.
-async function refineAngle(page, lines) {
+async function refineAngle(page, lines, breathe) {
   const ws = page.workScale;
   const W = Math.round(page.width * ws), H = Math.round(page.height * ws);
   const alreadyAngled = !!lines[0].angle;
   const found = [];
   for (const ln of lines) {
+    await breathe();
     if (!alreadyAngled) {
       found.push(await inkAngle(page, ln));
       continue;
@@ -2870,6 +2880,7 @@ async function refineAngle(page, lines) {
     const darkInk = below < (reg.w * reg.h) / 2;
     let best = null;
     for (let da = -0.07; da <= 0.0701; da += 0.005) {
+      await breathe();
       const a = ln.angle + da, cc = deskew(c.x, c.y, a);
       const f = { x: Math.floor((cc.x - ln.w / 2) * ws), y: Math.floor((cc.y - lh) * ws), w: Math.ceil(ln.w * ws), h: Math.ceil(2 * lh * ws) };
       const img = deskewRegion(region, reg, f, a).data;
