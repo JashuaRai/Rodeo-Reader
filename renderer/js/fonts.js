@@ -5,6 +5,7 @@ import { fontObject, glyphMaps, OPS, withPage, sourceBytes } from './pdfengine.j
 import { makeCanvas, ctxOf } from './raster.js';
 import { PDFDict, PDFName, PDFStream, PDFArray, PDFNumber, decodePDFRawStream } from '../vendor/pdf-lib.mjs';
 import { loadShared } from './pdfsource.js';
+import { SCRIPT_FONTS } from './signature.js';
 
 // The embedding flags and name records of a PDF's own embedded font, read from
 // the font program in the file (pdf.js rebuilds embedded fonts and zeroes
@@ -221,7 +222,7 @@ export const FONT_CHOICES = [
 ];
 const MATCH_FAMILIES = [
   'Helvetica', 'Arial', 'Carlito', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Gill Sans', 'Futura', 'Avenir Next',
-  'Arial Narrow', 'Times New Roman', 'Georgia', 'Caladea', 'Palatino', 'Baskerville', 'Courier New', 'Courier', 'Menlo',
+  'Arial Narrow', 'Times New Roman', 'Georgia', 'Caladea', 'Palatino', 'Baskerville', 'Courier New', 'Courier', 'Menlo', 'American Typewriter',
 ];
 
 // PDF family key -> closest family available on a Mac (or bundled).
@@ -576,8 +577,11 @@ async function styledStacks(org, bold, italic) {
   return (text) => (!text || [...text].every((c) => /\s/.test(c) || cmaps.some((f) => f.charToGlyphIndex(c)))) ? first : rest;
 }
 
+export const isScriptFace = (family) => SCRIPT_FONTS.includes(family?.split(',')[0].replace(/["']/g, ''));
+
 export function familyStyle(fam, bold = false, italic = false) {
-  return { family: `${quote(fam)}, ${/Times|Georgia|Caladea|Palatino|Baskerville|Hoefler|Didot/.test(fam) ? 'serif' : 'sans-serif'}`, weight: bold ? 700 : 400, italic };
+  const generic = isScriptFace(fam) ? 'cursive' : /Times|Georgia|Caladea|Palatino|Baskerville|Hoefler|Didot|American Typewriter/.test(fam) ? 'serif' : 'sans-serif';
+  return { family: `${quote(fam)}, ${generic}`, weight: bold ? 700 : 400, italic };
 }
 
 let preload = null;
@@ -621,7 +625,10 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   const paper = paperL.length ? paperL[paperL.length >> 1] : 255, inkL = allL[Math.floor(allL.length * 0.02)];
   const span = Math.abs(paper - inkL) || 1;
   const dark = L.map((l) => Math.min(1, Math.max(0, (paper - l) * Math.sign(paper - inkL) / span)));
-  const massScan = dark.reduce((a, b) => a + b, 0) || 1;
+  // The bright half of the paper grain estimates the dark half without
+  // counting antialiased edges as noise.
+  const paperNoise = paperL.reduce((sum, l) => sum + Math.max(0, (l - paper) / span), 0);
+  const massScan = Math.max(1, dark.reduce((a, b) => a + b, 0) - paperNoise);
   // compare at ~10 px cap height, about what a 150-200 dpi scan has
   const k = Math.max(1, Math.round(asc / 10));
   const pw = Math.ceil(bw / k), ph = Math.ceil(bh / k);
@@ -720,6 +727,12 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
   // reads a run of them as any count): its ink height sizes it, upright regular
   const symbols = !/[\p{L}\p{N}]/u.test(t);
   const tries = symbols ? MATCH_FAMILIES.map((fam) => ({ fam, bold: false, italic: false })) : MATCH_FAMILIES.flatMap((fam) => [false, true].flatMap((bold) => styles.map((italic) => ({ fam, bold, italic }))));
+  // A tall, compact heading can be set in a condensed display face.
+  if (asc >= 18 && /\p{Lu}/u.test(t) && !/\p{Ll}/u.test(t) && inkWidth < 0.76 * asc * t.replace(/\s/g, '').length) {
+    tries.push({ fam: 'DIN Condensed', bold: true, italic: false }, { fam: 'Impact', bold: false, italic: false });
+  }
+  // Script faces already lean in their normal style.
+  if (slant >= 0.18 && /\p{Ll}/u.test(t)) tries.push(...SCRIPT_FONTS.map((fam) => ({ fam, bold: false, italic: false })));
   const tried = new Set();
   for (let pass = 0; pass < 2; pass++) {
     // pass 2: when the ink leans, the six best faces upright too, so the
@@ -815,6 +828,9 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
       rest += extra - more * sp;
     }
     best.text = words.map((wd, i) => seps[i] + wd).join('');
+    const ws = rest / n;
+    if (Math.abs(ws) > 0.01 * best.sizePx) best.wordSpacingPx = Math.max(-0.15 * best.sizePx, Math.min(0.3 * best.sizePx, ws));
+    if (isScriptFace(best.family)) return best;
     // an upright label before an italic prompt. Each word is measured (drawn
     // both ways where its ink is, and its shear), but phrases decide: an
     // opening quote or bracket starts one, a closing one or a label's colon
@@ -863,8 +879,6 @@ export function matchScannedFont(ink, w, h, text, { left, right, baseline, inkTo
         else best.runs.push({ text: seps[i] + words[i], italic });
       });
     }
-    const ws = rest / n;
-    if (Math.abs(ws) > 0.01 * best.sizePx) best.wordSpacingPx = Math.max(-0.15 * best.sizePx, Math.min(0.3 * best.sizePx, ws));
   }
   return best;
 }

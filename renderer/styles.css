@@ -104,16 +104,16 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tool > .fill, .tool.active > i:has(+ .fill) { display: none; }
 .tool.active > .fill { display: block; }
 .tool:disabled, .tool:disabled > i { color: var(--text-3); background: none; }
-.tool-sep { grid-column: 1 / -1; height: var(--s3); }
+.tool-sep { display: none; }
 /* narrowed: the icons in one column */
 .left-narrow > #left { width: var(--w-tools); }
 .left-narrow > #left > :is(#panel, #status) { display: none; }
 .left-narrow #tools { grid-template-columns: 40px; justify-content: center; padding: var(--inset) 0; border-bottom: 0; overflow: hidden auto; scrollbar-width: none; }
 .left-narrow .tool { padding: 0; justify-content: center; }
 .left-narrow .tool span { display: none; }
-.left-narrow .tool-sep { height: 1px; width: 24px; margin: 7px auto; background: var(--line-2); }
+.left-narrow .tool-sep { display: block; height: 1px; width: 24px; margin: 7px auto; background: var(--line-2); }
 /* a short window: the tools closer together, so the properties keep their room */
-@media (max-height: 700px) { #tools { padding: var(--s2) var(--gap-icon) var(--s2); gap: 0 var(--s1); } .tool { height: 32px; } .tool-sep { height: var(--s2); } .left-narrow .tool-sep { margin: 3px auto; } }
+@media (max-height: 700px) { #tools { padding: var(--s2) var(--gap-icon) var(--s2); gap: 0 var(--s1); } .tool { height: 32px; } .left-narrow .tool-sep { margin: 3px auto; } }
 
 /* ---------- thumbnails ---------- */
 #thumbs { width: var(--side-w, 152px); flex: none; background: var(--pane); border-right: 1px solid var(--line); overflow-y: auto; padding: var(--s2) 0 var(--inset); display: flex; flex-direction: column; } /* (4 px: THUMBS_PAD, app.js) */
@@ -153,6 +153,8 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 /* ---------- the view ---------- */
 #viewport { flex: 1; min-width: 0; overflow: auto; background: var(--canvas); position: relative; outline: none; overflow-anchor: none; } /* app.js places the pages itself (page groups come and go as spacers) */
 #viewport:focus-visible { box-shadow: none; }
+#autoscroll-marker { position: fixed; z-index: 10; width: 28px; height: 28px; transform: translate(-50%, -50%); pointer-events: none; border: 1px solid var(--line-2); border-radius: 50%; background: var(--pane); color: var(--text); font: 18px/26px system-ui; text-align: center; }
+#viewport.autoscrolling, #viewport.autoscrolling * { cursor: ns-resize !important; }
 /* always drawn, whatever the system's scrollbar setting: with the sideways lock on, wheel and
    trackpad never make an auto-hiding horizontal scrollbar appear (same size as the classic one) */
 #viewport::-webkit-scrollbar { width: 15px; height: 15px; }
@@ -210,6 +212,21 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
 :is(.text-editor, .text-editor *)::selection { background: var(--paper-sel); }
+.ink-preview:not(.read-native-ink), .ink-preview:not(.read-native-ink) * {
+  -webkit-text-fill-color: transparent !important;
+  -webkit-text-stroke-color: transparent !important;
+  text-decoration-color: transparent !important;
+  text-shadow: none !important;
+}
+/* Native highlights paint their own foreground, including on invisible editor text. */
+:is(.ink-preview, .ink-preview *)::selection,
+:is(.ink-preview, .ink-preview *)::spelling-error,
+:is(.ink-preview, .ink-preview *)::grammar-error {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke-color: transparent;
+  text-shadow: none;
+}
 /* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
    blurred, for a scan), off the letters as the resting outline is, the same on screen at every zoom (--iz) */
 .text-box { --k: var(--iz, 1); }
@@ -265,6 +282,7 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .in-sec + .in-sec:has(> .acts) { padding-top: 14px; padding-bottom: var(--s3); }
 .in-sec:has(> .btn-grid) { border-top: 0; padding-top: var(--s1); }
 .in-sec h4 { margin: 0 0 var(--s3); font-size: var(--fs-3); line-height: var(--lh-3); font-weight: 600; }
+.in-sec.rectangle-mode { padding-top: 14px; border-bottom: 1px solid var(--line); }
 .in-sec dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: var(--gap-icon) var(--s3); font-size: var(--fs-l); line-height: 17px; font-variant-numeric: tabular-nums; }
 .in-sec dt { color: var(--text-2); }
 .in-sec dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

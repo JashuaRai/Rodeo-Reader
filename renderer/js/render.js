@@ -1,7 +1,7 @@
 // Compositing: base page + patches + objects. Display, export and pixel tools
 // all go through these functions so what you see is what you save.
 import { renderRegion, baseViewport, OPS, Util, withPage } from './pdfengine.js';
-import { makeCanvas, ctxOf } from './raster.js';
+import { makeCanvas, ctxOf, crossMin } from './raster.js';
 import { cssFont } from './fonts.js';
 import { keptOf, layerCanvas } from './scanwords.js';
 
@@ -123,6 +123,7 @@ export function rasterInfo(page) {
     }
     const fine = [...byScale.values()].filter((g) => g.n >= 0.05 * pts.length).map((g) => g.scale);
     page.scan = page.source.type === 'image' || (page.source.type === 'pdf' && covered >= 0.9 * pts.length && fine.length > 0);
+    if (!page.scan) page.ocrWords = null;
     const heavy = (page.vectorInk?.share || 0) > 0.1;
     page.scanScale = page.scan && !heavy ? Math.max(...fine) : null;
     if (page.scanScale && page.source.type === 'pdf') page.workScale = Math.max(1, Math.min(page.scanScale, 4200 / Math.max(page.width, page.height)));
@@ -156,7 +157,8 @@ async function pdfRasterOf(pp, gone) {
   if (!ol) return { images: [], vectorText: [], vectorInk: null };
   const { fnArray, argsArray } = ol;
   const vp = baseViewport(pp).transform;
-  const images = [], vectorText = [];
+  const images = [], vectorText = [], ocrWords = [];
+  let hasOtherText = false;
   const quad = (m, x0, y0, x1, y1) => {
     const t = Util.transform(vp, m);
     return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]);
@@ -603,7 +605,10 @@ async function pdfRasterOf(pp, gone) {
       ty = ly += a[1];
     } else if (f === OPS.nextLine) (tx = lx), (ty = ly -= st.lead);
     else if (f === OPS.setLeading) st = { ...st, lead: a[0] };
-    else if (f === OPS.setFont) st = { ...st, fs: a[1], fm: fontOf(a[0])?.fontMatrix?.[0] || 0.001 };
+    else if (f === OPS.setFont) {
+      const font = fontOf(a[0]);
+      st = { ...st, font, fs: a[1], fm: font?.fontMatrix?.[0] || 0.001 };
+    }
     else if (f === OPS.setCharSpacing) st = { ...st, tc: a[0] };
     else if (f === OPS.setWordSpacing) st = { ...st, tw: a[0] };
     else if (f === OPS.setHScale) st = { ...st, th: a[0] / 100 };
@@ -613,6 +618,17 @@ async function pdfRasterOf(pp, gone) {
       let adv = 0;
       for (const g of a[0]) adv += typeof g === 'number' ? (-g * st.fs) / 1000 : (g?.width || 0) * st.fs * st.fm + st.tc + (g?.isSpace ? st.tw : 0);
       const x1 = tx + adv * st.th, s = Math.abs(st.fs);
+      if (!maskMode && depth === 0 && s && a[0].some((g) => g && typeof g === 'object')) {
+        if (st.tr !== 3 || /LassoGlyphless/.test(st.font?.name || '')) hasOtherText = true;
+        else {
+          const text = a[0].map((g) => g?.unicode || '').join('').trim();
+          if (text && !st.font?.vertical && x1 > tx) {
+            const y = ty + st.rise;
+            const [tl, tr, br, bl] = quad(Util.transform(st.ctm, tm), tx, y + s * 0.8, x1, y - s * 0.2);
+            ocrWords.push({ text, tl, tr, br, bl });
+          }
+        }
+      }
       // painted glyphs only: not invisible or clip-only modes (3, 7), not
       // (nearly) transparent, white, blended or soft-masked, and inside the clip
       const q = s && quad(Util.transform(st.ctm, tm), Math.min(tx, x1), ty + st.rise - 0.3 * s, Math.max(tx, x1), ty + st.rise + s);
@@ -677,7 +693,7 @@ async function pdfRasterOf(pp, gone) {
   }
   // free the scratch bitmaps now rather than whenever the garbage collector runs
   for (const c of [mask, scratch]) if (c) c.width = c.height = 0;
-  return { images, vectorText, vectorInk };
+  return { images, vectorText, vectorInk, ocrWords, hasOtherText };
 }
 
 // Is vector ink painted anywhere in `r`?
@@ -1043,7 +1059,7 @@ export function rasterizeObject(o, scale, pad = 0, raw = false) {
   // 1-bit text: threshold the glyph coverage first, then apply the opacity
   drawObject(ctx, o.bilevel ? { ...o, opacity: 1 } : o, scale, raw);
   if (o.bilevel) toBilevel(ctx, c.width, c.height, o, o.grid && cellsOf(o.grid, c.width, c.height, x0, y0, scale));
-  else if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture);
+  else if (o.texture) addGrain(ctx, c.width, c.height, x0, y0, o.texture, o.opacity ?? 1);
   ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
   drawMoved(ctx, o);
   return { canvas: c, rect: r };
@@ -1081,17 +1097,33 @@ const hash = (x, y, k) => {
   v = Math.imul(v ^ (v >>> 13), 1274126177);
   return (((v ^ (v >>> 16)) >>> 0) + 0.5) / 4294967296;
 };
+// Toner pinholes cluster. Mix pixel noise with a shared 2×2 sample, then
+// map the sum to a uniform value so the measured tone frequencies stay put.
+function wornTone(x, y, tones) {
+  const t = hash(x >> 1, y >> 1, 13) + 0.75 * hash(x, y, 1);
+  const u = t < 0.75 ? t * t / 1.5 : t <= 1 ? t - 0.375 : 1 - (1.75 - t) ** 2 / 1.5;
+  return tones[Math.min(tones.length - 1, Math.floor(u * tones.length))];
+}
+
 // Scan grain on retyped ink: the scan's ink is lighter (lift) and noisier
 // (sigma, in 0-255 levels) than one flat color. Deterministic per page pixel.
-function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0 }) {
-  if (sigma < 0.5 && !lift) return;
+function addGrain(ctx, w, h, x0, y0, { sigma = 0, lift = 0, tones, edge = 1, inset }, opacity) {
+  if (!opacity || (sigma < 0.5 && !lift && !tones?.length && !inset)) return;
+  const maxAlpha = opacity * 255;
   const im = ctx.getImageData(0, 0, w, h), d = im.data;
+  const alpha = inset && Uint8Array.from({ length: w * h }, (_, i) => d[i * 4 + 3]);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = (y * w + x) * 4;
     if (!d[i + 3]) continue;
     const X = x0 + x, Y = y0 + y;
-    const n = lift + sigma * Math.sqrt(-2 * Math.log(hash(X, Y, 1))) * Math.cos(6.2832 * hash(Y, X, 7));
+    const n = tones?.length ? wornTone(X, Y, tones) : lift + sigma * Math.sqrt(-2 * Math.log(hash(X, Y, 1))) * Math.cos(6.2832 * hash(Y, X, 7));
     d[i] += n; d[i + 1] += n; d[i + 2] += n;
+    if (alpha) {
+      const a = d[i + 3], pivot = inset.pivot * maxAlpha;
+      const narrowed = a + inset.amount * (crossMin(alpha, i / 4, w) - a);
+      d[i + 3] = Math.min(maxAlpha, pivot + (narrowed - pivot) * inset.gain);
+    }
+    if (edge > 1) d[i + 3] = maxAlpha * Math.min(1, d[i + 3] / maxAlpha) ** edge;
   }
   ctx.putImageData(im, 0, 0);
 }

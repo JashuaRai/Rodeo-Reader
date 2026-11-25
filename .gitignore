@@ -3,3 +3,4 @@ dist.noindex/
 test/out/
 .DS_Store
 test/.venv
+/bin/lsmouse

@@ -8,6 +8,10 @@ export function makeCanvas(w, h) {
 }
 export const ctxOf = (c) => c.getContext('2d', { willReadFrequently: true });
 
+export function crossMin(alpha, i, w) {
+  return Math.min(i % w ? alpha[i - 1] : 0, (i + 1) % w ? alpha[i + 1] : 0, alpha[i - w] || 0, alpha[i + w] || 0);
+}
+
 export function cloneCanvas(src) {
   const c = makeCanvas(src.width, src.height);
   c.getContext('2d').drawImage(src, 0, 0);

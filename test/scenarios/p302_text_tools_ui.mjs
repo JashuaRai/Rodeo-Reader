@@ -14,6 +14,13 @@ export default async ({ launch }) => {
   });
   assert(ui.order.indexOf('addtext') === ui.order.indexOf('text') + 1, 'Add Text is right under Text: ' + ui.order);
   assert(/Add Text/.test(ui.title) && /⇧T/.test(ui.title) && ui.icon > 0, 'its tooltip and icon: ' + JSON.stringify(ui));
+  for (const height of [900, 680]) {
+    await t.win.setViewportSize({ width: 1440, height });
+    const tops = await t.eval(() => [...document.querySelectorAll('#tools .tool')].map((b) => b.getBoundingClientRect().top));
+    const step = tops[2] - tops[0];
+    assert(step > 0 && tops.every((y, i) => y === tops[0] + Math.floor(i / 2) * step), `Tool pairs have even row spacing at height ${height}: ${tops}`);
+  }
+  await t.win.setViewportSize({ width: 1440, height: 900 });
   // the shortcut sheet
   await t.tool('move');
   await t.eval(() => void window.__ls.run('help.shortcuts'));

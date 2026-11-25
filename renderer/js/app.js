@@ -49,7 +49,7 @@ const app = {
   pointer: null, // {page, x, y}
   signatures: [],
   activeSig: null,
-  opts: { wandTol: 32, wandContig: true, brush: 10, eraseMode: 'brush', knockTol: 40 },
+  opts: { wandTol: 32, wandContig: true, brush: 10, rectangleBlocks: false, eraseMode: 'brush', knockTol: 40 },
   lastTextStyle: null,
   version: 0,
   savedVersion: 0,
@@ -317,10 +317,23 @@ class PageView {
     if (this.base !== this.pristine) this.base.width = this.base.height = 0;
     this.base = c;
   }
+  paintedObjects() {
+    const preview = this.textPreview;
+    if (!preview) return this.page.objects;
+    return this.page.objects.flatMap((o) => o.id !== preview.id ? [o] : preview.obj ? [preview.obj] : []);
+  }
+  showTextPreview(preview) {
+    if (this.textPreview === preview) return;
+    this.textPreview = preview;
+    this.compose();
+    this.syncObjects();
+  }
   compose() {
     const pr = this.pristine;
     if (!pr) return;
-    if (!this.page.layers.length) this.setBase(pr);
+    const preview = this.textPreview;
+    const layers = preview?.source ? this.page.layers.filter((l) => !preview.source.has(l)) : this.page.layers;
+    if (!layers.length) this.setBase(pr);
     else {
       if (this.base === pr) this.setBase(el('canvas'));
       const c = this.base;
@@ -330,7 +343,8 @@ class PageView {
       }
       const ctx = c.getContext('2d');
       ctx.drawImage(pr, 0, 0);
-      drawLayers(ctx, this.page, this.renderedScale, this.page.layers, this.wholeId);
+      const paper = preview ? { layers, objects: this.paintedObjects() } : this.page;
+      drawLayers(ctx, paper, this.renderedScale, layers, this.wholeId);
     }
     this.paintedAt = performance.now();
   }
@@ -338,7 +352,7 @@ class PageView {
     if (!this.mounted) return;
     const s = this.displayScale();
     const seen = new Set();
-    for (const o of this.page.objects) {
+    for (const o of this.paintedObjects()) {
       seen.add(o.id);
       let rec = this.objEls.get(o.id);
       if (!rec || rec.obj !== o || Math.abs(rec.scale - s) > 1e-4) {
@@ -1820,6 +1834,120 @@ viewport.addEventListener('pointerdown', userScrolls, true); // (scrollbar, pan,
 viewport.addEventListener('wheel', (e) => !(e.ctrlKey || e.metaKey) && app.userWheel(), { passive: true });
 viewport.addEventListener('touchstart', userScrolls, { passive: true });
 
+// Moving away from the press raises the speed. A fast push holds a higher
+// rate until the pointer moves back toward the press or the button comes up.
+const autoscrollMarker = $('#autoscroll-marker');
+let autoscroll = null;
+let autoscrollId = 0;
+function stopAutoscroll() {
+  if (!autoscroll) return;
+  const { frame, pointerId, id } = autoscroll;
+  autoscroll = null;
+  cancelAnimationFrame(frame);
+  host.stopMiddleScroll(id);
+  if (viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+  autoscrollMarker.hidden = true;
+  viewport.classList.remove('autoscrolling');
+}
+function scrollFrame(now) {
+  const s = autoscroll;
+  s.frame = 0;
+  const first = !s.last;
+  const elapsed = first ? 16 : Math.min(100, Math.max(0, now - s.last));
+  s.last = now;
+  const distance = s.rest + s.speed * elapsed / 1000;
+  const step = Math.trunc(distance) || (first ? Math.sign(distance) : 0);
+  s.rest = first && Math.abs(distance) < 1 ? 0 : distance - step;
+  const top = viewport.scrollTop;
+  if (step) viewport.scrollTop += step;
+  if (!step || viewport.scrollTop !== top) s.frame = requestAnimationFrame(scrollFrame);
+  else s.last = s.rest = 0;
+}
+function steerAutoscroll(y) {
+  const s = autoscroll;
+  if (y === s.lastY) return;
+  const now = performance.now(), delta = y - s.y, dir = Math.sign(delta), distance = Math.max(0, Math.abs(delta) - 1);
+  const previous = s.lastY - s.y, travel = dir * (y - s.lastY);
+  if (!distance || dir !== Math.sign(previous) || travel < 0) s.push = 0;
+  if (distance && travel > 0) {
+    const motion = travel * 1000 / Math.max(8, now - s.inputAt);
+    s.push = Math.max(s.push, Math.min(distance * 105, 16800, motion * 6));
+  }
+  s.lastY = y;
+  s.inputAt = now;
+  s.speed = dir * (Math.min(12800, distance * (36 + 0.32 * distance)) + s.push);
+  if (!s.speed) {
+    cancelAnimationFrame(s.frame);
+    s.frame = s.last = s.rest = 0;
+  } else if (!s.frame) scrollFrame(now);
+}
+const insideWindow = (e) => e.clientX >= 0 && e.clientX < innerWidth && e.clientY >= 0 && e.clientY < innerHeight;
+function moveAutoscroll(e) {
+  const s = autoscroll;
+  if (e.pointerId !== s.pointerId || (s.native && (s.outside || !insideWindow(e)))) return;
+  if (!(e.buttons & 4)) stopAutoscroll();
+  else steerAutoscroll(e.screenY);
+}
+host.onMiddleScroll((id, y, state) => {
+  const s = autoscroll;
+  if (s?.id !== id) return;
+  if (state === 'released' || (state === 'unavailable' && s.captureLost)) return stopAutoscroll();
+  if (state === 'unavailable') return;
+  const outside = state === 'outside', useSample = outside || s.outside;
+  s.native = true;
+  s.outside = outside;
+  if (useSample) steerAutoscroll(y);
+});
+window.addEventListener('pointerdown', (e) => {
+  const inView = viewport.contains(e.target);
+  if (autoscroll) {
+    stopAutoscroll();
+    if (!inView) return;
+  } else {
+    if (!inView || e.button !== 1 || !app.doc || app.drag || waitingDrag || dialogOpen() || onScrollbar(e)) return;
+    if (viewport.scrollHeight <= viewport.clientHeight) return;
+    newGesture();
+    userScrolls();
+    autoscroll = { id: ++autoscrollId, pointerId: e.pointerId, y: e.screenY, lastY: e.screenY, inputAt: performance.now(), speed: 0, push: 0, frame: 0, last: 0, rest: 0 };
+    viewport.setPointerCapture(e.pointerId);
+    host.startMiddleScroll(autoscroll.id);
+    autoscrollMarker.style.left = `${e.clientX}px`;
+    autoscrollMarker.style.top = `${e.clientY}px`;
+    autoscrollMarker.hidden = false;
+    viewport.classList.add('autoscrolling');
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+window.addEventListener('pointerup', (e) => {
+  const s = autoscroll;
+  if (s?.pointerId === e.pointerId && !(e.buttons & 4) && (!s.native || (!s.outside && insideWindow(e)))) stopAutoscroll();
+}, true);
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 1 && (!autoscroll?.native || (!autoscroll.outside && insideWindow(e)))) stopAutoscroll();
+}, true);
+function waitForPhysicalHold(s) {
+  if (s.captureLost) return;
+  s.captureLost = true;
+  // A capture can be lost before the native helper sends its first sample.
+  if (!s.native) setTimeout(() => autoscroll === s && !s.native && stopAutoscroll(), 120);
+}
+function captureEnded(e) {
+  if (autoscroll?.pointerId === e.pointerId) waitForPhysicalHold(autoscroll);
+}
+viewport.addEventListener('lostpointercapture', captureEnded);
+window.addEventListener('keydown', (e) => {
+  if (autoscroll && e.key === 'Escape') {
+    stopAutoscroll();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+window.addEventListener('blur', () => autoscroll && waitForPhysicalHold(autoscroll));
+window.addEventListener('wheel', stopAutoscroll, { passive: true, capture: true });
+window.addEventListener('pointercancel', captureEnded, true);
+document.addEventListener('visibilitychange', () => document.hidden && stopAutoscroll());
+
 // The current page: every assignment goes through here, and listeners hear
 // once per real change (null included). showTab holds the news until it's done.
 let currentPage = null, lastCurrent = null, holdCurrent = 0;
@@ -2065,6 +2193,7 @@ function stashTab() {
   if (activeTab.doc) activeTab.anchor = captureAnchor(); // (coming back: the anchor rule, the layout may have changed)
 }
 function showTab(t) {
+  stopAutoscroll();
   newGesture();
   if (editor.isOpen && commitText() === false) return false;
   if (app.drag && !app.drag.carry) cancelDrag();
@@ -2512,13 +2641,18 @@ const HINTS = {
 // Edit Text (`text`, T) and Add Text (`addtext`, ⇧T): both show the boxes, both open text objects (w5-i)
 const isTextTool = (t = app.tool) => t === 'text' || t === 'addtext';
 app.isTextTool = isTextTool;
+const rectangleBlocks = (t = app.tool) => t === 'marquee' && app.opts.rectangleBlocks;
+app.rectangleBlocks = rectangleBlocks;
 function setTool(t) {
-  if (t !== app.tool) newGesture();
+  if (t !== app.tool) {
+    stopAutoscroll();
+    newGesture();
+  }
   if (editor.isOpen && (!isTextTool(t) || (t !== app.tool && isTextTool())) && commitText() === false) return;
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
-  if ((isTextTool(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the Text tool's clicks, or a signature's)
-  if (isTextTool(t) && !isTextTool() && app.sel) clearSelection(); // (choosing a text tool ends a pixel selection, as it drops an object selection, w5-i r2)
+  if ((isTextTool(t) || rectangleBlocks(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the new tool's clicks)
+  if ((isTextTool(t) || rectangleBlocks(t)) && !isTextTool() && app.sel) clearSelection();
   const was = app.tool;
   app.tool = t;
   if (t !== was) emit('tool', t);
@@ -2537,7 +2671,8 @@ app.setTool = setTool;
 let fieldHint = null;
 app.hint = (text) => {
   if (text !== undefined) fieldHint = text;
-  const t = fieldHint ?? app.inspector?.hint() ?? HINTS[app.tool] ?? '', e = $('#status-hint');
+  const hint = rectangleBlocks() ? 'Drag across any part of text blocks or objects to select them. Drag the selection to move it.' : app.inspector?.hint() ?? HINTS[app.tool];
+  const t = fieldHint ?? hint ?? '', e = $('#status-hint');
   if (e.textContent !== t) e.textContent = t;
 };
 
@@ -2559,8 +2694,9 @@ activation.passes = (e) => {
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead
-viewport.addEventListener('mousedown', (e) => isTextTool() && !e.target.closest('.text-editor') && e.preventDefault());
-window.addEventListener('pointermove', (e) => onPointerMove(e));
+viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor'))) && e.preventDefault());
+viewport.addEventListener('auxclick', (e) => e.button === 1 && e.preventDefault());
+window.addEventListener('pointermove', (e) => autoscroll ? moveAutoscroll(e) : onPointerMove(e));
 window.addEventListener('pointerup', guard(onPointerUp));
 viewport.addEventListener('dblclick', guard(onDblClick));
 
@@ -2622,7 +2758,7 @@ function downHit(e, handle) {
 async function onPointerDown(e, live = false) {
   if (app.drag || waitingDrag || dialogOpen()) return; // a second pointer while one is down: ignored
   dragFrom = null;
-  if (!app.doc || e.button === 2) return;
+  if (!app.doc || e.button !== 0) return;
   if (e.target.closest('.text-editor')) return;
   if (!live && onScrollbar(e)) return; // (it only scrolls: nothing is deselected, committed or drawn)
   gesturePointer = e.pointerId;
@@ -2630,14 +2766,14 @@ async function onPointerDown(e, live = false) {
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
   gesturePage = hit?.page || null; // what a pure drag belongs to
-  if (e.button === 1 || app.spaceDown || app.tool === 'hand') return startPan(e);
+  if (app.spaceDown || app.tool === 'hand') return startPan(e);
   // the open editor's edge: its box moves, the editor stays open (blockmove.js)
   if (isTextTool() && hit && app.openPress?.(e, hit)) return;
   // between it and its text, where a click would only open that text again: a press in the text
   if (isTextTool() && hit && onOpenText(e, hit)) return editor.selectDrag(e, true);
   // a text block's outline or the selected block's side handle: select or move it (blockmove.js, w5-i)
   // (an object's own handle first)
-  if (isTextTool() && hit && !(handle && app.selObj) && app.blockPress?.(e, hit)) return;
+  if ((isTextTool() || rectangleBlocks()) && hit && !(handle && app.selObj) && app.blockPress?.(e, hit)) return;
   if (editor.isOpen) {
     if (commitText() === false) return;
     // Text tools: the click is a Text click like any other (other text opens; Edit Text
@@ -2674,6 +2810,8 @@ async function onPointerDown(e, live = false) {
     case 'move': return moveToolDown(e, hit);
     case 'lasso':
     case 'marquee':
+      if (rectangleBlocks()) return startDrawing('new', [{ v: hit.v, pts: [[hit.u.x, hit.u.y]] }], true);
+      return selectToolDown(e, hit);
     case 'wand': return selectToolDown(e, hit);
     case 'heal': return healDown(e, hit);
     case 'text':
@@ -2696,14 +2834,15 @@ function onPointerMove(e) {
       hit.v.drawOverlay();
     }
     if (app.tool === 'sign') moveGhost(hit);
-    if (isTextTool() && !app.drag) {
+    if (rectangleBlocks() && !app.drag) app.blockHover?.(e, hit, !e.buttons && !app.spaceDown);
+    else if (isTextTool() && !app.drag) {
       // (a button down, Space held: a press pans; a Text press may be drawing out a box; over a
       // block's outline: the move cursor and no hover, blockmove.js, which is told every time it
       // isn't asked so it drops the cursor, r1)
       const ok = !e.buttons && !app.spaceDown && !textPressing && !e.target?.dataset?.h && (pageSurfaceAt(e.clientX, e.clientY) || (inView && !app.pageUnder(e.clientX, e.clientY) && app.blockGrabs?.(hit.v, hit.u)));
       ok && !app.blockHover?.(e, hit, true) ? textHover(hit, e.altKey) : (ok || app.blockHover?.(e, hit, false), textHoverOff());
     } else app.blockHover?.(e, hit, false);
-  } else if (!app.drag && isTextTool()) textHoverOff(), app.blockHover?.(e, null, false);
+  } else if (!app.drag && (isTextTool() || rectangleBlocks())) textHoverOff(), app.blockHover?.(e, null, false);
   if (!app.drag) {
     const canGrab = hit && !app.spaceDown && inView && !e.target.closest?.(CONTROLS + ', .text-editor');
     viewport.classList.toggle('over-selection', !!canGrab && !!provisionalKind(e, hit, null));
@@ -3314,7 +3453,7 @@ function strokeReached(c) {
 function startDrawing(mode, on, known = false) {
   if (!on.length) return;
   viewport.focus({ preventScroll: true });
-  const marquee = app.tool === 'marquee', candidates = on;
+  const block = rectangleBlocks(), marquee = app.tool === 'marquee', candidates = on;
   let v = null, page = null, pts = null;
   const take = (c) => {
     ({ v, pts } = c);
@@ -3369,6 +3508,14 @@ function startDrawing(mode, on, known = false) {
     },
     up: () => {
       selectObject(null);
+      if (block) {
+        if (!v || app.views.get(page) !== v) return;
+        if (app.sel) clearSelection();
+        const [[x0, y0], [x1, y1] = [x0, y0]] = pts;
+        const area = { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
+        const gesture = gestureNow();
+        return app.selectBlockRange?.(v, area, () => gestureLive(gesture, page));
+      }
       const makeFor = ({ v, pts }) => () => {
         const page = v.page, ws = page.workScale, { W, H } = pageWork(page);
         if (!marquee) {
@@ -3896,7 +4043,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
         page.layers = [...page.layers, ...patches];
         page.objects = [...page.objects, obj];
         refresh(page);
-        editor.open(page, editView(page), obj);
+        editor.open(page, editView(page), obj, { source: new Set(patches) });
         caretAt(page, u); // (the caret where the click was, as in Acrobat; its keys go there)
         flushTypeAhead(req.ops);
       } catch (err) {
@@ -4612,11 +4759,15 @@ app.openDraft = (page, obj) => {
 };
 // Finish the open text edit. false: refused, the editor stays open (its text would land outside
 // the page, where no reader shows it); whatever asked for it stops there.
+function layOutDraft(obj, anchor) {
+  const next = withBox(rejustify(obj));
+  return anchor ? keepAnchor(next, anchor) : next;
+}
+app.rasterDraft = (obj, anchor) => keepWords(layOutDraft(obj, anchor));
 function commitText() {
   let next;
   const res = editor.close(true, (obj, a) => {
-    next = withBox(rejustify(obj));
-    if (a.anchor) next = keepAnchor(next, a.anchor);
+    next = layOutDraft(obj, a.anchor);
     if (textFits(next, a)) return true;
     a.offPage = true;
     a.el.classList.add('offpage');
@@ -5101,7 +5252,7 @@ function copyPage(p) {
   // two pages go on independently from here; integ)
   if (p._ocr) n._ocr = p._ocr;
   if (p._infoDone || p.source.type !== 'pdf') {
-    for (const k of ['images', 'vectorText', 'vectorInk', 'scan', 'scanScale']) if (k in p) n[k] = p[k];
+    for (const k of ['images', 'vectorText', 'vectorInk', 'ocrWords', 'hasOtherText', 'scan', 'scanScale']) if (k in p) n[k] = p[k];
     n._infoDone = !!p._infoDone;
     if (p._infoDone) n._raster = Promise.resolve(n);
   }
@@ -5992,10 +6143,31 @@ function renderPanel() {
     else app.inspector?.page();
     bindPanel();
   }
+  if (app.doc && !editor.isOpen && app.tool === 'marquee') rectangleModePanel();
   app.hint();
   app.selBar?.(); // (the commands under a lasso, marquee or wand selection: features/selbar.js)
 }
 app.renderPanel = renderPanel;
+
+function rectangleModePanel() {
+  const btn = (mode, label) => {
+    const on = rectangleBlocks() === (mode === 'wrap');
+    return `<button class="btn${on ? ' on' : ''}" data-rect-mode="${mode}" aria-pressed="${on}">${label}</button>`;
+  };
+  panel.insertAdjacentHTML('afterbegin', `<div class="in-sec rectangle-mode"><h4>Rectangle</h4><div class="seg" role="group" aria-label="Rectangle selection mode">${btn('pixels', 'Pixels')}${btn('wrap', 'Wrap Rectangle')}</div></div>`);
+  for (const button of panel.querySelectorAll('[data-rect-mode]')) button.onclick = () => {
+    const mode = button.dataset.rectMode;
+    if (app.opts.rectangleBlocks === (mode === 'wrap')) return;
+    app.opts.rectangleBlocks = mode === 'wrap';
+    newGesture();
+    app.blockClear?.();
+    app.blockHover?.(null, null, false);
+    if (app.sel) clearSelection();
+    if (app.selObj) selectObject(null);
+    renderPanel();
+    panel.querySelector(`[data-rect-mode="${mode}"]`)?.focus({ preventScroll: true });
+  };
+}
 
 const inHead = (title, note = '') => `<div class="in-head"><h3>${title}</h3>${note ? `<span>${note}</span>` : ''}</div>`;
 app.panelKit = { head: inHead };
@@ -6368,14 +6540,14 @@ const afterCancel = (fn) => {
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
 app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, texteditor.js)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, selectionParts, fillPatch, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   // a feature's edit; see featureMutate (an explicit owner may be a background document)
   mutate: (fn, owner) => featureMutate(fn, owner),
   editTextObject: (page, o) => afterCancel(() => editTextObject(page, o)),
   addImageObject: (...a) => afterCancel(() => addImageObject(...a)),
-  _beforeDialog: () => (emit('stage', 'dialog'), newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
+  _beforeDialog: () => (emit('stage', 'dialog'), stopAutoscroll(), newGesture(), cancelDrag(true)), // features.js showDialog: a dialog never opens over a drag, nor a waiting click under one
   _dialogClosed: () => wake(), // waiters for "no dialog open"
   refresh, refreshAll, scrollToPage, holdCurrentPage, unitsToClient, askText, renderPanel,
   getTextModel, newTextObject, newTextLike, commitText,

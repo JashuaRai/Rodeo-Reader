@@ -28,7 +28,7 @@ function readyModel(page) {
 }
 
 // The boxes of one page, in page units.
-function boxesOf(page, model) {
+export function boxesOf(page, model, single = alt, allObjects = false) {
   const out = [];
   if (model) {
     const seen = new Set();
@@ -36,7 +36,7 @@ function boxesOf(page, model) {
       if (seen.has(ln) || isConsumed(page, ln)) continue; // (a line an edit took: its object has the box)
       // (a line that won't open, part of it erased or covered, gets nothing: what the user
       // took out leaves no outline behind; a click there starts a new text box, as before)
-      const run = editableRun(page, ln, alt);
+      const run = editableRun(page, ln, single);
       if (!run) continue;
       for (const l of run) seen.add(l);
       if (!boxed(page, run)) continue; // (recognized by a single click: no box, as released)
@@ -51,7 +51,7 @@ function boxesOf(page, model) {
     if (ed?.page === page && ed.obj?.id === o.id) continue; // (the editor has its own frame)
     // (a turned object: its own turned box, turned about its middle as the object is)
     const turned = o.rot && Math.abs(Math.sin((o.rot * Math.PI) / 90)) > 0.02;
-    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...(o.kind === 'text' && { obj: o.id }), ...(o.fromBlock && { obj: o.id, block: true }), ...(turned && { turn: { x: o.x, y: o.y, w: o.w, h: o.h, deg: o.rot, origin: 'center' } }) });
+    out.push({ ...objectBounds(o), kind: o.kind === 'text' ? 'text' : 'object', ...((allObjects || o.kind === 'text') && { obj: o.id }), ...(o.fromBlock && { obj: o.id, block: true }), ...(turned && { turn: { x: o.x, y: o.y, w: o.w, h: o.h, deg: o.rot, origin: 'center' } }) });
   }
   return out;
 }

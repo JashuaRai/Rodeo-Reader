@@ -1,4 +1,5 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { gsRender, qpdfCheck } from '../pdfcheck.mjs';
 import { TMP } from '../tmp.mjs';
 export default async ({ launch }) => {
   const Y = (y) => 792 - y;
@@ -18,7 +19,7 @@ export default async ({ launch }) => {
   await t.shot('s8a_rotated');
   await t.save(`${TMP}ls_s8_rot.pdf`);
   await t.close();
-  execSync(`gs -q -sDEVICE=png16m -r50 -o ${TMP}ls_s8_rot.png ${TMP}ls_s8_rot.pdf`);
+  gsRender(`${TMP}ls_s8_rot.pdf`, 1, 50, `${TMP}ls_s8_rot.png`);
   // --- scanned_ocr.pdf: invisible text layer -> raster path
   t = await launch('test/fixtures/scanned_ocr.pdf');
   await t.tool('text');
@@ -92,5 +93,6 @@ async function pagesPart({ launch, Y }) {
   console.log('undid', n, 'pages', await t.eval(() => window.__ls.doc.pages.length), 'objs', await t.eval(() => window.__ls.doc.pages.reduce((a, p) => a + p.objects.length + p.layers.length, 0)));
   console.log(t.errors().join('\n'));
   await t.close();
-  console.log(execSync(`qpdf --check ${TMP}ls_s8_pages.pdf | tail -1; qpdf --show-npages ${TMP}ls_s8_pages.pdf`).toString());
+  qpdfCheck(`${TMP}ls_s8_pages.pdf`);
+  console.log(execFileSync('qpdf', ['--show-npages', `${TMP}ls_s8_pages.pdf`]).toString());
 }

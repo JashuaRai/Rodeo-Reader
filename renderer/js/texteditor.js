@@ -29,9 +29,11 @@ function styleCss(st) {
 }
 
 function readStyle(el) {
+  const editor = el.closest('.ink-preview:not(.read-native-ink)');
+  editor?.classList.add('read-native-ink');
   const cs = getComputedStyle(el);
   const n = (v) => (v === 'normal' ? 0 : parseFloat(v) || 0);
-  return {
+  const style = {
     family: cs.fontFamily,
     size: parseFloat(cs.fontSize),
     weight: parseInt(cs.fontWeight, 10) || 400,
@@ -54,6 +56,8 @@ function readStyle(el) {
     ...(cs.textShadow !== 'none' ? { strike: [...cs.textShadow.matchAll(/(-?[\d.e-]+)px (-?[\d.e-]+)px 0px/g)].map((m) => [+m[1], +m[2]]) } : {}),
     ...(/px$/.test(cs.verticalAlign) && parseFloat(cs.verticalAlign) ? { rise: parseFloat(cs.verticalAlign) } : {}),
   };
+  editor?.classList.remove('read-native-ink');
+  return style;
 }
 
 const MAC = /Mac/.test(navigator.platform);
@@ -607,12 +611,14 @@ function changeOf(t0, t1, sel) {
 // selection, that takes the break before it takes the gap too; the line that comes up has the
 // place, so the space above, of the line it comes up to.
 function moveMarks(marks, { a, b, s }, t0, wraps, blank) {
-  const hard = b > a && t0[b - 1] === '\n', up = hard && marks.find((m) => m.pos === b && m.gap >= blank);
+  // A selection ending at the next paragraph can leave its line break in place.
+  const removedBreak = b > a && t0[b - 1] === '\n' && !s.endsWith('\n');
+  const up = removedBreak && marks.find((m) => m.pos === b && m.gap >= blank);
   if (up) {
     const at = !s && marks.find((m) => m.pos === a), gap = at ? at.gap : 0;
     marks = marks.map((m) => (m === up ? { ...m, gap } : m));
   }
-  const joined = wraps && hard && (s ? !s.endsWith('\n') : a > 0 && t0[a - 1] !== '\n');
+  const joined = wraps && removedBreak && (s || (a > 0 && t0[a - 1] !== '\n'));
   if (joined) marks = marks.filter((m) => m.pos !== b);
   const pure = b > a && !s, atEnd = pure && marks.some((m) => m.pos === b);
   const out = [];
@@ -661,7 +667,20 @@ function trackLines(el, lines, lineStarts, wraps, lead, blankGap, closeGap) {
     const r = rs[0] || (getSelection().rangeCount && el.contains(getSelection().anchorNode) ? getSelection().getRangeAt(0) : null);
     if (r) {
       const x = offsetIn(m, r.startContainer, r.startOffset), y = offsetIn(m, r.endContainer, r.endOffset);
-      if (x != null && y != null) range = [Math.min(x, y), Math.max(x, y)];
+      if (x != null && y != null) {
+        range = [Math.min(x, y), Math.max(x, y)];
+        const [a, b] = range;
+        // Replacing the end of one line keeps the next section's break when the
+        // selection reaches its start. Explicit joins and multi-line edits still work.
+        if (e.inputType === 'insertText' && !e.isComposing && a < b - 1 && m.text[b - 1] === '\n' &&
+            a > m.text.lastIndexOf('\n', b - 2) + 1 && tr.marks.some((k) => k.pos === b && k.gap >= blankGap())) {
+          const end = m.segs.findLast((g) => g.node.nodeType === 3 && g.at + g.len === b - 1);
+          if (end) {
+            getSelection().setBaseAndExtent(r.startContainer, r.startOffset, end.node, end.len);
+            range[1] = b - 1;
+          }
+        }
+      }
     }
     const p = (tr.pending = { text: m.text, sel: range });
     setTimeout(() => tr.pending === p && (tr.pending = null), 0);
@@ -758,7 +777,7 @@ export class TextEditor {
     return !!this.active;
   }
 
-  open(page, view, obj, { fresh = false } = {}) {
+  open(page, view, obj, { fresh = false, source = null } = {}) {
     this.close(true);
     const wrap = document.createElement('div');
     wrap.className = 'editor-wrap';
@@ -800,11 +819,11 @@ export class TextEditor {
       lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
       return at;
     }, () => !!this.active?.obj.wrap, (p, n) => this.leadOf(p, n), () => 0.5 * ((this.active?.obj.style || primaryStyle(this.active.obj)).size || 10), (pos) => this.changeSpacing((st) => ({ ...st, marks: st.marks.map((m) => (m.pos === pos ? { ...m, gap: 0 } : m)) })));
+    this.active.track.show();
     const parsed = this.parse(), text = (ln) => ln.runs.map((r) => r.text).join('');
     this.active.baseline = JSON.stringify(parsed);
     const o1 = this.active.obj; // (what it opened with, for the lines an edit doesn't touch: asSet)
     this.active.set = parsed.length === o1.lines.length && parsed.every((l, i) => text(l) === text(o1.lines[i])) ? { lines: o1.lines, parsed: JSON.parse(this.active.baseline), wrap: o1.wrap, align: o1.align } : null;
-    this.active.track.show();
     this.active.props0 = propsOf(this.active.obj);
     // copying from a paragraph remembers its runs, so pasting that text in
     // the app keeps them (the clipboard itself gets the native copy)
@@ -839,7 +858,12 @@ export class TextEditor {
     el.addEventListener('compositionend', () => this.endStep());
     for (const type of ['paste', 'cut']) el.addEventListener(type, () => (this.step(type), this.endStep()), true);
     this.updateZoom();
-    view.hideObject(obj.id, true);
+    if (!fresh) {
+      this.active.preserveInk = true;
+      this.active.raster = !!obj.rasterScale;
+      this.active.source = source;
+      this.updateInkPreview();
+    } else view.hideObject(obj.id, true);
     el.addEventListener('input', () => {
       if (this.active?.pendingSize) this.fixSizes();
       if (this.active?.steps) this.active.steps.at = this.selKey();
@@ -1164,8 +1188,14 @@ export class TextEditor {
     // an editor that isn't laid out (its page view hidden) has no glyph boxes
     // to read wraps from: its paragraphs are wrapped by canvas widths instead
     const blind = a.obj.wrap && !a.el.getClientRects().length;
-    const lines = parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap && !blind, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom, lead: a.obj.lineHeight });
-    return blind ? greedyWrap(lines, a.obj.wrap) : lines;
+    const hideInk = a.el.classList.contains('ink-preview');
+    if (hideInk) a.el.classList.add('read-native-ink');
+    try {
+      const lines = parseEditor(a.el, a.obj.style, { wrap: !!a.obj.wrap && !blind, angle: (a.obj.rot || 0) + (a.page.userRotation || 0), pitch: a.obj.lineHeight * this.app.zoom, lead: a.obj.lineHeight });
+      return blind ? greedyWrap(lines, a.obj.wrap) : lines;
+    } finally {
+      if (hideInk) a.el.classList.remove('read-native-ink');
+    }
   }
 
   // Opening a paragraph must not move its text: where the browser wraps a
@@ -1250,8 +1280,7 @@ export class TextEditor {
     const { el } = this.active;
     const keep = this.selOffsets();
     fillEditor(el, obj);
-    // (a scan's blur is put on what Done draws; the open text is sharp, to be read, unless its amount is being set)
-    el.style.filter = obj.softness > 0 && obj.softness !== (this.active.opened.softness || 0) ? `blur(${obj.softness}px)` : '';
+    el.style.filter = !this.active.raster && obj.softness > 0 && obj.softness !== (this.active.opened.softness || 0) ? `blur(${obj.softness}px)` : '';
     this.active.track?.show(); // (each block's own space from the markers, r4)
     if (keep) this.setSelOffsets(keep);
     this.reposition();
@@ -1276,6 +1305,29 @@ export class TextEditor {
     } else box.style.left = ax + 'px';
     el.style.width = obj.wrap ? obj.wrap + 'px' : '';
     el.style.minHeight = (obj.lines[0]?.lh || obj.lineHeight) + 'px'; // (an empty box's; its text gives it the rest)
+    if (a.preserveInk && !a.previewFrame) a.previewFrame = requestAnimationFrame(() => {
+      a.previewFrame = 0;
+      if (this.active === a) this.updateInkPreview();
+    });
+  }
+
+  updateInkPreview() {
+    const a = this.active, parsed = this.parse();
+    const unchanged = JSON.stringify(parsed) === a.baseline && !this.propsChanged();
+    const original = unchanged && a.source ? (a.pristinePreview ||= { id: a.obj.id, obj: null, source: a.source }) : null;
+    a.el.classList.toggle('ink-preview', a.raster || unchanged);
+    if (!a.raster) {
+      if (a.showingOriginal === unchanged) return;
+      a.showingOriginal = unchanged;
+      a.view.showTextPreview(original);
+      a.view.hideObject(a.obj.id, !unchanged);
+    } else if (unchanged) {
+      a.view.showTextPreview(original);
+    } else {
+      const draft = this.draftObject(parsed);
+      const obj = draft.lines.some((l) => l.runs.some((r) => r.text.trim())) ? this.app.rasterDraft(draft, a.anchor) : null;
+      a.view.showTextPreview({ id: a.obj.id, obj });
+    }
   }
 
   // Dragging a side handle sets the wrap width; the other side stays put.
@@ -1799,6 +1851,16 @@ export class TextEditor {
     return document.activeElement === a.el && s.isCollapsed ? { ...st, family: document.queryCommandValue('fontName') || st.family } : st;
   }
 
+  draftObject(parsed) {
+    const a = this.active, draft = withBox({ ...a.obj, lines: this.current(parsed) });
+    return a.anchor ? keepAnchor(draft, a.anchor) : draft;
+  }
+
+  propsChanged() {
+    const a = this.active;
+    return propsOf(a.obj) !== a.props0 || !!a.dirtyProps || (!!a.at0 && (a.obj.ax !== a.at0[0] || a.obj.y !== a.at0[1]));
+  }
+
   // Returns {obj, changed} and tears down the DOM. accept(obj, active): asked about a changed object
   // before that; on its false the editor stays open, and so does what close returns.
   close(commit = true, accept = null) {
@@ -1807,19 +1869,20 @@ export class TextEditor {
     let obj = a.obj, parsed = null;
     if (commit) {
       parsed = this.parse();
-      obj = withBox({ ...a.obj, lines: this.current(parsed) });
-      if (a.anchor) obj = keepAnchor(obj, a.anchor);
+      obj = this.draftObject(parsed);
       // (the first line's top stays where it is, as the editor shows it while typing: its baseline
       // moves only when its own line box changes, a size or a raised mark in it, r3)
     }
     const empty = obj.lines.every((l) => l.runs.every((r) => !r.text.trim()));
     const texts = (lines) => lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n');
     const changed = texts(obj.lines) !== texts(JSON.parse(a.original || '[]')) || (commit && JSON.stringify(parsed) !== a.baseline);
-    const edited = commit && (changed || propsOf(a.obj) !== a.props0 || !!a.dirtyProps || (!!a.at0 && (a.obj.ax !== a.at0[0] || a.obj.y !== a.at0[1])));
+    const edited = commit && (changed || this.propsChanged());
     if (edited && !empty && accept && !accept(obj, a)) return false;
     a.offSel?.();
     a.wrap.remove();
-    a.view.hideObject(a.obj.id, false);
+    if (a.previewFrame) cancelAnimationFrame(a.previewFrame);
+    if (a.preserveInk) a.view.showTextPreview(null);
+    if (!a.raster) a.view.hideObject(a.obj.id, false);
     this.active = null;
     // (dirtyProps: a test's "commit anyway")
     return { obj, changed: edited, empty, page: a.page, fresh: a.fresh, anchor: a.anchor, amend: !!a.amend, amendFrom: a.amendFrom, amendFresh: !!a.amendFresh };

@@ -1,10 +1,12 @@
+import { fileURLToPath, pathToFileURL } from 'node:url';
 // Scenario driver. node test/driver.mjs <scenario.mjs>
 // A scenario exports default async ({ t }) => {...} using the helpers below.
 import { _electron as electron } from 'playwright';
 import { mkdirSync } from 'node:fs';
 import { TMP } from './tmp.mjs';
-const root = new URL('..', import.meta.url).pathname;
-export const OUT = root + 'test/out/';
+const root = fileURLToPath(new URL('..', import.meta.url));
+const suffix = process.env.LP_TMP_SUFFIX;
+export const OUT = root + (suffix ? `test/out/run${suffix}/` : 'test/out/');
 mkdirSync(OUT, { recursive: true });
 
 // tests never share the real app's profile (zoom, signatures, window state),
@@ -153,7 +155,7 @@ function makeHelpers(app, win, logs, proc) {
 }
 
 if (process.argv[1] && process.argv[1].endsWith('driver.mjs') && process.argv[2]) {
-  const mod = await import(new URL(process.argv[2], 'file://' + process.cwd() + '/').href);
+  const mod = await import(new URL(process.argv[2], pathToFileURL(process.cwd() + '/')).href);
   const launched = [];
   const launch2 = async (...a) => { const t = await launch(...a); launched.push(t); return t; };
   try {
