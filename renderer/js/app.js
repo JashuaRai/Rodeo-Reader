@@ -4028,7 +4028,7 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
         page.layers = [...page.layers, ...patches];
         page.objects = [...page.objects, obj];
         refresh(page);
-        editor.open(page, editView(page), obj, { source: obj.rasterScale && new Set(patches) });
+        editor.open(page, editView(page), obj, { source: new Set(patches) });
         caretAt(page, u); // (the caret where the click was, as in Acrobat; its keys go there)
         flushTypeAhead(req.ops);
       } catch (err) {

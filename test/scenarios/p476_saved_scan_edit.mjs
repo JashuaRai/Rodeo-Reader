@@ -88,6 +88,9 @@ export default async ({ launch }) => {
   await t.click(0, 163, 97);
   assert.equal(await paint(), baseline, 'opening a scan keeps its original ink at the same pixels');
   assert.equal(await t.win.locator('.text-editor').evaluate((el) => getComputedStyle(el).webkitTextFillColor), 'rgba(0, 0, 0, 0)');
+  const highlightColors = await t.win.locator('.text-editor span').first().evaluate((el) =>
+    ['::selection', '::spelling-error', '::grammar-error'].map((pseudo) => getComputedStyle(el, pseudo).webkitTextFillColor));
+  assert.deepEqual(highlightColors, Array(3).fill('rgba(0, 0, 0, 0)'), 'native highlights must keep editor glyphs transparent over the scan');
   assert.ok(await t.eval(() => !window.__ls.doc.pages[0]._textModel.ocrDone), 'click reused the saved layer');
   const original = (await t.editorText()).join(' ');
   assert.match(original, /All screws were tightened/);

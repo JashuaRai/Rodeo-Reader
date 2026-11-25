@@ -212,11 +212,20 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
   font-kerning: none; font-variant-ligatures: none; font-synthesis: weight style;
 }
 :is(.text-editor, .text-editor *)::selection { background: var(--paper-sel); }
-.raster-editor:not(.read-native-ink), .raster-editor:not(.read-native-ink) * {
+.ink-preview:not(.read-native-ink), .ink-preview:not(.read-native-ink) * {
   -webkit-text-fill-color: transparent !important;
   -webkit-text-stroke-color: transparent !important;
   text-decoration-color: transparent !important;
   text-shadow: none !important;
+}
+/* Native highlights paint their own foreground, including on invisible editor text. */
+:is(.ink-preview, .ink-preview *)::selection,
+:is(.ink-preview, .ink-preview *)::spelling-error,
+:is(.ink-preview, .ink-preview *)::grammar-error {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke-color: transparent;
+  text-shadow: none;
 }
 /* the open box: its line and a soft halo on the box that holds the editor (the editor itself can be
    blurred, for a scan), off the letters as the resting outline is, the same on screen at every zoom (--iz) */
