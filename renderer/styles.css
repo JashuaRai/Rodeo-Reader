@@ -104,16 +104,16 @@ svg.i { display: block; width: 18px; height: 18px; fill: currentColor; flex: non
 .tool > .fill, .tool.active > i:has(+ .fill) { display: none; }
 .tool.active > .fill { display: block; }
 .tool:disabled, .tool:disabled > i { color: var(--text-3); background: none; }
-.tool-sep { grid-column: 1 / -1; height: var(--s3); }
+.tool-sep { display: none; }
 /* narrowed: the icons in one column */
 .left-narrow > #left { width: var(--w-tools); }
 .left-narrow > #left > :is(#panel, #status) { display: none; }
 .left-narrow #tools { grid-template-columns: 40px; justify-content: center; padding: var(--inset) 0; border-bottom: 0; overflow: hidden auto; scrollbar-width: none; }
 .left-narrow .tool { padding: 0; justify-content: center; }
 .left-narrow .tool span { display: none; }
-.left-narrow .tool-sep { height: 1px; width: 24px; margin: 7px auto; background: var(--line-2); }
+.left-narrow .tool-sep { display: block; height: 1px; width: 24px; margin: 7px auto; background: var(--line-2); }
 /* a short window: the tools closer together, so the properties keep their room */
-@media (max-height: 700px) { #tools { padding: var(--s2) var(--gap-icon) var(--s2); gap: 0 var(--s1); } .tool { height: 32px; } .tool-sep { height: var(--s2); } .left-narrow .tool-sep { margin: 3px auto; } }
+@media (max-height: 700px) { #tools { padding: var(--s2) var(--gap-icon) var(--s2); gap: 0 var(--s1); } .tool { height: 32px; } .left-narrow .tool-sep { margin: 3px auto; } }
 
 /* ---------- thumbnails ---------- */
 #thumbs { width: var(--side-w, 152px); flex: none; background: var(--pane); border-right: 1px solid var(--line); overflow-y: auto; padding: var(--s2) 0 var(--inset); display: flex; flex-direction: column; } /* (4 px: THUMBS_PAD, app.js) */
