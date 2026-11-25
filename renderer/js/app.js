@@ -1940,10 +1940,14 @@ function navKey(e) {
 
 // ---------- documents ----------
 async function openPath(path) {
+  if (!(await app.openMarkdown?.(path))) await openAsPages(path);
+}
+async function openAsPages(path) {
   const f = await busy('Opening ' + path.split('/').pop() + '…', () => host.loadFile(path));
   await loadDocument(f);
 }
 app.openPath = (path) => guard(openPath)(path); // test hook
+app.openAsPages = openAsPages; // (features/markdown.js: its text as pages)
 
 async function pdfPagesFrom(bytes, key, pdf = null) { // (pdf: already opened, Combine Files)
   try {
@@ -2023,24 +2027,29 @@ async function loadDocument(f) {
   // (only the open editor of this document: the editor is only ever open in the front tab)
   history.beforePush = () => !(editor.isOpen && app.doc === doc && commitText() === false);
   const t = { doc, history, savedTop: 0, savedSnap: null, current: doc.pages[0], zoom: 0, sel: null, selObj: null, scroll: null };
-  // it comes forward only when no drag is live and no dialog is open, checked again at the
-  // moment of the switch (one can start while the file loads)
+  await placeTab(t);
+  emit('doc-open', doc);
+  warmEditCopy(doc);
+  if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
+}
+// An opened file's tab: it comes forward only when no drag is live and no dialog is open, checked
+// again at the moment of the switch (one can start while the file loads)
+const isNewTab = (t) => !!t && !t.doc && !t.md; // (an empty New Tab)
+async function placeTab(t) {
   // one ordered tab request: inserted (an empty tab that's showing takes the file, else a new
   // tab, in the queue) and brought forward, after the tab requests made before it
   await tabRequest(async () => {
     await untilFree();
     await mutate(() => {
-      const blank = activeTab && !activeTab.doc ? activeTab : null;
+      const blank = isNewTab(activeTab) ? activeTab : null;
       if (blank) tabs[tabs.indexOf(blank)] = t;
       else tabs.push(t);
       renderTabs();
     }, null);
     await activateOpened(t);
   });
-  emit('doc-open', doc);
-  warmEditCopy(doc);
-  if (f.convertedFrom) toast(`Converted ${f.convertedFrom.toUpperCase()} to pages. Saving creates a PDF.`, 4200);
 }
+app.placeTab = placeTab;
 
 // ---------- tabs ----------
 // Each open file is a tab. The active tab's state lives on `app`; the others
@@ -2067,13 +2076,14 @@ function showTab(t) {
     removeGhost();
     activeTab = t || null;
     for (const k of TAB_STATE) app[k] = t ? t[k] : null;
-    $('#empty').hidden = !!t?.doc;
+    $('#empty').hidden = !!t && !isNewTab(t);
+    mainEl.classList.toggle('has-md', !!t?.md);
     mainEl.classList.toggle('has-doc', !!t?.doc); // (the navigator's rail takes its room before the views are laid out)
     if (!t?.doc) {
-      // no file, or an empty "new tab": the start screen (open or drop a file)
+      // no file, or an empty "new tab": the start screen (open or drop a file); or a Markdown tab
       app.views = new Map();
       $('#doc-title').textContent = 'Lasso Pro';
-      host.setState({ ...dirtyState(), title: t ? 'New Tab' : 'Lasso Pro', representedFilename: '' });
+      host.setState({ ...dirtyState(), title: t?.md?.name || (t ? 'New Tab' : 'Lasso Pro'), representedFilename: t?.md?.path || '' });
       renderTabs();
       renderPanel();
     } else {
@@ -2175,7 +2185,7 @@ function inTurn(fn) {
   return run;
 }
 function save(as) {
-  return withTabLock(() => inTurn(() => saveNow(as)));
+  return withTabLock(() => inTurn(() => (activeTab?.md ? activeTab.md.save(as) : saveNow(as))));
 }
 let textPending = null; // the page a text click is loading (pinned, see isPinned)
 let textLoad = null; // that click's promise: page actions wait for it (textSettled)
@@ -2254,9 +2264,10 @@ function insertImageFile() { return withTabLock(insertImageFileNow); }
 function copySelection(cut, sel = null) { return withTabLock(() => (!sel || app.sel === sel) && copySelectionNow(cut)); }
 function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
 function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
-const tabDirty = (t) => stateDirty(t === activeTab ? app : t);
+const tabDirty = (t) => (t.md ? t.md.dirty : stateDirty(t === activeTab ? app : t));
+const fileOf = (t) => t.doc || t.md;
 // (the names: what main's close prompt says it would save or lose)
-const dirtyState = () => { const d = tabs.filter(tabDirty); return { dirty: d.length > 0, dirtyNames: d.map((t) => t.doc?.name || 'Untitled') }; };
+const dirtyState = () => { const d = tabs.filter(tabDirty); return { dirty: d.length > 0, dirtyNames: d.map((t) => fileOf(t)?.name || 'Untitled') }; };
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
 const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)) || (s.doc?.sideChanges ?? 0) !== (s.doc?.sideSaved ?? 0));
@@ -2270,9 +2281,10 @@ function renderTabs() {
     b._tab = t;
     b.classList.toggle('active', t === activeTab);
     b.classList.toggle('dirty', tabDirty(t));
-    b.title = t.doc ? t.doc.path || t.doc.name : 'New tab: open or drop a file';
+    const f = fileOf(t);
+    b.title = f ? f.path || f.name : 'New tab: open or drop a file';
     const name = el('span', 'name');
-    const full = t.doc ? t.doc.name : 'New Tab', end = t.doc ? Math.max(1, full.replace(/\.[^.]*$/, '').length - 4) : full.length;
+    const full = f ? f.name : 'New Tab', end = f ? Math.max(1, full.replace(/\.[^.]*$/, '').length - 4) : full.length;
     name.append(Object.assign(el('b'), { textContent: full.slice(0, end) }), Object.assign(el('i'), { textContent: full.slice(end) })); // (a name too long is cut before its last letters and its type)
     const x = el('button', 'x');
     x.title = 'Close tab (⌘W)';
@@ -2301,10 +2313,11 @@ function renderTabs() {
   }
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
   // Save is solid blue while there is something to save; undo and redo show whether they can
-  $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab?.doc && tabDirty(activeTab));
-  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb')) b.disabled = !app.doc;
-  $('#tb-edit [data-cmd=undo]').classList.toggle('off', !app.history?.undoStack.length);
-  $('#tb-edit [data-cmd=redo]').classList.toggle('off', !app.history?.redoStack.length);
+  const md = activeTab?.md;
+  $('[data-cmd=save]').classList.toggle('unsaved', !!activeTab && tabDirty(activeTab));
+  for (const b of document.querySelectorAll('[data-cmd=save], .inspector-btn, #find-q, #tb-edit .tb, #tb-doc .tb')) b.disabled = !app.doc && !(md && b.matches('[data-cmd=save], #tb-edit .tb'));
+  $('#tb-edit [data-cmd=undo]').classList.toggle('off', md ? !md.canUndo : !app.history?.undoStack.length);
+  $('#tb-edit [data-cmd=redo]').classList.toggle('off', md ? !md.canRedo : !app.history?.redoStack.length);
 }
 let closing = false;
 function closeTab(t = activeTab) {
@@ -2331,7 +2344,7 @@ async function closeTabNow(t) {
     if (editor.isOpen && commitText() === false) return null;
     await queue;
     if (!tabDirty(t)) return 'clean';
-    const choice = await host.confirmClose(t.doc.name);
+    const choice = await host.confirmClose(fileOf(t).name);
     if (choice === 2) return null;
     if (choice === 1) return 'discard';
     return (await save(false)) ? 'saved' : null;
@@ -2347,6 +2360,7 @@ async function closeTabNow(t) {
   }, null);
   if (i < 0) return true;
   if (t.doc) emit('doc-close', t.doc);
+  t.md?.close();
   if (activeTab === t) await activate(back && tabs.includes(back) ? back : tabs[Math.min(i, tabs.length - 1)] || null);
   // pdf.js documents are destroyed through their loading task (frees the worker's copy and decoded images)
   const inUse = new Set(tabs.flatMap((x) => x.doc?.sources.map((s) => s.pdf) || []));
@@ -2475,11 +2489,12 @@ function markClean(top, snap) {
 }
 // the window's edited flag and every tab's mark come from all documents, whatever is in front
 function updateTitle() {
-  const d = app.doc;
+  const d = app.doc, f = d || activeTab?.md;
   if (d) $('#doc-title').innerHTML = `${escapeHtml(d.name)}${stateDirty(app) ? ' <span class="dim">— Edited</span>' : ''}`;
-  host.setState({ ...dirtyState(), ...(d ? { title: d.name, representedFilename: d.path || '' } : {}) });
+  host.setState({ ...dirtyState(), ...(f ? { title: f.name, representedFilename: f.path || '' } : {}) });
   renderTabs();
 }
+app.updateTitle = updateTitle;
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // ---------- tools ----------
@@ -5423,7 +5438,7 @@ const commands = {
   },
   // empty tab with the start screen; reuses one that's already open
   newTab: () => tabRequest(() => {
-    const t = tabs.find((x) => !x.doc) || { doc: null, history: null, savedTop: 0, current: null, zoom: 0, sel: null, selObj: null, scroll: null };
+    const t = tabs.find(isNewTab) || { doc: null, history: null, savedTop: 0, current: null, zoom: 0, sel: null, selObj: null, scroll: null };
     return mutate(() => {
       if (!tabs.includes(t)) tabs.push(t);
       renderTabs();
@@ -5761,6 +5776,7 @@ function runCommand(cmd, arg, bar = false) {
     cancelDrag(true);
   }
   if (!KEEP.has(cmd)) app.blockClear?.(); // (a command from the menu, a button or a shortcut: no text block stays selected, w5-i r1)
+  if (activeTab?.md?.command(cmd)) return;
   // typing in a field outside the page (a find bar, a panel field, a feature's editable):
   // undo/redo are the field's, never the document's
   // (`bar`: the title bar's own buttons, the document's; they leave the focus in the field)

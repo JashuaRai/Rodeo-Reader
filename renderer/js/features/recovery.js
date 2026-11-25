@@ -331,9 +331,12 @@ async function diskConflict(doc, path) {
   if (doc.disk?.path !== path) return null;
   const was = await doc.disk.print, now = was && (await host.feat('recovery-print', path).catch(() => null));
   if (!now || (now.size === was.size && now.head === was.head && now.tail === was.tail)) return null;
+  return askReplace(path.split('/').pop());
+}
+export async function askReplace(name) {
   const body = document.createElement('p');
   body.className = 'note';
-  body.textContent = `${path.split('/').pop()} was saved by another tab or another program after this tab opened it. Replacing it removes what was saved there.`;
+  body.textContent = `${name} was saved by another tab or another program after this tab opened it. Replacing it removes what was saved there.`;
   return (await ctx.modal({ title: 'The file on disk has changed', body, width: 460, buttons: [{ label: 'Cancel', value: 'cancel' }, { label: 'Replace', value: 'replace' }, { label: 'Save As…', value: 'as', primary: true }] })) || 'cancel';
 }
 

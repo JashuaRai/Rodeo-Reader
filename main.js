@@ -11,7 +11,7 @@ const theme = require('./main/theme.js');
 const RENDERER = path.join(__dirname, 'renderer');
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
 const SIPS_EXT = ['heic', 'heif', 'tif', 'tiff', 'psd', 'jp2', 'ico'];
-const OFFICE_EXT = ['docx', 'doc', 'odt', 'rtf', 'txt', 'md', 'html', 'htm', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'ods', 'csv', 'pages', 'key', 'numbers', 'wpd'];
+const OFFICE_EXT = ['docx', 'doc', 'odt', 'rtf', 'txt', 'md', 'markdown', 'html', 'htm', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'ods', 'csv', 'pages', 'key', 'numbers', 'wpd'];
 const OPEN_EXT = ['pdf', ...IMAGE_EXT, ...SIPS_EXT, ...OFFICE_EXT];
 
 protocol.registerSchemesAsPrivileged([

@@ -1,7 +1,9 @@
 // Copy the browser builds we need out of node_modules into renderer/vendor.
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-const nm = new URL('../node_modules/', import.meta.url).pathname;
-const out = new URL('../renderer/vendor/', import.meta.url).pathname;
+const nm = fileURLToPath(new URL('../node_modules/', import.meta.url));
+const out = fileURLToPath(new URL('../renderer/vendor/', import.meta.url));
 mkdirSync(out, { recursive: true });
 const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
 // pdf.js's page side: a decoded picture goes through lsToGpu (pdfengine.js) before the page gets it
@@ -132,3 +134,21 @@ copy('harfbuzzjs/dist/harfbuzz.wasm', 'harfbuzz/harfbuzz.wasm');
   if (!src.includes('tinf_uncompress.consumed') || !src.includes('export default')) throw new Error('tiny-inflate changed: update scripts/vendor.mjs');
   writeFileSync(out + 'tiny-inflate.mjs', src);
 }
+// The Markdown editor's libraries (CodeMirror, markdown-it, DOMPurify) as one ES module: CodeMirror's
+// packages import each other by name, which a page can't resolve
+await build({
+  stdin: {
+    resolveDir: nm,
+    contents: `
+      export { EditorState, EditorSelection } from '@codemirror/state';
+      export { EditorView, keymap, drawSelection, dropCursor, highlightActiveLine } from '@codemirror/view';
+      export { history, defaultKeymap, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth, selectAll } from '@codemirror/commands';
+      export { search, searchKeymap, openSearchPanel, findNext, findPrevious } from '@codemirror/search';
+      export { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+      export { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+      export { tags } from '@lezer/highlight';
+      export { default as MarkdownIt } from 'markdown-it';
+      export { default as DOMPurify } from 'dompurify';`,
+  },
+  bundle: true, minify: true, format: 'esm', target: 'chrome140', legalComments: 'inline', outfile: out + 'mdkit.mjs',
+});

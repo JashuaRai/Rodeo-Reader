@@ -25,6 +25,7 @@ Install: `rm -rf "/Applications/Lasso Pro.app" && cp -R "dist.noindex/mac-arm64/
 - `renderer/js/textmodel.js` + `fonts.js` + `texteditor.js`: finding text, font matching, in-place editing
 - `renderer/js/pdfengine.js`: pdf.js wrapper (incl. renders with chosen text ops made invisible)
 - `renderer/js/raster.js` + `inpaint-worker.js`: masks, background fill, PatchMatch content-aware fill
+- `renderer/js/features/markdown.js`: Markdown files as text, with a live preview
 - `renderer/js/exporter.js`: PDF (vector original + overlays), flattened PDF, PNG/JPEG
 - `test/fixtures`: generated test documents (`test/gen/build_all.sh` rebuilds them)
 

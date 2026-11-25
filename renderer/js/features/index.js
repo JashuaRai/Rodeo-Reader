@@ -7,6 +7,7 @@ import './erasemark.js';
 import './gotopage.js';
 import './guides.js';
 import './inspector.js';
+import './markdown.js';
 import './navigator.js';
 import './ocr.js';
 import './organize.js';

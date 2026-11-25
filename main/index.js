@@ -3,6 +3,7 @@
 module.exports = [
   require('./fileinfo.js'),
   require('./fonts.js'),
+  require('./markdown.js'),
   require('./ocr.js'),
   require('./ping.js'),
   require('./recent.js'),

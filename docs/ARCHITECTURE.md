@@ -1053,6 +1053,28 @@ and a line `require('./<name>.js'),` in `main/index.js`. The `api`:
   same journal. If its file changed or went, or a part is damaged, it is not restored, that is
   said, and the journal stays (restored as a copy on request). A password is asked for again, never stored.
 
+## Markdown tabs
+
+`.md` and `.markdown` files open as text (`features/markdown.js`, `main/markdown.js`), not as pages:
+the source in CodeMirror, a preview made by markdown-it and cleaned by DOMPurify, or both. The
+libraries are one bundle, `renderer/vendor/mdkit.mjs` (`scripts/vendor.mjs`), loaded with the first
+such file.
+
+- The tab's record is `{ doc: null, md }`. With no document every page command is refused as in a
+  New Tab; `isNewTab(t)` tells an empty tab apart, `fileOf(t)` is either kind's name and path.
+  app.js asks `md` for `name`, `path`, `dirty`, `canUndo`, `canRedo`, `save(as)`, `close()` and
+  `command(cmd)` (true: it took the command); `#main.has-md` shows `#md` in place of the rest.
+- `openPath` asks `app.openMarkdown` first. Text that isn't UTF-8 is left to the conversion to pages
+  (`app.openAsPages`, also the bar's Open as pages). Insert Pages and Combine Files convert as before.
+- A save changes nothing but the edit: the byte order mark and `\r\n` line ends are put back, mixed
+  line ends stay in the lines. Before Save the file is read again; one that isn't what the tab read
+  or saved is asked about (`askReplace`). An unedited tab follows its file when the window gets the
+  focus or the tab comes forward.
+- Unsaved text is kept in userData's `Markdown drafts` (one file a path, written 400 ms after a
+  change). A draft no living window owns was left by a crash; the next window opens it.
+- The preview may show anyone's file: scripts, styles, classes, ids and form fields are dropped,
+  pictures come only from the disk, a picture on the web is a link to it.
+
 ## Scenarios
 
 `test/scenarios/p<NN>_<topic>.mjs` (your brief gives the range) exports
