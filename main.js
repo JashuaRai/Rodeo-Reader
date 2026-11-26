@@ -294,6 +294,7 @@ function buildMenu(list = featureMenu) {
         item('Remove Brush', 'B', 'tool:heal'),
         item('Edit Text', 'T', 'tool:text'),
         item('Add Text', 'Shift+T', 'tool:addtext'),
+        item('Fill Form', 'F', 'tool:form'),
         item('Signatures…', 'S', 'signature'),
       ],
     },

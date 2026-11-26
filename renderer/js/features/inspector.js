@@ -104,7 +104,7 @@ const line = ([k, what]) => `<div class="kr"><span>${what}</span><span>${/[▸]/
 const part = (title, rows) => `<h4>${title}</h4>${rows.map(line).join('')}`;
 const SHEET = `<div class="keys"><div>${part('Tools', [
   ['V', 'Select'], ['L', 'Lasso anything, drag it to move'], ['M', 'Rectangle select'], ['W', 'Magic wand'], ['B', 'Brush away marks'], ['⇧ B', 'Brush or whole mark'],
-  ['T', 'Click text to edit the paragraph'], ['⇧ T', 'Add a new text box'], ['S', 'Stamp your signature'], ['H', 'Hand (or hold Space)'],
+  ['T', 'Click text to edit the paragraph'], ['⇧ T', 'Add a new text box'], ['F', 'Fill in a form'], ['S', 'Stamp your signature'], ['H', 'Hand (or hold Space)'],
 ])}${part('Editing', [['⌘ C', 'Copy'], ['⌘ V', 'Paste'], ['⌫', 'Erase or delete'], ['⇧', 'Free aspect while resizing an image']])}</div><div>${part('Pages and view', [
   ['⌥ ⌘ G', 'Type a page number'], ['⌥ ⌘ L', 'Lock sideways scrolling'], ['⌘ 2', 'Fit Width'], ['⌘ 0', 'Fit Page'],
   ['⌥ ⌘ S', 'Page list'], ['⌥ ⌘ I', 'Tools and properties'], ['⇧ ⌘ O', 'Organize pages'],

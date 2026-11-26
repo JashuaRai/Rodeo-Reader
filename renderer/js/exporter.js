@@ -15,6 +15,7 @@ import { textWriter } from './textpdf.js';
 import { cssFont } from './fonts.js';
 import { loadShared } from './pdfsource.js';
 import { decryptPdf } from './decrypt.js';
+import { formStorage } from './form-data.js';
 import { glyphlessFont, finishGlyphless, visualOrder } from './glyphless.js';
 import inflateRaw from '../vendor/tiny-inflate.mjs';
 
@@ -2385,6 +2386,17 @@ async function sourceFor(st, doc, key) {
       pdf = open && !open.isEncrypted ? open : null;
       st.warnings.push(pdf ? `Saved without the file's password (${name}).` : `${name} is password protected and couldn't be unlocked for saving: its pages were saved as pictures.`);
     }
+    const edits = Object.assign(Object.create(null), ...doc.pages.filter(p => p.source.key === key && p.formEdits).map(p => p.formEdits));
+    if (Object.keys(edits).length) {
+      if (!pdf) throw new Error('The source PDF could not be read to save its filled fields.');
+      const native = await openPdf(pdf.isEncrypted || pdf.context.trailerInfo.Encrypt ? await decryptPdf(bytes, s.pdf?._lsPassword ?? '') : bytes);
+      try {
+        formStorage([...((await native.getFieldObjects()) || new Map()).values()].flat(), edits, native.annotationStorage);
+        pdf = await loadShared(await native.saveDocument());
+      } finally {
+        await native.loadingTask.destroy();
+      }
+    }
     let src = null;
     if (pdf) {
       const copier = PDFObjectCopier.for(pdf.context, st.out.context);
@@ -3179,7 +3191,7 @@ async function ringed(page, l) {
   const view = Object.create(page, { layers: { value: upto.length ? upto : [l] }, objects: { value: page.objects } });
   let comp, vector = null;
   if (page.source.type === 'pdf') {
-    comp = await renderRegion(page.pdfPage, { scale: s, rect });
+    comp = await renderRegion(page.pdfPage, { scale: s, rect, page });
     // (what the page paints as vectors, not under a picture, stays its own:
     // where the page without its pictures looks the same and isn't blank)
     const v = await renderRegion(page.pdfPage, { scale: s, rect, filter: (i, list) => !PICTURE_OPS.has(list.fnArray[i]) });

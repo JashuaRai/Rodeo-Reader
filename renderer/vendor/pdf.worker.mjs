@@ -53885,8 +53885,8 @@ class WidgetAnnotation extends Annotation {
     if (this.backgroundColor) {
       str = `${getPdfColor(this.backgroundColor, true)} ${rect} f `;
     }
-    if (this.borderColor) {
-      const borderWidth = this.borderStyle.width || 1;
+    if (this.borderColor && this.borderStyle.width > 0) {
+      const borderWidth = this.borderStyle.width;
       str += `${borderWidth} w ${getPdfColor(this.borderColor, false)} ${rect} S `;
     }
     return str;

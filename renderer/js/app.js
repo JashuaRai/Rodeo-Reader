@@ -273,15 +273,18 @@ class PageView {
     if (!this.visible) return;
     this.mount();
     const s = this.displayScale();
-    if (this.pristine && Math.abs(this.renderedScale - s) < 1e-4) return;
+    const forms = this.page.formEdits;
+    if (this.pristine && this.renderedForms === forms && Math.abs(this.renderedScale - s) < 1e-4) return;
     const t = ++this.token;
     this.unhold ||= holdPage(this.page.pdfPage); // (let go while the view rested: releaseAtRest)
     const pr = await renderFresh(this.page, s);
-    if (t !== this.token || !this.visible) return void (pr.width = pr.height = 0);
+    if (t !== this.token || !this.visible || forms !== this.page.formEdits) return void (pr.width = pr.height = 0);
     const old = this.pristine;
     this.pristine = pr;
     this.renderedScale = s;
+    this.renderedForms = forms;
     this.compose();
+    if (forms) scheduleThumb(this.page);
     if (old && old !== this.base) old.width = old.height = 0;
     this.syncObjects();
     // analysis for every page as it shows (idle slices, nearest first), so a tool
@@ -586,7 +589,7 @@ function setVisible(v, on) {
 // ends and the page is still out of the window.
 function isPinned(page) {
   const d = app.drag;
-  return editor.active?.page === page || textPending === page || app.sel?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
+  return editor.active?.page === page || app.formPage === page || textPending === page || app.sel?.page === page || (!!d && (d.view?.page === page || d.carry?.page === page || d.page === page));
 }
 function refreshPins() {
   for (const v of [...shown]) if ((!v.inWindow || covered) && !isPinned(v.page)) setVisible(v, false);
@@ -1154,6 +1157,7 @@ function detachDoc() {
 function refresh(page) {
   const v = app.views.get(page);
   if (!v) return;
+  if (v.renderedForms !== page.formEdits) wantRender(v);
   v.compose();
   v.syncObjects();
   v.drawOverlay();
@@ -1172,6 +1176,7 @@ function refreshAll() {
     }
   });
   for (const v of shown) {
+    if (v.renderedForms !== v.page.formEdits) wantRender(v);
     v.compose();
     v.syncObjects();
     v._dirtyOverlay = true;
@@ -1246,13 +1251,13 @@ function nextThumb() {
 }
 async function renderThumb(t) {
   const page = t.page;
-  const sig = [page.layers, page.objects, page.userRotation];
+  const sig = [page.layers, page.objects, page.userRotation, page.formEdits];
   const same = (a) => a && a.every((x, i) => x === sig[i]);
   if (same(t.sig)) return;
   const s = THUMB_PX / Math.max(page.width, page.height);
   const v = app.views.get(page);
   let c;
-  if (v?.pristine && v.mounted) {
+  if (v?.pristine && v.mounted && v.renderedForms === page.formEdits) {
     // the view's composed bitmap, downscaled, plus the objects
     c = makeCanvas(Math.max(1, Math.round(page.width * s)), Math.max(1, Math.round(page.height * s)));
     const ctx = c.getContext('2d');
@@ -1263,7 +1268,7 @@ async function renderThumb(t) {
     c = await renderComposite(page, s, { cache: false }).catch(() => null); // (holds the page while it renders)
   }
   // scrolled away or edited meanwhile: drop it (it's queued again if needed)
-  if (!c || !t.visible || !same([page.layers, page.objects, page.userRotation])) return;
+  if (!c || !t.visible || !same([page.layers, page.objects, page.userRotation, page.formEdits])) return;
   if (page.userRotation) {
     const r = makeCanvas(page.userRotation % 180 ? c.height : c.width, page.userRotation % 180 ? c.width : c.height);
     const rc = r.getContext('2d');
@@ -2637,6 +2642,7 @@ const HINTS = {
   heal: 'Paint over anything you want gone. The background takes its place.',
   text: 'Click text to edit it. Drag a box\u2019s edge to move it. Add Text (⇧T) makes a new box, ⌥ click edits one line.',
   addtext: 'Click to place a new text box, or drag to draw one. Esc goes back to Edit Text.',
+  form: 'Click a highlighted blank and type. Tab goes to the next one. Click anywhere else to type there.',
   sign: 'Pick a signature, then click where it goes.',
   hand: 'Drag to scroll. Hold Space with any tool to pan.',
 };
@@ -2657,7 +2663,7 @@ function setTool(t) {
   }
   app.prevTool = app.tool === 'hand' ? app.prevTool : app.tool;
   textToolChosen(t);
-  if ((isTextTool(t) || rectangleBlocks(t) || t === 'sign') && app.selObj) selectObject(null); // (its handles would take the new tool's clicks)
+  if ((isTextTool(t) || rectangleBlocks(t) || t === 'sign' || t === 'form') && app.selObj) selectObject(null); // (its handles would take the new tool's clicks)
   if ((isTextTool(t) || rectangleBlocks(t)) && !isTextTool() && app.sel) clearSelection();
   const was = app.tool;
   app.tool = t;
@@ -2765,7 +2771,7 @@ async function onPointerDown(e, live = false) {
   if (app.drag || waitingDrag || dialogOpen()) return; // a second pointer while one is down: ignored
   dragFrom = null;
   if (!app.doc || e.button !== 0) return;
-  if (e.target.closest('.text-editor')) return;
+  if (e.target.closest('.text-editor, .form-fields') || (app.tool === 'form' && !app.spaceDown)) return; // (features/form.js)
   if (!live && onScrollbar(e)) return; // (it only scrolls: nothing is deselected, committed or drawn)
   gesturePointer = e.pointerId;
   gestureAt = eventAt(e);
@@ -5151,7 +5157,7 @@ document.addEventListener('paste', (e) => {
 const isTyping = (t) => t && (t.closest?.('.text-editor') || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
 // an editable control outside the page (not the text editor or its type-ahead): edit
 // commands (undo, redo, select all; cut/copy/paste are native) belong to it
-const editableField = (t) => !!t && !t.closest?.('.text-editor') && t !== typeAhead?.ta
+const editableField = (t) => !!t && !t.closest?.('.text-editor, .form-fields') && t !== typeAhead?.ta
   && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName) || (t.tagName === 'INPUT' && /^(text|search|url|tel|email|password|number)$/.test(t.type)));
 
 async function insertImageFileNow() {
@@ -5277,7 +5283,7 @@ function copyPage(p) {
   } finally {
     pageEdits.beforeChange = hook;
   }
-  for (const k of ['userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale']) n[k] = p[k];
+  for (const k of ['userRotation', 'pdfPage', 'ptPerUnit', 'baseScale', 'workScale', 'formEdits']) n[k] = p[k];
   // its recognized text too (c-ocr's page._ocr: replaced, never changed, so the
   // two pages go on independently from here; integ)
   if (p._ocr) n._ocr = p._ocr;
@@ -5500,7 +5506,7 @@ async function pdfRewritable(src) {
 // and undo (layer/object arrays are never changed in place, so copying the page
 // records is enough).
 function frozenDoc(d, snap) {
-  const pages = snap.states.map(([p, layers, objects, userRotation]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation }));
+  const pages = snap.states.map(([p, layers, objects, userRotation, formEdits]) => Object.assign(Object.create(Object.getPrototypeOf(p)), p, { layers, objects, userRotation, formEdits }));
   return Object.assign(Object.create(Object.getPrototypeOf(d)), d, { pages, sources: d.sources.slice() });
 }
 // Encode and write one file, in its command's turn (inTurn). One that stops
@@ -5912,6 +5918,7 @@ async function waitIdleForClose(ask) {
   // (the keys typed for a text click still loading are in the editor, or committed, before the
   // question; a click with none is dropped)
   for (const t of tabs) if (t.doc) settlePendingText(t.doc);
+  app.commitForm?.();
   reportBusy();
   await busy('Finishing edits… (Esc to cancel)', async () => {
     for (;;) {
@@ -6005,7 +6012,7 @@ document.addEventListener('mousedown', (e) => {
 });
 
 // ---------- keyboard ----------
-const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', s: 'sign', h: 'hand' };
+const TOOL_KEYS = { v: 'move', l: 'lasso', m: 'marquee', w: 'wand', b: 'heal', t: 'text', f: 'form', s: 'sign', h: 'hand' };
 // the tool a key press chooses, if any (⇧T: Add Text)
 const toolKey = (e) => {
   const k = e.key.toLowerCase();
@@ -6079,7 +6086,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (uiOf(app.doc).sel.size) setPageSel([], null);
-    if (app.tool === 'sign') setTool('move');
+    if (app.tool === 'sign' || app.tool === 'form') setTool('move');
     if (app.tool === 'addtext') setTool('text'); // (Add Text: Escape with nothing open goes back to Edit Text)
     clearSelection();
     selectObject(null);

@@ -173,7 +173,7 @@ function snapshot(doc, force) {
   const t = app.tabs.find((x) => x.doc === doc), front = doc === app.doc;
   const live = open ? openText() : drafts.get(doc); // (a restored draft its tab has not shown yet: as it is)
   return {
-    pages: doc.pages.map((p) => [p, p.layers, live?.page === p && live.objects ? live.objects : p.objects, p.userRotation, p._ocr, live?.page === p ? live.draft : null]),
+    pages: doc.pages.map((p) => [p, p.layers, live?.page === p && live.objects ? live.objects : p.objects, p.userRotation, p._ocr, live?.page === p ? live.draft : null, p.formEdits]),
     sources: new Map(doc.sources.map((s) => [s.key, s])),
     doc: { name: doc.name, path: doc.path, kind: doc.kind, savePath: doc.savePath, saveFormat: doc.saveFormat, convertedFrom: doc.convertedFrom, _hfSettings: doc._hfSettings },
     current: doc.pages.indexOf(front ? app.current : t?.current), zoom: front ? app.zoom : t?.zoom, depth: t?.history?.undoStack?.length || 0,
@@ -192,13 +192,13 @@ async function write(doc, force) {
   const j = journalOf(doc), gen = j.gen;
   if (j.packs.size > PACKS) (j.cache = new WeakMap()), j.packs.clear(); // (all page contents into one part again)
   const out = { fams: new Set(), parts: [] }, fresh = [], entries = [];
-  for (const [p, layers, objects, , ocr, draft] of snap.pages) {
+  for (const [p, layers, objects, , ocr, draft, forms] of snap.pages) {
     const R = (ocr && ocrOf(p, layers)) || null;
-    if (!layers.length && !objects.length && !R && !draft) { entries.push(null); continue; }
+    if (!layers.length && !objects.length && !R && !draft && !forms) { entries.push(null); continue; }
     let e = j.cache.get(p);
-    if (!e || e.layers !== layers || e.objects !== objects || e.R !== R || e.draft !== draft) {
+    if (!e || e.layers !== layers || e.objects !== objects || e.R !== R || e.draft !== draft || e.forms !== forms) {
       const mine = { fams: new Set(), parts: [] };
-      e = { layers, objects, R, draft, refs: new Set(), v: encode({ l: layers, o: objects, ...(draft && { d: draft }) }, mine) };
+      e = { layers, objects, R, draft, forms, refs: new Set(), v: encode({ l: layers, o: objects, ...(draft && { d: draft }), ...(forms && { f: forms }) }, mine) };
       if (R) {
         e.v.r = { raw: null, base: layers.flatMap((l, i) => (R.base.has(l) ? [i] : [])), redo: R.redo, replaces: R.replaces, shows: R.shows, drop: R.drop };
         mine.parts.push([e.v.r, 'raw', R.raw, async () => bytesOf(encode(R.raw, { fams: new Set(), parts: [] }))]);
@@ -425,6 +425,7 @@ async function build(id, m, view, copy) {
       }
       page.layers = decode(v.l, (r) => parts.get(r));
       page.objects = decode(v.o, (r) => parts.get(r));
+      page.formEdits = v.f;
       if (v.d) draft = { page, draft: decode(v.d, (r) => parts.get(r)) };
       if (v.r) {
         const raw = decode(JSON.parse(new TextDecoder().decode(await get(v.r.raw))), () => null);

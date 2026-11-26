@@ -61,7 +61,7 @@ function on(event, fn) {
 
 const keyMap = new Map(); // combo -> command name or fn(ctx, e)
 // the built-in single-letter tool keys (app.js TOOL_KEYS) stay the tools' (check refuses them)
-const TOOL_LETTERS = new Set(['v', 'l', 'm', 'w', 'b', 't', 's', 'h']);
+const TOOL_LETTERS = new Set(['v', 'l', 'm', 'w', 'b', 't', 'f', 's', 'h']);
 export const featureKey = (e) => keyMap.get(comboOf(e));
 
 const menuItems = [];

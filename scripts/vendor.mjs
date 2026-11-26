@@ -40,6 +40,9 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
             break;
           }
           this.commonObjs.resolve(id, exportedData);`);
+  // Form previews pass an isolated snapshot so shared source PDFs can stay open in multiple tabs.
+  patch('renderingIntent & RenderingIntentFlag.PRINT && printAnnotationStorage instanceof PrintAnnotationStorage', 'printAnnotationStorage instanceof PrintAnnotationStorage');
+  src += '\nexport { AnnotationStorage };\n';
   writeFileSync(out + 'pdf.mjs', src);
 }
 // pdf.js's worker, keeping a soft hyphen in text content (it drops every format character):
@@ -61,6 +64,8 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
     if (src.split(was).length !== 2) throw new Error('pdf.worker.mjs changed: update the patch of ' + JSON.stringify(was) + ' in scripts/vendor.mjs');
     src = src.replace(was, () => now);
   };
+  // a filled field whose border width is 0 has no border (pdf.js drew one 1 pt wide)
+  patch('    if (this.borderColor) {\n      const borderWidth = this.borderStyle.width || 1;', '    if (this.borderColor && this.borderStyle.width > 0) {\n      const borderWidth = this.borderStyle.width;');
   // JPEGs are decoded by the browser's libjpeg through createImageBitmap (perf): a quarter of the
   // CPU of pdf.js's own decoder in JavaScript (a 300 dpi page 25 ms, not 100), and its pixels are
   // libjpeg's, as other viewers show them. Not through WebCodecs' ImageDecoder (pdf.js's option):

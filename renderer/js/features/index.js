@@ -4,6 +4,7 @@ import './combine.js';
 import './dragmove.js';
 import './editboxes.js';
 import './erasemark.js';
+import './form.js';
 import './gotopage.js';
 import './guides.js';
 import './inspector.js';

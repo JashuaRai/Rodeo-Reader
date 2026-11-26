@@ -150,9 +150,10 @@ export function stepChanges(a, b, moved = null) {
     return page ? { whole: true, items: [{ page }] } : null;
   }
   const items = [];
-  for (const [page, l, o] of b.states) {
-    const [, l0, o0] = was.get(page);
-    if (l === l0 && o === o0) continue;
+  for (const [page, l, o, , forms] of b.states) {
+    const [, l0, o0, , forms0] = was.get(page);
+    if (l === l0 && o === o0 && forms === forms0) continue;
+    if (l === l0 && o === o0) { items.push({ page }); continue; }
     const [lGone, lCome] = between(l0, l), [oGone, oCome] = between(o0, o), ids = new Set(o.map((x) => x.id));
     const groups = [oCome, lCome, lGone, oGone.filter((x) => !ids.has(x.id))].map((g) => g.map(boxOf)).filter((g) => g.length);
     if (groups.length) items.push({ page, groups });
@@ -172,19 +173,20 @@ export class History {
   snap() {
     return {
       pages: this.doc.pages.slice(),
-      states: this.doc.pages.map((p) => [p, p.layers, p.objects, p.userRotation]),
+      states: this.doc.pages.map((p) => [p, p.layers, p.objects, p.userRotation, p.formEdits]),
     };
   }
   // the document is exactly snapshot `s` (arrays are immutable, so refs suffice)
   matches(s) {
-    return s.pages.length === this.doc.pages.length && s.states.every(([p, l, o, r], i) => this.doc.pages[i] === p && p.layers === l && p.objects === o && p.userRotation === r);
+    return s.pages.length === this.doc.pages.length && s.states.every(([p, l, o, r, forms], i) => this.doc.pages[i] === p && p.layers === l && p.objects === o && p.userRotation === r && p.formEdits === forms);
   }
   restore(s) {
     this.doc.pages = s.pages.slice();
-    for (const [p, l, o, r] of s.states) {
+    for (const [p, l, o, r, forms] of s.states) {
       p.layers = l;
       p.objects = o;
       p.userRotation = r;
+      p.formEdits = forms;
     }
   }
   // Call BEFORE mutating. (`moved`: the pages a reorder is about to move, for stepChanges)

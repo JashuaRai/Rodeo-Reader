@@ -1,0 +1,25 @@
+.form-fields { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.form-input {
+  position: absolute; box-sizing: border-box; min-width: 0; min-height: 0; margin: 0; padding: 0;
+  pointer-events: auto; appearance: none; resize: none; overflow: hidden; border: 0; border-radius: 1px;
+  box-shadow: inset 0 0 0 1px #3d7fe04d; background: #4c8dff2e; color: transparent; font-family: Helvetica, Arial, sans-serif;
+  outline: none; cursor: text;
+}
+.form-input:is([type=checkbox], [type=radio]):is(*, :hover, :active, :checked, :focus-visible) {
+  margin: 0; border-radius: 1px; vertical-align: 0; background: #4c8dff2e; box-shadow: inset 0 0 0 1px #3d7fe04d;
+}
+.form-input:is([type=checkbox], [type=radio])::before { content: none !important; }
+.form-input:is([type=checkbox], [type=radio]):hover { background: #4c8dff4d !important; }
+.form-input:is([type=checkbox], [type=radio]):focus { box-shadow: 0 0 0 1.5px #2468d8 !important; }
+.form-input:is([type=checkbox], [type=radio], select) { cursor: pointer; }
+.form-input[type=radio] { border-radius: 50% !important; }
+.form-input:hover { background: #4c8dff4d; }
+.form-input:focus { box-shadow: 0 0 0 1.5px #2468d8; }
+.form-input:focus:not([type=checkbox], [type=radio]) { background: #4c8dff1f; color: #000; caret-color: #000; }
+/* a PDF's own field: the page still shows its old value underneath */
+.form-input:not([data-flat]):not([type=checkbox], [type=radio]):is(:focus, .pending) { background: #eaf2ff; color: #000; }
+.form-input.pending { color: #000; }
+.form-input[required] { box-shadow: inset 0 0 0 1px #d0453a; }
+.form-input[required]:focus { box-shadow: 0 0 0 1.5px #d0453a; }
+.form-input::selection { background: #2468d859; }
+#viewport.tool-form .page { cursor: text; }

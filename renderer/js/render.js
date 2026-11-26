@@ -1252,7 +1252,7 @@ const pristineSize = ([p, k]) => p.width * p.height * k * k * 4;
 // Untouched page pixels at `scale`, uncached: the caller owns the canvas
 // (page views keep theirs and free it when the page leaves the screen).
 export async function renderFresh(page, scale) {
-  if (page.source.type === 'pdf') return renderRegion(page.pdfPage, { scale });
+  if (page.source.type === 'pdf') return renderRegion(page.pdfPage, { scale, page });
   const c = makeCanvas(page.width * scale, page.height * scale);
   const ctx = ctxOf(c);
   ctx.fillStyle = '#fff';
@@ -1267,6 +1267,8 @@ export async function renderFresh(page, scale) {
 export function renderPristine(page, scale) {
   clearTimeout(pristineTimer);
   pristineTimer = setTimeout(dropPristines, PRISTINE_IDLE);
+  if (page._pristineForms !== page.formEdits) forgetPages([page]);
+  page._pristineForms = page.formEdits;
   page._pristine ||= new Map();
   const key = scale.toFixed(4);
   let p = page._pristine.get(key);
@@ -1314,7 +1316,7 @@ export async function renderComposite(page, scale, { objects = true, cache = tru
 // A unit rectangle of the page composite at any scale (renders only that area).
 export async function areaRegion(page, r, scale, { objects = false } = {}) {
   let c;
-  if (page.source.type === 'pdf') c = await renderRegion(page.pdfPage, { scale, rect: r });
+  if (page.source.type === 'pdf') c = await renderRegion(page.pdfPage, { scale, rect: r, page });
   else {
     c = makeCanvas(r.w * scale, r.h * scale);
     const ctx = ctxOf(c);

@@ -1,5 +1,6 @@
 // Thin wrapper around pdf.js: loading, region rendering, text, glyph maps.
 import * as pdfjsLib from '../vendor/pdf.mjs';
+import { formAnnotations, formStorage } from './form-data.js';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
@@ -196,7 +197,7 @@ export async function renderRegion(pdfPage, opts) {
   if (editPages.has(pdfPage)) return renderRegionNow(pdfPage, opts);
   return withPage(pdfPage, () => renderRegionNow(pdfPage, opts));
 }
-async function renderRegionNow(pdfPage, { scale, rect, filter, record = false }) {
+async function renderRegionNow(pdfPage, { scale, rect, filter, record = false, page = null }) {
   const vp = pdfPage.getViewport({ scale });
   const r = rect || { x: 0, y: 0, w: vp.width / scale, h: vp.height / scale };
   const canvas = document.createElement('canvas');
@@ -205,6 +206,8 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const edits = page?.formEdits;
+  const printAnnotationStorage = edits ? formStorage(await formAnnotations(page), edits).print : null;
   await pdfPage.render({
     canvasContext: ctx,
     canvas,
@@ -212,8 +215,8 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false })
     transform: [1, 0, 0, 1, -r.x * scale, -r.y * scale],
     operationsFilter: filter || undefined,
     recordOperations: record,
-    // forms are painted too: there is no HTML form layer, and Save keeps them
-    annotationMode: pdfjsLib.AnnotationMode.ENABLE,
+    annotationMode: printAnnotationStorage ? pdfjsLib.AnnotationMode.ENABLE_STORAGE : pdfjsLib.AnnotationMode.ENABLE,
+    printAnnotationStorage,
   }).promise;
   return canvas;
 }
