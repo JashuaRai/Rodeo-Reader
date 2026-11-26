@@ -2424,9 +2424,19 @@ async function rasterEdit(page, lines) {
       const at = !ln.angle && ln.words?.length === n && (!ln.layer || ln.external) ? ln.words.map((w) => [w.x * ws - r.x, (w.x + w.w) * ws - r.x]) : null;
       const cells = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text) ? null : lineCells(cols, left, right, text, (t) => runWidth({ text: t, style: st }), em, at && at.every((b, k) => !k || b[0] >= at[k - 1][0]) ? at : null);
       const px = (v) => (r.x + v) / ws;
+      // a streak down through a word hides part of its letters: moved, the word is drawn again
+      const torn = (q) => {
+        if (!under || ln.angle) return false;
+        for (let x = Math.max(0, Math.floor(q.ink[0][0])); x < Math.min(reg.w, q.ink.at(-1)[1]); x++) {
+          let all = 0, hid = 0;
+          for (let y = bandLo; y < bandHi; y++) if (fill[y * reg.w + x]) all++, hid += under[y * reg.w + x] > 0;
+          if (all > 3 && hid > all * 0.7) return true;
+        }
+        return false;
+      };
       scanLines.push(cells && {
         angle: ln.angle || 0,
-        words: cells.map((q) => ({ x0: px(q.x0), x1: px(q.x1), ch: q.ch.map(px), ink: q.ink.map((v) => v.map(px)) })),
+        words: cells.map((q) => ({ x0: px(q.x0), x1: px(q.x1), ch: q.ch.map(px), ink: q.ink.map((v) => v.map(px)), torn: torn(q) })),
         base: baseOf(text, cells, ink, r, { lo: bandLo, hi: bandHi, em, pen, ws }),
         ink: { canvas: inkOnly(regImg, fill, color, bits ? bits.thr : null, under), x: reg.x / ws, y: reg.y / ws, w: reg.w / ws, h: reg.h / ws, angle: ln.angle || 0 },
       });
@@ -2699,7 +2709,7 @@ async function rulesAround(page, ln, ws, width, height) {
   const context = await workRegion(page, bounds);
   if (!ln.angle) Object.assign(frame, bounds);
   const img = ln.angle ? deskewRegion(context, bounds, frame, ln.angle) : ctxOf(context).getImageData(0, 0, frame.w, frame.h);
-  const rules = scanRules(img, { x0: Math.round(ln.x * ws - frame.x), x1: Math.round((ln.x + ln.w) * ws - frame.x), y0: Math.round(ln.top * ws - frame.y), y1: Math.round(ln.bottom * ws - frame.y) }, ws);
+  const rules = scanRules(img, { x0: Math.round(ln.x * ws - frame.x), x1: Math.round((ln.x + ln.w) * ws - frame.x), y0: Math.round(ln.top * ws - frame.y), y1: Math.round(ln.bottom * ws - frame.y) }, ws / (page.ptPerUnit || 1)); // (pixels per point)
   return rules && ((x, y) => rules(x - frame.x, y - frame.y));
 }
 

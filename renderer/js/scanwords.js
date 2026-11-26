@@ -9,7 +9,8 @@
 //   obj.scan   the lines as opened: { props, lines: [[word]] }, or a null line. A word: { t, st, p
 //              (where the layout put its baseline start, page units), dx (from there to where the
 //              scan has it, along the baseline), cols: [x0, x1] (its ink's columns, along the
-//              line), ch (the columns between its letters), off, dy (each letter: from its place in
+//              line), ch (the columns between its letters), torn (a streak runs down through it:
+//              moved, it is drawn), off, dy (each letter: from its place in
 //              the layout to the scan's) }; a line's first word has the line's `ink`, its pixels
 //   obj.kept   what a commit kept (keepWords), valid while the object is as it was then: `pieces`
 //              (the characters, by line and run: [i, j, the scan's?, dx, dy]), `cols` (what stays
@@ -126,7 +127,7 @@ export function withScan(obj, lines) {
         off.push((q.ink[i][0] + q.ink[i][1]) / 2 - (pen + (b[0] + b[1]) / 2));
         dy.push(L.base ? L.base((q.ink[i][0] + q.ink[i][1]) / 2) : 0);
       }
-      return { t: w.t, st: w.st, p: w.p, dx: q.ink[0][0] - (x + box(0, n)[0]), cols: [q.x0, q.x1], ch: q.ch, off, dy, size: w.style.size };
+      return { t: w.t, st: w.st, p: w.p, dx: q.ink[0][0] - (x + box(0, n)[0]), cols: [q.x0, q.x1], ch: q.ch, off, dy, size: w.style.size, ...(q.torn && { torn: true }) };
     });
     rec[0] = { ...rec[0], ink: L.ink };
     return rec;
@@ -173,6 +174,7 @@ export function keepWords(o) {
       const c = dir, A = advance(w, i), B = a ? runWidth({ text: u.t.slice(0, a), style: w.style }) : 0;
       const from = [u.p[0] + B * c[0], u.p[1] + B * c[1]], to = [w.p[0] + A * c[0], w.p[1] + A * c[1]], x = [a ? u.ch[a] : u.cols[0], b < u.t.length ? u.ch[b] : u.cols[1]];
       if (near(from, to, u.size, o.rot ? 0.02 : i || j < w.t.length ? 0.08 : 0.12)) (cols[u.line] ||= []).push(x);
+      else if (u.torn) return draw(i, j, u.off[a], u.dy[a]);
       else moved.push({ line: u.line, x0: x[0], x1: x[1], dx: to[0] - from[0], dy: to[1] - from[1] });
       any = true;
       segs.push([i, j, true, i ? u.off[a] : u.dx, 0]);
