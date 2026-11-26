@@ -816,7 +816,9 @@ export class TextEditor {
     this.active.lines0 = this.active.obj.lines; // (the lines as opened, for the whole session: r4)
     // (the original line starts through the session, r3; the visual lines' starts for showTails)
     this.active.track = trackLines(el, this.active.obj.lines, () => {
-      const at = new Set(), lines = this.parse();
+      const at = new Set();
+      if (this.active?.el !== el) return at; // (a late show, after this edit closed)
+      const lines = this.parse();
       let n = 0;
       lines.forEach((l, i) => (at.add(n), (n += l.runs.reduce((k, r) => k + r.text.length, 0) + (i < lines.length - 1 && !l.soft ? 1 : 0))));
       return at;

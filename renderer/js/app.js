@@ -149,7 +149,8 @@ const here = (page) => ({ tab: activeTab, doc: app.doc, page });
 function mutate(fn, owner = here()) {
   editsQueued++;
   reportBusy();
-  const run = queue.then(() => {
+  // (a face still loading for the open text edit first: an edit that finishes it would be refused)
+  const run = queue.then(() => editor.waitForFont()).then(() => {
     const gone = owner && ownerGone(owner);
     if (!gone) return fn();
     toast(gone);
@@ -2372,6 +2373,8 @@ async function textToolDown(e, hit, opts) {
     if (editor.active?.fontRefit && await app.finishText() === false) return;
     return void clearSelection();
   }
+  // (an edit whose face is still loading waits for this click to open other text; none opened, it ends)
+  const refit = editor.active?.fontRefit ? editor.active : null;
   const req = newTextRequest();
   // (a cancelled press makes nothing; released: the button is already up, nothing of the press is
   // left to follow, a click on a selected block that didn't travel)
@@ -2393,6 +2396,7 @@ async function textToolDown(e, hit, opts) {
     req.resolve();
     endTypeAhead();
     refreshPins();
+    if (refit && editor.active === refit && !refit.el.contains(document.activeElement)) app.finishText(); // (unless gone back to meanwhile)
   }
 }
 function addPagesFromFile(after, opts) { return withTabLock(() => addPagesFromFileNow(after, opts)); }

@@ -3,7 +3,7 @@
 // has none the printed blanks are found (form-detect.js) and what is typed becomes a text object,
 // drawn as type at any zoom whatever the page is made of. A click anywhere else types there.
 import { registerFeature } from '../features.js';
-import { formAnnotations } from '../form-data.js';
+import { formAnnotations, fieldKey, fieldIndex } from '../form-data.js';
 import { Util } from '../../vendor/pdf.mjs';
 import { baseViewport } from '../pdfengine.js';
 import { renderComposite, layoutText, withBox, runWidth, drawObject } from '../render.js';
@@ -37,15 +37,17 @@ const turnOf = (page) => (page.userRotation ? { turn: page.userRotation } : {});
 // ---------- what there is to fill ----------
 async function nativeFields(page) {
   if (page.source.type !== 'pdf') return [];
-  const m = baseViewport(page.pdfPage).transform, out = [];
+  const m = baseViewport(page.pdfPage).transform, out = [], list = await formAnnotations(page);
+  // (the form's field list only for a widget with no name: its group)
+  const { group } = list.some((a) => !a.fieldName) ? await fieldIndex(page.source.pdf).catch(() => ({})) : {};
   const X = (x, y) => m[0] * x + m[2] * y + m[4], Y = (x, y) => m[1] * x + m[3] * y + m[5];
-  for (const a of await formAnnotations(page)) {
+  for (const a of list) {
     if (a.hidden || a.readOnly || a.pushButton || !['Tx', 'Btn', 'Ch'].includes(a.fieldType)) continue;
     const [x0, y0, x1, y1] = a.rect, xs = [X(x0, y0), X(x1, y1)], ys = [Y(x0, y0), Y(x1, y1)];
     const x = Math.min(...xs), y = Math.min(...ys), w = Math.abs(xs[1] - xs[0]), h = Math.abs(ys[1] - ys[0]);
     if (w < 2 || h < 2) continue;
     const kind = a.checkBox ? 'check' : a.radioButton ? 'radio' : a.fieldType === 'Ch' ? 'choice' : 'text';
-    out.push({ key: a.id, native: a, name: a.fieldName, label: a.alternativeText || a.fieldName, kind, x, y, w, h, multi: !!a.multiLine });
+    out.push({ key: a.id, native: a, name: fieldKey(a, group), label: a.alternativeText || a.fieldName, kind, x, y, w, h, multi: !!a.multiLine });
   }
   return out;
 }
@@ -92,7 +94,7 @@ async function printedFields(page) {
   const c = makeCanvas(Math.round(W * k), Math.round(H * k)), g = ctxOf(c);
   const words = await printedWords(page).catch(() => []);
   // (the instructions of a form that has fields: no blanks)
-  if (words.length && (await widgetPages(page.source.pdf).catch(() => null))?.size) return [];
+  if (words.length && (await fieldIndex(page.source.pdf).catch(() => null))?.pages.size) return [];
   g.imageSmoothingQuality = 'high';
   const full = await renderComposite(page, s, { objects: false, cache: false }); // (not the picture on screen: the same blanks at every zoom)
   g.translate(c.width / 2, c.height / 2);
@@ -198,11 +200,6 @@ function checkpoint(history, visit) {
   history.push();
   visit.step = history.stateId;
 }
-const pagesWith = new WeakMap(); // pdf -> Promise(field name -> page indexes)
-const widgetPages = (pdf) => {
-  if (!pagesWith.has(pdf)) pagesWith.set(pdf, pdf.getFieldObjects().then((all) => new Map([...(all || [])].map(([n, list]) => [n, new Set(list.map((w) => w.page))]))));
-  return pagesWith.get(pdf);
-};
 function put(page, f, value, visit = {}, paint = true) {
   const doc = app.doc;
   return ctx.mutate(async ({ history }) => {
@@ -210,7 +207,7 @@ function put(page, f, value, visit = {}, paint = true) {
       const was = valueOf(page, f);
       if (JSON.stringify(was) === JSON.stringify(value)) return;
       const set = f.kind === 'check' ? (value ? f.native.exportValue : 'Off') : f.kind === 'radio' ? f.native.buttonValue : value;
-      const where = (await widgetPages(page.source.pdf).catch(() => new Map())).get(f.name); // (one field can stand on several pages)
+      const where = (await fieldIndex(page.source.pdf).catch(() => null))?.pages.get(f.name) ?? new Set([page.index]); // (one field can stand on several pages)
       checkpoint(history, visit);
       for (const p of doc.pages) if (p === page || (p.source.key === page.source.key && where?.has(p.index))) {
         p.formEdits = { ...p.formEdits, [f.name]: set };
@@ -274,7 +271,7 @@ function control(page, f) {
   if (f.kind === 'check' || f.kind === 'radio') {
     el = document.createElement('input');
     el.type = f.kind === 'check' ? 'checkbox' : 'radio';
-    if (f.kind === 'radio') el.name = f.name;
+    if (f.kind === 'radio') el.name = page.source.key + '\n' + f.name; // (one group per file: two copies of a form combined don't share)
   } else if (f.kind === 'choice' && !(f.native.combo && f.native.fieldFlags & EDIT_FLAG)) {
     el = document.createElement('select');
     el.multiple = !!f.native.multiSelect;
@@ -340,7 +337,10 @@ function typed(page, f, el) {
 function commit(paint = false) {
   if (!open || open.f.kind === 'check' || open.f.kind === 'radio') return;
   clearTimeout(open.timer);
-  if (open.dirty) return put(open.page, open.f, read(open.f, open.el), open, paint === true);
+  const v = read(open.f, open.el), s = JSON.stringify(v);
+  if (!open.dirty || s === open.last) return; // (put already: closing its tab finds nothing to do)
+  open.last = s;
+  return put(open.page, open.f, v, open, paint === true);
 }
 function leave(el) {
   if (open?.el !== el) return;
@@ -376,6 +376,11 @@ function keys(e, page, f, el) {
   if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     e.preventDefault();
     return void go(page, el, e.shiftKey ? -1 : 1);
+  }
+  // (arrows scroll the page: they don't move a radio group's answer)
+  if ((f.kind === 'radio' || f.kind === 'check') && e.key.startsWith('Arrow')) {
+    e.preventDefault();
+    return void viewport.focus({ preventScroll: true });
   }
   if (e.key === 'Enter' && el.tagName === 'INPUT') {
     e.preventDefault();
@@ -495,7 +500,7 @@ registerFeature({
     c.on('stage', (cmd) => {
       if (!open) return;
       commit(true);
-      if (cmd === 'undo' || cmd === 'redo') (open.dirty = false), (open.step = null);
+      if (cmd === 'undo' || cmd === 'redo') (open.dirty = false), (open.step = null), (open.last = null);
     });
     c.on('view-visible', (page, v) => build(v));
     c.on('view-hidden', (page, v) => drop(v));

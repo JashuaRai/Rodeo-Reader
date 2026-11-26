@@ -1,6 +1,6 @@
 // Thin wrapper around pdf.js: loading, region rendering, text, glyph maps.
 import * as pdfjsLib from '../vendor/pdf.mjs';
-import { formAnnotations, formStorage } from './form-data.js';
+import { formAnnotations, formStorage, fieldIndex } from './form-data.js';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdf.worker.mjs';
@@ -207,7 +207,7 @@ async function renderRegionNow(pdfPage, { scale, rect, filter, record = false, p
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const edits = page?.formEdits;
-  const printAnnotationStorage = edits ? formStorage(await formAnnotations(page), edits).print : null;
+  const printAnnotationStorage = edits ? formStorage(await formAnnotations(page), edits, undefined, (await fieldIndex(page.source.pdf).catch(() => null))?.group).print : null;
   await pdfPage.render({
     canvasContext: ctx,
     canvas,

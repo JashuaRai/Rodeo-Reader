@@ -15,7 +15,7 @@ import { textWriter } from './textpdf.js';
 import { cssFont } from './fonts.js';
 import { loadShared } from './pdfsource.js';
 import { decryptPdf } from './decrypt.js';
-import { formStorage } from './form-data.js';
+import { formStorage, indexFields } from './form-data.js';
 import { glyphlessFont, finishGlyphless, visualOrder } from './glyphless.js';
 import inflateRaw from '../vendor/tiny-inflate.mjs';
 
@@ -2376,22 +2376,29 @@ async function sourceFor(st, doc, key) {
     const s = doc.sources.find((x) => x.key === key);
     const bytes = await sourceBytes(s);
     let pdf = await loadShared(bytes).catch(() => null);
+    let plain = bytes; // (unlocked, for pdf.js to fill)
     // a protected source the user unlocked: built from decrypt.js's unlocked copy, like any
     // other source (its vector content, text, links and fields kept); the file is saved
     // without its password. Failing that, its pages are flattened as before. (Only for an
     // encrypted source: nothing else changes.)
     if (pdf?.isEncrypted) {
       const name = s.path?.split('/').pop() || 'the protected file';
-      const open = await decryptPdf(bytes, s.pdf?._lsPassword ?? '').then((b) => loadShared(b)).catch(() => null);
+      const open = await decryptPdf(bytes, s.pdf?._lsPassword ?? '').then((b) => loadShared((plain = b))).catch(() => null);
       pdf = open && !open.isEncrypted ? open : null;
       st.warnings.push(pdf ? `Saved without the file's password (${name}).` : `${name} is password protected and couldn't be unlocked for saving: its pages were saved as pictures.`);
     }
     const edits = Object.assign(Object.create(null), ...doc.pages.filter(p => p.source.key === key && p.formEdits).map(p => p.formEdits));
-    if (Object.keys(edits).length) {
-      if (!pdf) throw new Error('The source PDF could not be read to save its filled fields.');
-      const native = await openPdf(pdf.isEncrypted || pdf.context.trailerInfo.Encrypt ? await decryptPdf(bytes, s.pdf?._lsPassword ?? '') : bytes);
+    // filled fields: written into the source by pdf.js (a flattened export, or a source that can't
+    // be read, has its pages painted, the values with them)
+    if (pdf && !st.flatten && Object.keys(edits).length) {
+      const native = await openPdf(plain);
       try {
-        formStorage([...((await native.getFieldObjects()) || new Map()).values()].flat(), edits, native.annotationStorage);
+        // the form's fields, and the widgets of the edited pages its field list may leave out
+        const { widgets, group } = indexFields(await native.getFieldObjects()), ids = new Set(widgets.map((w) => w.id));
+        for (const i of new Set(doc.pages.filter((p) => p.source.key === key && p.formEdits).map((p) => p.index))) {
+          for (const a of await (await native.getPage(i + 1)).getAnnotations()) if (a.subtype === 'Widget' && !ids.has(a.id)) widgets.push(a);
+        }
+        formStorage(widgets, edits, native.annotationStorage, group);
         pdf = await loadShared(await native.saveDocument());
       } finally {
         await native.loadingTask.destroy();
@@ -3357,7 +3364,7 @@ for (const W of [PDFWriter, PDFStreamWriter]) {
 async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink = null, warnings = [], glyphs = null } = {}) {
   const out = await PDFDocument.create();
   if (onProgress) ticks.set(out.context, onProgress);
-  const st = { glyphs, out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
+  const st = { flatten, glyphs, out, srcs: new Map(), removed: new Set(), split: new Map(), bakeFields: new Set(), pageSrc: new Map(), screenOnly: null, warnings, fontCache: new Map(), outPages: [], deferred: [], breath: performance.now(), unreadable: new Set() };
   // (yields so a task never runs over ~25 ms, and says the save is moving)
   st.breathe = async () => {
     onProgress?.();

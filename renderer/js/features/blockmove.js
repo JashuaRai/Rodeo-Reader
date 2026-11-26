@@ -453,9 +453,13 @@ function openPress(e, hit) {
       if (!L || L.page === page) return L && ed.moveBy(L.rect.x - box.x, L.rect.y - box.y);
       // (dropped on another page: the edit is committed, then the box moved there, as a box not open)
       const to = md.hit(), id = a.obj.id;
-      if (app.commitText() === false || !page.objects.some((o) => o.id === id)) return;
-      const r = objectBounds(page.objects.find((o) => o.id === id));
-      return commit({ page, v: view, box: r, id }, 0, 0, { to, u0 });
+      const go = (done) => {
+        if (done === false || !page.objects.some((o) => o.id === id)) return;
+        const r = objectBounds(page.objects.find((o) => o.id === id));
+        return commit({ page, v: view, box: r, id }, 0, 0, { to, u0 });
+      };
+      const done = app.finishText(); // (after its face loads, if one is loading)
+      return done?.then ? done.then(go) : go(done);
     },
     cancel: () => md?.end(),
   };
@@ -489,7 +493,8 @@ function press(e, hit) {
   paintHover(null);
   const g = side && sel ? { blk: sel } : grabAt(hit.v, hit.u), blk = g?.blk;
   if (!blk) return false;
-  if (app.editor.isOpen && app.commitText() === false) return true;
+  // (an edit whose face is still loading ends once it has loaded; the press is spent on that)
+  if (app.editor.isOpen && (app.editor.active.fontRefit ? (app.finishText(), true) : app.commitText() === false)) return true;
   app.current = hit.page;
   viewport.focus({ preventScroll: true });
   if (side) {

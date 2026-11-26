@@ -30,4 +30,7 @@ export default async ({ launch }) => {
     return hits;
   });
   assert.deepEqual(moved, [], 'a piece of the streak moved with the words');
+  // the word the streak crosses is drawn again, not carried with the streak's pixels in it
+  const drawn = await t.eval(() => window.__ls.doc.pages[0].objects.some((o) => Object.values(o.kept?.pieces || {}).some((run) => run.some((p) => p[2] === false))));
+  assert.ok(drawn, 'no word was drawn again');
 };
