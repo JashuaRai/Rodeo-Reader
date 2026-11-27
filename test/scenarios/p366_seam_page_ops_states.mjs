@@ -1,11 +1,13 @@
-// W6 seam: page operations (rotate, delete, Organize, Combine, insert pages from a file) while
+// W6 seam: page operations (rotate, delete, Organize, Combine Files' staging tab opened and
+// cancelled, insert pages from a file) while
 // one of the other branches' states is on: an i-edit2 block selected, an Add Text editor
 // open, a block drag in progress (i-edit2) or a page drag in progress (j-nav), Find open with
 // hits (k-ocr). For each: no error; a block selection never outlives the command (any command
 // clears it); an open editor's text is committed before the page operation and Find finds it;
 // during a block drag every command is refused and the drag goes on (Escape then cancels it);
 // during a page drag any command only ends the drag (w5-j r6), the release moves nothing; with Find
-// open the hit count follows each operation and its Undo, and equals a fresh count.
+// open the hit count follows each operation and its Undo, and equals a fresh count. Then Combine
+// for real (the open document added, Combine): Find counts in the new tab what the first holds.
 import { assert, grabPoint } from './lib_blocks.mjs';
 import { showPage } from './lib_editboxes.mjs';
 import { labeled } from './lib_organize.mjs';
@@ -19,6 +21,8 @@ export default async ({ launch }) => {
   const t = await launch('test/fixtures/clean_mixed.pdf');
   // (no native question is ever shown: one that comes anyway is cancelled and fails the run)
   await t.app.evaluate(({ dialog }) => { globalThis.__asked = 0; dialog.showMessageBoxSync = () => (globalThis.__asked++, 2); dialog.showMessageBox = async () => (globalThis.__asked++, { response: 2 }); });
+  // (Combine Files' picker answers one file)
+  await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), fa);
   if (!(await t.eval(() => window.__lsSidebar.visible()))) await t.eval(() => window.__ls.run('sidebar.toggle'));
   await t.eval(() => window.__lsGuides.set(false));
   const doc = () => t.eval(() => ({ n: window.__ls.doc.pages.length, rot: window.__ls.doc.pages.map((p) => p.userRotation || 0).join(), ids: window.__ls.doc.pages.map((p) => p.id).join() }));
@@ -37,11 +41,13 @@ export default async ({ launch }) => {
       return open && !(await t.eval(() => !!document.querySelector('#organize:not([hidden])')));
     },
     combine: async () => {
+      const tabs = await t.eval(() => window.__ls.tabs.length);
       await t.eval(() => window.__ls.run('combine.open'));
-      const open = await t.win.waitForSelector('.modal.combine', { timeout: 10000 }).then(() => true, () => false);
-      await t.win.keyboard.press('Escape');
+      const open = await t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 10000 }).then(() => true, () => false);
+      await t.eval(() => window.__ls.run('combine.cancel'));
+      await t.win.waitForFunction((k) => window.__ls.tabs.length === k && !window.__lsOrganize.isOpen(), tabs, { timeout: 10000 }).catch(() => {});
       await t.idle(300);
-      return open && !(await t.eval(() => !!document.querySelector('.modal.combine')));
+      return open && (await t.eval((k) => window.__ls.tabs.length === k && !window.__lsCombine.staging(), tabs));
     },
     insert: async () => { await t.eval(async (f) => { const a = window.__ls; await a.features.pageOps.addPagesFromFile(a.doc.pages[0], { paths: [f] }); }, fa); await t.idle(400); return true; },
   };
@@ -105,8 +111,8 @@ export default async ({ launch }) => {
       await page0();
       await t.eval((c) => window.__ls.run(c), cmd);
       await t.win.waitForTimeout(300);
-      const st = await t.eval(() => ({ drag: !!window.__ls.drag, org: !!document.querySelector('#organize:not([hidden])'), modal: !!document.querySelector('.modal.combine') }));
-      check(st.drag && !st.org && !st.modal && JSON.stringify(await doc()) === JSON.stringify(d1), `block drag: ${cmd} refused, the drag goes on: ${JSON.stringify(st)}`);
+      const st = await t.eval(() => ({ drag: !!window.__ls.drag, org: !!document.querySelector('#organize:not([hidden])'), tabs: window.__ls.tabs.length }));
+      check(st.drag && !st.org && st.tabs === 1 && JSON.stringify(await doc()) === JSON.stringify(d1), `block drag: ${cmd} refused, the drag goes on: ${JSON.stringify(st)}`);
     }
     await t.win.keyboard.press('Escape');
     await t.win.waitForTimeout(200);
@@ -178,8 +184,8 @@ export default async ({ launch }) => {
     }
     await t.eval(() => window.__ls.run('search.close'));
   }
-  // 6. Combine run for real: a block selected and Find open, then an Add Text editor open; the
-  // open document and another file into a new tab, where Find counts what the session holds
+  // 6. Combine run for real: a block selected and Find open, then an Add Text editor open;
+  // another file and the open document into a new tab, where Find counts what the first holds
   for (const state of ['block', 'editor']) {
     const tabs = await t.eval(() => window.__ls.tabs.length);
     const word = 'mango' + state;
@@ -196,10 +202,14 @@ export default async ({ launch }) => {
     }
     const n = await t.eval(() => window.__ls.doc.pages.length);
     await t.eval(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine');
-    check(!(await t.eval(() => window.__lsBlocks.selected() || window.__ls.editor.isOpen)), `combine (${state}): no block selected, no editor open under the dialog`);
-    await t.eval(async (f) => { window.__lsCombine.addOpen(); await window.__lsCombine.addPaths([f]); }, fa);
-    await t.win.click('.combine [data-a="combine"]');
+    await t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 10000 });
+    check(!(await t.eval(() => window.__lsBlocks.selected() || window.__ls.editor.isOpen)), `combine (${state}): no block selected, no editor open behind the staging tab`);
+    await t.win.click('#organize .org-bar button[aria-label="Add Open Documents"]');
+    await t.win.waitForFunction((n) => window.__ls.doc.pages.length === n + 2, n, { timeout: 10000 });
+    // (with Find open, its jump to a hit in the added pages shows the hit in the grid; the grid stays)
+    await t.idle(400);
+    check(await t.eval(() => window.__lsOrganize.isOpen() && !!window.__ls.doc.combining), `combine (${state}): the staging grid stays open`);
+    await t.win.click('#organize .org-two .btn.primary');
     await t.win.waitForFunction((k) => window.__ls.tabs.length === k + 1 && window.__ls.doc?.name === 'Combined', tabs, { timeout: 30000, polling: 50 });
     await t.idle(500);
     check((await t.eval(() => window.__ls.doc.pages.length)) === n + 2, `combine (${state}): ${n} + 2 pages`);

@@ -8,13 +8,13 @@ import { registerFeature, dialogOpen, pageMenu as openMenu, closeMenus } from '.
 import { renderComposite } from '../render.js';
 import { PageDrag, contextClick, gapRef as gapOf, place as placeOf, moveToGap, filesToGap } from './pagedrag.js';
 import { pageField } from './gotopage.js';
-import { parseRange } from './combine.js';
+import { parseRange, fileKey } from './combine.js';
 import { ICONS } from '../icons.js';
 
 const MIN_ACROSS = 4, MAX_ACROSS = 12, PAD = 16, GAP = 16, LABEL = 42, BOT = 4; // (a cell: 16 px around the picture, its 42 px foot, 4 px of the space between two plates)
 const dpr = () => window.devicePixelRatio || 1;
 let ctx, app, ops, origScroll, origGoTo;
-let root, scroller, grid, countEl, plus, dnd, hover, field, rangeBox, rangeKind, rangeErr, clearBtn, words, sizeEl, smaller, bigger, prevBtn, nextBtn;
+let root, titleEl, hintEl, scroller, grid, countEl, plus, dnd, hover, field, rangeBox, rangeKind, rangeErr, clearBtn, words, sizeEl, smaller, bigger, prevBtn, nextBtn;
 let doc = null; // the document shown (null: closed)
 let across = 6;
 let sel = new Set(), anchor = null, focus = null;
@@ -56,6 +56,10 @@ function show(d) {
   anchor = inDoc(k?.anchor) ? k.anchor : ordered()[0] || null;
   focus = inDoc(k?.focus) ? k.focus : ordered().at(-1) || null;
   dropCells();
+  // Combine Files' staging tab (combine.js): Acrobat's page view, with Combine and Cancel
+  root.classList.toggle('combining', !!d.combining);
+  titleEl.textContent = d.combining ? 'Combine files' : 'Organize pages';
+  hintEl.textContent = d.combining ? 'Drag pages into the order you want, then Combine.' : 'Drag pages to move them. Shift-click selects a range.';
   root.hidden = false;
   document.getElementById('organize-btn').classList.add('on');
   app.coverPages(true); // the page views leave the render window (view-hidden)
@@ -91,7 +95,7 @@ function close(target = null, scroll = true) {
   if (scroll && target && app.doc === d && d.pages.includes(target)) origScroll(target, false);
   app.focusView(); // (the keyboard goes back to the page view)
 }
-const toggle = () => (doc ? close() : open());
+const toggle = () => (doc?.combining ? undefined : doc ? close() : open()); // (combining: Combine or Cancel ends it)
 // the strip's page box: page i (1-based) scrolled to in the grid and selected
 function gridGo(i) {
   if (!doc || !doc.pages[i - 1]) return;
@@ -180,10 +184,23 @@ function windowCells() {
     c.el.style.cssText = `left:${colLeft(i % cols)}px;top:${rowTop(i)}px;width:${geo.cellW}px;height:${rowH}px`;
     c.box.style.cssText = `width:${geo.boxW}px;height:${geo.boxH}px`;
     placeCheck(c);
-    if (c.num.textContent !== String(i + 1)) c.num.textContent = String(i + 1);
+    const label = labelOf(i);
+    if (c.num.textContent !== label) c.num.textContent = label;
+    c.num.classList.toggle('file', !!doc.combining && label !== String(p.index + 1));
+    c.label.title = doc.combining ? `${fileName(p)}${p.source.type === 'pdf' ? `, page ${p.index + 1}` : ''}` : '';
     markCell(c);
   }
   pump();
+}
+// combining: a file's name under the first page of each run of its pages, then its own page numbers (Acrobat's)
+function fileName(p) {
+  const src = p.source.key && doc.sources.find((s) => s.key === p.source.key);
+  return doc.combining.names.get(fileKey(p)) ?? src?.path?.split('/').pop() ?? (p.source.type === 'blank' ? 'Blank page' : p.source.type === 'image' ? 'Image' : 'Page');
+}
+function labelOf(i) {
+  if (!doc.combining) return String(i + 1);
+  const p = doc.pages[i], prev = doc.pages[i - 1];
+  return prev && fileKey(prev) === fileKey(p) && p.source.type === 'pdf' ? String(p.index + 1) : fileName(p);
 }
 function markCell(c) {
   c.el.classList.toggle('selected', sel.has(c.page));
@@ -536,6 +553,7 @@ function hoverCell(e) {
   hover._page = p;
   hover._armed = null;
   hover.hidden = false;
+  for (const x of cells.values()) x.el.classList.toggle('hovering', x.page === p); // (combining: a file's name gives way to the controls)
   hover.classList.toggle('small', small);
   hover.style.setProperty('--b', size + 'px');
   hover.style.left = colLeft(i % geo.cols) + Math.round((geo.cellW - W) / 2) + 'px';
@@ -546,6 +564,7 @@ function hideHover() {
   if (!hover) return;
   hover.hidden = true;
   hover._page = hover._armed = null; // (nothing of a page stays on it)
+  for (const x of cells.values()) x.el.classList.remove('hovering');
 }
 
 // ---------- pointer: click, double-click, move drag (pure until release), the "+" ----------
@@ -601,7 +620,7 @@ function onUp(e) {
   if (!press || e.pointerId !== press.pointerId) return;
   const p = press.p, ev = press.e, { pic, second, t } = press;
   press = null;
-  if (second && inDoc(pic)) return swallowTail(ev), close(pic); // (the second press of an "open this page")
+  if (second && inDoc(pic) && !doc.combining) return swallowTail(ev), close(pic); // (the second press of an "open this page")
   if (pic && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) lastTap = { page: pic, t, x: ev.clientX, y: ev.clientY }; // (t: its pointerdown; the 500 ms run from press to press)
   if (p && inDoc(p)) clickPage(ev, p);
   else if (!ev.shiftKey && !ev.metaKey && !ev.ctrlKey) setSel([], null, null); // empty space clears
@@ -663,7 +682,7 @@ function onKey(e) {
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   const stop = () => (e.preventDefault(), e.stopPropagation());
   if (document.querySelector('.org-menu') && !mod) return; // (its keys: features.js menuKeys)
-  if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : close();
+  if (k === 'Escape') return stop(), dnd.dragging ? endDrag() : doc.combining || close();
   const arrows = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -geo.cols, ArrowDown: geo.cols };
   if (arrows[k] && !mod && !e.altKey) return stop(), moveFocus(arrows[k], e.shiftKey);
   if ((k === 'Backspace' || k === 'Delete') && !mod) return stop(), ctx.guard(act.delete)();
@@ -673,7 +692,7 @@ function onKey(e) {
   if (jumps[k] && !mod) return stop(), (scroller.scrollTop = jumps[k]());
   // (from the grid itself: Enter on a focused button is the button's)
   const home = e.target === document.body || (scroller.contains(e.target) && !e.target.closest('button'));
-  if (k === 'Enter' && home && inDoc(focus)) return stop(), close(focus);
+  if (k === 'Enter' && home && inDoc(focus) && !doc.combining) return stop(), close(focus);
 }
 
 // (files from Finder: inserted at the gap under the pointer, by the shared drag, pagedrag.js)
@@ -686,8 +705,7 @@ function build() {
   const bar = document.createElement('aside');
   bar.className = 'org-bar';
   const el = (tag, cls, parent = bar) => parent.appendChild(Object.assign(document.createElement(tag), { className: cls }));
-  const h = el('h3', 'org-title');
-  h.textContent = 'Organize pages';
+  titleEl = el('h3', 'org-title');
   // which pages: typed, or one of the usual sets
   const which = el('div', 'in-sec');
   const lab = el('label', 'org-label', which);
@@ -738,17 +756,27 @@ function build() {
   const add = (k, [b, word]) => (needSel.push(b), (words[k] = word));
   add('left', btn(a1, 'Rotate Left', 'Rotate left', () => act.rotate(270), 'Rotate the selected pages left', 'rotateLeft'));
   add('right', btn(a1, 'Rotate Right', 'Rotate right', () => act.rotate(90), 'Rotate the selected pages right', 'rotateRight'));
-  add('extract', btn(a1, 'Extract', 'Extract', () => act.extract(), 'The selected pages to a new tab', 'extract'));
+  add('extract', btn(a1, 'Extract', 'Extract', () => act.extract(), 'The selected pages to a new tab', 'extract', 'org-only'));
   add('delete', btn(a1, 'Delete', 'Delete', () => act.delete(), 'Delete the selected pages (Delete)', 'trash', 'danger', ICONS.backspace));
-  btn(a2, 'Insert Blank Page', 'Insert blank page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus');
-  btn(a2, 'Insert from File…', 'Insert from file', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown');
-  btn(a2, 'Combine Files…', 'Combine files', () => ctx.runCommand('combine.open', { fromOrganize: true }), 'Combine files into one PDF', 'stackPlus');
+  btn(a2, 'Insert Blank Page', 'Insert blank page', () => act.blank(act.afterSel()), 'After the last selected page, or at the end', 'filePlus', 'org-only');
+  btn(a2, 'Insert from File…', 'Insert from file', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown', 'org-only');
+  btn(a2, 'Combine Files…', 'Combine files', () => ctx.runCommand('combine.open'), 'Combine files into one PDF', 'stackPlus', 'org-only');
+  btn(a2, 'Add Files…', 'Add files', () => act.files(act.afterSel()), 'After the last selected page, or at the end', 'fileDown', 'cb-only');
+  btn(a2, 'Add Open Documents', 'Add open documents', () => ctx.runCommand('combine.addOpen'), 'Every other open document, at the end', 'stackPlus', 'cb-only');
   const foot = el('div', 'org-foot');
-  const done = el('button', 'btn full', foot);
+  const done = el('button', 'btn full org-only', foot);
   done.textContent = 'Done';
   done.title = 'Back to the page view (Esc)';
   done.onclick = () => ctx.guard(() => close())();
-  el('div', 'org-hint').textContent = 'Drag pages to move them. Shift-click selects a range.';
+  const pair = el('div', 'org-two cb-only', foot);
+  const cancel = el('button', 'btn', pair), combine = el('button', 'btn primary', pair);
+  cancel.textContent = 'Cancel';
+  cancel.title = 'Close without combining';
+  cancel.onclick = () => ctx.runCommand('combine.cancel');
+  combine.textContent = 'Combine';
+  combine.title = 'Make these pages one new PDF';
+  combine.onclick = () => ctx.runCommand('combine.finish');
+  hintEl = el('div', 'org-hint');
   // go to a page and the size, where the rail has them: the same page box (PageField), here it scrolls
   // the grid there and selects it; the zoom is how many pages are across
   const side = document.createElement('aside');
@@ -868,9 +896,10 @@ registerFeature({
     // a feature (Find's hits, Header & Footer's preview) or Go to Page going to a page
     // leaves the grid for the page view first
     origScroll = c.scrollToPage;
-    c.scrollToPage = (p, ...a) => (doc && close(null, false), origScroll(p, ...a));
+    // (Combine's grid stays: the page is selected and shown in it; only Combine or Cancel ends it)
+    c.scrollToPage = (p, ...a) => (doc?.combining ? inDoc(p) && gridGo(doc.pages.indexOf(p) + 1) : (doc && close(null, false), origScroll(p, ...a)));
     origGoTo = app.goToPage;
-    app.goToPage = (i) => (doc && close(null, false), origGoTo(i));
+    app.goToPage = (i) => (doc?.combining ? (gridGo(Math.round(Number(i))), !!doc.pages[i - 1]) : (doc && close(null, false), origGoTo(i)));
     // while the grid shows, the menu's Select All, Deselect, Erase (Backspace) and the Page
     // menu's commands act on its selection (none selected: nothing, not the current page)
     const t = c._tables.commands;
@@ -889,8 +918,6 @@ registerFeature({
     over('addPages', () => need().length && act.files(act.afterSel()));
     over('extractPages', () => act.extract());
     // (Undo / Redo during a move drag only end it: pagedrag.js, the sidebar's too)
-    const combine = t['combine.open'];
-    t['combine.open'] = (arg) => combine(doc ? { ...arg, fromOrganize: true } : arg);
     for (const name of ['undo', 'redo']) {
       const orig = t[name];
       t[name] = (arg) => ((lastCtl = null), orig(arg));
@@ -925,9 +952,12 @@ registerFeature({
     // a tab closing, or the window losing focus, closes any menu of the grid too
     c.on('doc-close', () => (closeMenu(), hideHover(), plus && (plus.hidden = true)));
     window.addEventListener('blur', () => (closeMenu(), hideHover(), plus && (plus.hidden = true)));
+    c.on('combine-done', (d) => d === doc && close(d.pages[0]));
     c.on('tab-switch', () => {
-      if (!doc || app.doc === doc) return;
-      if (app.doc) show(app.doc);
+      if (!doc) return void (app.doc?.combining && (show(app.doc), scroller.focus({ preventScroll: true })));
+      if (app.doc === doc) return;
+      if (doc.combining && !app.doc?.combining) close(null, false); // (the grid was Combine's: the other tab shows as it was)
+      else if (app.doc) show(app.doc);
       else close();
     });
     window.__lsOrganize = {

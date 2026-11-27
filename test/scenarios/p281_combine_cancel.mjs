@@ -1,8 +1,8 @@
-// Combine Files, the harder paths: Cancel midway (no tab left, every reader destroyed);
-// closing the dialog destroys the rows' readers; a password-protected PDF asks with the
-// existing prompt (the dialog steps aside and comes back; no password: an error on its row);
-// links and form fields kept in the saved file; started from Organize Pages, the result
-// opens in the grid.
+// Combine Files, the harder paths: Cancel on a staging tab leaves no tab and destroys the
+// readers it held (its own files' and Add Files' ones), while a reader it shares with an open
+// tab (Add Open Documents) stays alive; a password-protected PDF asks with the existing prompt
+// (no password: that file is left out, said, the others go on); links and form fields are kept
+// in the saved file; Combine Files… in Organize Pages' bar shows the staging tab in the grid.
 import { execSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
 import { root, assert, install, open, labeled, qpdfOk } from './lib_organize.mjs';
@@ -16,79 +16,73 @@ export default async ({ launch }) => {
   await t.idle();
   await install(t);
   const C = (fn, arg) => t.eval(fn, arg);
-  const rows = () => C(() => window.__lsCombine.rows());
+  const pick = (files) => t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: f })), files);
+  const staged = (n) => t.win.waitForFunction((n) => window.__ls.doc?.combining && window.__lsOrganize.isOpen() && window.__ls.doc.pages.length === n, n, { timeout: 20000 });
+  const cancel = async () => {
+    await t.win.click('#organize .org-two .btn:not(.primary)');
+    await t.win.waitForFunction(() => !window.__lsCombine.staging() && window.__ls.tabs.every((x) => !x.doc?.combining), null, { timeout: 10000 });
+    await t.idle(200);
+  };
+  const toast = () => C(() => document.querySelector('#toast').textContent);
 
-  // Cancel midway: a slow job (1.2 s per file), Cancel while it reads the second file
-  await C(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine');
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fa, fb, fc]);
-  const readers = await C(() => (window.__readers = window.__lsCombine.session().rows.map((r) => r.f.pdf.loadingTask), window.__readers.length));
-  assert(readers === 3, 'three readers');
-  await C(() => (window.__ls.combineDelay = 1200));
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => /file 2 of 3/.test(document.querySelector('.cb-ptext')?.textContent || ''), null, { timeout: 10000 });
-  assert(await C(() => !document.querySelector('.cb-progress').hidden), 'the progress line shows');
-  await t.win.click('.combine [data-a="stop"]');
-  await t.idle(2000);
-  await C(() => (window.__ls.combineDelay = 0));
-  const after = await C(() => ({ tabs: window.__ls.tabs.length, names: window.__ls.tabs.map((x) => x.doc?.name), dialog: !!document.querySelector('.modal.combine'), session: !!window.__lsCombine.session(), destroyed: window.__readers.map((x) => x.destroyed) }));
-  assert(after.tabs === 1 && after.dialog && after.session, 'after Cancel no tab is made and the dialog stays: ' + JSON.stringify(after));
-  assert(!after.destroyed.some(Boolean), 'every row keeps its reader after Cancel: ' + after.destroyed);
-  assert(/cancelled/.test(await C(() => document.querySelector('#toast').textContent)), 'Cancel said so');
-  // the rows are still usable: Combine again makes all 16 pages
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
-  await t.idle(300);
-  assert((await C(() => window.__ls.doc.pages.length)) === 16 && (await C(() => window.__readers.every((x) => !x.destroyed))), 'Combine after a Cancel uses every row, the readers now the tab\'s');
-  await C(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
-  await t.idle(300);
+  // Cancel: no tab left, every reader the staging tab held destroyed (Add Files' one too)
+  await C(async (f) => { await window.__lsCombine.start(f); }, [fb, fc]);
+  await staged(11);
+  await pick([fa]);
+  await C(() => window.__lsOrganize.setSel([]));
+  await t.win.click('#organize .org-bar button[aria-label="Add Files…"]');
+  await staged(16);
+  const readers = await C(() => (window.__readers = window.__ls.doc.sources.map((s) => s.pdf.loadingTask), window.__readers.length));
+  assert(readers === 3, 'three readers in the staging tab: ' + readers);
+  assert(await C(() => window.__readers.every((x) => !x.destroyed)), 'the readers are live while staging');
+  await cancel();
+  let after = await C(() => ({ tabs: window.__ls.tabs.length, names: window.__ls.tabs.map((x) => x.doc?.name), destroyed: window.__readers.map((x) => x.destroyed), grid: window.__lsOrganize.isOpen() }));
+  assert(after.tabs === 1 && after.names[0] === 'cbA.pdf' && !after.grid, 'after Cancel only the first tab, in the page view: ' + JSON.stringify(after));
+  assert(after.destroyed.every(Boolean), 'Cancel destroyed every staged reader: ' + after.destroyed);
 
-  // closing the dialog (Cancel button) destroys the rows' readers too
-  await C(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine');
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fc]);
-  await C(() => (window.__readers = window.__lsCombine.session().rows.map((r) => r.f.pdf.loadingTask)));
-  await t.win.click('.combine [data-a="cancel"]');
-  await t.idle(300);
-  assert(await C(() => window.__readers.every((x) => x.destroyed) && !window.__lsCombine.session()), 'Cancel destroys the readers');
+  // Add Open Documents shares the open tab's reader: Cancel leaves it working
+  await C(() => (window.__own = window.__ls.doc.sources[0].pdf.loadingTask));
+  await C(async (f) => { await window.__lsCombine.start(f); }, [fc]);
+  await staged(8);
+  await t.win.click('#organize .org-bar button[aria-label="Add Open Documents"]');
+  await staged(13);
+  await C(() => (window.__readers = window.__ls.doc.sources.map((s) => s.pdf.loadingTask)));
+  await cancel();
+  after = await C(async () => ({ own: window.__own.destroyed, staged: window.__readers.filter((x) => x !== window.__own).map((x) => x.destroyed), page: (await window.__ls.doc.sources[0].pdf.getPage(5)).pageNumber }));
+  assert(!after.own && after.page === 5 && after.staged.length === 1 && after.staged[0], 'the open tab keeps its reader, the staged one is destroyed: ' + JSON.stringify(after));
 
-  // a password-protected PDF: the existing prompt, then the dialog back with its rows
-  await C(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine');
-  await C((f) => { window.__lsCombine.addPaths(f); }, [fa, pw]);
+  // a password-protected PDF: the existing prompt, then its pages in the staging tab
+  C((f) => { window.__lsCombine.start(f); }, [fa, pw]);
   await t.win.waitForSelector('#modal-root input[type=password]', { timeout: 10000 });
-  assert(!(await C(() => !!document.querySelector('.modal.combine'))), 'the dialog stepped aside for the prompt');
   await t.win.fill('#modal-root input', 'secret');
   await t.win.click('#modal-root [data-ok]');
-  await t.win.waitForSelector('.modal.combine');
-  await C(() => window.__lsCombine.loaded());
-  await t.idle(200);
-  let r = await rows();
-  assert(r.length === 2 && r[1].count === 3 && !r[1].error, 'password row read: ' + JSON.stringify(r));
-  assert((await C(() => document.querySelectorAll('.cb-row').length)) === 2, 'the dialog came back with both rows');
-  // no password: an error on its row, the others go on
-  await C((f) => { window.__lsCombine.addPaths(f); }, [pw, fc]);
+  await staged(8);
+  await cancel();
+  // no password: that file is left out, said; the others go on
+  C((f) => { window.__lsCombine.start(f); }, [pw, fc]);
   await t.win.waitForSelector('#modal-root input[type=password]', { timeout: 10000 });
   await t.win.click('#modal-root [data-x]');
-  await t.win.waitForSelector('.modal.combine');
-  await C(() => window.__lsCombine.loaded());
-  await t.idle(200);
-  r = await rows();
-  assert(r.length === 4 && /No password/.test(r[2].error || '') && r[3].count === 8, 'cancelled password: ' + JSON.stringify(r));
-  // links and forms come along
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [forms, links]);
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
+  await staged(8);
+  assert(/Left out cb_pw\.pdf: No password given/.test(await toast()), 'the protected file was left out, said: ' + (await toast()));
+
+  // links and forms come along (Add Files at the end, then Combine)
+  await pick([forms, links]);
+  await C(() => window.__lsOrganize.setSel([]));
+  await t.win.click('#organize .org-bar button[aria-label="Add Files…"]');
+  await t.win.waitForFunction(() => window.__ls.doc.pages.length > 8, null, { timeout: 20000 });
+  await C(() => window.__orgQuiet());
+  await t.win.click('#organize .org-two .btn.primary');
+  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined' && !window.__lsOrganize.isOpen(), null, { timeout: 20000 });
   await t.idle(400);
   const n = await C(() => window.__ls.doc.pages.length);
   const out = TMP + 'p281_combined.pdf';
   await t.save(out);
   assert(qpdfOk(out), 'qpdf --check');
-  const annots = async (tt, from = 0) => tt.eval(async (from) => {
+  const annots = async (tt) => tt.eval(async () => {
     const out = {};
-    for (const p of window.__ls.doc.pages.slice(from)) for (const a of await p.pdfPage.getAnnotations()) out[a.subtype] = (out[a.subtype] || 0) + 1;
+    for (const p of window.__ls.doc.pages) for (const a of await p.pdfPage.getAnnotations()) out[a.subtype] = (out[a.subtype] || 0) + 1;
     return out;
-  }, from);
+  });
   const t2 = await launch(out);
   await t2.idle();
   const got = await annots(t2);
@@ -103,21 +97,21 @@ export default async ({ launch }) => {
   const wantL = await annots(t3);
   await t3.close();
   console.log('annotations', JSON.stringify({ got, wantF, wantL }));
-  assert(pages2 === n && n > 16, 'page count of the saved file: ' + pages2 + ' / ' + n);
+  assert(pages2 === n && n > 8, 'page count of the saved file: ' + pages2 + ' / ' + n);
   assert((got.Widget || 0) >= (wantF.Widget || 0) && (wantF.Widget || 0) > 0, 'form fields kept: ' + JSON.stringify({ got, wantF }));
   assert((got.Link || 0) >= (wantL.Link || 0) && (wantL.Link || 0) > 0, 'links kept: ' + JSON.stringify({ got, wantL }));
 
-  // from Organize Pages: the result opens in the grid
+  // from Organize Pages' bar: the staging tab shows in the grid, in combine mode
   await C(() => window.__ls.showTab(0));
   await t.idle(300);
   await open(t);
-  await t.win.click('.org-bar [aria-label="Combine Files…"]');
-  await t.win.waitForSelector('.modal.combine');
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fb, fc]);
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined' && window.__ls.doc.pages.length === 11, null, { timeout: 20000 });
-  await t.idle(400);
-  assert(await C(() => window.__lsOrganize.isOpen() && document.querySelector('.org-count').textContent === '11 pages'), 'the combined document opened in Organize Pages');
+  await pick([fb, fc]);
+  await t.win.click('#organize .org-bar button[aria-label="Combine Files…"]');
+  await staged(11);
+  await C(() => window.__orgQuiet());
+  const s = await C(() => ({ mode: document.getElementById('organize').classList.contains('combining'), count: document.querySelector('.org-count').textContent, name: window.__ls.doc.name }));
+  assert(s.mode && s.count === '11 pages' && s.name === 'Combine Files', 'Combine Files… from the grid: the staging tab in combine mode: ' + JSON.stringify(s));
+  await cancel();
   const errs = t.errors().filter((l) => !/Indexing all PDF objects|Invalid object ref|parse invalid object/.test(l)); // (pdf.js reading the fixtures' odd objects)
   assert(!errs.length, 'errors: ' + errs.join('\n'));
 };

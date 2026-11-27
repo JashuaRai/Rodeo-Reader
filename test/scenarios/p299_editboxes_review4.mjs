@@ -916,18 +916,28 @@ export default async ({ launch }) => {
       if (st.ed || !/Customer/.test(st.q) || (await page0()) !== before) problems.push(`Find: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
       await w.eval(() => window.__ls.run('search.close'));
     }
-    // the Combine Files and Header & Footer dialogs: opened while the click waits, closed by
-    // Escape: no editor, nothing in the document
+    // Combine Files opened while the click waits: its picker (answering one file) and the staging
+    // tab in the grid, then Cancel; the Header & Footer dialog, closed by Escape: no editor,
+    // nothing in the document
+    await w.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), new URL('../fixtures/invoice.pdf', import.meta.url).pathname);
     for (const cmd of ['combine.open', 'hf.dialog']) {
       const before = await page0();
       await pendingClick();
       await w.eval((cmd) => { window.__ls.run(cmd); }, cmd);
-      await w.win.waitForSelector('.modal-bg', { timeout: 5000 });
-      await w.win.waitForTimeout(1700);
-      await w.win.keyboard.press('Escape');
+      if (cmd === 'combine.open') {
+        const staged = await w.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 8000 }).then(() => true, () => false);
+        await w.win.waitForTimeout(1700);
+        if (!staged) problems.push('combine.open: no staging tab');
+        await w.eval(() => window.__ls.run('combine.cancel'));
+        await w.win.waitForFunction(() => !window.__lsCombine.staging() && window.__ls.tabs.length === 1, null, { timeout: 8000 }).catch(() => {});
+      } else {
+        await w.win.waitForSelector('.modal-bg', { timeout: 5000 });
+        await w.win.waitForTimeout(1700);
+        await w.win.keyboard.press('Escape');
+      }
       await settle();
-      const st = await w.eval(() => ({ ed: !!window.__ls.editor.active, modal: !!document.querySelector('.modal-bg') }));
-      if (st.ed || st.modal || (await page0()) !== before) problems.push(`${cmd}: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
+      const st = await w.eval(() => ({ ed: !!window.__ls.editor.active, modal: !!document.querySelector('.modal-bg'), tabs: window.__ls.tabs.length, grid: window.__lsOrganize.isOpen() }));
+      if (st.ed || st.modal || st.tabs !== 1 || st.grid || (await page0()) !== before) problems.push(`${cmd}: ${JSON.stringify({ ...st, changed: (await page0()) !== before })}`);
     }
     // a click that already has keys: they are committed, the field keeps the focus and jumps
     {

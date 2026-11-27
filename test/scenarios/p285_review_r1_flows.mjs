@@ -1,7 +1,8 @@
 // Review r1's four majors, each as the reviewer reproduced it, in a fresh app (all four fail on
-// 62d2f30): 1 a damaged image row, then removing it and combining again; 2 a protected file's
-// fields, links and rotation after Combine and Save; 3 Undo while the "+" menu is open; 4 an
-// open document's row while a slow insert finishes.
+// 62d2f30), ported to the staging tab: 1 a damaged image among two PDFs is left out and the
+// PDFs combine; 2 a protected file's fields, links and rotation after Combine and Save; 3 Undo
+// while the "+" menu is open; 4 Add Open Documents while a slow insert finishes: the grid's
+// count is what is combined.
 import { writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
@@ -13,36 +14,31 @@ async function flow(launch, F) {
   await t.idle();
   await install(t);
   const C = (fn, a) => t.eval(fn, a);
+  const start = (f) => C((f) => { window.__lsCombine.start(f); }, f); // (not awaited: a prompt may come)
+  const staged = () => t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 20000 });
+  const combineNow = async () => {
+    await C(() => document.querySelector('#organize .org-two .btn.primary').click());
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
+  };
   if (F === '1') {
     const bad = TMP + 'damaged.png';
     writeFileSync(bad, 'plain text\n');
-    await C(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine');
-    await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fa, bad, fb]);
-    await C(() => document.querySelector('.combine [data-a="combine"]').click());
-    await t.idle(800);
-    if (await C(() => !!window.__lsCombine.session())) { // (still open: the bad row failed the combine)
-      await C(() => window.__lsCombine.remove(1));
-      await C(() => document.querySelector('.combine [data-a="combine"]').click());
-      await t.idle(800);
-    }
+    await start([fa, bad, fb]);
+    await staged();
+    await combineNow();
     const n = await C(() => (window.__ls.doc.name === 'Combined' ? window.__ls.doc.pages.length : 0));
-    assert(n === 8, 'flow 1: retry after removing the bad row combines both PDFs: ' + n + ' ' + JSON.stringify(await C(() => window.__lsCombine.rows?.())));
+    assert(n === 8, 'flow 1: the bad file left out, both PDFs combined: ' + n);
   }
   if (F === '2') {
     const forms = root + 'test/fixtures/struct_forms.pdf', rot = TMP + 'cb_forms_rot.pdf', prot = TMP + 'cb_forms_pw.pdf';
     execSync(`qpdf --rotate=+90:1 "${forms}" "${rot}"`);
     execSync(`qpdf --encrypt secret owner 256 -- "${rot}" "${prot}"`);
-    await C(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine');
-    await C((f) => { window.__lsCombine.addPaths(f); }, [prot]);
+    await start([prot]);
     await t.win.waitForSelector('#modal-root input[type=password]');
     await t.win.fill('#modal-root input', 'secret');
     await t.win.click('#modal-root [data-ok]');
-    await t.win.waitForSelector('.modal.combine');
-    await C(() => window.__lsCombine.loaded());
-    await C(() => document.querySelector('.combine [data-a="combine"]').click());
-    await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
+    await staged();
+    await combineNow();
     const out = TMP + 'flow2.pdf';
     await t.save(out);
     const t2 = await launch(out);
@@ -73,16 +69,15 @@ async function flow(launch, F) {
     await C(() => (window.__ls.insertDelay = 1500));
     await C(() => { window.__ls.setPageSelection([window.__ls.doc.pages[11]]); window.__ls.run('addPages'); });
     await t.win.waitForFunction(() => !document.getElementById('busy').hidden, null, { timeout: 5000 });
-    await C(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine', { timeout: 10000 });
-    await C(() => document.querySelector('.combine [data-a="open"]').click());
-    await t.win.waitForFunction(() => window.__ls.doc.pages.length === 15, null, { timeout: 10000 });
+    await start([fb]);
+    await staged();
+    await C(() => document.querySelector('#organize .org-bar button[aria-label="Add Open Documents"]').click());
+    await t.win.waitForFunction(() => window.__ls.doc.pages.length > 3, null, { timeout: 10000 });
     await t.idle(300);
-    const shown = await C(() => document.querySelector('.cb-total').textContent);
-    await C(() => document.querySelector('.combine [data-a="combine"]').click());
-    await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
+    const shown = await C(() => document.querySelector('.org-count').textContent);
+    await combineNow();
     const n = await C(() => window.__ls.doc.pages.length);
-    assert(shown === `Total: ${n} pages`, `flow 4: the dialog showed what was combined: ${shown} vs ${n}`);
+    assert(shown === `${n} pages` && n === 18, `flow 4: the grid showed what was combined (3 + 15): ${shown} vs ${n}`);
   }
   const errs = t.errors().filter((l) => !/Invalid object ref|parse invalid object|Indexing all PDF objects/.test(l));
   assert(!errs.length, `flow ${F} errors: ` + errs.join('\n'));

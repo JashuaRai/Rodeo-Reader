@@ -1,6 +1,7 @@
 // Review r2's three majors, each in a fresh app (all fail on 133accf): 1 a protected PDF open
-// in its own tab, combined: the saved pages keep their fields, links and rotation, and the tab
-// keeps its protected bytes; 2 a password pdf.js accepts only after SASLprep (a non-breaking
+// in its own tab, added to a staging tab by Add Open Documents (the other pages deleted) and
+// combined: the saved pages keep their fields, links and rotation, and the tab keeps its
+// protected bytes; 2 a password pdf.js accepts only after SASLprep (a non-breaking
 // space for a space, AES-256 R6) unlocks for copying too, through Combine and grid Insert;
 // 3 a page menu left open over the grid never acts on another tab after Control+Tab.
 import { execSync } from 'node:child_process';
@@ -31,8 +32,9 @@ async function flow(launch, F, want) {
     await t.win.fill('#modal-root input', pw);
     await t.win.click('#modal-root [data-ok]');
   };
+  const staged = () => t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 20000 });
   const combineNow = async () => {
-    await C(() => document.querySelector('.combine [data-a="combine"]').click());
+    await C(() => document.querySelector('#organize .org-two .btn.primary').click());
     await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
     await t.idle(300);
   };
@@ -41,10 +43,14 @@ async function flow(launch, F, want) {
     await answer('secret');
     await t.win.waitForFunction(() => window.__ls.tabs.length === 2 && window.__ls.doc?.name === 'r2_pw.pdf', null, { timeout: 20000 });
     await t.idle(300);
-    await C(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine');
-    await C(() => document.querySelector('.combine [data-a="open"]').click());
-    await C(() => window.__lsCombine.remove(0)); // only the protected tab
+    const fa = await labeled(TMP + 'cbA.pdf', 'Alpha', 5);
+    await C(async (f) => { await window.__lsCombine.start(f); }, [fa]);
+    await staged();
+    await C(() => document.querySelector('#organize .org-bar button[aria-label="Add Open Documents"]').click());
+    await t.win.waitForFunction(() => window.__ls.doc.pages.length > 17, null, { timeout: 10000 });
+    // only the protected tab's pages (Alpha's 5 and the 12-page tab's go)
+    await C(() => { window.__lsOrganize.setSel(Array.from({ length: 17 }, (_, i) => i)); return window.__ls.run('deletePage'); });
+    await t.win.waitForFunction(() => window.__ls.doc.pages.every((p) => window.__ls.doc.combining.names.get(p.source.key) === 'r2_pw.pdf'), null, { timeout: 10000 });
     await combineNow();
     const out = TMP + 'r2_flow1.pdf';
     await t.save(out);
@@ -54,12 +60,9 @@ async function flow(launch, F, want) {
     assert(kept, 'flow 1: the protected tab keeps its own encrypted bytes');
   }
   if (F === '2') {
-    await C(() => window.__ls.run('combine.open'));
-    await t.win.waitForSelector('.modal.combine');
-    await C((f) => { window.__lsCombine.addPaths(f); }, [nbsp]);
+    await C((f) => { window.__lsCombine.start(f); }, [nbsp]); // (not awaited: it waits for the prompt)
     await answer('two words');
-    await t.win.waitForSelector('.modal.combine');
-    await C(() => window.__lsCombine.loaded());
+    await staged();
     await combineNow();
     const out = TMP + 'r2_flow2.pdf';
     await t.save(out);

@@ -69,3 +69,9 @@
 .pd-marker { position: absolute; border-radius: var(--s1); background: var(--accent-ink); pointer-events: none; z-index: 2; }
 .pd-marker[hidden] { display: none; }
 .pd-badge { position: fixed; z-index: 50; pointer-events: none; background: var(--accent); color: var(--on-accent); font-size: var(--fs-2); line-height: var(--lh-3); padding: 2px var(--s3); border-radius: var(--r-c); }
+/* Combine Files' staging tab (combine.js): its own commands, Cancel and Combine at the foot; a file's name under its first page */
+#organize.combining .org-only, #organize:not(.combining) .cb-only { display: none; }
+.org-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+#organize.combining .org-cell span u { max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
+#organize.combining .org-cell span u.file { font-weight: 600; color: var(--text); }
+#organize.combining .org-cell.hovering span u.file { visibility: hidden; }

@@ -1,9 +1,10 @@
-// Combine Files, review r1: a bad row never spoils the good ones, and a row that fails at
-// Combine leaves every row usable (item 1); pages from a password-protected file keep their
-// links, form fields and own rotation in the saved file, through Combine and through Insert
-// Pages from File in the grid (item 2); an open document's row shows the pages it will give
-// (item 4); a range like "1 2" is refused (item 5); a closed dialog keeps no open document
-// (item 9); no password prompt after the dialog is gone (item 10).
+// Combine Files, review r1: a bad file never spoils the good ones: it is left out, said, and
+// the rest stage and combine (one that fails to read too; none readable: no tab) (item 1);
+// pages from a password-protected file keep their links, form fields and own rotation in the
+// saved file, through Combine and through Insert Pages from File in the grid (item 2); Add Open
+// Documents during a slow insert takes the pages the insert gives (item 4); a range like "1 2"
+// is refused (item 5); a cancelled staging tab keeps neither itself nor an open document it
+// copied from (item 9).
 import { writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
@@ -22,8 +23,19 @@ export default async ({ launch }) => {
   await t.idle();
   await install(t);
   const C = (fn, arg) => t.eval(fn, arg);
-  const rows = () => C(() => window.__lsCombine.rows());
-  const openDlg = async () => { await C(() => window.__ls.run('combine.open')); await t.win.waitForSelector('.modal.combine'); };
+  const start = (f) => C((f) => { window.__lsCombine.start(f); }, f); // (not awaited: a prompt may come)
+  const staged = (n) => t.win.waitForFunction((n) => window.__ls.doc?.combining && window.__lsOrganize.isOpen() && (n == null || window.__ls.doc.pages.length === n), n, { timeout: 20000 });
+  const combineNow = async () => {
+    await t.win.click('#organize .org-two .btn.primary');
+    await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined' && !window.__lsOrganize.isOpen(), null, { timeout: 20000 });
+    await t.idle(300);
+  };
+  const cancel = async () => {
+    await t.win.click('#organize .org-two .btn:not(.primary)');
+    await t.win.waitForFunction(() => !window.__lsCombine.staging(), null, { timeout: 10000 });
+    await t.idle(200);
+  };
+  const toast = () => C(() => document.querySelector('#toast').textContent);
   const closeTab = () => C(() => { const a = window.__ls; a.savedTop = a.history.stateId; a.savedSnap = null; return a.features.runCommand('closeTab'); });
   const answer = async (pw) => {
     await t.win.waitForSelector('#modal-root input[type=password]', { timeout: 10000 });
@@ -31,27 +43,33 @@ export default async ({ launch }) => {
     await t.win.click('#modal-root [data-ok]');
   };
 
-  // item 1: a good PDF, a damaged image, another good PDF
-  await openDlg();
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fa, damaged, fb]);
-  let r = await rows();
-  assert(r[1].error && r[0].count === 5 && r[2].count === 3 && !r[0].error && !r[2].error, 'the damaged image is refused when added: ' + JSON.stringify(r));
-  // a row that fails at Combine time: nothing is made, the others stay usable
+  // item 1: a good PDF, a damaged image, another good PDF: the image left out, said
+  await start([fa, damaged, fb]);
+  await staged(8);
+  assert(/Left out damaged\.png/.test(await toast()), 'the damaged image was left out, said: ' + (await toast()));
+  await cancel();
+  // a file that fails to read: left out, the other one stages
   await C(() => (window.__ls.combineFailOn = 'cbB.pdf'));
-  await t.win.click('.combine [data-a="combine"]');
-  await t.idle(500);
-  r = await rows();
-  assert((await C(() => window.__ls.tabs.length)) === 1 && r[2].error && !r[0].error, 'a failing row: no tab, an error on that row: ' + JSON.stringify(r));
+  await start([fa, fb]);
+  await staged(5);
+  assert(/Left out cbB\.pdf: Test read failure/.test(await toast()), 'the failing file was left out, said: ' + (await toast()));
+  await cancel();
+  // nothing readable: no tab, said
+  await start([fb]);
+  await t.win.waitForFunction(() => /Nothing to combine/.test(document.querySelector('#toast').textContent), null, { timeout: 10000 });
+  assert((await C(() => window.__ls.tabs.length)) === 1 && !(await C(() => window.__lsOrganize.isOpen())), 'nothing readable: no staging tab');
   await C(() => (window.__ls.combineFailOn = null));
-  await C(() => { window.__lsCombine.remove(2); window.__lsCombine.remove(1); });
-  await C(async (f) => { await window.__lsCombine.addPaths(f); }, [fb]);
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
-  await t.idle(300);
-  assert((await C(() => window.__ls.doc.pages.length)) === 8, 'the first PDF still combines after the failure: ' + (await C(() => window.__ls.doc.pages.length)));
+  // the good ones combine: Alpha, then Bravo added at the end
+  await start([fa]);
+  await staged(5);
+  await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), fb);
+  await C(() => window.__lsOrganize.setSel([]));
+  await t.win.click('#organize .org-bar button[aria-label="Add Files…"]');
+  await staged(8);
+  await combineNow();
   const out1 = TMP + 'p283_retry.pdf';
   await t.save(out1);
-  assert(pageLabels(out1).join() === 'Alpha 1,Alpha 2,Alpha 3,Alpha 4,Alpha 5,Bravo 1,Bravo 2,Bravo 3', 'retry output: ' + pageLabels(out1));
+  assert(pageLabels(out1).join() === 'Alpha 1,Alpha 2,Alpha 3,Alpha 4,Alpha 5,Bravo 1,Bravo 2,Bravo 3', 'combined output: ' + pageLabels(out1));
   await closeTab();
   await t.idle(300);
 
@@ -66,14 +84,10 @@ export default async ({ launch }) => {
   const want = await annots(t0);
   await t0.close();
   assert(want.Widget > 0 && want.Link > 0 && want.rot[0] === 90, 'test setup: the unprotected file: ' + JSON.stringify(want));
-  await openDlg();
-  await C((f) => { window.__lsCombine.addPaths(f); }, [prot]);
+  await start([prot]);
   await answer('secret');
-  await t.win.waitForSelector('.modal.combine');
-  await C(() => window.__lsCombine.loaded());
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
-  await t.idle(300);
+  await staged();
+  await combineNow();
   const out2 = TMP + 'p283_protected.pdf';
   await t.save(out2);
   assert(qpdfOk(out2), 'qpdf --check (combined protected file)');
@@ -111,23 +125,22 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(200);
 
-  // item 4: a slow three-page insert into the 12-page tab, Combine opened meanwhile
+  // item 4: a slow three-page insert into the 12-page tab; Combine Files and Add Open Documents
+  // meanwhile take the pages it gives
   await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), three);
   await C(() => (window.__ls.insertDelay = 1500));
   await C(() => { window.__ls.setPageSelection([window.__ls.doc.pages[11]]); window.__ls.run('addPages'); });
   await t.win.waitForFunction(() => !document.getElementById('busy').hidden, null, { timeout: 5000 });
-  await C(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine', { timeout: 10000 });
-  await C(() => window.__lsCombine.addOpen());
-  await t.win.waitForFunction(() => window.__ls.doc.pages.length === 15, null, { timeout: 10000 });
-  await t.idle(300);
+  await start([fb]);
+  await staged(3);
+  await t.win.click('#organize .org-bar button[aria-label="Add Open Documents"]');
+  await t.win.waitForFunction(() => window.__ls.doc.pages.length > 3, null, { timeout: 10000 });
+  await C(() => window.__orgQuiet());
   await C(() => (window.__ls.insertDelay = 0));
-  r = await rows();
-  const shown = await C(() => ({ count: document.querySelector('.cb-count').textContent, total: document.querySelector('.cb-total').textContent }));
-  assert(r[0].count === 15 && shown.count === '15 pages' && shown.total === 'Total: 15 pages', 'the row follows the insert: ' + JSON.stringify({ r, shown }));
-  await t.win.click('.combine [data-a="combine"]');
-  await t.win.waitForFunction(() => window.__ls.doc?.name === 'Combined', null, { timeout: 20000 });
-  assert((await C(() => window.__ls.doc.pages.length)) === 15, 'combined what the row showed');
+  const shown = await C(() => ({ count: document.querySelector('.org-count').textContent, open: window.__ls.tabs[0].doc.pages.length }));
+  assert(shown.open === 15 && shown.count === '18 pages', 'Add Open Documents took the insert\'s pages: ' + JSON.stringify(shown));
+  await combineNow();
+  assert((await C(() => window.__ls.doc.pages.length)) === 18, 'combined what the grid showed');
   await closeTab();
   await t.idle(300);
 
@@ -135,38 +148,25 @@ export default async ({ launch }) => {
   assert(await C(() => /not a page or a range/.test(window.__lsCombine.parseRange('1 2', 3).error || '')), '"1 2" refused');
   assert(await C(() => window.__lsCombine.parseRange('1-2, 3', 3).pages.join() === '0,1,2' && window.__lsCombine.parseRange('2-', 3).pages.join() === '1,2' && window.__lsCombine.parseRange('-2', 3).pages.join() === '0,1'), 'good ranges still read');
 
-  // item 9: Add Open Documents, Cancel, close that tab: the document is freed
+  // item 9: Add Open Documents, Cancel, close that tab: neither the staging tab nor the
+  // document it copied from is kept
   await C((f) => window.__ls.openPath(f), fb);
   await t.win.waitForFunction(() => window.__ls.tabs.length === 2);
   await t.idle(300);
-  await openDlg();
-  await C(() => window.__lsCombine.addOpen());
-  await C(() => (window.__wr = new WeakRef(window.__ls.doc)));
-  await t.win.click('.combine [data-a="cancel"]');
-  await t.idle(200);
+  await start([fa]);
+  await staged(5);
+  await t.win.click('#organize .org-bar button[aria-label="Add Open Documents"]');
+  await t.win.waitForFunction(() => window.__ls.doc.pages.length > 5, null, { timeout: 10000 });
+  await C(() => { window.__wr = new WeakRef(window.__ls.tabs[1].doc); window.__ws = new WeakRef(window.__ls.doc); });
+  await cancel();
   await closeTab();
   await t.idle(500);
   const cdp = await t.win.context().newCDPSession(t.win);
   await cdp.send('HeapProfiler.collectGarbage');
   await t.win.waitForTimeout(500);
   await cdp.send('HeapProfiler.collectGarbage');
-  assert(await C(() => !window.__wr.deref()), 'the cancelled dialog kept no open document');
-
-  // item 10: a slow protected file, Cancel while it reads: no password prompt afterwards
-  await t.app.evaluate(({ ipcMain }, p) => {
-    const fs = process.mainModule.require('fs');
-    ipcMain.removeHandler('load-file');
-    ipcMain.handle('load-file', async (_e, path) => {
-      await new Promise((r) => setTimeout(r, 1500));
-      return { name: path.split('/').pop(), path, kind: 'pdf', bytes: fs.readFileSync(path) };
-    });
-  }, prot);
-  await openDlg();
-  await C((f) => { window.__lsCombine.addPaths(f); }, [prot]);
-  await t.idle(100);
-  await t.win.click('.combine [data-a="cancel"]');
-  await t.win.waitForTimeout(2500);
-  assert(!(await C(() => !!document.querySelector('#modal-root input[type=password]'))), 'no password prompt after the dialog was cancelled');
+  const kept = await C(() => ({ open: !!window.__wr.deref(), staging: !!window.__ws.deref(), tabs: window.__ls.tabs.length }));
+  assert(kept.tabs === 1 && !kept.open && !kept.staging, 'the cancelled staging tab kept nothing: ' + JSON.stringify(kept));
   const errs = t.errors().filter((l) => !/Invalid object ref|parse invalid object|Indexing all PDF objects/.test(l)); // (pdf.js on the fixture's odd objects)
   assert(!errs.length, 'errors: ' + errs.join('\n'));
 };

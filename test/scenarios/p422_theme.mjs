@@ -2,7 +2,8 @@
 // Appearance change colours and nothing else. With a document and its thumbnails, a text editor and
 // the inspector, Find and Organize Pages open, every element's box and the page's place stay the
 // same; what lies on the paper (box outlines, handles, the editor's line) keeps its colours; text
-// stays readable on what it lies on. Remembered over a relaunch, and one setting in every window.
+// stays readable on what it lies on (Combine Files' staging grid and the dialogs too). Remembered
+// over a relaunch, and one setting in every window.
 import { rmSync } from 'node:fs';
 import { TMP } from '../tmp.mjs';
 import { showPage, boxesOf } from './lib_editboxes.mjs';
@@ -128,7 +129,15 @@ export default async ({ launch }) => {
   console.log('organize', await compare('Organize Pages'));
   await t.eval(() => window.__ls.run('organize.toggle'));
   await t.idle(300);
-  for (const cmd of ['help.shortcuts', 'hf.dialog', 'ocr.recognize', 'combine.open', 'page.prompt']) {
+  // Combine Files: its staging tab in the grid (the picker answers one file), then Cancel
+  await t.app.evaluate(({ dialog }, f) => (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })), new URL('../fixtures/invoice.pdf', import.meta.url).pathname);
+  await t.eval(() => void window.__ls.run('combine.open'));
+  await t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen(), null, { timeout: 8000 });
+  await t.win.waitForTimeout(300);
+  bad.push(...(await readable('light, Combine Files')));
+  await t.eval(() => window.__ls.run('combine.cancel'));
+  await t.win.waitForFunction(() => !window.__lsCombine.staging() && !window.__lsOrganize.isOpen(), null, { timeout: 8000 });
+  for (const cmd of ['help.shortcuts', 'hf.dialog', 'ocr.recognize', 'page.prompt']) {
     await t.eval((c) => void window.__ls.run(c), cmd);
     await t.win.waitForSelector('.modal-bg', { timeout: 8000 });
     await t.win.waitForTimeout(300);

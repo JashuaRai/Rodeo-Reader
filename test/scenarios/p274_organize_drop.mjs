@@ -1,5 +1,6 @@
 // Files dropped from Finder: on the Organize grid they go in at the gap under the pointer,
-// in the order dropped (one Undo step); on the Combine Files dialog they become rows.
+// in the order dropped (one Undo step); on Combine Files' staging grid too. Escape keeps a
+// staging grid open; Cancel closes it, nothing made.
 import { TMP } from '../tmp.mjs';
 import { root, assert, install, open, sel, labeled, dropFiles } from './lib_organize.mjs';
 
@@ -30,17 +31,19 @@ export default async ({ launch }) => {
   await t.eval(() => window.__ls.run('undo'));
   await t.idle(300);
 
-  // the Combine Files dialog takes dropped files as rows
-  await t.eval(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine');
-  const list = await t.eval(() => { const r = document.querySelector('.cb-list').getBoundingClientRect(); return { x: r.left + 40, y: r.top + 20 }; });
-  await dropFiles(t, [fa, img], list);
-  await t.eval(() => window.__lsCombine.loaded());
-  const rows = await t.eval(() => window.__lsCombine.rows());
-  assert(rows.length === 2 && rows[0].name === 'orgA.pdf' && rows[0].count === 2 && rows[1].count === 1 && !rows.some((r) => r.error), 'dropped rows: ' + JSON.stringify(rows));
+  // Combine Files' staging grid: dropped files go in at the gap
+  await t.eval(async (f) => { await window.__lsCombine.start(f); }, [fa]);
+  await t.win.waitForFunction(() => window.__ls.doc?.combining && window.__lsOrganize.isOpen() && window.__ls.doc.pages.length === 2, null, { timeout: 10000 });
+  await t.eval(() => window.__orgQuiet());
+  await dropFiles(t, [fb, img], await t.eval(() => window.__o.gapPoint(1)));
+  n = await names();
+  assert(n.join() === 'orgA:1,orgB:1,img,orgA:2', 'dropped on the staging grid at the gap: ' + n);
   await t.win.keyboard.press('Escape');
   await t.idle(200);
-  assert(!(await t.eval(() => window.__lsCombine.session())) && (await t.eval(() => window.__ls.tabs.length)) === 1, 'Escape closes the dialog, nothing made');
+  assert(await t.eval(() => window.__lsOrganize.isOpen() && !!window.__lsCombine.staging()), 'Escape keeps the staging grid');
+  await t.win.click('#organize .org-two .btn:not(.primary)');
+  await t.win.waitForFunction(() => !window.__lsCombine.staging(), null, { timeout: 10000 });
+  assert((await t.eval(() => window.__ls.tabs.length)) === 1, 'Cancel closes the staging tab, nothing made');
   const errs = t.errors();
   assert(!errs.length, 'errors: ' + errs.join('\n'));
 };

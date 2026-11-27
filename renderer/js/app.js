@@ -2083,7 +2083,8 @@ async function openAsPages(path) {
 app.openPath = (path) => guard(openPath)(path); // test hook
 app.openAsPages = openAsPages; // (features/markdown.js: its text as pages)
 
-async function pdfPagesFrom(bytes, key, pdf = null) { // (pdf: already opened, Combine Files)
+async function pdfPagesFrom(bytes, key, pdf = null) { // (pdf: already opened by the caller, who keeps it)
+  const given = !!pdf;
   try {
     pdf ??= await openPdf(bytes);
   } catch (e) {
@@ -2098,7 +2099,10 @@ async function pdfPagesFrom(bytes, key, pdf = null) { // (pdf: already opened, C
   // all page requests at once: the worker answers them back to back instead of
   // one round trip per page
   const source = { type: 'pdf', pdf, key };
-  const pps = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1)));
+  const pps = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1))).catch((e) => {
+    if (!given) pdf.loadingTask?.destroy(); // (a reader opened here and not kept)
+    throw e;
+  });
   const pages = pps.map((pp, i) => {
     const vp = pp.getViewport({ scale: 1 });
     const page = new Page({ source: { ...source }, index: i, width: vp.width, height: vp.height });
@@ -2129,7 +2133,10 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
     let src = bytes;
     if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
       // never a silent fallback to the encrypted bytes (Save would flatten the pages): the insert fails, saying why
-      src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => { throw new Error(`${f.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was added.`); });
+      src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => {
+        if (!f.pdf) pdf.loadingTask?.destroy(); // (its reader is not kept)
+        throw new Error(`${f.name} is password protected and could not be unlocked for copying (${e.message}). Nothing was added.`);
+      });
     // (pdf.js has the file: sourceBytes asks it; only an unlocked copy is kept here)
     noteFile(pdf, bytes, f.kind === 'pdf' && !f.convertedFrom ? f.path : null);
     const own = src === bytes ? null : src;
@@ -2410,7 +2417,8 @@ const fileOf = (t) => t.doc || t.md;
 const dirtyState = () => { const d = tabs.filter(tabDirty); return { dirty: d.length > 0, dirtyNames: d.map((t) => fileOf(t)?.name || 'Untitled') }; };
 // Dirty = not at the saved checkpoint, or at it but changed since the save
 // (an edit that amended that checkpoint instead of pushing a new one).
-const stateDirty = (s) => !!s.history && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)) || (s.doc?.sideChanges ?? 0) !== (s.doc?.sideSaved ?? 0));
+// (Combine Files' staging tab: nothing to save or lose until Combine makes it the document)
+const stateDirty = (s) => !!s.history && !s.doc?.combining && (s.history.stateId !== s.savedTop || (!!s.savedSnap && !s.history.matches(s.savedSnap)) || (s.doc?.sideChanges ?? 0) !== (s.doc?.sideSaved ?? 0));
 const tabsEl = $('#tabs');
 function renderTabs() {
   tabsEl.innerHTML = '';
@@ -6617,6 +6625,19 @@ const featureCtx = {
     rotatePages, deletePages, movePagesTo, insertBlank, addPagesFromFile, extractPages, copyPage,
     pagesFromFile, addBuiltTab, bringForward,
     replacePages: (pages, paths = null) => addPagesFromFile(pages.at(-1), { paths, replace: pages }),
+    // pages built in the edit's slot by `build` (Combine Files' open documents: { pages, sources })
+    // at the end of `doc`, if it is still the front document: one Undo step
+    appendPages: (doc, build) => pageSlot(() => {
+      if (!finishEdit() || app.doc !== doc) return;
+      const { pages, sources } = build();
+      if (!pages.length) return;
+      app.history.push();
+      const have = new Set(app.doc.sources.map((s) => s.key));
+      app.doc.sources.push(...sources.filter((s) => !have.has(s.key)));
+      app.doc.pages = [...app.doc.pages, ...pages];
+      refreshAll();
+      return pages;
+    }, here()),
     settleText: async () => (await textSettled(), finishEdit()),
   },
 };

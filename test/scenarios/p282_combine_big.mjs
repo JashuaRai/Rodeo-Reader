@@ -1,10 +1,10 @@
 // Combine Files on five 400-page files (2,000 pages; two vector pages to one 200 dpi scan):
-// time from Combine to the new tab, memory (after a forced GC) before adding, after the rows
-// are read, and after combining; nothing rendered for it (no page held beyond the views on
-// screen). Budget: the tab grows by at most what open tabs of the same files would hold (the
-// p110 rule, twice the bytes: the app's copy for Save and pdf.js's worker copy) plus 250 MB
-// (the new tab's own views, thumbnails and pdf.js page objects, as for any open tab).
-// Then Save: 2,000 pages, qpdf --check.
+// the time to read them into the staging tab and from Combine to the "Combined" tab, memory
+// (after a forced GC) before, with the staging tab in the grid, and after combining; nothing
+// rendered for it (no page held beyond the views on screen). Budget: the tab grows by at most
+// what open tabs of the same files would hold (the p110 rule, twice the bytes: the app's copy
+// for Save and pdf.js's worker copy) plus 250 MB (the tab's own views, thumbnails and pdf.js
+// page objects, as for any open tab). Then Save: 2,000 pages, qpdf --check.
 import { copyFileSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { makeBig } from '../gen/make_big.mjs';
@@ -21,16 +21,15 @@ export default async ({ launch }) => {
   await t.idle();
   await install(t);
   const m0 = await gcMemory(t);
-  await t.eval(() => window.__ls.run('combine.open'));
-  await t.win.waitForSelector('.modal.combine');
-  const readMs = await t.eval(async (f) => { const t0 = performance.now(); await window.__lsCombine.addPaths(f); return performance.now() - t0; }, files);
-  const total = await t.eval(() => window.__lsCombine.total());
-  assert(total === 2000, 'total pages: ' + total);
+  const readMs = await t.eval(async (f) => { const t0 = performance.now(); await window.__lsCombine.start(f); return performance.now() - t0; }, files);
+  const total = await t.eval(() => window.__lsCombine.staging()?.pages.length);
+  assert(total === 2000, 'staged pages: ' + total);
+  await t.eval(() => window.__orgQuiet());
   const m1 = await gcMemory(t);
   const comb = await t.eval(async () => {
     const t0 = performance.now();
-    document.querySelector('.combine [data-a="combine"]').click();
-    while (performance.now() - t0 < 60000 && !(window.__ls.doc?.name === 'Combined')) await new Promise((r) => setTimeout(r, 20));
+    document.querySelector('#organize .org-two .btn.primary').click();
+    while (performance.now() - t0 < 60000 && !(window.__ls.doc?.name === 'Combined' && !window.__lsOrganize.isOpen())) await new Promise((r) => setTimeout(r, 20));
     return { ms: performance.now() - t0, n: window.__ls.doc?.pages.length };
   });
   await t.idle(1500);
@@ -41,9 +40,9 @@ export default async ({ launch }) => {
     return a.doc.pages.filter((p) => pageHeld(p.pdfPage) && !a.views.get(p)?.visible).length;
   });
   const grow = m2.tab - m0.tab;
-  console.log(`p282: ${fileMB} MB in five files; read ${Math.round(readMs)} ms, combine ${Math.round(comb.ms)} ms; memory MB ${m0.tab} -> rows ${m1.tab} -> combined ${m2.tab} (+${grow}); footprint ${m0.tabFootprint} -> ${m1.tabFootprint} -> ${m2.tabFootprint}`);
+  console.log(`p282: ${fileMB} MB in five files; read ${Math.round(readMs)} ms, combine ${Math.round(comb.ms)} ms; memory MB ${m0.tab} -> staged ${m1.tab} -> combined ${m2.tab} (+${grow}); footprint ${m0.tabFootprint} -> ${m1.tabFootprint} -> ${m2.tabFootprint}`);
   assert(comb.n === 2000, 'combined pages: ' + comb.n);
-  assert(readMs <= BUDGET.readMs, `reading five files ${Math.round(readMs)} ms (budget ${BUDGET.readMs})`);
+  assert(readMs <= BUDGET.readMs, `reading five files into the staging tab ${Math.round(readMs)} ms (budget ${BUDGET.readMs})`);
   assert(comb.ms <= BUDGET.combineMs, `combine ${Math.round(comb.ms)} ms (budget ${BUDGET.combineMs})`);
   assert(grow <= 2 * fileMB + BUDGET.extraMB, `memory grew ${grow} MB for ${fileMB} MB of files (budget ${2 * fileMB + BUDGET.extraMB})`);
   assert(held <= 4, 'pages held off screen (rendered for combining?): ' + held);
