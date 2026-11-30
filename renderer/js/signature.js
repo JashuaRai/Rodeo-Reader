@@ -154,7 +154,7 @@ export function openSignatureModal({ pickImage }) {
           <div class="type-preview" data-preview>Your name</div>
         </div>
         <div class="modal-actions">
-          <span class="note grow">Saved signatures stay in Lasso Pro for next time.</span>
+          <span class="note grow">Saved signatures stay in Rodeo Reader for next time.</span>
           <button class="btn" data-act="cancel">Cancel</button>
           <button class="btn primary" data-act="save">Save signature</button>
         </div>

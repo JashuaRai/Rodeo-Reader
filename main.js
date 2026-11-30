@@ -1,4 +1,4 @@
-// Lasso Pro main process: windows, menus, file conversion, OCR, clipboard.
+// Rodeo Reader main process: windows, menus, file conversion, OCR, clipboard.
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, clipboard, ClipboardItem, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -13,6 +13,13 @@ const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
 const SIPS_EXT = ['heic', 'heif', 'tif', 'tiff', 'psd', 'jp2', 'ico'];
 const OFFICE_EXT = ['docx', 'doc', 'odt', 'rtf', 'txt', 'md', 'markdown', 'html', 'htm', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'ods', 'csv', 'pages', 'key', 'numbers', 'wpd'];
 const OPEN_EXT = ['pdf', ...IMAGE_EXT, ...SIPS_EXT, ...OFFICE_EXT];
+
+// Existing installations keep their signatures, drafts, recovery data, and preferences.
+const legacyProfile = path.join(app.getPath('appData'), 'Lasso Pro');
+if (!app.commandLine.hasSwitch('user-data-dir') && fs.existsSync(legacyProfile)) {
+  app.setPath('userData', legacyProfile);
+  app.setPath('sessionData', legacyProfile);
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -333,7 +340,7 @@ function buildMenu(list = featureMenu) {
     },
     {
       role: 'help',
-      submenu: [{ label: 'Lasso Pro Tutorial', click: openTutorial }],
+      submenu: [{ label: 'Rodeo Reader Tutorial', click: openTutorial }],
     },
   ];
   // feature items: into their top-level menu, or a new one placed before Window
@@ -422,7 +429,7 @@ function closeQuestion(names) {
 let tutorialWin = null;
 function openTutorial() {
   if (tutorialWin) return tutorialWin.focus();
-  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Lasso Pro Tutorial', backgroundColor: theme.background() });
+  tutorialWin = new BrowserWindow({ width: 900, height: 900, title: 'Rodeo Reader Tutorial', backgroundColor: theme.background() });
   tutorialWin.loadURL('app://lasso/tutorial.html');
   tutorialWin.on('closed', () => (tutorialWin = null));
 }

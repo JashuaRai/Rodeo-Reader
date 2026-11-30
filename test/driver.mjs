@@ -22,7 +22,7 @@ export async function launch(file, { userData = TMP + 'profile', timeout = 30000
   const args = ['.'];
   if (userData) args.push(`--user-data-dir=${userData}`);
   if (file) args.push(file.startsWith('/') ? file : root + file);
-  const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Lasso Pro.app/Contents/MacOS/Lasso Pro' : process.env.PACKAGED);
+  const packaged = process.env.PACKAGED && (process.env.PACKAGED === '1' ? root + 'dist.noindex/mac-arm64/Rodeo Reader.app/Contents/MacOS/Rodeo Reader' : process.env.PACKAGED);
   args.push('-ApplePersistenceIgnoreState', 'YES'); // (macOS: no 'reopen windows?' prompt after another instance crashed)
   if (packaged) args.shift();
   const app = await electron.launch({ args, cwd: root, env, ...(packaged ? { executablePath: packaged } : {}) });

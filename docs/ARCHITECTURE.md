@@ -1,4 +1,4 @@
-# Lasso Pro architecture: the feature registry
+# Rodeo Reader architecture: the feature registry
 
 Features plug in from their own files. A new feature should not need to edit
 `renderer/js/app.js` or `main.js`. If it really needs a hook there, keep it to one
@@ -73,7 +73,7 @@ sample is `renderer/js/features/gotopage.js` (Go to Page…, ⌥⌘G, View menu)
   Page Sidebar ▸ Left). With a boolean `checked` the
   item is a checkbox; `ctx.setMenuChecked(cmd, on)` changes its mark (main rebuilds the menu). `menu` is a top-level
   label (`File`, `Edit`, `Tools`, `Page`, `View`, `Window`, `Help`, or the app name,
-  `Lasso Pro`). An unknown label makes a new top-level menu placed before `Window`.
+  `Rodeo Reader`). An unknown label makes a new top-level menu placed before `Window`.
   Items are appended at the end of the menu, except in the app menu, where they go in
   their own group after About (Electron's default app menu items stay). The renderer
   sends the whole list to main at startup and again when a feature registers later

@@ -1900,7 +1900,7 @@ export default async ({ launch, OUT }) => {
     window.__ls.features.registerFeature({
       id: 'p100menu',
       menu: [
-        { menu: 'Lasso Pro', label: 'Test App Item', cmd: 'p100.count', separatorBefore: true },
+        { menu: 'Rodeo Reader', label: 'Test App Item', cmd: 'p100.count', separatorBefore: true },
         { menu: 'Extras', label: 'Test New Menu', cmd: 'p100.count' },
         { menu: 'Tools', label: 'Test Four', accelerator: '4', cmd: 'p100.four' },
         { menu: 'Tools', label: 'Test Mod', accelerator: 'CmdOrCtrl+Alt+Shift+9', cmd: 'p100.count' },
@@ -1912,11 +1912,11 @@ export default async ({ launch, OUT }) => {
       commands: { 'p100.count': () => window.__count++, 'p100.four': () => window.__four++, 'p100.space': () => window.__space++, 'p100.esc': () => window.__esc++ },
     });
   });
-  const appMenu = await waitMenu('Lasso Pro', 'Test App Item');
+  const appMenu = await waitMenu('Rodeo Reader', 'Test App Item');
   for (const role of ['about', 'services', 'hide', 'hideothers', 'unhide', 'quit']) assert(appMenu.some((i) => i.role === role), `app menu lost ${role}: ${JSON.stringify(appMenu)}`);
   // (other features' own menus, like Document, may sit between View and Extras)
   const tops = await t.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((m) => m.label));
-  assert(tops.filter((l) => ['Lasso Pro', 'File', 'Edit', 'Tools', 'Page', 'View', 'Extras', 'Window', 'Help'].includes(l)).join() === 'Lasso Pro,File,Edit,Tools,Page,View,Extras,Window,Help' && tops.at(-3) === 'Extras', 'top-level menus: ' + tops);
+  assert(tops.filter((l) => ['Rodeo Reader', 'File', 'Edit', 'Tools', 'Page', 'View', 'Extras', 'Window', 'Help'].includes(l)).join() === 'Rodeo Reader,File,Edit,Tools,Page,View,Extras,Window,Help' && tops.at(-3) === 'Extras', 'top-level menus: ' + tops);
   same(await mainErrors(), [], 'main-process errors');
   // one bare-key rule: no ⌘/Ctrl means the renderer handles the key; macOS ignores
   // registerAccelerator, so there the key is only shown in the label
@@ -1970,11 +1970,11 @@ export default async ({ launch, OUT }) => {
   const tabCount = () => t.eval(() => document.querySelectorAll('#tabs .tab').length);
   const tabs0 = await tabCount();
   await clickMenu('File', 'Test Close', 'fake');
-  await clickMenu('Lasso Pro', 'Test App Item', 'fake');
+  await clickMenu('Rodeo Reader', 'Test App Item', 'fake');
   await t.idle();
   same(await t.app.evaluate(() => globalThis.__fakeTutorial.isDestroyed()), false, 'feature entry closed a non-document window');
   same([await tabCount(), await t.eval(() => window.__count)], [tabs0, 0], 'feature entries on a non-document window');
-  await clickMenu('Lasso Pro', 'Test App Item');
+  await clickMenu('Rodeo Reader', 'Test App Item');
   await clickMenu('Extras', 'Test New Menu');
   await t.idle();
   assert((await t.eval(() => window.__count)) === 2, 'feature entries did not reach the document window');

@@ -1,6 +1,6 @@
 {
-  "name": "lasso-pro",
-  "productName": "Lasso Pro",
+  "name": "rodeo-reader",
+  "productName": "Rodeo Reader",
   "version": "1.0.0",
   "description": "Lasso, move, erase, and edit text in PDFs, images and documents.",
   "main": "main.js",
@@ -37,8 +37,8 @@
     "tiny-inflate": "1.0.3"
   },
   "build": {
-    "appId": "com.jashua.lassopro",
-    "productName": "Lasso Pro",
+    "appId": "com.jashua.rodeoreader",
+    "productName": "Rodeo Reader",
     "directories": {
       "output": "dist.noindex"
     },
