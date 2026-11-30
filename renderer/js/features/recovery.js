@@ -498,7 +498,7 @@ async function comeBack({ reason, tabs, again }) {
     if (x.front) front = app.doc;
   }
   if (front && app.doc !== front) await app.showTab(app.tabs.findIndex((t) => t.doc === front));
-  const what = reason === 'oom' ? 'Lasso Pro ran out of memory' : 'Lasso Pro stopped unexpectedly';
+  const what = reason === 'oom' ? 'Rodeo Reader ran out of memory' : 'Rodeo Reader stopped unexpectedly';
   if (again) return sheet();
   if (!failed) app.note(`${what} and this window was opened again${kept ? '; your unsaved changes were restored.' : '.'}${copies.length ? ` ${copies.join(', ')}: the file changed on disk, so this is a copy; Save asks where to put it.` : ''}`);
 }
@@ -516,7 +516,7 @@ async function sheet() {
   await new Promise((resolve) => {
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
-    bg.innerHTML = '<div class="modal" style="width:520px"><h2>Unsaved changes were kept</h2><p class="note">Lasso Pro did not close normally. These documents had changes that were not saved.</p><div data-rows></div><div class="modal-actions"><button class="btn" data-later>Not Now</button></div></div>';
+    bg.innerHTML = '<div class="modal" style="width:520px"><h2>Unsaved changes were kept</h2><p class="note">Rodeo Reader did not close normally. These documents had changes that were not saved.</p><div data-rows></div><div class="modal-actions"><button class="btn" data-later>Not Now</button></div></div>';
     const close = showDialog(bg, resolve);
     const el = (tag, text, cls = '') => Object.assign(document.createElement(tag), { textContent: text, className: cls });
     for (const x of list) {

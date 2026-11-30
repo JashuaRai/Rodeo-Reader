@@ -1,4 +1,4 @@
-# Lasso Pro test fixtures
+# Rodeo Reader test fixtures
 
 Regenerate everything with `test/gen/build_all.sh` (it creates `test/.venv` if it's missing, rebuilds every fixture, runs `qpdf --check`, checks the text layers, and prints text positions through `gen/locate.py`). Raster output is deterministic because the RNG is seeded. PDFs from LibreOffice and reportlab embed timestamps, so their bytes change on every run.
 

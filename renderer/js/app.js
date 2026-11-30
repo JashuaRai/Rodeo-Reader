@@ -1,4 +1,4 @@
-// Lasso Pro renderer: views, tools, selection, objects, panels, files.
+// Rodeo Reader renderer: views, tools, selection, objects, panels, files.
 import { activation, lostRelease } from './activation.js';
 import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { keepWords, keptOf } from './scanwords.js';
@@ -2224,8 +2224,8 @@ function showTab(t) {
     if (!t?.doc) {
       // no file, or an empty "new tab": the start screen (open or drop a file); or a Markdown tab
       app.views = new Map();
-      $('#doc-title').textContent = 'Lasso Pro';
-      host.setState({ ...dirtyState(), title: t?.md?.name || (t ? 'New Tab' : 'Lasso Pro'), representedFilename: t?.md?.path || '' });
+      $('#doc-title').textContent = 'Rodeo Reader';
+      host.setState({ ...dirtyState(), title: t?.md?.name || (t ? 'New Tab' : 'Rodeo Reader'), representedFilename: t?.md?.path || '' });
       renderTabs();
       renderPanel();
     } else {
