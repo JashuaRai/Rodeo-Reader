@@ -519,6 +519,57 @@ const boxOf = (q) => {
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 };
 
+// A mixed page may keep an old invisible line after Redo. Remember the
+// source operators that OCR superseded, even after an edit hides a new word.
+const supersededByResult = new WeakMap();
+export async function supersededOcrOps(page) {
+  const R = current(page);
+  if (page.source.type !== 'pdf' || !R?.redo || R.replaces) return new Set();
+  if (!supersededByResult.has(R)) {
+    const original = Object.create(page, { layers: { value: [...R.base] } });
+    supersededByResult.set(R, matchOldLines(original, R.raw.lines).catch(() => {
+      supersededByResult.delete(R);
+      return new Set();
+    }));
+  }
+  return supersededByResult.get(R);
+}
+
+async function matchOldLines(page, lines) {
+  const ops = new Set(), groups = new Map(), split = new Set();
+  for (const w of await ownWords(page)) {
+    if (!w.inv) continue;
+    if (w.op0 !== w.op) {
+      for (const g of w.glyphs) split.add(Number(g.id.split('.')[0]));
+      continue;
+    }
+    if (!groups.has(w.op)) groups.set(w.op, []);
+    groups.get(w.op).push(w);
+  }
+  for (const b of await textOpBoxes(page)) {
+    const words = groups.get(b.op);
+    if (b.tr !== 3 || b.ord < 0 || !words || words.length < 3 || split.has(b.op)) continue;
+    const ids = new Set(words.flatMap((w) => w.glyphs.map((g) => g.id)));
+    if (b.glyph.some((present, i) => present && (!b.uni[i] || !/^\s+$/.test(b.uni[i])) && !ids.has(b.op + '.' + i))) continue;
+    const boxes = words.map((w) => boxOf(w.quad));
+    const keys = words.map((w) => norm(w.text));
+    const candidates = lines.filter((line) => {
+      if (line.words.length !== words.length) return false;
+      const heights = line.words.map((w, i) => Math.min(boxes[i].h, w.h));
+      if (!line.words.every((w, i) => Math.abs(boxes[i].x - w.x) <= heights[i] * 0.5)) return false;
+      const same = line.words.filter((w, i) => keys[i] && norm(w.text) === keys[i]).length;
+      const offsets = line.words.map((w, i) => boxes[i].y + boxes[i].h / 2 - w.y - w.h / 2);
+      if (offsets.every((dy, i) => Math.abs(dy) <= heights[i] * 0.5)) return same >= 2 && same < words.length;
+      // Beyond the per-word pairing range, require a complete matching line
+      // that moved by the same amount. A lone word is too ambiguous.
+      return same === words.length
+        && offsets.every((dy, i) => Math.abs(dy) > 2 * line.words[i].h && Math.abs(dy) <= 4 * heights[i] && Math.abs(dy - offsets[0]) <= 0.5 * heights[i]);
+    });
+    if (candidates.length === 1) ops.add(b.op);
+  }
+  return ops;
+}
+
 // ---------- a recognized block moved away (blockmove.js) ----------
 // Its picture goes, and its words with it: object.scanText, lines of words placed as fractions
 // of the picture's box, so any later move, resize, turn or other page keeps them on it.
@@ -546,7 +597,7 @@ export function liftedText(o) {
   });
 }
 
-export async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false } = {}) {
+export async function pageText(page, R, { flat = false, sourceText = null, toPdf = null, replaced = false, superseded = null } = {}) {
   if (!R) return [];
   const lines = (await (flat ? exactView(page, R, page.layers, page.objects) : exactView(page, R, page.layers))).lines;
   if (page.source.type !== 'pdf' || replaced || (!lines.length && !flat)) return lines;
@@ -564,7 +615,7 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
         const [x, y] = toPdf(...w.c), k = norm(w.text);
         return st.some((s) => norm(s.text) === k && inQuad(s.quad, x, y));
       };
-      const inv = (await ownWords(page)).filter((w) => w.inv && !carried(w));
+      const inv = (await ownWords(page)).filter((w) => w.inv && !superseded?.has(w.op) && !carried(w));
       kept = inv.map((w) => {
         const b = boxOf(w.quad);
         return { text: w.text, ...b, quad: [w.quad[3], w.quad[2], w.quad[1], w.quad[0]].flat(), words: [{ text: w.text, ...b }] }; // (quad: top-left, top-right, bottom-right, bottom-left)
@@ -572,7 +623,7 @@ export async function pageText(page, R, { flat = false, sourceText = null, toPdf
       inv.forEach((w, n) => own.push({ key: norm(w.text), c: toPdf(...w.c), parts: ['k' + n], inv: true }));
     }
   } else {
-    own = (await ownWords(page)).map((w, n) => ({ key: norm(w.text), c: w.c, parts: [n], inv: w.inv }));
+    own = (await ownWords(page)).flatMap((w, n) => superseded?.has(w.op) ? [] : [{ key: norm(w.text), c: w.c, parts: [n], inv: w.inv }]);
     at = (x, y) => [x, y];
   }
   // matched one to one, closest first (c-ocr's pairing): a kept invisible word within

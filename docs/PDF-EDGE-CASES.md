@@ -32,11 +32,11 @@ Use this log when filing or reviewing PDF fixes. Reproduce a finding in the curr
 
 Recognize Text
 - A scanned word that spells the same as a real word right beside it can be dropped as a duplicate.
-- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Old layers that write accents as separate marks can leave fragments. Export Flattened drops the accents from words carried over from an old layer.
+- Where "Redo" keeps an old layer and the old layer is more than about two text heights out of register, a word can end up in the text twice. Redo can replace a shifted copy when it finds a unique matching line and the words share the same vertical offset (p266). Shorter or ambiguous copies can still remain. Old layers that write accents as separate marks can leave fragments.
 - On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
-- A stale word in an old layer that Redo could not replace can keep a phrase printed in its place from being found. On page 3 of `post_matrix_kept.pdf`, Redo recognizes "Keep this replacement", but Find returns zero hits for that phrase.
+- A stale word in an old layer can interrupt Find when Redo cannot match the old text to the scan. A complete invisible line covering the same words can now be replaced when at least two words agree in position and spelling. The p266 regression finds "Keep this replacement" live and after reopening both exports, and checks that normal Save preserves the original rendered pixels.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers

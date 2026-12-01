@@ -411,7 +411,7 @@ function finish(ctx, j) {
   if (kept) {
     const why = { visible: 'visible text', forms: 'text inside forms', inline: "inline image data that couldn't be read", unsure: "couldn't be checked" };
     const by = Object.entries(why).filter(([k]) => j.keptPages[k]?.length).map(([k, w]) => `${w}: page${j.keptPages[k].length === 1 ? '' : 's'} ${pageRanges(j.keptPages[k])}`);
-    parts.push(`${kept} kept their old text layer (${by.join('; ')}); new words were added only where it had none`);
+    parts.push(`${kept} kept old searchable text (${by.join(', ')}). Redo can replace matching lines when you save`);
   }
   if (j.failed.length) parts.push(`${j.failed.length} failed (page ${j.failed.slice(0, 5).map((f) => f.page).join(', ')}${j.failed.length > 5 ? '…' : ''})`);
   if (ctx.app.doc === j.doc) ctx.toast((j.cancelled ? 'Text recognition stopped: ' : 'Text recognition done: ') + parts.join(', ') + '.', 5000);
@@ -519,7 +519,7 @@ registerFeature({
     ctx.on('page-edited', (page) => page._ocr && publish(page).catch(console.error));
     // Save: the page's words (pageText), written as the invisible layer
     registerPageExportHook(async (a) => {
-      const { out, pg, page, sourceText, toPdf } = a;
+      const { out, pg, page, sourceText, toPdf, superseded } = a;
       const R = current(page), lifted = page.objects.flatMap(liftedText); // (and the words of recognized blocks moved here)
       if (!R && !lifted.length) return;
       // a flattened page (scanned image pages too) or the raster fallback of an encrypted
@@ -532,9 +532,10 @@ registerFeature({
         const info = pageInfo(out, pg, a.sourceRefs);
         strip = !!(info && !info.unreadable && info.shows === R.shows && (R.drop || []).every((n) => info.dos.get(n) === 1));
       }
-      const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip });
+      const lines = await pageText(page, R, { flat, sourceText, toPdf, replaced: strip, superseded });
+      if (a.glyphs && superseded?.size) a.glyphs.superseded = superseded;
       // (a normal Save keeps the page's own text beside the layer: its words, for the gaps)
-      const others = flat ? [] : (await ownWords(page)).filter((w) => !(strip && w.inv)).map((w) => w.quad);
+      const others = flat ? [] : (await ownWords(page)).filter((w) => !(strip && w.inv) && !superseded?.has(w.op)).map((w) => w.quad);
       writeOcrLayer({ ...a, lines: [...lines, ...lifted], strip, drop: strip ? R.drop : [], others });
     });
     window.__lsOcr = { start: (pages, o) => start(ctx, pages, o), get job() { return job; }, info: (p) => p._ocr, plan, ocrScale, grayPixels, warm: () => warm(ctx), session: SESSION, releaseMakeup, replaceable }; // tests, probes
