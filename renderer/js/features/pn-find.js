@@ -330,13 +330,22 @@ async function pageGlyphsOn(page, p2) {
     const core = opGlyphBoxes(b), ink = opGlyphBoxes(b, true);
     // (each glyph's pen positions along the op's baseline, in text space:
     // the gaps a TJ puts between glyphs, for text read at an angle)
-    const { x: gx, fs, th } = b.geo;
+    const { x: gx, y, fs, th } = b.geo;
+    const dir = sx ? (Math.sign(fs * th) || 1) / sx : 0;
+    const axis = !horizontal && dir ? [m[0] * dir, m[1] * dir] : null;
     let j = 0, pen = 0;
     b.glyph.forEach((isG, k) => {
       const u0 = gx + (pen / 1000) * fs * th;
       pen -= b.parts[k];
       if (!isG) return;
-      out.push({ ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, j, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(b.geo.fs) * sy, horizontal, u0, u1: gx + (pen / 1000) * fs * th, em: Math.abs(fs * th) });
+      const g = { ch: b.uni[k] ?? '', space: b.uni[k] === ' ', op: b.op, k, j, core: core[j], ink: ink[j], tr: b.tr ?? 0, size: Math.abs(fs) * sy, horizontal };
+      if (axis) {
+        const ends = [u0, y, gx + (pen / 1000) * fs * th, y];
+        Util.applyTransform(ends, m);
+        Util.applyTransform(ends, m, 2);
+        g.baseline = { ends, axis, em: Math.abs(fs * th) * sx, form: b.form };
+      }
+      out.push(g);
       j++;
     });
   }
@@ -626,30 +635,48 @@ function copiesElsewhere(page, glyphs, c) {
     if (!seg.glyphs.length || (seg.glyphs[0].core.y0 < page.height / 2) !== top) continue;
     look(seg.text, seg.chars);
   }
-  // text at an angle (which glyphSegments leaves out): each operator's glyphs
-  // in their own order, read the same way
-  // ponytail: one operator at a time; a turned copy split across operators is missed
-  const turned = new Map();
+  // Read rotated operators on their own and join adjacent ones that share a baseline.
+  const runs = [];
   for (const g of glyphs) {
-    if (g.horizontal || g.unknown || !g.core || !inStrip(page, (g.core.y0 + g.core.y1) / 2) || (g.core.y0 < page.height / 2) !== top) continue;
-    (turned.get(g.op) || turned.set(g.op, []).get(g.op)).push(g);
+    if (!g.baseline || g.unknown || !g.core || !inStrip(page, (g.core.y0 + g.core.y1) / 2) || (g.core.y0 < page.height / 2) !== top) continue;
+    const run = runs.at(-1);
+    if (run?.[0].op === g.op) run.push(g);
+    else runs.push([g]);
   }
-  for (const gs of turned.values()) {
-    gs.sort((a, b) => a.k - b.k);
+  const gapBetween = (a, b) => {
+    const [ux, uy] = a.axis, dx = b.ends[0] - a.ends[2], dy = b.ends[1] - a.ends[3];
+    return { along: dx * ux + dy * uy, across: dy * ux - dx * uy };
+  };
+  const read = (gs) => {
     let text = '';
     const chars = [];
     gs.forEach((g, n) => {
-      // (a gap along the baseline reads as a space, a wide one as two, as
-      // glyphSegments reads upright text)
       const prev = gs[n - 1];
       if (prev && !/\s$/.test(text) && !/^\s/.test(g.ch)) {
-        const gap = (g.u0 - prev.u1) * (Math.sign(prev.u1 - prev.u0) || 1);
-        for (let k = gap > 0.6 * g.em ? 2 : gap > 0.15 * g.em ? 1 : 0; k > 0; k--) (text += ' '), chars.push(null);
+        const { along } = gapBetween(prev.baseline, g.baseline), { em } = g.baseline;
+        for (let k = along > 0.6 * em ? 2 : along > 0.15 * em ? 1 : 0; k > 0; k--) (text += ' '), chars.push(null);
       }
       for (const ch of g.ch || ' ') (text += ch), chars.push(g);
     });
     look(text, chars);
+  };
+  let joined = [];
+  for (const run of runs) {
+    read(run);
+    const first = run[0], prev = joined.at(-1);
+    if (prev && prev.tr === first.tr) {
+      const a = prev.baseline, b = first.baseline;
+      const { along, across } = gapBetween(a, b), em = Math.min(a.em, b.em);
+      const alignment = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1];
+      if (a.form === b.form && alignment > 0.999 && Math.abs(across) < 0.15 * em && along >= -0.15 * em && along < em) {
+        for (const g of run) joined.push(g);
+        continue;
+      }
+    }
+    if (joined.length && joined[0].op !== joined.at(-1).op) read(joined);
+    joined = run.slice();
   }
+  if (joined.length && joined[0].op !== joined.at(-1).op) read(joined);
   return out;
 }
 

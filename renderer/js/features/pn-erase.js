@@ -400,8 +400,13 @@ export async function patchFor(page, plan) {
     drawLayers(g, page, plan.s);
     g.restore();
     const img = g.getImageData(0, 0, W, H);
-    for (let i = 0; i < W * H; i++) if (keep[i] <= 4) img.data[i * 4 + 3] = 0;
-    g.putImageData(img, 0, 0);
+    // A PDF viewer can leave a faint outline when it downsamples the mask.
+    // An opaque patch is safe if the clean area is a single color.
+    const solid = img.data[3] === 255 && img.data.every((v, i) => v === img.data[i % 4]);
+    if (!solid) {
+      for (let i = 0; i < W * H; i++) if (keep[i] <= 4) img.data[i * 4 + 3] = 0;
+      g.putImageData(img, 0, 0);
+    }
     return { kind: 'patch', id: uid(), ...plan.u, canvas: clean };
   }
   const region = await areaRegion(page, plan.u, plan.s);
