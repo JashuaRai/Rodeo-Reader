@@ -9,7 +9,8 @@
     "vendor": "node scripts/vendor.mjs",
     "ocr": "swiftc -O native/ocr.swift -o bin/lsocr",
     "start": "npm run vendor && npm run mousehelper && env -u ELECTRON_RUN_AS_NODE electron .",
-    "dist": "npm run vendor && npm run ocr && npm run fonthelper && npm run mousehelper && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
+    "dist": "npm run vendor && npm run ocr && npm run fonthelper && npm run mousehelper && npm run build:mcp && electron-builder --mac dir --arm64 && node scripts/sign.mjs",
+    "build:mcp": "esbuild scripts/rodeo-mcp.mjs --bundle --platform=node --target=node22 --format=esm --outfile=dist.noindex/rodeo-mcp.mjs",
     "test": "env -u ELECTRON_RUN_AS_NODE node test/run.mjs",
     "fonthelper": "swiftc -O native/font.swift -o bin/lsfont",
     "mousehelper": "cc -O2 -framework CoreGraphics -framework CoreFoundation native/middle-scroll.c -o bin/lsmouse"
@@ -22,6 +23,7 @@
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
     "@lezer/highlight": "1.2.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "acorn": "8.19.0",
     "acorn-walk": "8.3.5",
     "dompurify": "3.5.0",
@@ -34,7 +36,8 @@
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.4.299",
     "playwright": "1.64.1",
-    "tiny-inflate": "1.0.3"
+    "tiny-inflate": "1.0.3",
+    "zod": "4.6.7"
   },
   "build": {
     "appId": "com.jashua.rodeoreader",
@@ -50,6 +53,10 @@
       "!renderer/**/*.map"
     ],
     "extraResources": [
+      {
+        "from": "dist.noindex/rodeo-mcp.mjs",
+        "to": "rodeo-mcp.mjs"
+      },
       {
         "from": "bin/lsocr",
         "to": "lsocr"

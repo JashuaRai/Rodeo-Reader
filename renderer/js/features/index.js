@@ -1,4 +1,5 @@
 // One import per feature, sorted. (merge=union in .gitattributes: parallel branches each add a line)
+import './agent.js';
 import './blockmove.js';
 import './combine.js';
 import './dragmove.js';

@@ -13,7 +13,7 @@ import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName, stackLabel } 
 import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
-import { PDFDocument } from '../vendor/pdf-lib.mjs';
+import { PDFDict, PDFDocument, PDFName, PDFSignature } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
 import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
@@ -4854,6 +4854,39 @@ function cancelText() {
   refreshPins();
 }
 
+function replaceText(page, target, replacement) {
+  return mutate(async () => {
+    const existing = target.object;
+    const opened = existing ? { obj: existing, patches: [] } : await buildTextEdit(page, [target.line]);
+    const { obj, patches } = opened;
+    const line = obj.lines[existing ? target.index : 0];
+    const before = obj.lines.slice(0, existing ? target.index : 0).flatMap((l) => l.runs).map((r) => r.text).join('');
+    const actual = line?.runs.map((r) => r.text).join('');
+    if (actual !== target.text) throw new Error('The editor could not map this match to its original text.');
+
+    app.history.push(null, { provisional: true });
+    try {
+      if (!existing) {
+        page.layers = [...page.layers, ...patches];
+        page.objects = [...page.objects, obj];
+        refresh(page);
+      }
+      editor.open(page, editView(page), { ...obj, original: JSON.stringify(obj.lines) }, { source: new Set(patches) });
+      const start = before.length + target.offset;
+      editor.setSelOffsets([start, start + target.match.length]);
+      if (getSelection().toString() !== target.match) throw new Error('The editor could not select this match.');
+      const changed = replacement ? document.execCommand('insertText', false, replacement) : document.execCommand('delete');
+      if (!changed) throw new Error('The editor could not replace this match.');
+      await editor.waitForFont();
+      if (commitText() === false) throw new Error('The replacement does not fit on this page.');
+    } catch (error) {
+      if (editor.isOpen) cancelText();
+      else app.history.revertLast();
+      throw error;
+    }
+  }, here(page));
+}
+
 // ---------- signatures ----------
 let sigGen = 0;
 async function loadSignatures() {
@@ -6598,6 +6631,22 @@ app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, 
 app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, selectionParts, fillPatch, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar };
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
+  agent: {
+    async openPdf(path) {
+      const file = await host.loadFile(path);
+      const parsed = await PDFDocument.load(file.bytes, { ignoreEncryption: true, updateMetadata: false });
+      if (parsed.isEncrypted) throw new Error('Password-protected PDFs are unsupported.');
+      const hasSignature = parsed.context.enumerateIndirectObjects().some(([, obj]) =>
+        obj instanceof PDFDict && (obj.get(PDFName.of('Type')) === PDFName.of('Sig') || (obj.has(PDFName.of('ByteRange')) && obj.has(PDFName.of('Contents')))));
+      const signedField = () => parsed.getForm().getFields().some((field) => field instanceof PDFSignature && field.acroField.dict.get(PDFName.of('V')));
+      if (hasSignature || signedField()) {
+        throw new Error('Digitally signed PDFs are unsupported.');
+      }
+      await loadDocument(file);
+    },
+    saveCopy: (path) => inTurn(() => writeDoc(path, { doc: frozenDoc(app.doc, app.history.snap()) })),
+    replaceText,
+  },
   // a feature's edit; see featureMutate (an explicit owner may be a background document)
   mutate: (fn, owner) => featureMutate(fn, owner),
   editTextObject: (page, o) => afterCancel(() => editTextObject(page, o)),

@@ -15,6 +15,10 @@ Requires an Apple silicon Mac running macOS 13 Ventura or later. Download the ZI
 
 For a walkthrough, open **Help → Rodeo Reader Tutorial** in the app.
 
+## Use Rodeo Reader from an agent
+
+Local MCP clients can open a PDF, find and replace text, fill PDF form fields, rotate or move pages, recognize text on scans, and save a new copy. See the [local agent setup](docs/AGENT-SETUP.md).
+
 ## Run from source
 
 With Node.js and the Xcode Command Line Tools installed, run `npm ci` and then `npm start`. See the [architecture notes](docs/ARCHITECTURE.md) for the code layout.
