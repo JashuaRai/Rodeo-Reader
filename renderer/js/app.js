@@ -1,6 +1,6 @@
 // Rodeo Reader renderer: views, tools, selection, objects, panels, files.
 import { activation, lostRelease } from './activation.js';
-import { openPdf, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
+import { openPdf, pdfIsProtected, editPage, holdPage, dropEditDoc, forgetPageHolds, sourceBytes, noteFile, pictureBytes } from './pdfengine.js';
 import { keepWords, keptOf } from './scanwords.js';
 import { Doc, Page, History, stepChanges, uid, imageDpi, placeScale, pageEdits } from './model.js';
 import {
@@ -2131,7 +2131,7 @@ async function pagesFromFile(f, doc, sources = doc.sources) {
     // protected file: Save copies them from a decrypted copy, so they keep their links, fields
     // and rotation (decrypt.js); a protected file opened as a tab keeps its protection
     let src = bytes;
-    if (sources !== doc?.sources && (pdf._lsPassword != null || (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName))
+    if (sources !== doc?.sources && await pdfIsProtected(pdf))
       // never a silent fallback to the encrypted bytes (Save would flatten the pages): the insert fails, saying why
       src = await decryptPdf(bytes, pdf._lsPassword ?? '').catch((e) => {
         if (!f.pdf) pdf.loadingTask?.destroy(); // (its reader is not kept)
@@ -5504,7 +5504,8 @@ function askSavePath(d, as) {
 async function cantHold(path, doc) {
   const file = path.split('/').pop();
   if (/\.(png|jpe?g)$/i.test(path) && doc.pages.length > 1) return `${file} can hold one page, and this document has ${doc.pages.length}. Save it as a PDF.`;
-  const src = doc.sources.find((x) => x.path === path);
+  const sources = doc.sources.filter((s) => s.path);
+  const src = sources.find((s) => s.path === path) ?? sources[await host.sourceFileIndex(path, sources.map((s) => s.path))];
   if (src && !(await pdfRewritable(src))) return `${file} is encrypted or damaged, so it can't be saved over without flattening it. Choose another name.`;
   return '';
 }
@@ -5578,9 +5579,19 @@ async function exportFlatNow() {
   const font = editor.waitForFont();
   if (font) await font;
   if (editor.isOpen && commitText() === false) return false;
-  const path = await host.saveDialog({ defaultPath: dirOf(app.doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  const doc = app.doc;
+  const path = await host.saveDialog({ defaultPath: dirOf(doc.path) + `${baseName()} (flattened).pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return;
-  if (await writeOrSay(path, { flatten: true })) toast('Exported ' + path.split('/').pop());
+  const protectedSources = (await Promise.all(doc.sources.map(async (source) => await pdfIsProtected(source.pdf) ? source : null))).filter(Boolean);
+  const name = path.split('/').pop();
+  const originals = protectedSources.map((source) => source.path).filter(Boolean);
+  if (originals.length && (await host.sourceFileIndex(path, originals)) >= 0) {
+    return toast(`Can't replace ${name} with a flattened PDF because the original is encrypted. Choose another name.`, 6000);
+  }
+  if (await writeOrSay(path, { flatten: true, doc })) {
+    if (protectedSources.length) note(`Exported ${name} without the original PDF password protection.`);
+    else toast('Exported ' + name);
+  }
 }
 // writeDoc for exports: false (and said) when it fails
 async function writeOrSay(path, opts) {

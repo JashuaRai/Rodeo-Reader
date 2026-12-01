@@ -36,7 +36,7 @@ Recognize Text
 - On text tilted about 30 degrees, a partial erase that removes most of a word can leave it searchable; after reopening a rotated scan, Find can miss a word next to an edited one.
 - Erasing less than half of a recognized word keeps the whole word in the text.
 - `pdftotext -raw` can run one- and two-letter recognized words into their neighbours; Find, pdf.js and pdfminer read them correctly.
-- A stale word in an old layer that Redo could not replace can keep a phrase printed in its place from being found.
+- A stale word in an old layer that Redo could not replace can keep a phrase printed in its place from being found. On page 3 of `post_matrix_kept.pdf`, Redo recognizes "Keep this replacement", but Find returns zero hits for that phrase.
 - Scan clean-up (straighten, whiten) is not in this version.
 
 Page numbers
@@ -64,5 +64,5 @@ Organize Pages and Combine Files
 - Combine holds about twice the size of the files in memory while it works. Home and End scroll the Organize grid and keep its selection (p271).
 
 Save
-- Save and Export Flattened require a different path for password-protected PDFs. The app reports when it writes the new copy without password protection.
+- Save and Export Flattened require a different path for password-protected PDFs, including when the chosen path is a symlink to the original. The app reports when it writes the new copy without password protection. The p288 regression checks the original bytes, the export warning, and the saved PDF.
 - Stamping every page of a scan-heavy file is the slow case (about half a minute for a 480-page scanned packet); see [performance measurements](MEASUREMENTS.md).

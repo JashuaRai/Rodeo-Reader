@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('host', {
   loadFile: (p) => ipcRenderer.invoke('load-file', p),
   openDialog: (opts) => ipcRenderer.invoke('open-dialog', opts),
   saveDialog: (opts) => ipcRenderer.invoke('save-dialog', opts),
+  sourceFileIndex: (target, sources) => ipcRenderer.invoke('source-file-index', target, sources),
   writeFile: (p, bytes, job) => ipcRenderer.invoke('write-file', p, bytes, job),
   ocr: (png) => ipcRenderer.invoke('ocr', png),
   clipboardWrite: (data) => ipcRenderer.invoke('clipboard-write', data),
