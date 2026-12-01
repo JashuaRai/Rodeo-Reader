@@ -193,7 +193,7 @@ const oneRender = (fn) => (renderQueue = renderQueue.then(fn, fn));
 // let a frame and input through before each page render
 const breathe = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(r, { timeout: 60 }) : setTimeout(r, 0)));
 
-function start(ctx, pages, { redo = false } = {}) {
+export function start(ctx, pages, { redo = false } = {}) {
   if (job) {
     ctx.toast('Text recognition is already running.');
     return job;
@@ -203,7 +203,7 @@ function start(ctx, pages, { redo = false } = {}) {
   showStatus(ctx);
   j.promise = run(ctx, j, pages, redo).then(
     () => finish(ctx, j),
-    (e) => (finish(ctx, j), ctx.fail(e)),
+    (e) => { j.error = e; finish(ctx, j); ctx.fail(e); },
   );
   return j;
 }

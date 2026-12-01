@@ -123,6 +123,7 @@ let quitPending = false; // a ⌘Q stopped by a save prompt: finish it once the 
 // Automated tests run with LS_HIDDEN=1: no visible window, no dock icon, never
 // takes focus, so the real mouse and keyboard can't interfere (or be disturbed).
 const HIDDEN = process.env.LS_HIDDEN === '1';
+const AGENT = HIDDEN && app.commandLine.hasSwitch('rodeo-agent');
 
 function createWindow(paths = []) {
   const win = new BrowserWindow({
@@ -469,7 +470,7 @@ ipcMain.handle('source-file-index', async (_e, target, sources) => {
 const saveFile = require('./main/savefile.js');
 ipcMain.handle('write-file', async (_e, p, bytes, job = null) => {
   await saveFile.writeWhole(p, bytes, job); // (one write per destination at a time; `job`: the renderer's, for save-cancel)
-  app.addRecentDocument(p);
+  if (!AGENT) app.addRecentDocument(p);
   return true;
 });
 ipcMain.handle('ocr', async (_e, pngBytes) => {
@@ -573,7 +574,7 @@ ipcMain.on('feature-menu', (_e, items) => {
 
 // ---------- feature modules (main/*.js) ----------
 const featApi = {
-  ipcMain, app, BrowserWindow, run, tmpDir, HIDDEN, resourcePath,
+  ipcMain, app, BrowserWindow, run, tmpDir, HIDDEN, resourcePath, agentMode: AGENT,
   handle: (channel, fn) => ipcMain.handle('feat:' + channel, fn),
   // events to a renderer (host.onFeat(channel, fn)): send(event.sender, 'ocr-progress', data)
   send: (webContents, channel, ...args) => webContents.send('feat:' + channel, ...args),
@@ -595,6 +596,7 @@ ipcMain.handle('confirm-close', (e, name) =>
 // ---------- app lifecycle ----------
 app.on('open-file', (e, p) => {
   e.preventDefault();
+  if (AGENT) return;
   if (ready) openPaths([p]);
   else pendingOpen.push(p);
 });
@@ -610,14 +612,14 @@ app.whenReady().then(() => {
   });
   buildMenu();
   ready = true;
-  const cliFiles = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
+  const cliFiles = AGENT ? [] : process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
   const initial = [...pendingOpen, ...cliFiles];
   if (initial.length) openPaths(initial);
   else createWindow();
 });
 
 app.on('activate', () => {
-  if (windows.size === 0) createWindow();
+  if (!AGENT && windows.size === 0) createWindow();
 });
 app.on('before-quit', () => {
   quitting = true;

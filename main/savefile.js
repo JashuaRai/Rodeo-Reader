@@ -196,7 +196,7 @@ exports.register = (api) => {
     } finally {
       abort(token); // (after a commit: only lets the destination go)
     }
-    api.app.addRecentDocument(w.p);
+    if (!api.agentMode) api.app.addRecentDocument(w.p);
     return true;
   });
   // the renderer's watchdog gave up on job `id`: 'committed' when it already

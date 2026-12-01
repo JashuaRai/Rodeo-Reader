@@ -231,6 +231,37 @@ const hide = (page, f, yes) => {
   if (o) app.views.get(page)?.hideObject(o.id, yes);
 };
 
+export async function agentFormFields(page) {
+  return (await nativeFields(page)).filter(({ native }) => !native.password && !native.fileSelect).map((f) => ({
+    id: f.key,
+    name: f.name,
+    label: f.label,
+    type: f.kind,
+    value: valueOf(page, f),
+    ...(f.kind === 'text' && { multiline: f.multi, max_length: f.native.maxLen ?? undefined }),
+    ...(f.kind === 'choice' && { options: f.native.options.map((option) => option.exportValue), multiple: !!f.native.multiSelect }),
+    ...(f.kind === 'radio' && { option: f.native.buttonValue }),
+  }));
+}
+
+export async function agentFillField(page, id, value) {
+  const f = (await nativeFields(page)).find((field) => field.key === id && !field.native.password && !field.native.fileSelect);
+  if (!f) throw new Error('No editable form field has that ID on the specified page.');
+  const a = f.native;
+  const options = a.options?.map((option) => option.exportValue);
+  let valid;
+  if (f.kind === 'text') valid = typeof value === 'string' && (!a.maxLen || value.length <= a.maxLen) && (f.multi || !/[\r\n]/.test(value));
+  if (f.kind === 'check') valid = typeof value === 'boolean';
+  if (f.kind === 'radio') valid = value === true;
+  if (f.kind === 'choice') valid = a.multiSelect
+    ? Array.isArray(value) && new Set(value).size === value.length && value.every((v) => options.includes(v))
+    : typeof value === 'string' && (options.includes(value) || (a.combo && value === ''));
+  if (!valid) throw new Error('The value is invalid for this form field.');
+  if (JSON.stringify(value) === JSON.stringify(valueOf(page, f))) return false;
+  await put(page, f, value);
+  return true;
+}
+
 // ---------- the controls ----------
 let open = null; // the field with the caret: { page, f, el, timer, dirty, step }: a visit
 let wasReady = false; // the tab left was one Form mode had come on for by itself

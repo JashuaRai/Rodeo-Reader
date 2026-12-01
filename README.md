@@ -8,12 +8,16 @@ Requires an Apple silicon Mac running macOS 13 Ventura or later. Download the ZI
 
 ## What you can do
 
-- Edit text directly on the page and match the surrounding font.
+- Edit text directly on the page and match the surrounding font. Use **Add Text** to place a new text box.
 - Use your Mac's text recognition to make scanned PDFs searchable and edit their text.
 - Fill out forms and add a drawn, typed, or imported signature.
 - Combine PDFs, rearrange or extract pages, and add page numbers, headers, and footers.
 
 For a walkthrough, open **Help → Rodeo Reader Tutorial** in the app.
+
+## Use Rodeo Reader from an agent
+
+Local MCP clients can open a PDF, find and replace text, fill PDF form fields, rotate or move pages, recognize text on scans, and save a new copy. See the [local agent setup](docs/AGENT-SETUP.md).
 
 ## Run from source
 
