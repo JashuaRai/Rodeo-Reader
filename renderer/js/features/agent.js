@@ -1,12 +1,11 @@
 import { registerFeature } from '../features.js';
 import { editableRun, releaseModel, textModelFor } from '../textmodel.js';
-import { agentFillField, agentFormFields } from './form.js';
-import { start as recognize } from './ocr.js';
 
 const snippet = (text, at, length) => text.slice(Math.max(0, at - 40), at + length + 40);
-const graphemes = new Intl.Segmenter();
 
-function connect(ctx) {
+async function connect(ctx) {
+  const [{ agentFillField, agentFormFields }, { start: recognize }] = await Promise.all([import('./form.js'), import('./ocr.js')]);
+  const graphemes = new Intl.Segmenter();
   const { app, host, agent, pageOps } = ctx;
   let revision = 0;
   const matches = new Map();
@@ -138,9 +137,11 @@ function connect(ctx) {
 
 registerFeature({
   id: 'agent',
-  async init(ctx) {
-    if (!(await ctx.host.isHidden())) return;
-    connect(ctx);
-    await ctx.host.feat('agent-ready').catch(() => {});
+  init(ctx) {
+    void (async () => {
+      if (!(await ctx.host.feat('agent-enabled'))) return;
+      await connect(ctx);
+      await ctx.host.feat('agent-ready');
+    })().catch(ctx.fail);
   },
 });

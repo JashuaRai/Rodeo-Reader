@@ -2,7 +2,8 @@ const { Socket } = require('node:net');
 const { createInterface } = require('node:readline');
 
 exports.register = ({ app, agentMode, handle, send, windows }) => {
-  if (!agentMode) return handle('agent-ready', () => false);
+  handle('agent-enabled', () => agentMode);
+  if (!agentMode) return;
 
   const pipe = new Socket({ fd: 3, readable: true, writable: true });
   let worker;
