@@ -36,6 +36,11 @@ globalThis.lsToGpu = (bitmap) => {
   });
 };
 
+export async function pdfIsProtected(pdf) {
+  if (!pdf) return false;
+  return pdf._lsPassword != null || !!(await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName;
+}
+
 export const OPS = pdfjsLib.OPS;
 export const Util = pdfjsLib.Util;
 

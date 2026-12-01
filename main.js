@@ -452,6 +452,18 @@ ipcMain.handle('save-dialog', async (e, { defaultPath, filters }) => {
   const res = await dialog.showSaveDialog(fromWin(e), { defaultPath, filters });
   return res.canceled ? null : res.filePath;
 });
+ipcMain.handle('source-file-index', async (_e, target, sources) => {
+  const exact = sources.indexOf(target);
+  if (exact >= 0 || !sources.length) return exact;
+  const stat = (file) => fs.promises.stat(file, { bigint: true }).catch(() => null);
+  const destination = await stat(target);
+  if (!destination) return -1;
+  for (const [index, source] of sources.entries()) {
+    const original = await stat(source);
+    if (original && original.dev === destination.dev && original.ino === destination.ino) return index;
+  }
+  return -1;
+});
 // Written to a temp file next to the target and renamed over it only once
 // complete, so a failed save (disk full, ejected drive) leaves the old file intact.
 const saveFile = require('./main/savefile.js');
