@@ -42,7 +42,7 @@ Recognize Text
 Page numbers
 - Removing a number that is part of a scanned picture is offered only on clean, lossless scans; JPEG, blurred or noisy scans, and numbers with any other mark in their zone, are left in place.
 - A mark of the same colour touching a scanned digit is erased with it. Lone scanned digits are often not offered.
-- A duplicate of the page number in the same margin that is tilted and split across several text operators, written with a colon after the page word, with a page word the feature does not know, or zero-padded, can be reported as removed while it is still in the searchable text.
+- A duplicate in the same margin can remain searchable if it uses an unrecognized page label. The p213 regression covers rotated copies split across adjacent text operations, including a colon after Page and zero-padded numbers. It checks the warning, the searchable copies in a normal save, and their absence from a flattened export. It also checks that the saved footer area renders as blank paper.
 - A vector page number sitting tightly on a ruled line: a few pixels of the line can be repainted slightly lighter.
 - Numbers added with Header & Footer are offered again, after reopening, through Remove Page Numbers.
 
@@ -61,7 +61,7 @@ Find
 - A phrase that spans a typed box sitting a few points below a printed line and another typed word on that line can be missed after reopening a flattened export.
 
 Organize Pages and Combine Files
-- Combine holds about twice the size of the files in memory while it works. While the grid is open Home/End do not act on it (the page boxes do: a jump closes the grid and shows the page).
+- Combine holds about twice the size of the files in memory while it works. Home and End scroll the Organize grid and keep its selection (p271).
 
 Save
 - Save and Export Flattened require a different path for password-protected PDFs. The app reports when it writes the new copy without password protection.

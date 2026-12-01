@@ -74,6 +74,17 @@ export default async ({ launch }) => {
   assert((await sel(t)).join() === '6', 'plain arrow collapses: ' + (await sel(t)));
   assert((await t.eval(() => window.__ls.doc.pages.indexOf(window.__ls.current))) === 0, 'arrows did not move the page view');
 
+  const scroll = () => t.eval(() => {
+    const grid = document.querySelector('.org-scroll');
+    return { top: grid.scrollTop, end: grid.scrollHeight - grid.clientHeight };
+  });
+  await t.win.keyboard.press('End');
+  const bottom = await scroll();
+  assert(bottom.end > 0 && Math.abs(bottom.top - bottom.end) <= 1, 'End scrolls to the bottom of the grid');
+  await t.win.keyboard.press('Home');
+  assert((await scroll()).top === 0, 'Home scrolls to the top of the grid');
+  assert((await sel(t)).join() === '6', 'Home and End keep the grid selection');
+
   // Escape closes, back at the first selected page; ⇧⌘O reopens
   await t.win.keyboard.press('Escape');
   await t.idle(300);
