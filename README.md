@@ -8,7 +8,7 @@ Requires an Apple silicon Mac running macOS 13 Ventura or later. Download the ZI
 
 ## What you can do
 
-- Edit text directly on the page and match the surrounding font.
+- Edit text directly on the page and match the surrounding font. Use **Add Text** to place a new text box.
 - Use your Mac's text recognition to make scanned PDFs searchable and edit their text.
 - Fill out forms and add a drawn, typed, or imported signature.
 - Combine PDFs, rearrange or extract pages, and add page numbers, headers, and footers.
