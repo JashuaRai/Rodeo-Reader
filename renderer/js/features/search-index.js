@@ -46,7 +46,7 @@ export async function savedText(doc, page) {
   // glyphs it kept, in order: together, the saved form's glyphs as pdf.js reads them)
   const log = [];
   const bytes = await exportPdf(Object.create(doc, { pages: { value: [view] } }), { warnings: [], glyphs: log });
-  const seq = await ownSequence(page, !!log.stripped);
+  const seq = await ownSequence(page, !!log.stripped, log.superseded);
   const pdf = await openPdf(bytes);
   try {
     // (into the page's own units, as the exporter placed it: a PDF page by its source's
@@ -758,14 +758,14 @@ const boxQuad = (b) => [b.x, b.y, b.x + b.w, b.y, b.x + b.w, b.y + b.h, b.x, b.y
 // The page's own glyphs in a saved form, in content order: each { t, q (quad), pt (baseline
 // start), id } (t null: an operator whose glyphs can't be read). `stripped`: the old layer
 // went (every text-show of such a page is invisible: none is left).
-export async function ownSequence(page, stripped) {
+export async function ownSequence(page, stripped, superseded = null) {
   if (page.source.type !== 'pdf' || stripped) return [];
   const boxes = await textOpBoxes(page);
   const gone = page.layers.length ? await hiddenGlyphs(page, boxes) : new Map();
   const out = [], off = leftOut(page);
   for (const b of boxes) {
     const h = gone.get(b);
-    if (b.annot || h === true) continue; // (an annotation's text isn't the page's: pdf.js leaves it out)
+    if (b.annot || h === true || superseded?.has(b.op)) continue;
     const uni = b.uni || b.allUni;
     if (!b.parts || !b.glyph || !uni || !b.geo) { out.push({ t: null }); continue; }
     // (its full box, descent to ascent: as a page read from the file draws it, placeGlyphs)

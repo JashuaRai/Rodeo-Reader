@@ -6,6 +6,7 @@ import {
   PDFParser, PDFRawStream, PDFWriter, PDFStreamWriter,
 } from '../vendor/pdf-lib.mjs';
 import { copiesOf, renderComposite, layoutText, drawLayers, objectRaster, rasterInfo, areaRegion, drawObject, runWidth } from './render.js';
+import { supersededOcrOps } from './ocrpage.js';
 import { layerCanvas, shiftsOf } from './scanwords.js';
 import { baseViewport, textOpBoxes, renderWithout, hasEditDoc, dropIdleEditDoc, FORM_DEPTH, acquireEdit, fontObject, openPdf, renderRegion, OPS, sourceBytes } from './pdfengine.js';
 import { makeCanvas, ctxOf } from './raster.js';
@@ -168,9 +169,10 @@ function rotateCanvas(src, deg) {
 // (showingChars), each where the page shows it. Returns { pg, words }: the
 // own text's words, with their quads in pg's PDF space, for hooks.
 async function flatTextLayer(out, st, pg, page) {
-  const own = await sourceWords(page).catch((e) => (console.debug('page text not carried:', e), []));
+  const superseded = await supersededOcrOps(page);
+  const own = await sourceWords(page, superseded).catch((e) => (console.debug('page text not carried:', e), []));
   const texts = page.objects.filter((o) => o.kind === 'text');
-  if (!texts.length && !own.length) return { pg, words: [] };
+  if (!texts.length && !own.length) return { pg, words: [], superseded };
   const font = glyphlessFont(out, st.fontCache);
   const name = String(pg.node.newFontDictionary('LsText', font.ref));
   const toPdf = flatToPdf(page);
@@ -194,7 +196,7 @@ async function flatTextLayer(out, st, pg, page) {
   }
   ops += textLayerOps(typed, font, name, mine);
   addContent(out, pg, 'q\n' + ops + 'Q\n');
-  return { pg, words };
+  return { pg, words, superseded };
 }
 
 // The page's own text (printed in any mode that paints, clipping ones
@@ -208,11 +210,11 @@ async function flatTextLayer(out, st, pg, page) {
 // through the glyph's whole matrix (forms included), in page units:
 // [{ text, s, e, up }] (up: one em up from s). An exact overprint (the same
 // text from the same start to the same end) is one word.
-async function sourceWords(page) {
+async function sourceWords(page, superseded) {
   if (page.source.type !== 'pdf') return [];
   const geom = (b) => (b.parts ? b : b.allParts ? { ...b, parts: b.allParts, glyph: b.allGlyph } : null);
   // (a page whose new OCR replaces its old invisible layer: that layer isn't carried)
-  const boxes = (await textOpBoxes(page)).filter((b) => geom(b) && !b.annot && !(page.ocrReplacesLayer && [3, 7].includes(b.tr)));
+  const boxes = (await textOpBoxes(page)).filter((b) => !superseded.has(b.op) && geom(b) && !b.annot && !(page.ocrReplacesLayer && [3, 7].includes(b.tr)));
   if (!boxes.length) return [];
   const gone = await hiddenGlyphs(page, boxes, { objects: true });
   const { p2, release } = await acquireEdit(page);
@@ -1629,7 +1631,7 @@ function keepGlyphs(src, op, { keep, blanks }) {
 // operators it removed whole.
 // (the count rewriteContent's warning gives: what a save will leave in a page's text)
 export const LEFT_IN_TEXT = /(\d+) erased characters? (?:is|are) in content Save couldn't rewrite/;
-async function rewriteContent(out, pg, page, st) {
+async function rewriteContent(out, pg, page, st, superseded) {
   const ctx = out.context;
   const remove = new Map(); // form index (-1 = page) -> Map(ordinal -> advance or {keep, blanks})
   const removed = new Set(), applied = new Set();
@@ -1644,13 +1646,13 @@ async function rewriteContent(out, pg, page, st) {
   const boxOf = new Map();
   let lost = 0; // hidden glyphs Save can't take out of the file's text
   let boxes = null;
-  if (page.layers.length) {
+  if (page.layers.length || superseded.size) {
     boxes = await textOpBoxes(page);
     await st.breathe?.();
     const gone = await hiddenGlyphs(page, boxes);
     await st.breathe?.();
     for (const b of boxes) {
-      const hidden = gone.get(b);
+      const hidden = superseded.has(b.op) ? true : gone.get(b);
       if (!hidden) continue;
       const v = hidden === true ? b.adv : { keep: hidden.keep, blanks: b.parts.filter((_, k) => b.glyph[k]) };
       if (b.ord < 0) { lost += glyphsOf(v, b); continue; } // (forms nested deeper than FORM_DEPTH)
@@ -3390,7 +3392,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     // an unedited image page already is one image: keep its own bytes
     if (flatten && !(page.source.type === 'image' && !page.layers.length && !page.objects.length)) {
       const f = await flatTextLayer(out, st, await flatPage(out, page, dpi), page);
-      st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words });
+      st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words, superseded: f.superseded });
       continue;
     }
     let pg, toPdf, rot0 = 0, k = 1, src = null, baked = '';
@@ -3399,7 +3401,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
       if (!src) {
         // encrypted or unparseable for pdf-lib: keep the look by flattening this page
         const f = await flatTextLayer(out, st, await flatPage(out, page, 300), page);
-        st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words });
+        st.outPages.push({ pg: f.pg, page, kept: false, toPdf: flatToPdf(page), sourceText: f.words, superseded: f.superseded });
         continue;
       }
       const node = src.copier.copy(src.pages[page.index].node);
@@ -3442,21 +3444,26 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     // (the page's own content streams, before anything is added: hooks that
     // check or rewrite the source's text look at these only; integ)
     let sourceRefs = src ? contentRefs(pg) : null;
-    if (!page.layers.length && !page.objects.length) {
+    const obsolete = src ? await supersededOcrOps(page) : new Set();
+    const superseded = new Set();
+    const hasEdits = page.layers.length || page.objects.length;
+    // The raster survey sets the scale glyph removal and pictures use.
+    if (page.layers.length) await rasterInfo(page);
+    let removed;
+    if (src && (hasEdits || obsolete.size)) {
+      removed = await rewriteContent(out, pg, page, st, obsolete);
+      for (const op of obsolete) if (removed.has(op)) superseded.add(op);
+      sourceRefs = contentRefs(pg);
+    }
+    if (!hasEdits) {
       if (src && st.bakeFields.size) await flattenAnnots(out, pg, [], st, src);
       addContent(out, pg, baked);
       pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-      st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs });
+      st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs, superseded });
       continue;
     }
-    // (the raster survey sets the scale glyph removal works at, and pictures'
-    // resolution; a page with only real text needs neither)
-    if (page.layers.length) await rasterInfo(page);
-    // (first: it decodes the page's own content, before anything adds resources)
     let layers = page.layers;
     if (src) {
-      const removed = await rewriteContent(out, pg, page, st);
-      sourceRefs = contentRefs(pg);
       addContent(out, pg, baked);
       const keep = [];
       for (const l of layers) if (!(await redundantPatch(page, l, removed, pg, toPdf, src))) keep.push(l);
@@ -3493,7 +3500,7 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     if (overlays.some((ov) => ov.real)) st.deferred.push(job);
     else await drawOverlays(out, st, job, null);
     pg.setRotation(degrees((rot0 + page.userRotation) % 360));
-    st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs });
+    st.outPages.push({ pg, page, kept: !!src, toPdf, sourceRefs, superseded });
   }
   let failed = new Set();
   try {
@@ -3519,17 +3526,17 @@ async function writePdfNow(doc, { flatten = false, dpi = 220, onProgress, sink =
     out.removePage(out.getPageCount() - 1);
     out.removePage(i);
     out.insertPage(i, f.pg);
-    Object.assign(e, { pg: f.pg, kept: false, toPdf: flatToPdf(e.page), sourceText: f.words });
+    Object.assign(e, { pg: f.pg, kept: false, toPdf: flatToPdf(e.page), sourceText: f.words, superseded: f.superseded });
     flattened.add(e.page);
   }
   if (pageHooks.length) {
     for (const e of st.outPages) {
-      const { pg, page, kept, toPdf, sourceText = null, sourceRefs = null } = e;
+      const { pg, page, kept, toPdf, sourceText = null, sourceRefs = null, superseded } = e;
       await st.breathe();
       // (balanced only when a hook writes to it: its output then starts from
       // the page's own starting state)
       const before = contentRefs(pg);
-      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText, sourceRefs, glyphs: st.glyphs }), onProgress?.();
+      for (const fn of [...pageHooks]) await fn({ out, pg, page, doc, fontCache: st.fontCache, toPdf, sourceTextKept: kept, sourceText, sourceRefs, superseded, glyphs: st.glyphs }), onProgress?.();
       const after = contentRefs(pg);
       // (a hook that replaced the page's own streams has its own reasons: left as it made it)
       if (before.every((r) => after.includes(r)) && (after.length !== before.length || after.some((r, i) => r !== before[i]))) {
