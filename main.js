@@ -584,6 +584,7 @@ ipcMain.handle('confirm-close', (e, name) =>
 // ---------- app lifecycle ----------
 app.on('open-file', (e, p) => {
   e.preventDefault();
+  if (AGENT) return;
   if (ready) openPaths([p]);
   else pendingOpen.push(p);
 });
@@ -599,14 +600,14 @@ app.whenReady().then(() => {
   });
   buildMenu();
   ready = true;
-  const cliFiles = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
+  const cliFiles = AGENT ? [] : process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile());
   const initial = [...pendingOpen, ...cliFiles];
   if (initial.length) openPaths(initial);
   else createWindow();
 });
 
 app.on('activate', () => {
-  if (windows.size === 0) createWindow();
+  if (!AGENT && windows.size === 0) createWindow();
 });
 app.on('before-quit', () => {
   quitting = true;
