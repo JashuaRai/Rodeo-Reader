@@ -10,7 +10,7 @@ import {
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName, stackLabel } from './fonts.js';
-import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt, untab } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDict, PDFDocument, PDFName, PDFSignature } from '../vendor/pdf-lib.mjs';
@@ -4565,6 +4565,12 @@ function startTypeAhead(buf = []) {
       e.preventDefault();
       if (!op.swallow) ops.push(op);
     });
+    ta.addEventListener('paste', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = app.hiddenMode ? app.testClip.text : e.clipboardData?.getData('text/plain');
+      if (text) ops.push({ paste: text, clip: app.textClip ?? null });
+    });
     ta.addEventListener('beforeinput', (e) => {
       const t = e.inputType;
       if (t === 'insertCompositionText') return; // the IME shows it here until compositionend
@@ -4661,6 +4667,10 @@ function replayKeys(ops) {
   editor.endStep();
   const sel = getSelection();
   for (const op of ops.splice(0)) {
+    if (op.paste) {
+      editor.pasteText(op.paste, op.clip);
+      continue;
+    }
     if (op.text) {
       document.execCommand('insertText', false, op.text);
       continue;
@@ -5113,8 +5123,15 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
     const base = app.lastTextStyle || defaultTextStyle(at.page);
     const t = pasteTarget(0, base.size, at);
     const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
+    obj.lines = untab(text).replace(/\r\n?/g, '\n').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
+    const available = t.page.width - obj.ax - 0.5;
+    const minWidth = Math.min(t.page.width, 3 * style.size);
+    if (layoutText(obj).w > Math.max(available, minWidth)) {
+      obj.wrap = Math.max(available, minWidth);
+      obj.ax = Math.min(obj.ax, t.page.width - obj.wrap - 0.5);
+      obj.lines = reflowLines(obj);
+    }
     app.history.push();
-    obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
     const n = keepObj(t.page, withBox(obj));
     t.page.objects = [...t.page.objects, n];
     refresh(t.page);
