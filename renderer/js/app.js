@@ -4672,7 +4672,7 @@ function replayKeys(ops) {
       continue;
     }
     if (op.text) {
-      document.execCommand('insertText', false, op.text);
+      editor.typeText(op.text);
       continue;
     }
     if (op.nav) {

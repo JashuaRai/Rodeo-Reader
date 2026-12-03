@@ -26,6 +26,23 @@ export default async ({ launch }) => {
   const initial = await shown(t);
   assert(!initial.wrap, 'the PDF note starts with fixed lines');
   await select(t, at, at + 'Short line.'.length);
+  await t.type(long);
+  const typed = await shown(t);
+  assert(typed.wrap > 0 && typed.lines.some((l) => l.soft), 'typing wraps in the note just like pasting');
+  const edge = await t.win.locator('.text-editor').boundingBox();
+  const start = await t.eval(() => window.__ls.editor.active.obj.ax);
+  const { mouse } = t.win;
+  await mouse.move(edge.x + edge.width / 2, edge.y - 2);
+  await mouse.down();
+  await mouse.move(edge.x + edge.width / 2 + 35, edge.y - 2, { steps: 6 });
+  await mouse.up();
+  await t.idle();
+  assert(await t.eval((x) => window.__ls.editor.active.obj.ax > x + 10, start), 'the open box moves sideways');
+  assert.deepEqual(await shown(t), typed);
+  await t.win.locator('[data-pcmd=textCancel]').click();
+  await t.click(0, 80, 92);
+
+  await select(t, at, at + 'Short line.'.length);
   await paste(t, long + '\n\nOne more paragraph.');
   const after = await shown(t);
   assert(after.wrap > 0 && after.wrap < 380, 'paste wraps at the original note width');
@@ -49,6 +66,11 @@ export default async ({ launch }) => {
   });
   assert(Math.abs(placed.x - 195) < 1 && placed.right <= 440 && placed.soft && placed.wrap,
     'pasting onto the page wraps from the chosen point: ' + JSON.stringify(placed));
+  await t.tool('addtext');
+  await t.click(0, 265, 430);
+  await t.type(long);
+  assert((await shown(t)).lines.some((l) => l.soft), 'a new box wraps typed text at the page edge');
+  assert.equal(await t.eval(() => window.__ls.editor.offPage()), false);
   await t.close();
 
   const waiting = await launch(source);
@@ -59,4 +81,10 @@ export default async ({ launch }) => {
   await waiting.win.waitForSelector('.type-ahead:focus');
   await paste(waiting, long);
   assert((await shown(waiting)).lines.some((l) => l.soft), 'paste queued during loading also wraps');
+  await waiting.win.locator('[data-pcmd=textCancel]').click();
+  await waiting.win.mouse.click(click.x, click.y);
+  await waiting.win.waitForSelector('.type-ahead:focus');
+  await waiting.win.keyboard.insertText(long);
+  await waiting.idle();
+  assert((await shown(waiting)).lines.some((l) => l.soft), 'typing queued during loading also wraps');
 };

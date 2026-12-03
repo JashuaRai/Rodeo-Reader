@@ -97,7 +97,7 @@ export default async ({ launch }) => {
   assert(e.length === T.list.length + 1 && e.every((l, i) => Math.abs(l.x - [72, 90, 90, 72, 72, 90][i]) < 0.1), 'hanging indent kept: ' + JSON.stringify(e));
   const items = await t.eval(() => window.__ls.doc.pages[0].objects.length);
 
-  // --- address block: real line ends stay; no wrap ---
+  // --- address block: a longer line wraps without joining the hard line ends ---
   await t.click(0, 420, Y(T.address[1].y));
   s = await shown(t);
   assert(!s.wrap && s.blocks === 4 && s.lines.every((l, i) => l.text === T.address[i].text && !l.soft), 'address lines stay lines: ' + JSON.stringify(s));
@@ -105,7 +105,9 @@ export default async ({ launch }) => {
   await t.type(', Building B, North Wing');
   ({ id } = await commitSame(t, 0, 'address'));
   o = await objLines(t, 0, id);
-  assert(o.lines.length === 4 && o.lines[2].text === 'Suite 400, Building B, North Wing', 'a longer address line stays one line: ' + JSON.stringify(o.lines));
+  assert(o.lines.some((l) => l.soft) && o.lines[0].text === T.address[0].text && o.lines[1].text === T.address[1].text &&
+    joined(o.lines.slice(2, -1)) === 'Suite 400, Building B, North Wing' && o.lines.at(-1).text === T.address.at(-1).text &&
+    !o.lines.at(-2).soft, 'the extended address line wraps while the other lines keep their breaks: ' + JSON.stringify(o.lines));
 
   // --- right-aligned and centred paragraphs keep their edge / centre ---
   for (const [key, x, edge] of [['right', 450, (l) => l.right - 540], ['center', 300, (l) => (l.x + l.right) / 2 - 300]]) {

@@ -193,13 +193,13 @@ function enableWrap(el) {
   for (const block of el.children) block.dataset.rest = block.dataset.dx || 0;
 }
 
-function pasteWrapWidth({ obj, el, page }) {
-  if (obj.wrap) return 0;
-  const before = el.scrollWidth + 1;
-  if (obj.rot) return before;
+function wrapRoom({ obj, el, page }) {
+  if (obj.wrap) return null;
+  const before = el.scrollWidth;
+  if (obj.rot) return { before, width: before + 1 };
   const right = page.width - obj.ax;
   const available = obj.align === 'right' ? obj.ax : obj.align === 'center' ? 2 * Math.min(obj.ax, right) : right;
-  return Math.max(0, Math.min(available - 0.5, obj.lines.length > 1 ? before : Infinity));
+  return { before, width: Math.min(available - 0.5, obj.lines.length > 1 ? before + 1 : Infinity) };
 }
 // the width to wrap to for limits W apart: a box of fixed lines at its own width gets a hair more, so
 // that its widest line fits in it
@@ -858,12 +858,15 @@ export class TextEditor {
       this.pasteText(text);
     });
     // (each change's step: TextEditor.step; registered after trackLines', whose own is the capture)
+    let roomBeforeTyping;
     el.addEventListener('beforeinput', (e) => {
+      roomBeforeTyping = null;
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
         e.preventDefault();
         return void this.undo(e.inputType === 'historyRedo');
       }
       const del = /^delete/.test(e.inputType), typed = /^insert(Text|CompositionText|Paragraph|LineBreak)$/.test(e.inputType);
+      if (typed) roomBeforeTyping = wrapRoom(this.active);
       const caret = getSelection().isCollapsed;
       this.step(e.isComposing ? 'compose' : typed && caret ? 'type' : del && caret && !/Drag|Cut/.test(e.inputType) ? 'type delete' : /Drag|Drop/.test(e.inputType) ? 'drop' : typed ? 'type over' : e.inputType);
       const S = this.active.steps;
@@ -881,7 +884,8 @@ export class TextEditor {
     el.addEventListener('input', () => {
       if (this.active?.pendingSize) this.fixSizes();
       if (this.active?.steps) this.active.steps.at = this.selKey();
-      this.reposition();
+      if (!this.wrapOverflow(roomBeforeTyping)) this.reposition();
+      roomBeforeTyping = null;
       this.checkOverlapSoon();
     });
     el.addEventListener('keydown', (e) => {
@@ -1146,7 +1150,7 @@ export class TextEditor {
   // or the body style when replacing a selection that starts in a bold label.
   pasteText(text, clip = this.app.textClip) {
     if (!text) return;
-    const a = this.active, { el } = a, width = pasteWrapWidth(a), before = el.scrollWidth;
+    const room = wrapRoom(this.active);
     if (clip?.key === clipKey(text)) this.insertRuns(clip.runs);
     else {
       const styles = this.selectionRuns()?.filter((r) => r.style && r.text.trim()).map((r) => r.style);
@@ -1157,13 +1161,24 @@ export class TextEditor {
         this.insertRuns(parts.map((text) => ({ text, style: body })));
       } else document.execCommand('insertText', false, untab(text));
     }
-    if (width >= 2 && el.scrollWidth > Math.max(before, Math.ceil(width))) {
-      enableWrap(el);
-      a.obj = { ...asWrapped(a.obj), wrap: width };
-      this.reposition();
-      a.track?.show();
-      this.checkOverlapSoon();
-    }
+    this.wrapOverflow(room);
+  }
+
+  typeText(text) {
+    const room = wrapRoom(this.active);
+    document.execCommand('insertText', false, text);
+    this.wrapOverflow(room);
+  }
+
+  wrapOverflow(room) {
+    const a = this.active;
+    if (!room || !a || a.obj.wrap || room.width < 2 || a.el.scrollWidth <= Math.max(room.before, Math.ceil(room.width))) return false;
+    enableWrap(a.el);
+    a.obj = { ...asWrapped(a.obj), wrap: room.width };
+    this.reposition();
+    a.track?.show();
+    this.checkOverlapSoon();
+    return true;
   }
 
   insertRuns(runs) {

@@ -74,10 +74,9 @@ export default async ({ launch }) => {
   await openAt(320, 389);
   await t.win.keyboard.press('Home');
   await t.type('longer ');
+  assert(await t.eval(() => window.__ls.editor.active.obj.wrap && !window.__ls.editor.offPage()), 'typing beyond the edge wraps the line into the page');
   await t.key('Escape');
-  assert((await state(t)).open, 'further past the edge: refused');
-  await t.eval(() => document.querySelector('#panel [data-pcmd=textCancel]').click());
-  await t.idle(100);
+  assert(!(await state(t)).open, 'the wrapped line commits');
   // --- 300 Undo steps: a box opened and closed unchanged, or cancelled, costs none; a change costs the oldest ---
   const ids = await t.eval(async () => {
     const a = window.__ls, pg = a.doc.pages[1];
