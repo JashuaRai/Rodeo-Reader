@@ -15,6 +15,7 @@ import { objectBounds, layoutText, areaRegion, rasterizeObject, withBox } from '
 import { keepAnchor } from '../texteditor.js';
 import { makeCanvas, maskFromRect, clipMask } from '../raster.js';
 import { scanTextIn, withScanText } from '../ocrpage.js';
+import { uid } from '../model.js';
 
 const PAD = 2; // the painted outline's padding around a box (editboxes.css), CSS px
 let ctx = null, app = null, ops = null, viewport = null;
@@ -27,6 +28,8 @@ let interrupted = false; // something that clears the selection happened while i
 const nudge = { dx: 0, dy: 0 }; // arrows pressed meanwhile, applied once it is in
 const blockTool = () => app.rectangleBlocks();
 const canSelect = () => blockTool() || app.isTextTool?.();
+const selectionControl = (el) => blockTool() && el?.closest?.('.sel-bar, #panel [data-keep][data-pcmd]');
+const selectionFocus = (el) => el === viewport || selectionControl(el);
 
 const same = (a, b) => a === b || (!!a && !!b && a.page === b.page && (a.id ? a.id === b.id : !b.id && String(a.ids) === String(b.ids)));
 
@@ -122,8 +125,10 @@ function paintSel() {
   v.inner.appendChild(layer);
 }
 function select(blk) {
+  const changed = sel !== blk;
   sel = blk;
   paintSel();
+  if (changed && blockTool()) app.renderPanel();
 }
 async function selectRange(v, area, live) {
   const { page } = v;
@@ -146,8 +151,7 @@ function selectionOf(items) {
 }
 function clear() {
   if (!sel && !layer) return;
-  sel = null;
-  paintSel();
+  select(null);
 }
 // whatever clears the selection (a press elsewhere, focus, tool, tab, an edit): also while a
 // move is being applied, so the moved block isn't selected afterwards, and pending nudges go
@@ -188,7 +192,7 @@ const keepIfShown = () => sel && !shown() && drop();
 // own lines: as opening them for editing takes them, unchanged; recognized lines on a scan:
 // their picture, as a marquee lift), then put dx, dy away or on another page (to: a page
 // point, with u0 the grab point). gone: Delete, nothing is put back.
-function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
+function commit(blk, dx, dy, { to = null, u0 = null, gone = false, duplicate = false, lift = false } = {}) {
   const { page } = blk;
   committing = true;
   interrupted = false;
@@ -201,12 +205,12 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
       const b = boxOf(blk);
       // (arrows: a block already at the page's edge goes no further)
       if (!u0) ({ dx, dy } = ops.boundStep(page, b, dx, dy, TEXT_EDGE));
-      if (!u0 && !dx && !dy) return;
+      if (!u0 && !dx && !dy && !duplicate && !lift) return;
       const P = to ? to.page : page, k = to ? page.ptPerUnit / to.page.ptPerUnit : 1;
       const x = to ? to.u.x - (u0.x - b.x) * k : b.x + dx, y = to ? to.u.y - (u0.y - b.y) * k : b.y + dy;
       ops.assertOnPage(P, { kind: 'shape', x, y, w: b.w * k, h: b.h * k }, { from: P === page ? b : null });
     }
-    if (blk.items) return commitGroup(blk, dx, dy, to, u0, gone);
+    if (blk.items || duplicate) return commitGroup(page, blk.items || [blk], dx, dy, to, u0, gone, duplicate);
     let o = objOf(blk);
     if (blk.id) {
       if (!o) return;
@@ -278,14 +282,13 @@ function commit(blk, dx, dy, { to = null, u0 = null, gone = false } = {}) {
   });
 }
 
-async function commitGroup({ page, items }, dx, dy, to, u0, gone) {
+async function blockParts(page, items, remove) {
   const runs = items.filter((b) => !b.id && !b.scan).map((b) => linesOf(page, b.ids));
   if (runs.includes(null) || items.some((b) => b.id ? !objOf(b) : !linesOf(page, b.ids))) return;
   const layers = [...page.layers], objects = [], taken = new Set();
-  if (runs.length) {
-    const built = await ops.busy('Moving the text…', () => buildTextEdits(page, runs));
-    for (const { patches, obj } of built) layers.push(...patches), objects.push(obj);
-  }
+  const built = runs.length ? await buildTextEdits(page, runs) : [];
+  if (remove) for (const { patches } of built) layers.push(...patches);
+  let j = 0;
   for (const block of items) {
     if (block.id) {
       objects.push(objOf(block));
@@ -295,18 +298,29 @@ async function commitGroup({ page, items }, dx, dy, to, u0, gone) {
       const rect = { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e };
       const mask = clipMask(maskFromRect(rect.x * ws, rect.y * ws, rect.w * ws, rect.h * ws), W, H);
       const bare = { ...page, layers };
-      const { piece } = await ops.selectionParts({ page: bare, mask }, false, { objects: false });
-      layers.push(await ops.fillPatch(bare, mask));
+      const { piece } = await ops.selectionParts({ page: bare, mask }, !remove, { objects: false });
+      if (remove) layers.push(await ops.fillPatch(bare, mask));
       objects.push(withScanText({ ...piece, fromBlock: true }, scanTextIn(page, rect)));
-    }
+    } else objects.push(built[j++].obj);
   }
+  return { layers, objects, taken };
+}
+
+async function commitGroup(page, items, dx, dy, to, u0, gone, duplicate) {
+  const parts = await ops.busy(duplicate ? 'Duplicating…' : 'Moving the selection…', () => blockParts(page, items, !duplicate));
+  if (!parts) return;
+  const { layers, objects, taken } = parts;
   const target = to?.page || page, k = page.ptPerUnit / target.ptPerUnit;
-  const moved = gone ? [] : objects.map((o) => target === page
-    ? ops.translateObj(o, dx, dy)
-    : ops.placeAt(o, k, to.u.x - (u0.x - o.x) * k, to.u.y - (u0.y - o.y) * k));
+  const moved = gone ? [] : objects.map((o) => {
+    if (duplicate) o = { ...o, id: uid() };
+    return target === page ? ops.translateObj(o, dx, dy)
+      : ops.placeAt(o, k, to.u.x - (u0.x - o.x) * k, to.u.y - (u0.y - o.y) * k);
+  });
   app.history.push();
-  page.layers = layers;
-  if (target === page) {
+  if (!duplicate) page.layers = layers;
+  if (duplicate) {
+    page.objects = [...page.objects, ...moved];
+  } else if (target === page) {
     const movedById = new Map(moved.map((o) => [o.id, o]));
     page.objects = page.objects.flatMap((o) => taken.has(o.id) ? (movedById.has(o.id) ? [movedById.get(o.id)] : []) : [o]);
     page.objects.push(...moved.filter((o) => !taken.has(o.id)));
@@ -317,6 +331,18 @@ async function commitGroup({ page, items }, dx, dy, to, u0, gone) {
   ops.refresh(page);
   if (target !== page) ops.refresh(target);
   return moved.length ? { page: target, ids: moved.map((o) => o.id) } : null;
+}
+
+async function copyBlocks(blk, cut) {
+  const { page } = blk;
+  const parts = await ops.mutate(() => {
+    if (sel !== blk) return;
+    return ops.busy('Copying…', () => blockParts(page, blk.items || [blk], false));
+  }, ops.here(page));
+  if (!parts?.objects.length) return false;
+  await ops.copyObjects(page, parts.objects);
+  if (cut && sel === blk) await commit(blk, 0, 0, { gone: true });
+  return true;
 }
 
 // The picture of the page's own lines while they are dragged: cut from the rendered page, then
@@ -611,12 +637,31 @@ registerFeature({
     app.selectBlockRange = selectRange;
     app.openPress = openPress;
     app.blockHover = hover;
+    app.blockSelection = () => blockTool() ? sel : null;
+    app.copyBlocks = copyBlocks;
+    app.selectPastedBlocks = (page, objects) => {
+      const v = app.views.get(page);
+      if (!blockTool() || !v?.visible) return false;
+      queueMicrotask(() => {
+        if (!blockTool() || app.views.get(page) !== v || !v.visible) return;
+        if (app.selObj) app.selectObject(null);
+        select(selectionOf(objects.map((o) => ({ page, v, box: objectBounds(o), id: o.id }))));
+      });
+      return true;
+    };
+    app.blockAction = (cmd, blk) => {
+      if (!blockTool() || sel !== blk) return;
+      viewport.focus({ preventScroll: true });
+      if (cmd === 'liftMove') {
+        if ((blk.items || [blk]).some((b) => !b.id)) return commit(blk, 0, 0, { lift: true });
+      } else if (cmd === 'duplicate') return commit(blk, 10 / app.zoom, 10 / app.zoom, { duplicate: true });
+      else if (cmd === 'delete') return commit(blk, 0, 0, { gone: true });
+    };
     app.blockGrabs = (v, u) => !!grabAt(v, u); // (app.js viewFromPoint: its band reaches off the page)
     window.addEventListener('pointerdown', anyPress, true);
     window.addEventListener('keydown', onKey, true);
-    // focus anywhere but the page area: no selection (its keys would go elsewhere)
-    viewport.addEventListener('focusout', () => drop());
-    window.addEventListener('focusin', (e) => e.target !== viewport && drop(), true);
+    viewport.addEventListener('focusout', (e) => !selectionFocus(e.relatedTarget) && drop());
+    window.addEventListener('focusin', (e) => !selectionFocus(e.target) && drop(), true);
     for (const ev of ['tool', 'tab-switch', 'pages-changed', 'doc-close']) c.on(ev, () => (drop(), (nudge.dx = nudge.dy = 0), viewport.classList.remove('over-block'), paintHover(null)));
     // (any checkpoint and any edit of its page, but this file's own move)
     c.on('history', () => !committing && clear());

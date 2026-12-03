@@ -13,6 +13,7 @@ let ctx, app, vp, bar, dragging = false, at = null, open = null;
 function build() {
   bar = document.createElement('div');
   bar.className = 'sel-bar';
+  bar.dataset.keep = '';
   bar.innerHTML = [['liftMove', 'Move', 'float'], ['duplicate', 'Duplicate', 'copy'], ['copy', 'Copy', 'paste'], ['delete', 'Erase', 'heal']].map(([c, t, i]) => `${c === 'delete' ? '<i class="tb-sep"></i>' : ''}<button class="btn" data-pcmd="${c}">${ICONS[i]}${t}</button>`).join('')
     + `<button class="btn more" title="More" aria-label="More">${ICONS.more}</button>`;
   // (a press on it is its own: no new lasso, the keyboard stays with the page)
@@ -31,6 +32,8 @@ function menu(r, sel) {
   closeMenu();
   const m = document.createElement('div');
   m.className = 'ctx-menu sel-menu';
+  m.dataset.keep = '';
+  m.addEventListener('mousedown', (e) => e.preventDefault());
   Object.assign(m.style, { left: r.left + 'px', top: r.bottom + 6 + 'px' });
   for (const [c, t] of [['cut', 'Cut'], ['selectAll', 'Select whole page']]) {
     const d = document.createElement('div');
@@ -52,11 +55,12 @@ function closeMenu() {
 // the selection's box as fractions of its page's box on screen (whatever the page's turn)
 function boxOf(sel, v, r) {
   const ws = sel.page.workScale, m = sel.mask;
-  const a = app.unitsToClient(v, m.x / ws, m.y / ws), b = app.unitsToClient(v, (m.x + m.w) / ws, (m.y + m.h) / ws);
+  const { x, y, w, h } = m ? { x: m.x / ws, y: m.y / ws, w: m.w / ws, h: m.h / ws } : sel.box;
+  const a = app.unitsToClient(v, x, y), b = app.unitsToClient(v, x + w, y + h);
   return { l: (Math.min(a.x, b.x) - r.left) / r.width, t: (Math.min(a.y, b.y) - r.top) / r.height, b: (Math.max(a.y, b.y) - r.top) / r.height };
 }
 function update() {
-  const sel = app.sel, v = sel && app.doc && !dragging && TOOLS.includes(app.tool) && app.views.get(sel.page);
+  const sel = app.blockSelection?.() || app.sel, v = sel && app.doc && !dragging && TOOLS.includes(app.tool) && app.views.get(sel.page);
   if (!v || !v.el.isConnected || !v.visible) return hide();
   if (!bar) build();
   if (at?.sel !== sel) closeMenu();
@@ -98,7 +102,7 @@ registerFeature({
     app.selBar = update; // (app.js renderPanel: every change of the selection or the tool)
     c.on('drag', (d) => ((dragging = !!d), update()));
     for (const ev of ['zoom', 'sidebar-layout']) c.on(ev, () => at && requestAnimationFrame(place));
-    for (const ev of ['pages-changed', 'tab-switch', 'view-hidden', 'view-visible', 'doc-close']) c.on(ev, () => app.sel || at ? update() : 0);
+    for (const ev of ['pages-changed', 'tab-switch', 'view-hidden', 'view-visible', 'doc-close']) c.on(ev, update);
     vp.addEventListener('scrollend', place, { passive: true });
   },
 });
