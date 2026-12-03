@@ -17,6 +17,7 @@ import { PDFDict, PDFDocument, PDFName, PDFSignature } from '../vendor/pdf-lib.m
 import { decryptPdf } from './decrypt.js';
 import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
+import { clearPageText, showPageText, pageTextSelection } from './pagetext.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, pageMenu, closeMenus } from './features.js';
 import './features/index.js';
 import { maskText } from './lifttext.js';
@@ -232,6 +233,7 @@ class PageView {
     if (!this.mounted) return resized;
     this.inner.style.width = W + 'px';
     this.inner.style.height = H + 'px';
+    this.inner.style.setProperty('--page-zoom', app.zoom);
     this.inner.style.transform = { 0: '', 90: `translate(${H}px,0) rotate(90deg)`, 180: `translate(${W}px,${H}px) rotate(180deg)`, 270: `translate(0,${W}px) rotate(270deg)` }[r];
     this.positionObjects();
     this.drawHandles();
@@ -248,6 +250,7 @@ class PageView {
   // text editor open keeps its layers (the editor lives in them).
   unmount() {
     this.release();
+    clearPageText(this);
     if (!this.mounted || editor.active?.page === this.page) return;
     this.mounted = false;
     for (const rec of this.objEls.values()) rec.el.remove();
@@ -573,6 +576,7 @@ function setVisible(v, on) {
     v.unhold = holdPage(v.page.pdfPage); // (pdfengine.js page holds)
     v.mount();
     wantRender(v);
+    if (app.tool === 'move') showPageText(v).catch(fail);
     emit('view-visible', v.page, v);
   } else {
     shown.delete(v);
@@ -2647,7 +2651,7 @@ const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt
 
 // ---------- tools ----------
 const HINTS = {
-  move: 'Click an object to select it. Double-click text to edit it.',
+  move: 'Drag across text and press ⌘C to copy. Click an object to select it.',
   lasso: 'Drag around anything to select it. ⇧ adds to it, ⌥ takes away.',
   marquee: 'Drag a rectangle to select what is in it. ⇧ adds to it, ⌥ takes away.',
   wand: 'Click a color to select what is like it. ⇧ adds to it, ⌥ takes away.',
@@ -2679,7 +2683,14 @@ function setTool(t) {
   if ((isTextTool(t) || rectangleBlocks(t)) && !isTextTool() && app.sel) clearSelection();
   const was = app.tool;
   app.tool = t;
-  if (t !== was) emit('tool', t);
+  if (t !== was) {
+    pageTextSelection()?.removeAllRanges();
+    for (const v of shown) {
+      if (t === 'move') showPageText(v).catch(fail);
+      else clearPageText(v);
+    }
+    emit('tool', t);
+  }
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
   if (t !== 'sign') removeGhost();
@@ -2718,7 +2729,8 @@ activation.passes = (e) => {
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead
-viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor'))) && e.preventDefault());
+viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor')) ||
+  ((app.drag || waitingDrag) && e.target.closest('.page-text'))) && e.preventDefault());
 viewport.addEventListener('auxclick', (e) => e.button === 1 && e.preventDefault());
 window.addEventListener('pointermove', (e) => autoscroll ? moveAutoscroll(e) : onPointerMove(e));
 window.addEventListener('pointerup', guard(onPointerUp));
@@ -2789,6 +2801,7 @@ async function onPointerDown(e, live = false) {
   gestureAt = eventAt(e);
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
+  if (!e.target.closest('.page-text') || app.spaceDown) pageTextSelection()?.removeAllRanges();
   gesturePage = hit?.page || null; // what a pure drag belongs to
   if (app.spaceDown || app.tool === 'hand') return startPan(e);
   // the open editor's edge: its box moves, the editor stays open (blockmove.js)
@@ -2825,6 +2838,7 @@ async function onPointerDown(e, live = false) {
   // it begins only on an idle edit queue, with a snapshot to go back to (see "drags"), and
   // once the page's raster analysis (its work scale) is in: both through waitForQueue
   const kind = provisionalKind(e, hit, handle);
+  if (app.tool === 'move' && !kind && app.sel && e.target.closest('.page-text span')) clearSelection();
   if (kind) {
     if (editsQueued || !hit.page._infoDone) return waitForQueue(e, hit, kind);
     dragFrom = dragStartState(hit.page);
@@ -5179,11 +5193,19 @@ function typingClipboard(e) {
 document.addEventListener('copy', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  const selection = pageTextSelection();
+  if (selection) {
+    const text = selection.getRangeAt(0).toString();
+    if (app.hiddenMode) app.testClip = { text };
+    else e.clipboardData?.setData('text/plain', text);
+    return;
+  }
   guard(copySelection)(false);
 });
 document.addEventListener('cut', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (pageTextSelection()) return;
   if (!isFree()) return;
   guard(copySelection)(true);
 });
@@ -6142,6 +6164,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    pageTextSelection()?.removeAllRanges();
     if (uiOf(app.doc).sel.size) setPageSel([], null);
     if (app.tool === 'sign' || app.tool === 'form') setTool('move');
     if (app.tool === 'addtext') setTool('text'); // (Add Text: Escape with nothing open goes back to Edit Text)
@@ -6723,6 +6746,10 @@ function flushEdits() {
   for (const [p, d] of out) emitPageEdited(p, d, base.get(p));
 }
 startFeatures(featureCtx);
+for (const event of ['page-edited', 'ocr-page']) featureCtx.on(event, (page) => {
+  const view = app.views.get(page);
+  if (app.tool === 'move' && view?.visible) showPageText(view, event === 'ocr-page').catch(fail);
+});
 // (every registry event may change what lies under a resting pointer: its hover is cleared)
 for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'ocr-page', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, () => clearTextHover());
 featureCtx.on('tab-switch', () => moveToast(true));
