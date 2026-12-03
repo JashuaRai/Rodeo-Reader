@@ -4,7 +4,8 @@ import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync, writeFileSyn
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { TMP } from '../tmp.mjs';
-const root = new URL('../..', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../..', import.meta.url));
 const { PDFDocument, PDFName, PDFString } = createRequire(root + 'package.json')('pdf-lib');
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const dir = `${TMP}ls-s20/`;
@@ -95,7 +96,7 @@ export default async ({ launch }) => {
   assert(String(pngSize(dir + 'sig.png')) === String([h, w]), 'PNG saved in place, rotated');
   await dlg.next(dir + 'sig copy.png');
   await run(t, 'saveAs');
-  assert(JSON.stringify(await dlg.offered()) === JSON.stringify([dir + 'sig (edited).png']), 'Save As offers "(edited)" next to the original: ' + await dlg.offered());
+  assert(JSON.stringify(await dlg.offered()) === JSON.stringify([dir + 'sig.png']), 'Save As offers the original name: ' + await dlg.offered());
   assert(existsSync(dir + 'sig copy.png') && (await state(t)).name === 'sig copy.png', 'tab is now the Save As file');
   const orig = readFileSync(dir + 'sig.png');
   await run(t, 'rotatePage');
@@ -129,7 +130,7 @@ export default async ({ launch }) => {
   await dlg.next(dir + 'enc out.pdf');
   await run(t, 'rotatePage');
   await run(t, 'save');
-  assert(JSON.stringify(await dlg.offered()) === JSON.stringify([dir + 'enc (edited).pdf']), 'encrypted PDF asks: ' + await dlg.offered());
+  assert(JSON.stringify(await dlg.offered()) === JSON.stringify([dir + 'enc copy.pdf']), 'encrypted PDF offers a separate copy: ' + await dlg.offered());
   assert(enc.equals(readFileSync(dir + 'enc.pdf')) && existsSync(dir + 'enc out.pdf'), 'encrypted original untouched');
   await t.close();
   console.log('s20 ok');

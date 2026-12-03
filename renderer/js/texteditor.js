@@ -838,14 +838,21 @@ export class TextEditor {
     el.addEventListener('copy', remember);
     el.addEventListener('cut', remember);
     el.addEventListener('paste', (e) => {
-      // plain text takes the style at the caret (pasted HTML would bring
-      // foreign fonts and layout); text copied from a paragraph here keeps its runs
+      // Text copied here keeps its runs. Plain text takes the caret's style,
+      // or the body style when replacing a selection that starts in a bold label.
       e.preventDefault();
       e.stopPropagation();
       const text = this.app.hiddenMode ? this.app.testClip.text : e.clipboardData.getData('text/plain'); // tests never read the real clipboard
       const clip = this.app.textClip;
-      if (text && clip?.key === clipKey(text)) this.insertRuns(clip.runs);
-      else document.execCommand('insertText', false, untab(text || ''));
+      if (!text) return;
+      if (clip?.key === clipKey(text)) return this.insertRuns(clip.runs);
+      const styles = this.selectionRuns()?.filter((r) => r.style && r.text.trim()).map((r) => r.style);
+      const heavy = (s) => s.weight >= 600 || s.stroke > 0 || s.strike?.length;
+      const body = styles?.length && heavy(styles[0]) && styles.find((s) => !heavy(s));
+      if (body) {
+        const parts = text.replace(/\r\n?/g, '\n').split(/(\n)/).filter(Boolean);
+        this.insertRuns(parts.map((text) => ({ text, style: body })));
+      } else document.execCommand('insertText', false, untab(text));
     });
     // (each change's step: TextEditor.step; registered after trackLines', whose own is the capture)
     el.addEventListener('beforeinput', (e) => {
@@ -1137,8 +1144,18 @@ export class TextEditor {
     const just = a.obj.wrap && (a.obj.align === 'justify' || inJust);
     for (const r of runs) {
       if (r.text === '\n') document.execCommand('insertParagraph');
-      else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(untab(r.text))}</span>`);
+      else {
+        const css = styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style);
+        document.execCommand('insertHTML', false, `<span data-pasted-run style="${esc(css)}">${esc(untab(r.text))}</span>`);
+        // Chromium can strip text-shadow: none when inserting into a double-struck run.
+        for (const span of a.el.querySelectorAll('[data-pasted-run]')) {
+          span.style.cssText = css;
+          span.removeAttribute('data-pasted-run');
+        }
+      }
     }
+    a.track?.show();
+    this.reposition();
   }
 
   // The lines a commit would give now: as the editor shows them, each line's own place from the

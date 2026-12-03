@@ -2,7 +2,8 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-export const root = new URL('../..', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+export const root = fileURLToPath(new URL('../..', import.meta.url));
 export const assert = (c, m) => { if (!c) throw new Error(m); };
 
 // n letter pages, page i reading "<label> <i+1>"

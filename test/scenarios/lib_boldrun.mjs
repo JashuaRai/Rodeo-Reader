@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import * as opentype from '../../renderer/vendor/opentype.mjs';
 import { TMP } from '../tmp.mjs';
 
-const FONTS = new URL('../../renderer/', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const FONTS = fileURLToPath(new URL('../../renderer/', import.meta.url));
 const face = (file) => { const b = readFileSync(FONTS + file); return { b, f: opentype.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)) }; };
 export const R = face('fonts/Carlito-Regular.ttf'), B = face('fonts/Carlito-Bold.ttf'), L = face('vendor/standard_fonts/LiberationSans-Regular.ttf');
 const adv = (fc, s) => [...s].reduce((w, c) => w + fc.f.charToGlyph(c).advanceWidth, 0) / fc.f.unitsPerEm;

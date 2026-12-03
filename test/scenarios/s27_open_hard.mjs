@@ -3,7 +3,8 @@
 import { copyFileSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { TMP } from '../tmp.mjs';
-const root = new URL('../..', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../..', import.meta.url));
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const dir = `${TMP}ls-s27/`;
 
@@ -44,7 +45,7 @@ export default async ({ launch }) => {
   const enc = readFileSync(dir + 'pw.pdf');
   await t.eval(() => window.__ls.commands.rotatePage());
   assert(await t.eval(() => window.__ls.commands.save()), 'encrypted save');
-  assert(JSON.stringify(await t.app.evaluate(() => global.offered)) === JSON.stringify([dir + 'pw (edited).pdf']) && enc.equals(readFileSync(dir + 'pw.pdf')), 'encrypted original kept');
+  assert(JSON.stringify(await t.app.evaluate(() => global.offered)) === JSON.stringify([dir + 'pw copy.pdf']) && enc.equals(readFileSync(dir + 'pw.pdf')), 'encrypted original kept');
   // the copy is built from the unlocked file, and Save says it has no password (W3-G r3, item 2)
   const said = await t.eval(() => document.querySelector('#modal-root .modal h2')?.textContent || '');
   assert(/Saved without the file's password/.test(said), 'the save message: ' + said);

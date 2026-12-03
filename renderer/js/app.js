@@ -5522,16 +5522,17 @@ async function saveNow(as = false) {
   }
 }
 // Where to save; the document as it is now only picks the dialog's defaults.
-function askSavePath(d, as) {
+async function askSavePath(d, as) {
   const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
   const ext = as && imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
   const img = [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }];
   if (ext === 'jpg') img.reverse();
   const pdf = { name: 'PDF', extensions: ['pdf'] };
   const filters = !imageDoc ? [pdf] : ext === 'pdf' ? [pdf, ...img] : [...img, pdf];
-  let name = `${baseName()}${as ? ' (edited)' : ''}.${ext}`;
-  if (dirOf(d.path) + name === d.path) name = `${baseName()} (edited).${ext}`; // never offer to replace what couldn't be written back
-  return host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
+  const base = dirOf(d.path) + baseName();
+  const path = `${base}.${ext}`;
+  const defaultPath = await cantHold(path, d) ? `${base} copy.${ext}` : path;
+  return host.saveDialog({ defaultPath, filters });
 }
 // Why `path` can't take document `doc`, or '' if it can.
 async function cantHold(path, doc) {
