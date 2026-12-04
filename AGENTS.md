@@ -17,7 +17,7 @@ Before writing any prose (responses, docs, comments, commit messages), read and 
 
 - Base each fix on GitHub's current `main`. Once the fix passes verification, push its branch to `JashuaRai/Rodeo-Reader` and open a PR against `main` in the same turn. Link the PR and report its status.
 - Merge after required checks pass, then delete the merged branch. Start new work from `main` and keep topic branches only while work is active.
-- The Mac deployment job follows GitHub's merged `main`. Check its deployment status after a merge. If the MacBook Air is offline or Rodeo Reader is open there, leave the update queued and report it as pending.
+- After a merge, check the [Mac deployment job](docs/MAC-DEPLOYMENT.md) for the merged commit. If the MacBook Air is offline or Rodeo Reader is open there, leave the update queued and report it as pending.
 
 ## Verification
 
