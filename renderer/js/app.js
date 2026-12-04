@@ -10,13 +10,15 @@ import {
 import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName, stackLabel } from './fonts.js';
-import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt } from './texteditor.js';
+import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt, untab } from './texteditor.js';
 import { openSignatureModal } from './signature.js';
 import { exportPdf, exportImage, canvasBytes, writeFileInPieces, fileSink } from './exporter.js';
 import { PDFDict, PDFDocument, PDFName, PDFSignature } from '../vendor/pdf-lib.mjs';
 import { decryptPdf } from './decrypt.js';
 import { applyIcons, ICONS } from './icons.js';
 import { PAPER } from './papercolors.js';
+import { clearPageText, showPageText, pageTextSelection } from './pagetext.js';
+import { liftedText } from './ocrpage.js';
 import { startFeatures, emit, emitPageEdited, overlayPainters, featureKey, showDialog, dialogOpen, registerFeature, pageMenu, closeMenus } from './features.js';
 import './features/index.js';
 import { maskText } from './lifttext.js';
@@ -232,6 +234,7 @@ class PageView {
     if (!this.mounted) return resized;
     this.inner.style.width = W + 'px';
     this.inner.style.height = H + 'px';
+    this.inner.style.setProperty('--page-zoom', app.zoom);
     this.inner.style.transform = { 0: '', 90: `translate(${H}px,0) rotate(90deg)`, 180: `translate(${W}px,${H}px) rotate(180deg)`, 270: `translate(0,${W}px) rotate(270deg)` }[r];
     this.positionObjects();
     this.drawHandles();
@@ -248,6 +251,7 @@ class PageView {
   // text editor open keeps its layers (the editor lives in them).
   unmount() {
     this.release();
+    clearPageText(this);
     if (!this.mounted || editor.active?.page === this.page) return;
     this.mounted = false;
     for (const rec of this.objEls.values()) rec.el.remove();
@@ -573,6 +577,7 @@ function setVisible(v, on) {
     v.unhold = holdPage(v.page.pdfPage); // (pdfengine.js page holds)
     v.mount();
     wantRender(v);
+    if (app.tool === 'move') showPageText(v).catch(fail);
     emit('view-visible', v.page, v);
   } else {
     shown.delete(v);
@@ -2408,7 +2413,15 @@ async function textToolDown(e, hit, opts) {
 }
 function addPagesFromFile(after, opts) { return withTabLock(() => addPagesFromFileNow(after, opts)); }
 function insertImageFile() { return withTabLock(insertImageFileNow); }
-function copySelection(cut, sel = null) { return withTabLock(() => (!sel || app.sel === sel) && copySelectionNow(cut)); }
+function copySelection(cut, sel = null) {
+  const block = app.blockSelection?.();
+  if (sel && sel !== (block || app.sel)) return false;
+  return withTabLock(async () => {
+    const copied = block ? await app.copyBlocks(block, cut) : await copySelectionNow(cut);
+    if (copied) toast(cut ? 'Cut. Press ⌘V to paste.' : 'Copied. Press ⌘V to paste.', 1600);
+    return copied;
+  });
+}
 function exportFlat() { return withTabLock(() => inTurn(exportFlatNow)); }
 function exportPageImage() { return withTabLock(() => inTurn(exportPageImageNow)); }
 const tabDirty = (t) => (t.md ? t.md.dirty : stateDirty(t === activeTab ? app : t));
@@ -2647,7 +2660,7 @@ const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt
 
 // ---------- tools ----------
 const HINTS = {
-  move: 'Click an object to select it. Double-click text to edit it.',
+  move: 'Drag across text and press ⌘C to copy. Click an object to select it.',
   lasso: 'Drag around anything to select it. ⇧ adds to it, ⌥ takes away.',
   marquee: 'Drag a rectangle to select what is in it. ⇧ adds to it, ⌥ takes away.',
   wand: 'Click a color to select what is like it. ⇧ adds to it, ⌥ takes away.',
@@ -2679,7 +2692,14 @@ function setTool(t) {
   if ((isTextTool(t) || rectangleBlocks(t)) && !isTextTool() && app.sel) clearSelection();
   const was = app.tool;
   app.tool = t;
-  if (t !== was) emit('tool', t);
+  if (t !== was) {
+    pageTextSelection()?.removeAllRanges();
+    for (const v of shown) {
+      if (t === 'move') showPageText(v).catch(fail);
+      else clearPageText(v);
+    }
+    emit('tool', t);
+  }
   for (const b of document.querySelectorAll('#tools .tool[data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
   viewport.className = 'tool-' + t;
   if (t !== 'sign') removeGhost();
@@ -2695,7 +2715,7 @@ app.setTool = setTool;
 let fieldHint = null;
 app.hint = (text) => {
   if (text !== undefined) fieldHint = text;
-  const hint = rectangleBlocks() ? 'Drag across any part of text blocks or objects to select them. Drag the selection to move it.' : app.inspector?.hint() ?? HINTS[app.tool];
+  const hint = rectangleBlocks() ? 'Drag across text blocks or objects to select them. Press ⌘C to copy or drag the selection to move it.' : app.inspector?.hint() ?? HINTS[app.tool];
   const t = fieldHint ?? hint ?? '', e = $('#status-hint');
   if (e.textContent !== t) e.textContent = t;
 };
@@ -2718,7 +2738,8 @@ activation.passes = (e) => {
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead
-viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor'))) && e.preventDefault());
+viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor')) ||
+  ((app.drag || waitingDrag) && e.target.closest('.page-text'))) && e.preventDefault());
 viewport.addEventListener('auxclick', (e) => e.button === 1 && e.preventDefault());
 window.addEventListener('pointermove', (e) => autoscroll ? moveAutoscroll(e) : onPointerMove(e));
 window.addEventListener('pointerup', guard(onPointerUp));
@@ -2789,6 +2810,7 @@ async function onPointerDown(e, live = false) {
   gestureAt = eventAt(e);
   const handle = (live ? document.elementFromPoint(e.clientX, e.clientY) : e.target)?.dataset?.h;
   const hit = downHit(e, handle);
+  if (!e.target.closest('.page-text') || app.spaceDown) pageTextSelection()?.removeAllRanges();
   gesturePage = hit?.page || null; // what a pure drag belongs to
   if (app.spaceDown || app.tool === 'hand') return startPan(e);
   // the open editor's edge: its box moves, the editor stays open (blockmove.js)
@@ -2825,6 +2847,7 @@ async function onPointerDown(e, live = false) {
   // it begins only on an idle edit queue, with a snapshot to go back to (see "drags"), and
   // once the page's raster analysis (its work scale) is in: both through waitForQueue
   const kind = provisionalKind(e, hit, handle);
+  if (app.tool === 'move' && !kind && app.sel && e.target.closest('.page-text span')) clearSelection();
   if (kind) {
     if (editsQueued || !hit.page._infoDone) return waitForQueue(e, hit, kind);
     dragFrom = dragStartState(hit.page);
@@ -4551,6 +4574,12 @@ function startTypeAhead(buf = []) {
       e.preventDefault();
       if (!op.swallow) ops.push(op);
     });
+    ta.addEventListener('paste', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = app.hiddenMode ? app.testClip.text : e.clipboardData?.getData('text/plain');
+      if (text) ops.push({ paste: text, clip: app.textClip ?? null });
+    });
     ta.addEventListener('beforeinput', (e) => {
       const t = e.inputType;
       if (t === 'insertCompositionText') return; // the IME shows it here until compositionend
@@ -4647,8 +4676,12 @@ function replayKeys(ops) {
   editor.endStep();
   const sel = getSelection();
   for (const op of ops.splice(0)) {
+    if (op.paste) {
+      editor.pasteText(op.paste, op.clip);
+      continue;
+    }
     if (op.text) {
-      document.execCommand('insertText', false, op.text);
+      editor.typeText(op.text);
       continue;
     }
     if (op.nav) {
@@ -5004,9 +5037,28 @@ async function copySelectionNow(cut = false) {
     if (texts.length) item = { ...item, kind: 'object', objs: [...(piece ? [piece] : []), ...texts] };
   } else if (getObj()) {
     const o = getObj(), objs = groupOf(app.selObj.page, o);
-    item = { kind: 'object', objs, page: app.selObj.page };
-    item.canvas = objs.length === 1 && o.kind === 'image' ? o.canvas : rasterizeAll(objs, 4).canvas;
+    item = objectClip(app.selObj.page, objs);
   } else return false;
+  await writeSelectionClip(item, sel ? undefined : clipboardText(item.objs));
+  if (cut) {
+    if (sel) await mutate(() => eraseSelection(sel), here(sel.page));
+    else if (selObj) deleteObject(selObj);
+  }
+  return true;
+}
+
+function objectClip(page, objs) {
+  const canvas = objs.length === 1 && objs[0].kind === 'image' ? objs[0].canvas : rasterizeAll(objs, 4).canvas;
+  return { kind: 'object', objs, page, canvas };
+}
+
+function clipboardText(objs) {
+  return objs.flatMap((o) => o.kind === 'text'
+    ? [o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n')]
+    : liftedText(o).map((l) => l.text)).join('\n') || undefined;
+}
+
+async function writeSelectionClip(item, text) {
   // the system clipboard gets the piece at the page's work scale (its pixels
   // map back to the same size when pasted later), the sharp copy stays in app.clip
   let sys = item.canvas;
@@ -5018,20 +5070,12 @@ async function copySelectionNow(cut = false) {
     x.drawImage(item.canvas, 0, 0, sys.width, sys.height);
   }
   item.sig = pixelSig(sys);
-  app.clip = item;
-  const words = !sel && item.objs.filter((o) => o.kind === 'text');
-  const text = words?.length ? words.map((o) => o.lines.map((l) => l.runs.map((r) => r.text).join('')).join('\n')).join('\n') : undefined;
   const data = { png: await canvasBytes(sys), text };
   if (app.hiddenMode) app.testClip = data;
   else await host.clipboardWrite(data);
   item.clipW = sys.width;
   item.clipH = sys.height;
-  if (cut) {
-    if (sel) await mutate(() => eraseSelection(sel), here(sel.page));
-    else if (selObj) deleteObject(selObj);
-  }
-  toast(cut ? 'Cut. Press ⌘V to paste.' : 'Copied. Press ⌘V to paste.', 1600);
-  return true;
+  app.clip = item;
 }
 app.copySelection = copySelection;
 
@@ -5083,7 +5127,7 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
       });
       t.page.objects = [...t.page.objects, ...n];
       refresh(t.page);
-      selectGroup(t.page, n);
+      if (!app.selectPastedBlocks?.(t.page, n)) selectGroup(t.page, n);
       return;
     }
     const k = clip.page.ptPerUnit / at.page.ptPerUnit;
@@ -5099,12 +5143,19 @@ async function pasteFrom({ imageBlob, text }, at, clip) {
     const base = app.lastTextStyle || defaultTextStyle(at.page);
     const t = pasteTarget(0, base.size, at);
     const { obj, style } = await newTextLike(t.page, t.x, t.y + base.size, base);
+    obj.lines = untab(text).replace(/\r\n?/g, '\n').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
+    const available = t.page.width - obj.ax - 0.5;
+    const minWidth = Math.min(t.page.width, 3 * style.size);
+    if (layoutText(obj).w > Math.max(available, minWidth)) {
+      obj.wrap = Math.max(available, minWidth);
+      obj.ax = Math.min(obj.ax, t.page.width - obj.wrap - 0.5);
+      obj.lines = reflowLines(obj);
+    }
     app.history.push();
-    obj.lines = text.replace(/\r/g, '').split('\n').map((s) => ({ dx: 0, runs: [{ text: s, style }] }));
     const n = keepObj(t.page, withBox(obj));
     t.page.objects = [...t.page.objects, n];
     refresh(t.page);
-    selectObject(t.page, n);
+    if (!app.selectPastedBlocks?.(t.page, [n])) selectObject(t.page, n);
   }
 }
 // a paste: where it goes is read now, its place in the edit queue taken now
@@ -5179,11 +5230,19 @@ function typingClipboard(e) {
 document.addEventListener('copy', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  const selection = pageTextSelection();
+  if (selection) {
+    const text = selection.getRangeAt(0).toString();
+    if (app.hiddenMode) app.testClip = { text };
+    else e.clipboardData?.setData('text/plain', text);
+    return;
+  }
   guard(copySelection)(false);
 });
 document.addEventListener('cut', (e) => {
   if (isTyping(e.target)) return typingClipboard(e);
   e.preventDefault();
+  if (pageTextSelection()) return;
   if (!isFree()) return;
   guard(copySelection)(true);
 });
@@ -5522,16 +5581,17 @@ async function saveNow(as = false) {
   }
 }
 // Where to save; the document as it is now only picks the dialog's defaults.
-function askSavePath(d, as) {
+async function askSavePath(d, as) {
   const imageDoc = d.kind === 'image' && d.pages.length === 1 && d.pages[0].source.type === 'image';
   const ext = as && imageDoc ? (/\.jpe?g$/i.test(d.name) ? 'jpg' : 'png') : 'pdf';
   const img = [{ name: 'PNG image', extensions: ['png'] }, { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }];
   if (ext === 'jpg') img.reverse();
   const pdf = { name: 'PDF', extensions: ['pdf'] };
   const filters = !imageDoc ? [pdf] : ext === 'pdf' ? [pdf, ...img] : [...img, pdf];
-  let name = `${baseName()}${as ? ' (edited)' : ''}.${ext}`;
-  if (dirOf(d.path) + name === d.path) name = `${baseName()} (edited).${ext}`; // never offer to replace what couldn't be written back
-  return host.saveDialog({ defaultPath: dirOf(d.path) + name, filters });
+  const base = dirOf(d.path) + baseName();
+  const path = `${base}.${ext}`;
+  const defaultPath = await cantHold(path, d) ? `${base} copy.${ext}` : path;
+  return host.saveDialog({ defaultPath, filters });
 }
 // Why `path` can't take document `doc`, or '' if it can.
 async function cantHold(path, doc) {
@@ -5713,6 +5773,8 @@ const commands = {
     return historyStep('redo', sel);
   },
   delete: async () => {
+    const block = app.blockSelection?.();
+    if (block) return app.blockAction('delete', block);
     // (with a text tool a pixel selection is never erased: choosing one ends it, and one made
     // meanwhile (Select All) isn't the text tools' to erase, w5-i r2)
     if (app.sel && isTextTool()) return;
@@ -5723,6 +5785,8 @@ const commands = {
     deleteSelectedObject();
   },
   duplicate: async () => {
+    const block = app.blockSelection?.();
+    if (block) return app.blockAction('duplicate', block);
     if (app.sel) return duplicateSelection(app.sel);
     const page = app.selObj?.page, id = app.selObj?.id;
     return mutate(() => {
@@ -5737,6 +5801,7 @@ const commands = {
   },
   selectAll: () => app.doc && selectPage(app.current, true),
   deselect: () => {
+    app.blockClear?.();
     clearSelection();
     selectObject(null);
   },
@@ -6025,7 +6090,7 @@ function runCommand(cmd, arg, bar = false) {
     if (cmd !== 'save-and-close') return;
     cancelDrag(true);
   }
-  if (!KEEP.has(cmd)) app.blockClear?.(); // (a command from the menu, a button or a shortcut: no text block stays selected, w5-i r1)
+  if (!KEEP.has(cmd) && !(['delete', 'duplicate'].includes(cmd) && app.blockSelection?.())) app.blockClear?.();
   if (activeTab?.md?.command(cmd)) return;
   // typing in a field outside the page (a find bar, a panel field, a feature's editable):
   // undo/redo are the field's, never the document's
@@ -6141,6 +6206,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    pageTextSelection()?.removeAllRanges();
     if (uiOf(app.doc).sel.size) setPageSel([], null);
     if (app.tool === 'sign' || app.tool === 'form') setTool('move');
     if (app.tool === 'addtext') setTool('text'); // (Add Text: Escape with nothing open goes back to Edit Text)
@@ -6238,7 +6304,7 @@ function renderPanel() {
   else if (app.tool === 'sign') signPanel();
   else if (isTextTool()) idleTextPanel();
   else {
-    if (app.sel && (app.tool === 'lasso' || app.tool === 'marquee')) app.inspector?.selection();
+    if (app.blockSelection?.() || (app.sel && (app.tool === 'lasso' || app.tool === 'marquee'))) app.inspector?.selection();
     else app.inspector?.page();
     bindPanel();
   }
@@ -6294,6 +6360,12 @@ function bindPanel() {
 // while the page was analyzed).
 async function selectPage(page, key = false) {
   const tab = activeTab;
+  if (rectangleBlocks()) {
+    const view = app.views.get(page), gesture = gestureNow();
+    if (view) return app.selectBlockRange(view, { x: 0, y: 0, w: page.width, h: page.height },
+      () => gestureLive(gesture, page) && rectangleBlocks() && (!key || app.current === page));
+    return;
+  }
   if (!page._infoDone) {
     await rasterInfo(page);
     // another tab, page or document by now: the key press is dropped
@@ -6330,8 +6402,11 @@ const selActions = {
   selectAll: (sel) => selectPage(sel.page),
 };
 app.selCmd = (cmd, sel) => {
-  if (app.drag || waitingDrag || dialogOpen() || !sel || app.sel !== sel) return; // (as panelCmd)
-  guard(() => selActions[cmd](sel))();
+  if (app.drag || waitingDrag || dialogOpen() || !sel) return; // (as panelCmd)
+  if (app.blockSelection?.() === sel) {
+    if (['copy', 'cut', 'selectAll'].includes(cmd)) guard(() => selActions[cmd](sel))();
+    else guard(() => app.blockAction(cmd, sel))();
+  } else if (app.sel === sel) guard(() => selActions[cmd](sel))();
 };
 function panelCmd(cmd, b) {
   if (app.drag || waitingDrag || dialogOpen()) return; // same guard as runCommand
@@ -6639,7 +6714,9 @@ const afterCancel = (fn) => {
 // addSidebarTab, showSidebarTab, modal, registerFeature). By reference: nothing is copied.
 // what the Text tools' block selection and moves use (features/blockmove.js, w5-i)
 app.guideKit = { startGuides, edgeLines }; // (the open editor's width handles, texteditor.js)
-app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, selectionParts, fillPatch, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar };
+app.blockOps = { mutate, here, refresh, replaceObj, translateObj, placeAt, keepOn, boundStep, assertOnPage, liftSelectionNow, selectionParts, fillPatch, textTarget, textToolDown, startWrapDrag, busy, pageWork, pagePoint, onScrollbar,
+  copyObjects: (page, objects) => writeSelectionClip(objectClip(page, objects), clipboardText(objects)),
+};
 const featureCtx = {
   app, host, runCommand, setTool, guard, busy, toast, fail, withTabLock,
   agent: {
@@ -6722,6 +6799,10 @@ function flushEdits() {
   for (const [p, d] of out) emitPageEdited(p, d, base.get(p));
 }
 startFeatures(featureCtx);
+for (const event of ['page-edited', 'ocr-page']) featureCtx.on(event, (page) => {
+  const view = app.views.get(page);
+  if (app.tool === 'move' && view?.visible) showPageText(view, event === 'ocr-page').catch(fail);
+});
 // (every registry event may change what lies under a resting pointer: its hover is cleared)
 for (const ev of ['tab-switch', 'view-visible', 'view-hidden', 'pages-changed', 'page-current', 'zoom', 'history', 'page-edited', 'ocr-page', 'doc-open', 'doc-close', 'tool']) featureCtx.on(ev, () => clearTextHover());
 featureCtx.on('tab-switch', () => moveToast(true));

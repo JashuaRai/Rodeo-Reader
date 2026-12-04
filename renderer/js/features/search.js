@@ -177,7 +177,9 @@ const S = {
   },
   cur: null, // { page, s, e }
   pick: false, // still choosing the first match (results are coming in)
-  anchor: null, // { page, s } where this search started
+  anchor: null, // { page, s, key } where this search started
+  reading: null, // viewport at the start or after Find revealed a match
+  searched: new Set(), // pages checked for this query, including those with no hits
   gen: 0,
   paths: new Map(), // page -> painted geometry cache
   last: { ms: 0 }, // main-thread time of the last search (test hook)
@@ -190,6 +192,8 @@ const clearState = () => {
   S.paths = new Map();
   S.cur = null;
   S.anchor = null;
+  S.reading = null;
+  S.searched.clear();
   S.pick = false;
 };
 
@@ -209,6 +213,7 @@ function guarded(fn) {
 function searchPage(idx, p) {
   if (!S.q || idx.doc !== S.doc) return false;
   const e = idx.entries.get(p);
+  if (e) S.searched.add(p);
   const had = S.res.get(p);
   const u = e ? uniqueMatches(e, matchEntry(e, S.cq, S.key, S.opts.wholeWord)) : null, m = u ? u.m : new Int32Array(0);
   if (m.length) S.res.set(p, m), S.keys.set(p, u.keys);
@@ -225,6 +230,7 @@ function searchPage(idx, p) {
 // a page's entry went stale and is being read again: its hits go from the count, the
 // list and the page now (the selection stays on its page until the page is back)
 function pageDropped(idx, p) {
+  if (idx.doc === S.doc) S.searched.delete(p);
   const had = idx.doc === S.doc && S.q && S.res.get(p);
   if (!had) return;
   if (S.cur?.page === p && !S.cur.lost) S.cur.had ||= had;
@@ -244,6 +250,16 @@ function pageIndexed(idx, p) {
 // the field's text as the search sees it, and whether that's what's searched now
 const typed = () => S.ui.input?.value || '';
 let inputTimer = 0;
+function readingSpot() {
+  const { current: page, views, zoom } = ctx.app;
+  const view = views.get(page), vp = document.getElementById('viewport');
+  if (!view || !vp) return null;
+  const r = vp.getBoundingClientRect(), origin = ctx.unitsToClient(view, 0, 0);
+  const offset = { 0: r.top - origin.y, 90: origin.x - r.right, 180: origin.y - r.bottom, 270: r.left - origin.x };
+  return { page, y: Math.max(0, offset[page.userRotation] / zoom), top: vp.scrollTop, left: vp.scrollLeft, zoom };
+}
+const sameSpot = (a, b) => a && b && a.page === b.page && a.zoom === b.zoom && Math.abs(a.top - b.top) < 1 && Math.abs(a.left - b.left) < 1;
+const fromReading = (spot) => ({ page: spot?.page || ctx.app.doc.pages[0], s: -1, key: spot ? [spot.y, -Infinity] : null });
 function flushQuery() {
   const want = typed().trim() ? normalizeQuery(typed()).text : null;
   if (!inputTimer && (want || null) === (S.q?.text || null) && S.doc === ctx.app.doc) return false;
@@ -255,12 +271,15 @@ function flushQuery() {
 // (coming back to the tab; integ)
 function runSearch(quiet = false) {
   S.quiet = quiet;
+  const edited = !!inputTimer;
   clearTimeout(inputTimer);
   inputTimer = 0;
   const doc = ctx.app.doc;
   // the same search again (pages added, removed or moved): the selection stays itself
   const sig = () => (S.q ? [S.q.text, S.key, S.opts.wholeWord].join('|') : null);
   const before0 = S.doc === doc ? sig() : null;
+  const oldQuery = before0 && S.q.text, oldAnchor = S.anchor, oldSpot = S.reading;
+  const spot = readingSpot();
   S.gen++;
   S.doc = doc;
   // (with its page's hits as they were, for level 3 of reconcileCur: this
@@ -282,18 +301,20 @@ function runSearch(quiet = false) {
   const idx = indexFor(doc);
   idx.sweep();
   const pages = doc.pages;
-  // start where the current match was (typing refines it in place), else at the current page
-  const ap = keepCur ? keepCur.page : ctx.app.current && pages.includes(ctx.app.current) ? ctx.app.current : pages[0];
-  S.anchor = { page: ap, s: keepCur ? keepCur.s : -1, key: keepCur?.key || null };
+  // Refining the word keeps the starting point until the reader moves the view.
+  const stayed = sameSpot(spot, oldSpot);
+  const refining = oldQuery && (S.q.text.startsWith(oldQuery) || oldQuery.startsWith(S.q.text));
+  S.anchor = refining && stayed && pages.includes(oldAnchor?.page) ? oldAnchor : fromReading(spot);
+  S.reading = spot;
   S.pick = true;
-  if ((keepCur?.entry || goneCur) && before0 && before0 === sig()) {
+  if ((keepCur?.entry || goneCur) && before0 && before0 === sig() && (!edited || stayed)) {
     // the same search again: the selection is mapped (reconcileCur), or, its page
     // deleted, resolved from that page's place once the results are in (flush)
     S.cur = keepCur || goneCur;
     S.pick = false;
   }
   // pages already indexed: from the anchor on, in short slices so typing stays smooth
-  const a = Math.max(0, pages.indexOf(ap));
+  const a = Math.max(0, pages.indexOf(S.anchor.page));
   const order = [...pages.slice(a), ...pages.slice(0, a)].filter((p) => idx.entries.has(p));
   const gen = S.gen;
   let i = 0;
@@ -324,7 +345,7 @@ const before = (k, j, key) => k[j] < key[0] - 1 || (Math.abs(k[j] - key[0]) <= 1
 // on its page the match starting at s, else the first not shown before key.
 // `certain`: no page between `from` and it is still waiting to be indexed.
 function firstFrom(from) {
-  const pages = S.doc.pages, idx = indexFor(S.doc);
+  const pages = S.doc.pages;
   const a = Math.max(0, pages.indexOf(from.page));
   let certain = true;
   for (let d = 0; d <= pages.length; d++) {
@@ -339,7 +360,7 @@ function firstFrom(from) {
       }
       if (j < m.length) return { cur: { page: p, s: m[j], e: m[j + 1] }, certain };
     }
-    if (!idx.entries.has(p)) certain = false;
+    if (!S.searched.has(p)) certain = false;
   }
   return { cur: null, certain };
 }
@@ -386,7 +407,12 @@ function step(dir) {
   S.pick = false;
   const pages = S.doc.pages;
   const cur = S.cur && pages.includes(S.cur.page) ? S.cur : null;
-  if (!cur) return setCur(firstFrom({ page: ctx.app.current || pages[0], s: -1 }).cur, true);
+  if (!cur) {
+    const first = firstFrom(S.anchor || fromReading(readingSpot()));
+    if (first.certain) setCur(first.cur, true);
+    else S.pick = true;
+    return;
+  }
   // the next / previous entry of the same list the count and the sidebar show
   const m = S.res.get(cur.page), j = indexOfStart(m, cur.s) + dir * 2;
   if (m && j >= 0 && j < m.length) return setCur({ page: cur.page, s: m[j], e: m[j + 1] }, true);
@@ -597,6 +623,7 @@ function setCur(cur, reveal) {
   const prev = S.cur?.page;
   lastMove = null; // chosen by the user
   S.cur = cur = identify(cur);
+  if (cur) S.anchor = { page: cur.page, s: cur.s, key: keyOf(cur) };
   if (S.open && prev && prev !== cur?.page) ctx.redrawOverlays(prev);
   if (cur) {
     if (S.open) ctx.redrawOverlays(cur.page);
@@ -649,14 +676,23 @@ function revealCur() {
     });
   }
   const q = matchGeometry(entry, s, e, pos).quads[0];
-  if (!q) return ctx.scrollToPage(page, false);
+  if (!q) {
+    ctx.scrollToPage(page, false);
+    S.reading = readingSpot();
+    return;
+  }
   const at = centerOf(q);
   const v = ctx.app.views.get(page), vp = document.getElementById('viewport');
   if (v?.el?.isConnected && vp) {
     const c = ctx.unitsToClient(v, at.x, at.y), r = vp.getBoundingClientRect();
-    if (c.y > r.top + 60 && c.y < r.bottom - 60 && c.x > r.left + 30 && c.x < r.right - 30) return ctx.holdCurrentPage?.(page); // (in view: its page current, held as a jump's)
+    if (c.y > r.top + 60 && c.y < r.bottom - 60 && c.x > r.left + 30 && c.x < r.right - 30) {
+      ctx.holdCurrentPage?.(page);
+      S.reading = readingSpot();
+      return;
+    }
   }
   ctx.scrollToPage(page, false, at);
+  S.reading = readingSpot();
 }
 
 // Re-index the pages that changed, of the given document (page-edited names
@@ -710,6 +746,7 @@ function update(now = false) {
 // the first match of a search still coming in: the selection
 function pickFirst() {
   const { cur, certain } = firstFrom(S.anchor);
+  if (!certain) return;
   if (cur && (cur.page !== S.cur?.page || cur.s !== S.cur?.s)) {
     const prev = S.cur?.page;
     S.cur = identify(cur);
@@ -719,7 +756,7 @@ function pickFirst() {
       ctx.redrawOverlays(cur.page);
     }
   }
-  if (certain && cur) S.pick = false;
+  if (cur) S.pick = false;
 }
 function flush() {
   clearTimeout(flushTimer);

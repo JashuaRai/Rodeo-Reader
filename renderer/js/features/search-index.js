@@ -208,6 +208,45 @@ function consumedRanges(raw, i, test) {
   return out.length ? out : null;
 }
 
+// Page text in visual order, with a box for each run the selection layer can show.
+export async function selectableLines(page) {
+  const raw = page.ocrReplacesLayer ? null : await pdfText(page);
+  const lines = [];
+  if (raw?.n) {
+    const test = consumedTest(page), struck = doubleStruck(raw);
+    for (const line of readingOrders(raw).rows.flat()) {
+      const runs = [];
+      for (const { i, space } of line) {
+        const text = raw.str[i], gone = [];
+        const duplicate = struck.get(i);
+        if (duplicate) gone.push(duplicate);
+        const consumed = test && consumedRanges(raw, i, test);
+        for (let k = 0; k < consumed?.length; k += 2) gone.push(consumed.slice(k, k + 2));
+        gone.sort((a, b) => a[0] - b[0]);
+        let at = 0;
+        let gap = space;
+        for (const [start, end] of [...gone, [text.length, text.length]]) {
+          if (start > at) {
+            runs.push({ text: text.slice(at, start), quad: roughQuad(raw, i, at, start), space: gap });
+            gap = true;
+          }
+          at = Math.max(at, end);
+        }
+      }
+      if (runs.length) lines.push(runs);
+    }
+  }
+  const recognized = findLines(page) || [];
+  for (const line of recognized) {
+    if (!line.words.length) continue;
+    lines.push(line.words.map(({ text, x, y, w, h }) => ({
+      text, quad: [x, y, x + w, y, x + w, y + h, x, y + h], space: true,
+    })));
+  }
+  if (recognized.length) lines.sort((a, b) => a[0].quad[1] - b[0].quad[1]);
+  return lines;
+}
+
 // ---------- text objects ----------
 // Character x offsets within run ri of line li, as drawObject lays them out.
 function runOffsets(lay, li, ri, text) {

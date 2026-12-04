@@ -6,7 +6,6 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 
-const root = new URL('../..', import.meta.url).pathname;
 const WORDS = 'resident nursing assessment daily skilled therapy minutes oxygen wound care physician order medication review vital signs pain level diet transfer ambulation progress note plan goal family meeting discharge'.split(' ');
 
 export async function makeBig(out, pages = 600, { scanEvery = 3 } = {}) {
@@ -14,7 +13,7 @@ export async function makeBig(out, pages = 600, { scanEvery = 3 } = {}) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const jpg = readFileSync(root + 'test/fixtures/scanned_page.jpg');
+  const jpg = readFileSync(new URL('../fixtures/scanned_page.jpg', import.meta.url));
   let seed = 7;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   for (let i = 0; i < pages; i++) {

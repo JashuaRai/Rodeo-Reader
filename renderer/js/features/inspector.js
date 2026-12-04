@@ -36,10 +36,16 @@ const selTool = () => ['lasso', 'marquee', 'wand'].includes(app.tool);
 const row = (cmd, icon, name, key = '', cls = '', title = '') => `<button class="ac ${cls}" data-pcmd="${cmd}" ${title ? `title="${title}"` : ''}>${ICONS[icon]}<span>${name}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
 // (`extra`: the wand's settings, above its selection's commands)
 function selection(extra = '') {
-  const { page, mask } = app.sel, k = page.source.type === 'image' ? 1 : page.ptPerUnit, ws = page.workScale;
-  panel.innerHTML = app.panelKit.head('Selection', `${Math.round((mask.w / ws) * k)} × ${Math.round((mask.h / ws) * k)} ${page.source.type === 'image' ? 'px' : 'pt'}`)
+  const block = app.blockSelection?.();
+  const { page, mask } = block || app.sel, k = page.source.type === 'image' ? 1 : page.ptPerUnit, ws = page.workScale;
+  const { w, h } = block?.box || { w: mask.w / ws, h: mask.h / ws };
+  panel.innerHTML = app.panelKit.head('Selection', `${Math.round(w * k)} × ${Math.round(h * k)} ${page.source.type === 'image' ? 'px' : 'pt'}`)
     + `<div class="in-sec"><div class="acts one">${row('sel.cut', 'cut', 'Cut', '⌘X')}${row('sel.all', 'selectAll', 'Select whole page', '⌘A')}${row('deselect', 'x', 'Clear selection', 'esc')}</div></div>`
-    + extra + '<div class="in-sec"><div class="note keyed"><kbd class="kbd">⇧</kbd> drag adds to it<br><kbd class="kbd">⌥</kbd> drag takes away</div></div>';
+    + extra + (block ? '' : '<div class="in-sec"><div class="note keyed"><kbd class="kbd">⇧</kbd> drag adds to it<br><kbd class="kbd">⌥</kbd> drag takes away</div></div>');
+  if (block) for (const button of panel.querySelectorAll('button')) {
+    button.dataset.keep = '';
+    button.onmousedown = (e) => e.preventDefault();
+  }
 }
 
 // ---------- the page and its document ----------
@@ -139,8 +145,8 @@ registerFeature({
     'props.right': onPages((p) => ctx.pageOps.rotatePages(p, 90)),
     'props.insert': onPages((p) => ctx.pageOps.insertBlank(p.at(-1))),
     'props.delete': onPages((p) => ctx.pageOps.deletePages(p)),
-    'sel.cut': () => app.selCmd('cut', app.sel),
-    'sel.all': () => app.selCmd('selectAll', app.sel),
+    'sel.cut': () => app.selCmd('cut', app.blockSelection?.() || app.sel),
+    'sel.all': () => app.selCmd('selectAll', app.blockSelection?.() || app.sel),
   },
   noDoc: ['view.inspector', 'help.shortcuts'],
   init(c) {

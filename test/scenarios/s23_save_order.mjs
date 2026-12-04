@@ -7,7 +7,8 @@
 import { copyFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { TMP } from '../tmp.mjs';
-const root = new URL('../..', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../..', import.meta.url));
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const dir = `${TMP}ls-s23/`;
 const { PDFDocument } = createRequire(root + 'package.json')('pdf-lib');
@@ -110,7 +111,7 @@ export default async ({ launch }) => {
   const r = await q.eval(async () => ({ ok: await window.saving, pages: window.__ls.doc.pages.length, dirty: !!document.querySelector('.tab.dirty'), name: window.__ls.doc.name, toasts: window.toasts }));
   const asked = await q.app.evaluate(() => global.asked);
   assert(!existsSync(dir + 'imp out.png'), 'no one-page PNG written for a two-page document');
-  assert(asked.length === 2 && asked[1] === dir + 'imp (edited).pdf' && r.toasts.some((x) => /can hold one page/.test(x)), 'asked again, as PDF, saying why: ' + JSON.stringify({ asked, r }));
+  assert(asked.length === 2 && asked[1] === dir + 'imp.pdf' && r.toasts.some((x) => /can hold one page/.test(x)), 'asked again, as PDF, saying why: ' + JSON.stringify({ asked, r }));
   assert(r.ok && !r.dirty && r.pages === 2 && r.name === 'imp out.pdf', 'saved as PDF and clean: ' + JSON.stringify(r));
   assert((await PDFDocument.load(readFileSync(dir + 'imp out.pdf'))).getPageCount() === 2, 'both pages in the PDF');
   await q.eval(() => window.__ls.commands.closeTab());

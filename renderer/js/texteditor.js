@@ -187,6 +187,20 @@ export function asWrapped(o) {
   if (o.wrap) return o;
   return { ...o, wrap: layoutText(o).w, lines: o.lines.map(({ jw, soft, ...l }) => ({ ...l, rest: l.dx || 0 })) };
 }
+
+function enableWrap(el) {
+  Object.assign(el.style, { whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+  for (const block of el.children) block.dataset.rest = block.dataset.dx || 0;
+}
+
+function wrapRoom({ obj, el, page }) {
+  if (obj.wrap) return null;
+  const before = el.scrollWidth;
+  if (obj.rot) return { before, width: before + 1 };
+  const right = page.width - obj.ax;
+  const available = obj.align === 'right' ? obj.ax : obj.align === 'center' ? 2 * Math.min(obj.ax, right) : right;
+  return { before, width: Math.min(available - 0.5, obj.lines.length > 1 ? before + 1 : Infinity) };
+}
 // the width to wrap to for limits W apart: a box of fixed lines at its own width gets a hair more, so
 // that its widest line fits in it
 export const wrapAt = (o, W) => (!o.wrap && W > layoutText(o).w - 0.01 && W < layoutText(o).w + 0.5 ? layoutText(o).w + 0.5 : W);
@@ -838,22 +852,21 @@ export class TextEditor {
     el.addEventListener('copy', remember);
     el.addEventListener('cut', remember);
     el.addEventListener('paste', (e) => {
-      // plain text takes the style at the caret (pasted HTML would bring
-      // foreign fonts and layout); text copied from a paragraph here keeps its runs
       e.preventDefault();
       e.stopPropagation();
       const text = this.app.hiddenMode ? this.app.testClip.text : e.clipboardData.getData('text/plain'); // tests never read the real clipboard
-      const clip = this.app.textClip;
-      if (text && clip?.key === clipKey(text)) this.insertRuns(clip.runs);
-      else document.execCommand('insertText', false, untab(text || ''));
+      this.pasteText(text);
     });
     // (each change's step: TextEditor.step; registered after trackLines', whose own is the capture)
+    let roomBeforeTyping;
     el.addEventListener('beforeinput', (e) => {
+      roomBeforeTyping = null;
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
         e.preventDefault();
         return void this.undo(e.inputType === 'historyRedo');
       }
       const del = /^delete/.test(e.inputType), typed = /^insert(Text|CompositionText|Paragraph|LineBreak)$/.test(e.inputType);
+      if (typed) roomBeforeTyping = wrapRoom(this.active);
       const caret = getSelection().isCollapsed;
       this.step(e.isComposing ? 'compose' : typed && caret ? 'type' : del && caret && !/Drag|Cut/.test(e.inputType) ? 'type delete' : /Drag|Drop/.test(e.inputType) ? 'drop' : typed ? 'type over' : e.inputType);
       const S = this.active.steps;
@@ -871,7 +884,8 @@ export class TextEditor {
     el.addEventListener('input', () => {
       if (this.active?.pendingSize) this.fixSizes();
       if (this.active?.steps) this.active.steps.at = this.selKey();
-      this.reposition();
+      if (!this.wrapOverflow(roomBeforeTyping)) this.reposition();
+      roomBeforeTyping = null;
       this.checkOverlapSoon();
     });
     el.addEventListener('keydown', (e) => {
@@ -1132,13 +1146,58 @@ export class TextEditor {
     return one;
   }
 
+  // Text copied here keeps its runs. Plain text takes the caret's style,
+  // or the body style when replacing a selection that starts in a bold label.
+  pasteText(text, clip = this.app.textClip) {
+    if (!text) return;
+    const room = wrapRoom(this.active);
+    if (clip?.key === clipKey(text)) this.insertRuns(clip.runs);
+    else {
+      const styles = this.selectionRuns()?.filter((r) => r.style && r.text.trim()).map((r) => r.style);
+      const heavy = (s) => s.weight >= 600 || s.stroke > 0 || s.strike?.length;
+      const body = styles?.length && heavy(styles[0]) && styles.find((s) => !heavy(s));
+      if (body) {
+        const parts = text.replace(/\r\n?/g, '\n').split(/(\n)/).filter(Boolean);
+        this.insertRuns(parts.map((text) => ({ text, style: body })));
+      } else document.execCommand('insertText', false, untab(text));
+    }
+    this.wrapOverflow(room);
+  }
+
+  typeText(text) {
+    const room = wrapRoom(this.active);
+    document.execCommand('insertText', false, text);
+    this.wrapOverflow(room);
+  }
+
+  wrapOverflow(room) {
+    const a = this.active;
+    if (!room || !a || a.obj.wrap || room.width < 2 || a.el.scrollWidth <= Math.max(room.before, Math.ceil(room.width))) return false;
+    enableWrap(a.el);
+    a.obj = { ...asWrapped(a.obj), wrap: room.width };
+    this.reposition();
+    a.track?.show();
+    this.checkOverlapSoon();
+    return true;
+  }
+
   insertRuns(runs) {
     const a = this.active, at = getSelection().anchorNode, inJust = at && (at.nodeType === 1 ? at : at.parentElement).closest('[data-just]');
     const just = a.obj.wrap && (a.obj.align === 'justify' || inJust);
     for (const r of runs) {
       if (r.text === '\n') document.execCommand('insertParagraph');
-      else document.execCommand('insertHTML', false, `<span style="${esc(styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style))}">${esc(untab(r.text))}</span>`);
+      else {
+        const css = styleCss(just ? { ...r.style, wordSpacing: 0 } : r.style);
+        document.execCommand('insertHTML', false, `<span data-pasted-run style="${esc(css)}">${esc(untab(r.text))}</span>`);
+        // Chromium can strip text-shadow: none when inserting into a double-struck run.
+        for (const span of a.el.querySelectorAll('[data-pasted-run]')) {
+          span.style.cssText = css;
+          span.removeAttribute('data-pasted-run');
+        }
+      }
     }
+    a.track?.show();
+    this.reposition();
   }
 
   // The lines a commit would give now: as the editor shows them, each line's own place from the
@@ -1357,11 +1416,6 @@ export class TextEditor {
     // where on the handle it was grabbed: the edge keeps that distance
     const x0 = frameX(a.view.toUnits(e.clientX, e.clientY));
     let moved = false, g = null, lines = null;
-    const wrapNow = () => {
-      if (o0.wrap) return;
-      Object.assign(el.style, { whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
-      for (const b of el.children) b.dataset.rest = b.dataset.dx || 0;
-    };
     const unwrap = () => {
       if (o0.wrap) return;
       Object.assign(el.style, { whiteSpace: '', overflowWrap: '' });
@@ -1390,7 +1444,7 @@ export class TextEditor {
           moved = true;
           this.step('width'); // (before the box is made one that wraps)
           a.track?.flat();
-          wrapNow();
+          if (!o0.wrap) enableWrap(el);
           if (!o0.rot) g = app.guideKit?.startGuides(a.page, a.view, { x: L0, y: w.y, w: W0, h: el.offsetHeight }, new Set([w.id]));
           lines = app.guideKit?.edgeLines();
         }
