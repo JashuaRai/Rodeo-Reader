@@ -489,8 +489,6 @@ function hideFrame() {
 // a press on the frame: its edge moves the field, a handle (`h`: n, se, ...) moves those sides
 function grab(e, page, f, input, h) {
   const v = app.views.get(page), u0 = v.toUnits(e.clientX, e.clientY), b0 = { x: f.x, y: f.y, w: f.w, h: f.h }, min = 6 * pt(page);
-  const target = e.target;
-  target.setPointerCapture(e.pointerId);
   let moved = false;
   const move = (ev) => {
     const u = v.toUnits(ev.clientX, ev.clientY), dx = u.x - u0.x, dy = u.y - u0.y;
@@ -507,18 +505,19 @@ function grab(e, page, f, input, h) {
     y = Math.max(0, Math.min(y, page.height - Math.min(ht, page.height)));
     Object.assign(f, { x, y, w: Math.min(w, page.width - x), h: Math.min(ht, page.height - y) });
     place(page, f, input);
-    place(page, f, frame.box);
+    if (frame?.f === f) place(page, f, frame.box);
     size(page, f, input);
   };
+  // (on the window: the release counts wherever it lands, whatever happens to the frame meanwhile)
   const up = () => {
-    target.removeEventListener('pointermove', move);
-    target.removeEventListener('pointerup', up);
-    target.removeEventListener('pointercancel', up);
+    removeEventListener('pointermove', move, true);
+    removeEventListener('pointerup', up, true);
+    removeEventListener('pointercancel', up, true);
     if (moved) moveField(page, f);
   };
-  target.addEventListener('pointermove', move);
-  target.addEventListener('pointerup', up);
-  target.addEventListener('pointercancel', up);
+  addEventListener('pointermove', move, true);
+  addEventListener('pointerup', up, true);
+  addEventListener('pointercancel', up, true);
 }
 // the field's new box into formEdits (PDF space), one undo step
 async function moveField(page, f) {
