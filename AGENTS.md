@@ -11,7 +11,13 @@ Before writing any prose (responses, docs, comments, commit messages), read and 
 - Keep the diff scoped to the request. Leave unrelated formatting and refactors for a separate change.
 - Preserve behavior that existing callers rely on unless the task calls for a change.
 - Always try to provide the absolute best solution, without compromising code quality, do not make the code overly verbose unless required, short and simple, though effective should be the avenue for code quality.
-- Ask before destructive operations, publishing, or changing shared environments.
+- Ask before destructive operations or publishing outside the workflow below.
+
+## Publish fixes
+
+- Base each fix on GitHub's current `main`. Once the fix passes verification, push its branch to `JashuaRai/Rodeo-Reader` and open a PR against `main` in the same turn. Link the PR and report its status.
+- Merge after required checks pass, then delete the merged branch. Start new work from `main` and keep topic branches only while work is active.
+- The Mac deployment job follows GitHub's merged `main`. Check its deployment status after a merge. If the MacBook Air is offline or Rodeo Reader is open there, leave the update queued and report it as pending.
 
 ## Verification
 
