@@ -27,10 +27,18 @@ export function fieldIndex(pdf) {
   return indexes.get(pdf);
 }
 
+// A widget moved or resized (features/form.js) keeps its rectangle in formEdits too, under its id,
+// [x0, y0, x1, y1] in PDF space, so it is undone, recovered and saved with the values
+export const rectKey = (id) => '\u0001rect ' + id;
+
 export function formStorage(fields, edits, storage = new AnnotationStorage(), group = null) {
   for (const f of fields) {
-    const name = fieldKey(f, group);
-    if (Object.hasOwn(edits, name)) storage.setValue(f.id, { value: storageValue(f, edits[name]) });
+    const name = fieldKey(f, group), entry = {}, rect = edits[rectKey(f.id)];
+    if (Object.hasOwn(edits, name)) entry.value = storageValue(f, edits[name]);
+    // (pdf.js lays a value out in the widget's rect: given one for a moved widget, which it drew
+    // and saves where the entry's rect says; its own rotation, so that Save writes it unchanged)
+    if (rect) Object.assign(entry, { rect, rotation: f.rotation ?? 0, value: entry.value ?? f.fieldValue ?? f.value ?? '' });
+    if (Object.keys(entry).length) storage.setValue(f.id, entry);
   }
   return storage;
 }
