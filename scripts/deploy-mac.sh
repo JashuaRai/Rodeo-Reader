@@ -46,9 +46,9 @@ bundle_id_of() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist"
 }
 
-[[ $(uname -m) == arm64 ]]
+[[ $(uname -m) == arm64 ]] || exit 1
 if [[ -e "$app" ]]; then
-  [[ $(bundle_id_of "$app") == "$bundle_id" ]]
+  [[ $(bundle_id_of "$app") == "$bundle_id" ]] || exit 1
   if [[ $(cat "$app/Contents/Resources/rodeo-build-commit" 2>/dev/null) == "$commit" ]]; then
     exit 0
   fi
@@ -73,8 +73,8 @@ trap cleanup EXIT
 cat > "$stage/build.zip"
 ditto -x -k "$stage/build.zip" "$stage"
 next="$stage/Rodeo Reader.app"
-[[ $(bundle_id_of "$next") == "$bundle_id" ]]
-[[ $(cat "$next/Contents/Resources/rodeo-build-commit") == "$commit" ]]
+[[ $(bundle_id_of "$next") == "$bundle_id" ]] || exit 1
+[[ $(cat "$next/Contents/Resources/rodeo-build-commit") == "$commit" ]] || exit 1
 codesign --verify --deep --strict "$next"
 if pgrep -x 'Rodeo Reader' >/dev/null; then
   exit 75
