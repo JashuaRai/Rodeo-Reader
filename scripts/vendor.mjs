@@ -138,6 +138,26 @@ const copy = (from, to) => cpSync(nm + from, out + to, { recursive: true });
       return;
     }
     if (cacheGlobally) {`);
+  // A field moved or resized in the app (features/form.js): its storage entry's rect, in PDF space,
+  // stands for the widget's own, so pdf.js lays its value out, draws and saves it there (Save
+  // writes the new /Rect). Read through a copy of the widget per call, never by changing it: a
+  // render without the entry may be under way at the same time.
+  patch('class TextAnnotation extends MarkupAnnotation {', `const lsMoved = (a, storage) => {
+  const rect = storage?.get(a.data.id)?.rect;
+  return Array.isArray(rect) && a.data.rect !== rect ? Object.create(a, { data: { value: { ...a.data, rect } } }) : null;
+};
+for (const { prototype: p } of [WidgetAnnotation, TextWidgetAnnotation, ButtonWidgetAnnotation, ChoiceWidgetAnnotation]) {
+  const { getOperatorList, save } = p;
+  if (Object.hasOwn(p, "getOperatorList")) p.getOperatorList = function (evaluator, task, intent, storage) {
+    return getOperatorList.call(lsMoved(this, storage) || this, evaluator, task, intent, storage);
+  };
+  if (Object.hasOwn(p, "save")) p.save = async function (evaluator, task, storage, changes) {
+    const moved = lsMoved(this, storage), done = await save.call(moved || this, evaluator, task, storage, changes);
+    if (moved) changes.get(this.ref)?.data?.set("Rect", moved.data.rect);
+    return done;
+  };
+}
+class TextAnnotation extends MarkupAnnotation {`);
   writeFileSync(out + 'pdf.worker.mjs', src);
 }
 copy('pdfjs-dist/cmaps', 'cmaps');

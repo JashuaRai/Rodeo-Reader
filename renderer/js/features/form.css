@@ -23,3 +23,23 @@
 .form-input[required]:focus { box-shadow: 0 0 0 1.5px #d0453a; }
 .form-input::selection { background: #2468d859; }
 #viewport.tool-form .page { cursor: text; }
+/* Edit Text: a PDF's own fields, outlined as an editable box is, open where they are */
+.form-fields.edit .form-input:not(:focus, .pending) { background: none; box-shadow: inset 0 0 0 1px var(--ink-rest); }
+.form-fields.edit .form-input:not(:focus, .pending):hover { box-shadow: inset 0 0 0 1px #2468d8; }
+/* the field with the caret: its edge moves it, its handles resize it */
+.form-frame { position: absolute; box-sizing: border-box; pointer-events: none; }
+.form-frame .edge { position: absolute; pointer-events: auto; cursor: move; }
+.form-frame .edge.n { left: -6px; right: -6px; top: -6px; height: 6px; }
+.form-frame .edge.s { left: -6px; right: -6px; bottom: -6px; height: 6px; }
+.form-frame .edge.w { top: 0; bottom: 0; left: -6px; width: 6px; }
+.form-frame .edge.e { top: 0; bottom: 0; right: -6px; width: 6px; }
+.form-frame .h { position: absolute; width: 7px; height: 7px; background: var(--paper); box-shadow: inset 0 0 0 1.5px #2468d8; pointer-events: auto; }
+.form-frame .h:hover { background: #2468d8; }
+.form-frame .h.nw { left: -8px; top: -8px; cursor: nwse-resize; }
+.form-frame .h.ne { right: -8px; top: -8px; cursor: nesw-resize; }
+.form-frame .h.sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.form-frame .h.se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.form-frame .h.n { left: calc(50% - 3.5px); top: -8px; cursor: ns-resize; }
+.form-frame .h.s { left: calc(50% - 3.5px); bottom: -8px; cursor: ns-resize; }
+.form-frame .h.w { top: calc(50% - 3.5px); left: -8px; cursor: ew-resize; }
+.form-frame .h.e { top: calc(50% - 3.5px); right: -8px; cursor: ew-resize; }

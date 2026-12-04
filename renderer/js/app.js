@@ -1492,6 +1492,7 @@ function setZoom(z, anchor, now = false, fresh = false, centre = app.lockX) {
   forgetDragRects();
   z = clamp(z, 0.05, 16);
   if (!app.doc) return;
+  if (!fresh) app.fit = null; // (any zoom but Fit's own ends Fit: zoomFit sets it again)
   if (waitingDrag) cancelDrag(); // a provisional drag waiting for the queue: dropped
   // the zoom on screen before (a tab switch has already loaded the tab's own
   // into app.zoom): listeners hear only a change of what is shown
@@ -1542,13 +1543,15 @@ function fitWidthZoom() {
 }
 // Fit: a zoom like any other (the anchor rule); only a fitted page that was not on screen
 // (a page command's target) is then brought in. page-current once, at the end. (`width`:
-// Fit Width, the page centred across)
-function zoomFit(width = false) {
+// Fit Width, the page centred across.) It stays in force (app.fit) until another zoom, so a
+// window resize, full screen or a panel shown or hidden fits again.
+function zoomFit(width = false, now = true) {
   const page = app.current;
   holdCurrent++;
   try {
-    if (width === true) setZoom(fitWidthZoom(), null, true, false, true);
-    else setZoom(fitZoom(), null, true);
+    if (width === true) setZoom(fitWidthZoom(), null, now, false, true);
+    else setZoom(fitZoom(), null, now);
+    app.fit = width === true ? 'width' : 'page';
     if (page && !visiblePage(page) && app.doc.pages.includes(page)) scrollToPage(page, false);
   } finally {
     holdCurrent--;
@@ -2024,9 +2027,13 @@ viewport.addEventListener('scroll', () => {
   updateCurrentPage(false, own);
   noteAnchor();
 });
-// a window resize (or anything else that resizes the viewport): the view as it was after
-// the last scroll or layout change, put back by the anchor rule
-new ResizeObserver(() => app.doc && lastAnchor && relayout(() => {}, null, lastAnchor)).observe(viewport);
+// a window resize (or anything else that resizes the viewport): fitted again while Fit is in
+// force, else the view as it was after the last scroll or layout change, put back by the anchor rule
+new ResizeObserver(() => {
+  if (!app.doc) return;
+  if (app.fit) zoomFit(app.fit === 'width', false);
+  else if (lastAnchor) relayout(() => {}, null, lastAnchor);
+}).observe(viewport);
 viewport.addEventListener(
   'wheel',
   (e) => {
@@ -2203,7 +2210,7 @@ app.placeTab = placeTab;
 const tabs = [];
 let activeTab = null;
 app.tabs = tabs;
-const TAB_STATE = ['doc', 'history', 'savedTop', 'savedSnap', 'current', 'zoom', 'sel', 'selObj'];
+const TAB_STATE = ['doc', 'history', 'savedTop', 'savedSnap', 'current', 'zoom', 'fit', 'sel', 'selObj'];
 function stashTab() {
   if (!activeTab) return;
   for (const k of TAB_STATE) activeTab[k] = app[k];
@@ -2236,6 +2243,7 @@ function showTab(t) {
     } else {
       if (app.selObj && !getObj()) app.selObj = null;
       attachDoc();
+      if (!t.zoom) app.fit = 'page'; // (a document opens fitted)
       setZoom(t.zoom || fitZoom(), null, true, true); // (lays out every box whatever the zoom)
       if (t.anchor) {
         const took = applyAnchor(t.anchor);
@@ -2738,7 +2746,7 @@ activation.passes = (e) => {
 viewport.addEventListener('pointerdown', guard(onPointerDown));
 // Text tool: the click's own focus change (to the page) would come after the
 // editor opened when the text was ready at once; the handlers focus instead
-viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor')) ||
+viewport.addEventListener('mousedown', (e) => (e.button === 1 || (isTextTool() && !e.target.closest('.text-editor, .form-fields')) ||
   ((app.drag || waitingDrag) && e.target.closest('.page-text'))) && e.preventDefault());
 viewport.addEventListener('auxclick', (e) => e.button === 1 && e.preventDefault());
 window.addEventListener('pointermove', (e) => autoscroll ? moveAutoscroll(e) : onPointerMove(e));

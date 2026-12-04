@@ -2,8 +2,10 @@
 // fields (AcroForm) are filled as fields (page.formEdits, written by exporter.js); on a page that
 // has none the printed blanks are found (form-detect.js) and what is typed becomes a text object,
 // drawn as type at any zoom whatever the page is made of. A click anywhere else types there.
+// Edit Text opens a PDF's own fields too, where they are (nothing is found or typed elsewhere).
+// A PDF field with the caret has a frame: its edge moves the field, its handles resize it.
 import { registerFeature } from '../features.js';
-import { formAnnotations, fieldKey, fieldIndex } from '../form-data.js';
+import { formAnnotations, fieldKey, fieldIndex, rectKey } from '../form-data.js';
 import { Util } from '../../vendor/pdf.mjs';
 import { baseViewport } from '../pdfengine.js';
 import { renderComposite, layoutText, withBox, runWidth, drawObject } from '../render.js';
@@ -16,7 +18,8 @@ let ctx, app, viewport;
 const layers = new Map(); // page view -> { el, fields }
 const found = new WeakMap(); // page -> { sig, fields } (a promise of them)
 const pt = (page) => 1 / (page.ptPerUnit || 1); // units per point
-const on = () => app.tool === 'form' && !!app.doc;
+const filling = () => app.tool === 'form';
+const on = () => (filling() || app.tool === 'text') && !!app.doc;
 
 // ---------- a page turned in the app ----------
 // a blank's rectangle is the page's own; `turn` (the page's when it was found) is how it is read
@@ -35,16 +38,21 @@ const shownAt = (page, { x, y }) => ({ 90: { x: page.height - y, y: x }, 180: { 
 const turnOf = (page) => (page.userRotation ? { turn: page.userRotation } : {});
 
 // ---------- what there is to fill ----------
+// a PDF field's box in page units: where it was moved to (formEdits), else the file's
+function where(page, a) {
+  const m = baseViewport(page.pdfPage).transform, [x0, y0, x1, y1] = page.formEdits?.[rectKey(a.id)] || a.rect;
+  const X = (x, y) => m[0] * x + m[2] * y + m[4], Y = (x, y) => m[1] * x + m[3] * y + m[5];
+  const xs = [X(x0, y0), X(x1, y1)], ys = [Y(x0, y0), Y(x1, y1)];
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.abs(xs[1] - xs[0]), h: Math.abs(ys[1] - ys[0]) };
+}
 async function nativeFields(page) {
   if (page.source.type !== 'pdf') return [];
-  const m = baseViewport(page.pdfPage).transform, out = [], list = await formAnnotations(page);
+  const out = [], list = await formAnnotations(page);
   // (the form's field list only for a widget with no name: its group)
   const { group } = list.some((a) => !a.fieldName) ? await fieldIndex(page.source.pdf).catch(() => ({})) : {};
-  const X = (x, y) => m[0] * x + m[2] * y + m[4], Y = (x, y) => m[1] * x + m[3] * y + m[5];
   for (const a of list) {
     if (a.hidden || a.readOnly || a.pushButton || !['Tx', 'Btn', 'Ch'].includes(a.fieldType)) continue;
-    const [x0, y0, x1, y1] = a.rect, xs = [X(x0, y0), X(x1, y1)], ys = [Y(x0, y0), Y(x1, y1)];
-    const x = Math.min(...xs), y = Math.min(...ys), w = Math.abs(xs[1] - xs[0]), h = Math.abs(ys[1] - ys[0]);
+    const { x, y, w, h } = where(page, a);
     if (w < 2 || h < 2) continue;
     const kind = a.checkBox ? 'check' : a.radioButton ? 'radio' : a.fieldType === 'Ch' ? 'choice' : 'text';
     out.push({ key: a.id, native: a, name: fieldKey(a, group), label: a.alternativeText || a.fieldName, kind, x, y, w, h, multi: !!a.multiLine });
@@ -115,6 +123,7 @@ const near = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > Mat
 const inside = (f, x, y) => x >= f.x && x <= f.x + f.w && y >= f.y - f.h * 0.5 && y <= f.y + f.h * 1.5;
 const formObjects = (page) => page.objects.filter((o) => o.form && inside(o.form, Math.min(o.x + o.w / 2, o.form.x + o.form.w), o.y + o.h / 2));
 async function fieldsOf(page) {
+  if (!filling()) return nativeFields(page); // (Edit Text: what the file has)
   const others = page.objects.filter((o) => !o.form), was = found.get(page);
   const same = was && was.layers === page.layers && was.turn === page.userRotation && was.others.length === others.length && was.others.every((o, i) => o === others[i]);
   if (!same) {
@@ -122,7 +131,7 @@ async function fieldsOf(page) {
     found.set(page, { layers: page.layers, turn: page.userRotation, others, fields });
     fields.catch(() => found.delete(page));
   }
-  const list = (await found.get(page).fields).slice();
+  const list = (await found.get(page).fields).map((f) => (f.native ? { ...f, ...where(page, f.native) } : f));
   for (const o of formObjects(page)) if (!list.some((f) => !f.native && near(f, o.form))) list.push({ ...o.form });
   return list;
 }
@@ -352,7 +361,9 @@ function room(page, f) {
 }
 function enter(page, f, el) {
   if (open && open.el !== el) leave(open.el);
+  if (app.editor?.isOpen) app.finishText(); // (Edit Text: the text box open is done)
   open = { page, f, el, timer: 0, dirty: false, step: null };
+  showFrame(page, f, el);
   if (f.adhoc) stretch(page, f, el, room(page, f));
   app.formPage = page; // (app.js isPinned: its view stays while it is typed in)
   if (!f.native && f.kind === 'text') hide(page, f, true);
@@ -378,6 +389,7 @@ function leave(el) {
   const { page, f, dirty } = open;
   const done = commit(true);
   open = null;
+  hideFrame();
   app.formPage = null;
   if (f.kind !== 'text' && f.kind !== 'choice') return;
   Promise.resolve(done).then(() => {
@@ -444,11 +456,88 @@ function focus(el) {
   if (r.top < box.top + 24 || r.bottom > box.bottom - 24 || r.left < box.left || r.right > box.right) el.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 
+// ---------- moving and resizing a PDF field ----------
+// (its own text fields: pdf.js lays their value out again in the new box)
+const movable = (f) => f.native && f.kind === 'text';
+let frame = null; // { el, page, f, input }: the frame round the field with the caret
+function showFrame(page, f, input) {
+  hideFrame();
+  const v = app.views.get(page);
+  if (!movable(f) || !v) return;
+  // (a layer of its own over the fields: app.js leaves presses in .form-fields to this file)
+  const el = document.createElement('div'), box = document.createElement('div');
+  el.className = 'form-fields form-frames';
+  box.className = 'form-frame';
+  for (const h of ['n', 's', 'w', 'e']) box.append(Object.assign(document.createElement('i'), { className: 'edge ' + h }));
+  for (const h of ['nw', 'ne', 'sw', 'se', 'n', 's', 'w', 'e']) box.append(Object.assign(document.createElement('i'), { className: 'h ' + h }));
+  el.append(box);
+  v.inner.append(el);
+  frame = { el, box, page, f, input };
+  place(page, f, box);
+  box.addEventListener('mousedown', (e) => e.preventDefault()); // (the caret stays in the field)
+  box.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target === box) return;
+    e.preventDefault();
+    e.stopPropagation();
+    grab(e, page, f, input, e.target.classList.contains('edge') ? '' : e.target.classList[1]);
+  });
+}
+function hideFrame() {
+  frame?.el.remove();
+  frame = null;
+}
+// a press on the frame: its edge moves the field, a handle (`h`: n, se, ...) moves those sides
+function grab(e, page, f, input, h) {
+  const v = app.views.get(page), u0 = v.toUnits(e.clientX, e.clientY), b0 = { x: f.x, y: f.y, w: f.w, h: f.h }, min = 6 * pt(page);
+  const target = e.target;
+  target.setPointerCapture(e.pointerId);
+  let moved = false;
+  const move = (ev) => {
+    const u = v.toUnits(ev.clientX, ev.clientY), dx = u.x - u0.x, dy = u.y - u0.y;
+    if (!moved && Math.hypot(dx, dy) * app.zoom < 3) return;
+    moved = true;
+    let { x, y, w, h: ht } = b0;
+    if (!h) (x += dx), (y += dy);
+    if (h.includes('w')) (x = Math.min(b0.x + dx, b0.x + b0.w - min)), (w = b0.x + b0.w - x);
+    if (h.includes('e')) w = Math.max(min, b0.w + dx);
+    if (h.includes('n')) (y = Math.min(b0.y + dy, b0.y + b0.h - min)), (ht = b0.y + b0.h - y);
+    if (h.includes('s')) ht = Math.max(min, b0.h + dy);
+    // (kept on the page)
+    x = Math.max(0, Math.min(x, page.width - Math.min(w, page.width)));
+    y = Math.max(0, Math.min(y, page.height - Math.min(ht, page.height)));
+    Object.assign(f, { x, y, w: Math.min(w, page.width - x), h: Math.min(ht, page.height - y) });
+    place(page, f, input);
+    place(page, f, frame.box);
+    size(page, f, input);
+  };
+  const up = () => {
+    target.removeEventListener('pointermove', move);
+    target.removeEventListener('pointerup', up);
+    target.removeEventListener('pointercancel', up);
+    if (moved) moveField(page, f);
+  };
+  target.addEventListener('pointermove', move);
+  target.addEventListener('pointerup', up);
+  target.addEventListener('pointercancel', up);
+}
+// the field's new box into formEdits (PDF space), one undo step
+async function moveField(page, f) {
+  await commit(true); // (what was typed first: its own step)
+  const vp = baseViewport(page.pdfPage), [x0, y0] = vp.convertToPdfPoint(f.x, f.y), [x1, y1] = vp.convertToPdfPoint(f.x + f.w, f.y + f.h);
+  const rect = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)].map((n) => Math.round(n * 100) / 100);
+  return ctx.mutate(({ history }) => {
+    history.push();
+    page.formEdits = { ...page.formEdits, [rectKey(f.native.id)]: rect };
+    ctx.refresh(page);
+  }, { doc: app.doc, page });
+}
+
 // ---------- the layer over a page ----------
 async function build(v) {
   if (!on() || !v.visible || layers.has(v)) return;
   const el = document.createElement('div'), L = { el, fields: [], turn: v.page.userRotation };
   el.className = 'form-fields';
+  el.classList.toggle('edit', !filling());
   el.style.setProperty('--z', app.zoom);
   layers.set(v, L);
   v.inner.append(el);
@@ -480,6 +569,8 @@ function sync() {
   for (const [v, L] of layers) if (L.turn !== v.page.userRotation) drop(v), build(v);
   for (const [v, L] of layers) [...L.el.children].forEach((el, i) => {
     const f = L.fields[i];
+    if (f?.native) (Object.assign(f, where(v.page, f.native)), place(v.page, f, el)); // (a move undone or redone)
+    if (frame?.input === el) place(v.page, f, frame.box);
     if (f && !(open?.el === el && open.dirty)) show(v.page, f, el);
   });
 }
@@ -487,7 +578,7 @@ function sync() {
 let pressed = null;
 function typeAt(e) {
   const from = pressed;
-  if (!on() || !from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 4 || app.spaceDown || e.detail > 1) return;
+  if (!filling() || !app.doc || !from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 4 || app.spaceDown || e.detail > 1) return;
   const hit = app.blockOps.pagePoint(e), L = hit && layers.get(hit.v);
   if (!L || app.blockOps.onScrollbar(e)) return;
   const { page, u: at } = hit, u = pt(page), h = 14 * u;
@@ -526,7 +617,7 @@ registerFeature({
     viewport = document.getElementById('viewport');
     app.commitForm = () => commit(true); // (app.js: before a close asks what is unsaved)
     app.formMode = { fieldsOf, layers, ready: () => [...layers.values()].every((L) => 'ready' in L.el.dataset) }; // tests
-    viewport.addEventListener('pointerdown', (e) => (pressed = e.button === 0 && !e.target.closest('.form-input') ? { x: e.clientX, y: e.clientY } : null), true);
+    viewport.addEventListener('pointerdown', (e) => (pressed = e.button === 0 && !e.target.closest('.form-input, .form-frames') ? { x: e.clientX, y: e.clientY } : null), true);
     viewport.addEventListener('click', typeAt);
     c.on('stage', (cmd) => {
       if (!open) return;

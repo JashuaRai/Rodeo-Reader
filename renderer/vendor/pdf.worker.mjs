@@ -55249,6 +55249,21 @@ class SignatureWidgetAnnotation extends WidgetAnnotation {
     };
   }
 }
+const lsMoved = (a, storage) => {
+  const rect = storage?.get(a.data.id)?.rect;
+  return Array.isArray(rect) && a.data.rect !== rect ? Object.create(a, { data: { value: { ...a.data, rect } } }) : null;
+};
+for (const { prototype: p } of [WidgetAnnotation, TextWidgetAnnotation, ButtonWidgetAnnotation, ChoiceWidgetAnnotation]) {
+  const { getOperatorList, save } = p;
+  if (Object.hasOwn(p, "getOperatorList")) p.getOperatorList = function (evaluator, task, intent, storage) {
+    return getOperatorList.call(lsMoved(this, storage) || this, evaluator, task, intent, storage);
+  };
+  if (Object.hasOwn(p, "save")) p.save = async function (evaluator, task, storage, changes) {
+    const moved = lsMoved(this, storage), done = await save.call(moved || this, evaluator, task, storage, changes);
+    if (moved) changes.get(this.ref)?.data?.set("Rect", moved.data.rect);
+    return done;
+  };
+}
 class TextAnnotation extends MarkupAnnotation {
   constructor(params) {
     const DEFAULT_ICON_SIZE = 22;
