@@ -1544,7 +1544,7 @@ function fitWidthZoom() {
 // Fit: a zoom like any other (the anchor rule); only a fitted page that was not on screen
 // (a page command's target) is then brought in. page-current once, at the end. (`width`:
 // Fit Width, the page centred across.) It stays in force (app.fit) until another zoom, so a
-// window resize, full screen or a panel shown or hidden fits again.
+// window resize or full screen fits again.
 function zoomFit(width = false, now = true) {
   const page = app.current;
   holdCurrent++;
@@ -2027,11 +2027,15 @@ viewport.addEventListener('scroll', () => {
   updateCurrentPage(false, own);
   noteAnchor();
 });
-// a window resize (or anything else that resizes the viewport): fitted again while Fit is in
-// force, else the view as it was after the last scroll or layout change, put back by the anchor rule
+// a window resize (or anything else that resizes the viewport): the view as it was after the last
+// scroll or layout change, put back by the anchor rule; or, while Fit is in force and the window
+// itself changed size (full screen), fitted again (a panel shown or resized keeps the zoom)
+let windowSize = '';
 new ResizeObserver(() => {
+  const size = `${innerWidth}x${innerHeight}`, resized = size !== windowSize;
+  windowSize = size;
   if (!app.doc) return;
-  if (app.fit) zoomFit(app.fit === 'width', false);
+  if (app.fit && resized) zoomFit(app.fit === 'width', false);
   else if (lastAnchor) relayout(() => {}, null, lastAnchor);
 }).observe(viewport);
 viewport.addEventListener(
