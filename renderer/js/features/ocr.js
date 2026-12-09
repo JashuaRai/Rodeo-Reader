@@ -415,6 +415,8 @@ function finish(ctx, j) {
   }
   if (j.failed.length) parts.push(`${j.failed.length} failed (page ${j.failed.slice(0, 5).map((f) => f.page).join(', ')}${j.failed.length > 5 ? '…' : ''})`);
   if (ctx.app.doc === j.doc) ctx.toast((j.cancelled ? 'Text recognition stopped: ' : 'Text recognition done: ') + parts.join(', ') + '.', 5000);
+  // the pages' text is editable now: Edit Text shows its boxes (editboxes.js) without another click
+  if (!j.cancelled && (j.ocred || j.skipped.text) && ctx.app.doc === j.doc && !ctx.app.isTextTool() && !ctx.app.drag) ctx.setTool('text');
 }
 
 function cancel(ctx) {
