@@ -79,7 +79,7 @@ function imagesNear(page, x, y) {
     const cw = page.width / G, ch = page.height / G;
     for (const im of page.images) {
       const v = im.vis || im;
-      if (im.complex || v.w <= 0 || v.h <= 0) continue;
+      if (v.w <= 0 || v.h <= 0) continue;
       for (let j = Math.max(0, Math.floor(v.y / ch)); j <= Math.min(G - 1, Math.floor((v.y + v.h) / ch)); j++)
         for (let i = Math.max(0, Math.floor(v.x / cw)); i <= Math.min(G - 1, Math.floor((v.x + v.w) / cw)); i++) page._grid[j * G + i].push(im);
     }
@@ -93,7 +93,7 @@ export const canHoldText = (im, pt) => im.w * pt >= 100 && im.h * pt >= 20 && im
 
 export function textImageAt(page, { x, y }) {
   const pt = page.ptPerUnit || 1;
-  return page.images?.some((im) => canHoldText(im, pt) && paints(im, x, y));
+  return !!page.images?.length && imagesNear(page, x, y).some((im) => canHoldText(im, pt) && paints(im, x, y));
 }
 
 // Where the page paints images (units) and at how many px/unit, and where
@@ -394,7 +394,7 @@ async function pdfRasterOf(pp, gone) {
   // graphics state: ctm, rectangular clips (quads in units), a clip of any
   // other shape, text state, what vector paint looks like
   // base: the space patterns are placed in (the page's, or the form's that sets them)
-  let st = { ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], pattern: null, clips: [], clipPaths: [], smask: null, complex: false, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
+  let st = { ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], pattern: null, clips: [], clipPaths: [], smask: null, tr: 0, fs: 0, fm: 0.001, tc: 0, tw: 0, th: 1, rise: 0, lead: 0, lw: 1, ca: 1, CA: 1, bm: 'source-over', fill: '#000000', stroke: '#000000' };
   let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0, annot = 0, pendingClip = false;
   const stack = [];
   const normal = () => st.bm === 'source-over' || st.bm === 'normal' || !st.bm;
@@ -427,7 +427,7 @@ async function pdfRasterOf(pp, gone) {
     const pathClips = st.clipPaths.filter((c) => c.cover);
     // (its pixel grid on the page, when upright or turned by a right angle: px per unit across and down, from its corner)
     const grid = Math.abs(t[1]) + Math.abs(t[2]) < 1e-3 * (ax + ay) ? { sx: w / ax, sy: h / ay, ox: box.x, oy: box.y } : Math.abs(t[0]) + Math.abs(t[3]) < 1e-3 * (ax + ay) ? { sx: h / ay, sy: w / ax, ox: box.x, oy: box.y } : null;
-    const im = { ...box, quad: q, inv, clips: st.clips, ...(pathClips.length ? { pathClips } : {}), complex: st.complex, scale: Math.min(w / ax, h / ay), grid, vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
+    const im = { ...box, quad: q, inv, clips: st.clips, ...(pathClips.length ? { pathClips } : {}), scale: Math.min(w / ax, h / ay), grid, vis: st.clips.reduce((v, c) => cut(v, bounds(c)), box), ca: Math.min(1, st.ca), amap: box.w * box.h >= 1 ? alphaMap(src, data) : null, smask: st.smask };
     if (stencil) im.bilevel = true;
     images.push(im);
     // an image hides the vector ink under it as much as it is opaque there:
@@ -566,10 +566,8 @@ async function pdfRasterOf(pp, gone) {
       const [op, data, mm] = a;
       const path = data?.[0] instanceof Path2D ? data[0] : pathOf(data?.[0]);
       if (pendingClip) {
-        // Scan resolution uses rectangle clips. Point hits check any clip shape.
         const r = rectOf(data?.[0]);
         if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
-        else st = { ...st, complex: true };
         clipPath(path, pendingClip, st.ctm, { cover: !r });
         pendingClip = false;
       }
@@ -727,7 +725,7 @@ export function rasterAt(page, r) {
   if (covered < 0.9 * pts.length) return null;
   // small images the samples can miss: probe their visible part inside r
   for (const im of page.images) {
-    if (under.has(im) || im.complex) continue;
+    if (under.has(im)) continue;
     const v = im.vis || im, x = Math.max(v.x, r.x), y = Math.max(v.y, r.y), w = Math.min(v.x + v.w, r.x + r.w) - x, h = Math.min(v.y + v.h, r.y + r.h) - y;
     if (w > 0 && h > 0 && samples({ x, y, w, h }, 4).some(([px, py]) => paints(im, px, py))) under.add(im);
   }

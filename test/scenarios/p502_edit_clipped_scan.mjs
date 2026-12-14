@@ -39,6 +39,12 @@ export default async ({ launch }) => {
   assert.ok(await t.eval(() => window.__ls.editor.isOpen), 'clicking the clipped scan opens the editor');
   assert.match((await t.editorText()).join(' '), /Eleanor Whitfield/);
   assert.equal(await ocrCalls(), 1);
+  const look = await t.eval(() => {
+    const { current, editor } = window.__ls;
+    return { sourceScale: current.images[0].scale, editScale: editor.active.obj.rasterScale, texture: editor.active.obj.texture };
+  });
+  assert.equal(look.editScale, look.sourceScale, 'the retyped ink uses the clipped image resolution');
+  assert.ok(look.texture?.sigma >= 0.5, 'the retyped ink keeps the clipped image grain');
   assert.ok(await t.selectText('Eleanor'));
   await t.type('Margaret');
   await t.key('Escape');
