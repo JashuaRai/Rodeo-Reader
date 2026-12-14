@@ -29,7 +29,13 @@ async function plan(page, redo) {
   // logo dot, a rule or a thumbnail); OCR itself then says whether there are words
   const pt = page.ptPerUnit || 1;
   const ims = mk.images.filter((im) => im.w * pt >= 100 && im.h * pt >= 20 && im.scale / pt >= 100 / 72);
-  if (!ims.length) return { skip: 'vector' };
+  if (!ims.length) {
+    // no image and no visible text, yet painted: words drawn as outlines (Print to PDF can turn
+    // fonts into paths). Read the whole page as a scan's picture is; Vision says whether there are words
+    if (!mk.vector || mk.visible.length) return { skip: 'vector' };
+    if (mk.inv.chars >= 20 && !redo) return { skip: 'text' }; // (recognized and saved before)
+    return { raster: null, visible: [], painted: [], native: 0, hadLayer: mk.inv.chars > 0 };
+  }
   const inRaster = (x, y) => ims.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
   let hit = 0;
   for (let i = 0; i < 40; i++) for (let j = 0; j < 40; j++) if (inRaster(((i + 0.5) / 40) * page.width, ((j + 0.5) / 40) * page.height)) hit++;
