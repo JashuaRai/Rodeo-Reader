@@ -7,7 +7,7 @@ import {
   makeCanvas, ctxOf, cloneCanvas, maskFromPolygons, maskFromRect, clipMask, combineMasks, maskCanvas,
   maskOutline, dilate, fillHole, knockout, wandMask, textureFill, inventedStructure, removeBackgroundAsync, knockoutAsync,
 } from './raster.js';
-import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
+import { renderPristine, renderFresh, renderComposite, forgetPages, drawLayers, drawObjects, rasterizeObject, objectBounds, paintBounds, workRegion, areaRegion, withBox, primaryStyle, layoutText, rasterInfo, analysis, rasterScaleAt, textImageAt, objectRaster, atSourceScale, runWidth, textInkBounds } from './render.js';
 import { getTextModel, hitBlock, freshModel, buildTextEdit, newTextObject, isConsumed, rejustify, scanSoftness, scanLook, textModelFor, warmText, forgetWarmed, linesBox, editableRun } from './textmodel.js';
 import { FONT_CHOICES, familyStyle, quote, preloadFonts, faceName, stackLabel } from './fonts.js';
 import { TextEditor, keepAnchor, anchorOf, reflowLines, mapLines, asWrapped, insetAt, limits, wrapAt, untab } from './texteditor.js';
@@ -4066,11 +4066,8 @@ async function textToolDownNow(e, hit, { press = null, req = newTextRequest() } 
     model = await busy('Reading text…', () => textModelFor(app, page, { ocr: false }));
     tgt = live() && textTarget(page, model, u, e.altKey);
   }
-  // A click on a scan that no line answers recognizes the page: one that wasn't yet, or ink its text
-  // misses (a printed stamp or page number over it, words an old layer left out). A miss on a printed
-  // page, its marks, pictures and logos too, never does, whenever the click came; only one whose own
-  // text could not be read either time.
-  const unread = async () => !model.lines.length || ((await rasterInfo(page).catch(() => page)).scan && (await inkNear(page, u)));
+  // On a mixed page, an image can hold text that the PDF text model misses.
+  const unread = () => !model.lines.length || ((page.scan || textImageAt(page, u)) && inkNear(page, u));
   if (live() && !tgt && !model.ocrDone && (await unread()) && live()) {
     model = await busy('Reading text with OCR…', () => textModelFor(app, page, { ocr: true }));
     tgt = live() && textTarget(page, model, u, e.altKey);

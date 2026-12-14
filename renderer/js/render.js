@@ -61,10 +61,8 @@ function inPathClip(c, x, y) {
   applyStroke(hit, c.sk);
   return hit.isPointInStroke(c.path, x, y);
 }
-// Does image `im` paint the point? Its own (possibly rotated) quad, inside
-// every clip rectangle (under any other clip shape it counts as not
-// painting), and at least 10% opaque there.
-const paints = (im, x, y) => (im.quad ? !im.complex && inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) && (im.pathClips || []).every((c) => inPathClip(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
+// Check the image's quad, active clips and opacity at the point.
+const paints = (im, x, y) => (im.quad ? inQuad(im.quad, x, y) && im.clips.every((c) => inQuad(c, x, y)) && (im.pathClips || []).every((c) => inPathClip(c, x, y)) : x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) && alphaAt(im, x, y) >= 0.1;
 // sample points spread over a rect
 const samples = (r, n) => {
   const pts = [];
@@ -90,6 +88,13 @@ function imagesNear(page, x, y) {
   return page._grid[j * G + i];
 }
 const paintedBy = (page, x, y) => imagesNear(page, x, y).filter((im) => paints(im, x, y));
+
+export const canHoldText = (im, pt) => im.w * pt >= 100 && im.h * pt >= 20 && im.scale / pt >= 100 / 72;
+
+export function textImageAt(page, { x, y }) {
+  const pt = page.ptPerUnit || 1;
+  return page.images?.some((im) => canHoldText(im, pt) && paints(im, x, y));
+}
 
 // Where the page paints images (units) and at how many px/unit, and where
 // vector ink is painted over them (a coarse mask, 1 cell per unit: glyphs,
@@ -561,12 +566,11 @@ async function pdfRasterOf(pp, gone) {
       const [op, data, mm] = a;
       const path = data?.[0] instanceof Path2D ? data[0] : pathOf(data?.[0]);
       if (pendingClip) {
-        // images: rectangle clips exactly, any other shape = not covered;
-        // vector ink: every clip, exactly
+        // Scan resolution uses rectangle clips. Point hits check any clip shape.
         const r = rectOf(data?.[0]);
         if (r) clipTo(r.map(([x, y]) => quad(st.ctm, x, y, x, y)[0]));
         else st = { ...st, complex: true };
-        clipPath(path, pendingClip);
+        clipPath(path, pendingClip, st.ctm, { cover: !r });
         pendingClip = false;
       }
       const rule = op === OPS.eoFill || op === OPS.eoFillStroke || op === OPS.closeEOFillStroke ? 'evenodd' : 'nonzero';

@@ -5,7 +5,7 @@
 // Save writes them as an invisible text layer (ocrlayer.js).
 import { registerFeature, emit } from '../features.js';
 import { ICONS } from '../icons.js';
-import { drawLayers } from '../render.js';
+import { canHoldText, drawLayers } from '../render.js';
 import { renderRegion, textOpBoxes, hasEditDoc, dropIdleEditDoc, OPS as pdfjsOps, withPage } from '../pdfengine.js';
 import { makeCanvas } from '../raster.js';
 import { registerPageExportHook, contentOps, glyphBoxes } from '../exporter.js';
@@ -28,7 +28,7 @@ async function plan(page, redo) {
   // images that could hold a line of text: at least 100 x 20 pt, at 100 dpi or more (not a
   // logo dot, a rule or a thumbnail); OCR itself then says whether there are words
   const pt = page.ptPerUnit || 1;
-  const ims = mk.images.filter((im) => im.w * pt >= 100 && im.h * pt >= 20 && im.scale / pt >= 100 / 72);
+  const ims = mk.images.filter((im) => canHoldText(im, pt));
   if (!ims.length) {
     // no image and no visible text, yet painted: words drawn as outlines (Print to PDF can turn
     // fonts into paths). Read the whole page as a scan's picture is; Vision says whether there are words
