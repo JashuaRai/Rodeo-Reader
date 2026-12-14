@@ -14,6 +14,7 @@ Coordinates are PDF points with a **bottom-left origin, in displayed page space*
 | scanned.pdf | 2 | Image-only (two 1700x2200 DCT JPEGs at 200 dpi, letter pages), **no text layer** |
 | scanned_page.jpg | 1700x2200 | Page 1 of scanned.pdf as a standalone JPEG |
 | scanned_ocr.pdf | 2 | Same scans plus a tesseract invisible text layer (`GlyphLessFont`, render mode 3) |
+| outlined_text.pdf | 1 | invoice.pdf with every glyph drawn as a path: no text, no images. Built with `gs -sDEVICE=pdfwrite -dNoOutputFonts -o outlined_text.pdf invoice.pdf` |
 | photo_sign.jpg | 2400x1600 | Content-aware erase on a non-uniform background (sky gradient, clouds, trees, noise, vignette) |
 | screenshot.png | 1400x900 | Flat UI panels, buttons, SF font text |
 | signature_photo.jpg | 1600x700 | Blue-ink "J. Rai" on off-white paper with uneven lighting and noise (for background removal) |
